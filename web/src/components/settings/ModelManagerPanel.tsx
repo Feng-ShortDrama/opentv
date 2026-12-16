@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
@@ -14,9 +14,11 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
+import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ProviderConfig, ProviderEndpointExpectation, ProviderKind } from '@shared/types';
 import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { formatUserError } from '../../utils/errorDisplay';
 import { LocalH3Card } from './LocalH3Card';
 import { ProviderAvatar } from '../common/BrandIcons';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -47,7 +49,11 @@ export function ModelManagerPanel() {
   }>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const savingIdRef = useRef<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [creatingSubmitting, setCreatingSubmitting] = useState(false);
+  const creatingSubmittingRef = useRef(false);
+  const mutating = savingId !== null || creatingSubmitting;
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message?: string }>>({});
 
   const [newName, setNewName] = useState('');
@@ -70,7 +76,9 @@ export function ModelManagerPanel() {
   };
 
   const handleSaveProvider = async (p: ProviderConfig) => {
+    if (savingIdRef.current !== null || creatingSubmittingRef.current) return;
     const d = getDraft(p);
+    savingIdRef.current = p.id;
     setSavingId(p.id);
     try {
       await saveProvider({
@@ -91,9 +99,13 @@ export function ModelManagerPanel() {
     } catch (error) {
       setTestResults(prev => ({
         ...prev,
-        [p.id]: { ok: false, message: error instanceof Error ? error.message : 'Save failed' },
+        [p.id]: {
+          ok: false,
+          message: formatLocalApiError(error, locale === 'zh-CN', locale === 'zh-CN' ? '保存失败' : 'Save failed'),
+        },
       }));
     } finally {
+      savingIdRef.current = null;
       setSavingId(null);
     }
   };
@@ -102,6 +114,7 @@ export function ModelManagerPanel() {
     const { id } = provider;
     const draft = getDraft(provider);
     setTestingId(id);
+    const currentLocale = useAppStore.getState().locale;
     try {
       const res = await testProvider(id, {
         expectedKind: draft.expectedKind,
@@ -113,17 +126,29 @@ export function ModelManagerPanel() {
         ...prev,
         [id]: {
           ok: res.ok,
-          message:
-            res.message ??
-            (res.ok
-              ? `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`
-              : 'Failed'),
+          message: res.ok
+            ? res.message ??
+              (locale === 'zh-CN'
+                ? `连接成功${res.modelCount ? `（${res.modelCount} 个模型）` : ''}`
+                : `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`)
+            : formatProviderTestFailureMessage(res, {
+                providerKind: provider.kind,
+                baseUrl: draft.baseUrl.trim() || provider.baseUrl,
+                isZh: locale === 'zh-CN',
+              }),
         },
       }));
     } catch (err) {
       setTestResults((prev) => ({
         ...prev,
-        [id]: { ok: false, message: err instanceof Error ? err.message : 'Test error' },
+        [id]: {
+          ok: false,
+          message: formatLocalApiError(
+            err,
+            locale === 'zh-CN',
+            locale === 'zh-CN' ? '连接测试失败，请确认本地 OpenDesign TV 服务正在运行后重试。' : 'Test error',
+          ),
+        },
       }));
     } finally {
       setTestingId(null);
@@ -131,21 +156,51 @@ export function ModelManagerPanel() {
   };
 
   const handleAddProvider = async () => {
-    if (!newName.trim()) return;
+    if (creatingSubmittingRef.current || savingIdRef.current !== null || !newName.trim()) return;
     const id = `custom-${Date.now().toString(36)}`;
-    await saveProvider({
-      id,
-      createOnly: true,
-      kind: newKind,
-      name: newName.trim(),
-      enabled: true,
-      baseUrl: newBaseUrl.trim() || undefined,
-      apiKey: newApiKey.trim() || undefined,
-    });
-    setNewName('');
-    setNewApiKey('');
-    setShowAddProvider(false);
-    pushToast(locale === 'zh-CN' ? '已添加供应商' : 'Provider added', 'success');
+    creatingSubmittingRef.current = true;
+    setCreatingSubmitting(true);
+    try {
+      await saveProvider({
+        id,
+        createOnly: true,
+        kind: newKind,
+        name: newName.trim(),
+        enabled: true,
+        baseUrl: newBaseUrl.trim() || undefined,
+        apiKey: newApiKey.trim() || undefined,
+      });
+      setNewName('');
+      setNewApiKey('');
+      setShowAddProvider(false);
+      pushToast(locale === 'zh-CN' ? '已添加供应商' : 'Provider added', 'success');
+    } catch (err) {
+      pushToast(
+        formatLocalApiError(err, locale === 'zh-CN', locale === 'zh-CN' ? '添加供应商失败' : 'Failed to add provider'),
+        'error',
+      );
+    } finally {
+      creatingSubmittingRef.current = false;
+      setCreatingSubmitting(false);
+    }
+  };
+
+  const handleDeleteProvider = async (p: ProviderConfig) => {
+    if (savingIdRef.current !== null || creatingSubmittingRef.current) return;
+    savingIdRef.current = p.id;
+    setSavingId(p.id);
+    try {
+      await deleteProvider(p.id);
+      pushToast(locale === 'zh-CN' ? `已移除 ${p.name}` : `Removed ${p.name}`, 'info');
+    } catch (err) {
+      pushToast(
+        formatLocalApiError(err, locale === 'zh-CN', locale === 'zh-CN' ? '删除供应商失败' : 'Failed to remove provider'),
+        'error',
+      );
+    } finally {
+      savingIdRef.current = null;
+      setSavingId(null);
+    }
   };
 
   const filteredModels = models.filter((m) => {
@@ -238,6 +293,7 @@ export function ModelManagerPanel() {
             type="button"
             variant="primary"
             size="lg"
+            disabled={mutating}
             icon={<RiAddLine size={14} aria-hidden="true" />}
             onClick={() => setShowAddProvider((v) => !v)}
             data-testid="add-provider-btn"
@@ -256,6 +312,7 @@ export function ModelManagerPanel() {
                 <input
                   className="otv-input"
                   value={newName}
+                  disabled={creatingSubmitting}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="My OpenAI / Local vLLM"
                 />
@@ -268,6 +325,7 @@ export function ModelManagerPanel() {
                   size="lg"
                   style={{ width: '100%' }}
                   value={newKind}
+                  disabled={creatingSubmitting}
                   ariaLabel={locale === 'zh-CN' ? '协议类型' : 'Protocol Kind'}
                   onValueChange={(val) => setNewKind(val as ProviderKind)}
                   options={[
@@ -284,6 +342,7 @@ export function ModelManagerPanel() {
                 <input
                   className="otv-input"
                   value={newBaseUrl}
+                  disabled={creatingSubmitting}
                   onChange={(e) => setNewBaseUrl(e.target.value)}
                 />
               </div>
@@ -293,17 +352,31 @@ export function ModelManagerPanel() {
                   className="otv-input"
                   type="password"
                   value={newApiKey}
+                  disabled={creatingSubmitting}
                   onChange={(e) => setNewApiKey(e.target.value)}
                   placeholder="sk-..."
                 />
               </div>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <Button type="button" variant="secondary" size="lg" onClick={() => setShowAddProvider(false)}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                disabled={creatingSubmitting}
+                onClick={() => setShowAddProvider(false)}
+              >
                 {t.app.cancel}
               </Button>
-              <Button type="button" variant="primary" size="lg" onClick={() => void handleAddProvider()}>
-                {t.app.create}
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                disabled={creatingSubmitting}
+                loading={creatingSubmitting}
+                onClick={() => void handleAddProvider()}
+              >
+                {creatingSubmitting ? (locale === 'zh-CN' ? '保存中...' : 'Saving...') : t.app.create}
               </Button>
             </div>
           </div>
@@ -355,10 +428,11 @@ export function ModelManagerPanel() {
                     type="button"
                     variant="primary"
                     size="lg"
-                    disabled={savingId !== null}
+                    disabled={mutating}
+                    loading={saving}
                     onClick={() => void handleSaveProvider(p)}
                   >
-                    {t.settings.saveProvider}
+                    {saving ? (locale === 'zh-CN' ? '保存中...' : 'Saving...') : t.settings.saveProvider}
                   </Button>
 
                   {p.id !== 'atlascloud' && p.id !== 'opendesign-account' && (
@@ -366,8 +440,8 @@ export function ModelManagerPanel() {
                       type="button"
                       variant="ghost"
                       size="lg"
-                      disabled={saving}
-                      onClick={() => void deleteProvider(p.id)}
+                      disabled={mutating}
+                      onClick={() => void handleDeleteProvider(p)}
                       aria-label={t.app.delete}
                       title={t.app.delete}
                       icon={<RiDeleteBinLine size={14} aria-hidden="true" />}

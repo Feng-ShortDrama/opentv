@@ -18,10 +18,13 @@ export function getDefaultNodeDimensions(
 ): { width: number; height: number } {
   if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
     if (aspectRatio === '9:16') return { width: 312, height: 555 };
+    if (aspectRatio === '2:3') return { width: 336, height: 504 };
     if (aspectRatio === '3:4') return { width: 356, height: 475 };
     if (aspectRatio === '1:1') return { width: 420, height: 420 };
     if (aspectRatio === '4:3') return { width: 460, height: 345 };
+    if (aspectRatio === '3:2') return { width: 480, height: 320 };
     if (aspectRatio === '16:9') return { width: 520, height: 293 };
+    if (aspectRatio === '21:9') return { width: 540, height: 232 };
     if (aspectRatio === 'auto') return { width: 500, height: 282 };
     return { width: 500, height: 282 };
   }
@@ -142,6 +145,54 @@ export function computeQuickSpawnPosition(
   }
 
   return { x: candidateX, y: candidateY };
+}
+
+// Saved shot bindings identify the current version even after reload. Do not infer
+// ownership from translated labels, node order or the positions of earlier versions.
+export function getDirectorBranches(nodes: CanvasNode[], edges: CanvasEdge[]) {
+  const directors = nodes.filter(n => n.type === 'director' && Array.isArray(n.data.scriptShots));
+  if (!directors.length) return;
+  const incoming = new Map<string, Set<string>>();
+  for (const { source, target } of edges) {
+    if (!incoming.has(target)) incoming.set(target, new Set());
+    incoming.get(target)!.add(source);
+  }
+  const current = new Set<string>();
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const downstream = new Set(findDownstreamNodeIds(edges, directors.map(n => n.id)));
+  let hasBindings = false;
+  for (const director of directors) {
+    for (const { imageNodeId, videoNodeId, audioNodeId } of director.data.scriptShots ?? []) {
+      if (imageNodeId || videoNodeId || audioNodeId) hasBindings = true;
+      if (imageNodeId && byId.get(imageNodeId)?.type === 'image' && incoming.get(imageNodeId)?.has(director.id)) {
+        current.add(imageNodeId);
+        if (videoNodeId && byId.get(videoNodeId)?.type === 'video' && incoming.get(videoNodeId)?.has(imageNodeId)) {
+          current.add(videoNodeId);
+        }
+      }
+      if (audioNodeId && byId.get(audioNodeId)?.type === 'audio' && incoming.get(audioNodeId)?.has(director.id)) {
+        current.add(audioNodeId);
+      }
+    }
+  }
+  // Editors read every connected clip, even outside the execution scope. Never
+  // schedule a mixed edit implicitly. The user can still select it explicitly.
+  const editors = nodes.filter(n => n.type === 'editor' && downstream.has(n.id));
+  if (!hasBindings && editors.length < 2) return;
+  for (const editor of editors) {
+    const sources = [...(incoming.get(editor.id) ?? [])];
+    const hasVisual = sources.some(id => {
+      const type = byId.get(id)?.type;
+      return type === 'video' || type === 'image';
+    });
+    if (hasVisual && sources.every(id => current.has(id))) {
+      current.add(editor.id);
+    }
+  }
+  const other = new Set(nodes.filter(n => downstream.has(n.id) && !current.has(n.id) &&
+    ['image', 'video', 'audio', 'editor'].includes(n.type)).map(n => n.id));
+  // Even a single bound branch must not fall back to running the director again.
+  if (current.size || other.size) return { current, other };
 }
 
 export function findDownstreamNodeIds(

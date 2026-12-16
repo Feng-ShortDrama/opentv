@@ -81,7 +81,7 @@ async function hasDeveloperId(): Promise<boolean> {
   }
 }
 
-const RELEASES = 'https://github.com/nexu-io/opendesign-tv/releases';
+const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/latest/';
 
 interface UpdateOptions {
   packaged: boolean;
@@ -130,12 +130,15 @@ export async function checkDesktopUpdate({
       if (await readFile(file, 'utf8').catch(() => '') === version) return;
       const choice = await promptRelease(version);
       if (choice === 'skip') await writeFile(file, version, 'utf8');
-      if (choice === 'open') await openExternal(RELEASES);
+      if (choice === 'open') {
+        const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+        await openExternal(RELEASES + installer);
+      }
       return;
     }
 
     if (await confirmRestart(version)) await restartAndInstall(updater);
   } catch {
-    // A private repository, missing manifest or offline host must not block work.
+    // A missing manifest or offline host must not block work.
   }
 }

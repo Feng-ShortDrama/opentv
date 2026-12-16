@@ -10,12 +10,22 @@ on:
         required: true
         type: string
       dry_run:
-        description: Verify downloads and preview the card without publishing or notifying
+        description: Verify downloads and preview channel files and the card without publishing or notifying
         default: true
+        type: boolean
+      notify:
+        description: Also send the Feishu card for this manual sync
+        default: false
         type: boolean
 
 permissions:
   contents: read
+
+# CopyObject cannot conditionally replace a destination. Serialize all writers,
+# including backfills, without cancelling queued releases or blocking previews.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.run_id || 'opentv-desktop-r2-publish' }}
+  queue: max
 
 jobs:
   sync:
@@ -28,12 +38,15 @@ jobs:
       # Backfills can target tags that predate the sync scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.sha || 'main' }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
+
+      - name: Install locked dependencies for YAML parsing
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
       - name: Download and verify release
         id: prepare
@@ -47,6 +60,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
@@ -71,7 +85,7 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

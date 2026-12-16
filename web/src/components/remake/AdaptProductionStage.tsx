@@ -18,6 +18,7 @@ import type { AdaptWorkflowResult } from '@shared/remake-types';
 import type { AdaptProductionSettings, CanvasDocument, CanvasNode } from '@shared/types';
 import { audioModeLocked, configureProduction, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
 import { episodeLimitWarning, planShotTiming } from '@shared/adapt-timing';
+import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import { api, ApiError } from '../../api/client';
 import { checkFrameChoice, frameReason, frameSnapshot, type FrameChoice, type QueuedFrame } from './frame-actions';
 import { ProductionAccountError, productionScope } from './production-scope';
@@ -48,6 +49,8 @@ function needsRevision(node?: CanvasNode) {
 
 function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
+  const sanitized = sanitizeUserErrorMessage(raw, true);
+  if (sanitized && sanitized !== raw) return sanitized;
   const lower = raw.toLowerCase();
   if (lower.includes('still pending confirmation') || raw.includes('视频订单待确认')) {
     return '视频订单待确认。请先查询原订单，避免重复下单。';

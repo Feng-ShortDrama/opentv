@@ -12,11 +12,13 @@ import { MAX_EPISODE_SEC, MAX_SHOT_SEC } from '../../shared/adapt-timing.ts';
 import { ADAPT_BEAT_STAGES } from '../../shared/remake-types.ts';
 import { cutToNextSchema } from './shot-continuity.ts';
 import { RemakeService, type UploadedFilePayload } from './service.ts';
+import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.ts';
 export interface RegisterRemakeRoutesOptions {
   store: ProjectStore;
   providers: ProviderService;
   remakeService?: RemakeService;
   adaptService?: AdaptService;
+  tracker?: OpenTvTracker;
   onProjectCreated?: (projectId: string) => void | Promise<void>;
 }
 
@@ -284,8 +286,8 @@ async function input(c: Context, creating: boolean) {
 }
 
 export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOptions): RemakeService {
-  const service = opts.remakeService ?? new RemakeService(opts.store, opts.providers);
-  const adaptService = opts.adaptService ?? new AdaptService(opts.store, opts.providers, service);
+  const service = opts.remakeService ?? new RemakeService(opts.store, opts.providers, opts.tracker);
+  const adaptService = opts.adaptService ?? new AdaptService(opts.store, opts.providers, service, { tracker: opts.tracker });
   const api = new Hono();
   api.onError((error, c) => {
     if (error instanceof RemakeError) return c.json({ error: error.message, code: error.code }, error.status);
@@ -330,12 +332,15 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
       aspectRatio: z.enum(['9:16', '16:9', '1:1', '3:4', '4:3']).optional(),
       imageModel: model,
     }).strict().parse(await json(c));
-    return c.json(await service.generateCast(body), 201);
+    return c.json(await service.generateCast(body, undefined, extractRequestTrackingContext(c.req.raw)), 201);
   });
   api.get('/sessions', async c => c.json({ sessions: await service.listSessions() }));
   api.post('/sessions', async c => {
     const { fields, videoFile, actorPhotoFile } = await input(c, true);
-    const result = await service.createSession({ ...createSchema.parse(fields), videoFile, actorPhotoFile });
+    const result = await service.createSession(
+      { ...createSchema.parse(fields), videoFile, actorPhotoFile },
+      extractRequestTrackingContext(c.req.raw),
+    );
     await Promise.resolve(opts.onProjectCreated?.(result.session.projectId)).catch(() => {});
     return c.json(result, 201);
   });
@@ -383,7 +388,10 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
   for (const route of ['keyframes', 'audition', 'render-full'] as const) {
     api.post(`${base}/${route}`, async c => {
       const kind = route === 'render-full' ? 'render_full' : route;
-      return c.json(await service.startJob(c.req.param('projectId'), kind, jobSchema.parse(await json(c))), 202);
+      return c.json(
+        await service.startJob(c.req.param('projectId'), kind, jobSchema.parse(await json(c)), extractRequestTrackingContext(c.req.raw)),
+        202,
+      );
     });
   }
   for (const action of ['pause', 'resume', 'cancel'] as const) {
@@ -452,7 +460,10 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
   });
   api.post('/adapt/build-workflow', async c => {
     const body = buildAdaptWorkflowSchema.parse(await json(c));
-    const workflow = await adaptService.buildWorkflow(body);
+    const workflow = await adaptService.buildWorkflow(body, {
+      caller: 'ui',
+      ctx: extractRequestTrackingContext(c.req.raw),
+    });
     await Promise.resolve(opts.onProjectCreated?.(workflow.projectId)).catch(() => {});
     return c.json({ workflow }, 201);
   });

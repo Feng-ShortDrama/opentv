@@ -51,6 +51,7 @@ export async function computeUsageAnalytics(
   type Group = UsageAnalyticsSummary['byModality'][string];
   const byModality: Record<string, Group> = {};
   const modelMap = new Map<string, Group>();
+  const modelModalityCounts = new Map<string, Map<string, number>>();
   const sources: UsageCostSources = {};
 
   let totalCostUsd = 0;
@@ -95,6 +96,14 @@ export async function computeUsageAnalytics(
       byModality[take.modality] = update(byModality[take.modality]);
       const model = take.modelId?.trim() || 'custom';
       modelMap.set(model, update(modelMap.get(model)));
+      if (take.modality) {
+        let counts = modelModalityCounts.get(model);
+        if (!counts) {
+          counts = new Map<string, number>();
+          modelModalityCounts.set(model, counts);
+        }
+        counts.set(take.modality, (counts.get(take.modality) ?? 0) + 1);
+      }
       estimatedSeedanceBaselineUsd += take.modality === 'video' && (actual !== undefined || cost > 0)
         ? FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC * (take.durationSec ?? 5)
         : cost;
@@ -167,6 +176,26 @@ export async function computeUsageAnalytics(
     }))
     .sort((a, b) => b.costUsd - a.costUsd || b.count - a.count);
 
+  const byModelModality: Record<string, string> = {};
+  for (const [modelId, counts] of modelModalityCounts.entries()) {
+    let bestModality = '';
+    let bestCount = -1;
+    for (const [modality, count] of counts.entries()) {
+      if (count > bestCount || (count === bestCount && modality < bestModality)) {
+        bestModality = modality;
+        bestCount = count;
+      }
+    }
+    if (bestModality) {
+      Object.defineProperty(byModelModality, modelId, {
+        value: bestModality,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+
   return {
     ...sources,
     totalCostUsd: roundedTotal,
@@ -177,5 +206,6 @@ export async function computeUsageAnalytics(
     byProject,
     byModality,
     byModel,
+    ...(Object.keys(byModelModality).length > 0 ? { byModelModality } : {}),
   };
 }

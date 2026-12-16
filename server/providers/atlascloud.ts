@@ -18,7 +18,9 @@ import type {
   ModelDescriptor,
   ModelModality,
   ModelParamSpec,
+  ProviderTestResult,
 } from '../../shared/types.ts';
+import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 
 export const ATLASCLOUD_USER_AGENT = 'OpenTV/1.0';
 export const DEFAULT_ATLASCLOUD_BASE_URL = 'https://api.atlascloud.ai';
@@ -472,7 +474,7 @@ export async function testAtlasCloudConnection(options: {
   baseUrl?: string;
   apiKey?: string;
   signal?: AbortSignal;
-}): Promise<{ ok: boolean; message: string; modelCount?: number; latencyMs: number }> {
+}): Promise<ProviderTestResult> {
   const baseUrl = (options.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const startedAt = Date.now();
   if (!options.apiKey?.trim()) {
@@ -514,11 +516,12 @@ export async function testAtlasCloudConnection(options: {
       latencyMs: Date.now() - startedAt,
     };
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
+    return buildProviderConnectionFailure(error, {
+      providerKind: 'atlascloud',
+      baseUrl,
+      apiKey: options.apiKey,
       latencyMs: Date.now() - startedAt,
-    };
+    });
   }
 }
 

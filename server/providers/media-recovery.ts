@@ -45,6 +45,7 @@ export async function submitImageWithRecovery(
 export async function downloadVideoContent(
   url: string, headers: Record<string, string>, signal?: AbortSignal,
   onRetry?: () => void, attemptMs = 120_000,
+  onHttpError?: (res: Response) => Promise<void>,
 ): Promise<Buffer> {
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
@@ -55,6 +56,7 @@ export async function downloadVideoContent(
       const res = await fetch(url, { headers, signal: combined });
       status = res.status;
       if (!res.ok) {
+        if (onHttpError) await onHttpError(res);
         await res.body?.cancel().catch(() => {});
         throw new Error(`OpenDesign video download HTTP ${status}`);
       }

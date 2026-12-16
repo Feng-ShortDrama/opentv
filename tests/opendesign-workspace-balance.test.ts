@@ -15,6 +15,8 @@ import {
   clearOpenDesignCaches,
   extractUpstreamCostUsd,
   generateOpenDesignAudio,
+  generateOpenDesignText,
+  getAccountStatus,
   getAgentLinkProfile,
   getOpenDesignBearer,
   getOpenDesignCacheEpoch,
@@ -50,6 +52,7 @@ interface WorkspaceMockRecord {
   subscriptionCreditsUsd?: string;
   rechargeCreditsUsd?: string;
   snapshotStatus?: number;
+  snapshotWorkspaceId?: string;
 }
 
 async function createWorkspaceFixture(t: TestContext) {
@@ -225,7 +228,7 @@ async function createWorkspaceFixture(t: TestContext) {
       return json({
         schemaVersion: 1,
         billingMode: 'shared',
-        workspaceId: ws.workspaceId,
+        workspaceId: ws.snapshotWorkspaceId ?? ws.workspaceId,
         billing: { billingState: ws.planStatus, planId: ws.planTier },
         plan: {
           tier: ws.planTier,
@@ -392,6 +395,10 @@ async function createWorkspaceFixture(t: TestContext) {
       return;
     }
 
+    if (url === '/api/v1/media/audio/sound-effects') {
+      state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
+      return json({ error: 'unexpected_submission' }, 400);
+    }
     if (url === '/api/v1/media/audio/speech') {
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
       let raw = '';
@@ -1008,6 +1015,223 @@ test('OPEND-7139: personal summary supplies Plus only when the workspace snapsho
   assert.equal(account.plan, 'plus');
   assert.equal(account.billing?.planTier, 'plus');
   assert.equal(account.billing?.source, 'workspace_snapshot');
+});
+
+function addPersonalMemberWorkspace(state: Awaited<ReturnType<typeof createWorkspaceFixture>>['state']) {
+  const spaces = Object.values(state.workspacesByToken)[0];
+  const owner = spaces.find(workspace => workspace.isDefault)!;
+  owner.planTier = 'pro';
+  owner.balanceUsd = '90';
+  const member: WorkspaceMockRecord = {
+    workspaceId: 'ws_member',
+    workspaceName: 'Member space',
+    workspaceType: 'personal',
+    role: 'member',
+    memberCount: 2,
+    planTier: 'go',
+    planStatus: 'active',
+    balanceUsd: '12',
+    billingInterval: null,
+  };
+  spaces.push(member);
+  return { owner, member };
+}
+
+test('OPEND-7354: a personal member snapshot fails closed and recovers without the default summary', async t => {
+  const { state, providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const { owner, member } = addPersonalMemberWorkspace(state);
+  const initial = await providers.setActiveOpenDesignWorkspace(member.workspaceId);
+  assert.equal(initial.plan, 'go');
+  assert.equal(initial.billing?.balanceUsd, 12);
+  state.billingSummaryRequests = 0;
+
+  member.snapshotStatus = 503;
+  const failed = await providers.getAccountStatus(true);
+  assert.equal(failed.workspaceId, member.workspaceId);
+  assert.equal(failed.plan, undefined);
+  assert.equal(failed.billing, undefined);
+  assert.ok(failed.billingSyncWarning);
+  assert.equal(await providers.getAccountBalanceUsd(failed.accountScope), null);
+
+  member.snapshotStatus = 200;
+  const recovered = await providers.getAccountStatus(true);
+  assert.equal(recovered.workspaceId, member.workspaceId);
+  assert.equal(recovered.plan, 'go');
+  assert.equal(recovered.billing?.balanceUsd, 12);
+  assert.equal(recovered.billing?.source, 'workspace_snapshot');
+  assert.equal(recovered.billingSyncWarning, undefined);
+  assert.equal(state.billingSummaryRequests, 0);
+
+  owner.snapshotStatus = 503;
+  const fallback = await providers.setActiveOpenDesignWorkspace(owner.workspaceId);
+  assert.equal(fallback.plan, 'pro');
+  assert.equal(fallback.billing?.balanceUsd, 90);
+  assert.equal(fallback.billing?.source, 'personal_summary');
+  assert.equal(fallback.billingSyncWarning, undefined);
+});
+
+test('OPEND-7354: incomplete personal snapshots never borrow fields from another workspace', async t => {
+  const { state, providers, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const { member } = addPersonalMemberWorkspace(state);
+  member.planTier = '';
+  const selected = await providers.setActiveOpenDesignWorkspace(member.workspaceId);
+  assert.equal(selected.billing?.balanceUsd, 12);
+  assert.equal(selected.plan, undefined);
+  assert.equal(selected.billing?.subscriptionCreditsUsd, undefined);
+  assert.equal(selected.billing?.rechargeCreditsUsd, undefined);
+  assert.equal(selected.billing?.billingInterval, undefined);
+  assert.equal(selected.billing?.totalConsumedUsd, undefined);
+  assert.equal(selected.billing?.todayConsumedUsd, undefined);
+
+  member.balanceUsd = 'invalid';
+  const invalid = await providers.getAccountStatus(true);
+  assert.equal(invalid.billing, undefined);
+  assert.ok(invalid.billingSyncWarning);
+
+  member.balanceUsd = '90';
+  member.snapshotWorkspaceId = 'ws_personal_amy';
+  const mismatched = await providers.getAccountStatus(true);
+  assert.equal(mismatched.billing, undefined);
+  assert.ok(mismatched.billingSyncWarning);
+});
+
+async function createCliWorkspaceFixture(context: TestContext) {
+  const fixture = await createWorkspaceFixture(context);
+  const { home, amr, state, signInAs } = fixture;
+  await signInAs('amy');
+  const configPath = path.join(amr, 'config.json');
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
+  const bin = path.join(home, 'vela');
+  await writeFile(bin, `#!/bin/sh
+[ "$1" = whoami ] && echo "$TEST_IDENTITY" && exit 0
+[ "$*" = "billing summary --format json" ] || exit 1
+echo called >> "$HOME/cli-calls"
+echo "$TEST_SUMMARY"
+`, { mode: 0o700 });
+  process.env.OPENTV_VELA_BIN = bin;
+  process.env.TEST_IDENTITY = `ID: ${config.profiles.prod.user.id}`;
+  process.env.TEST_SUMMARY = '{"totalAvailableCreditsUsd":90}';
+  return { ...fixture, ...addPersonalMemberWorkspace(state), config, configPath };
+}
+
+test('OPEND-7354: only a default personal workspace can use the unscoped CLI balance', async t => {
+  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
+  const { home, state, providers, owner, member, configPath } = await createCliWorkspaceFixture(t);
+  state.summaryStatus = 503;
+  for (const workspace of Object.values(state.workspacesByToken)[0]) workspace.snapshotStatus = 503;
+  for (const workspaceId of [member.workspaceId, 'ws_nexu_team']) {
+    const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
+    assert.ok(account.connectorInstalled);
+    assert.equal(await providers.getAccountBalanceUsd(account.accountScope), null);
+  }
+  assert.equal(existsSync(path.join(home, 'cli-calls')), false);
+  const account = await providers.setActiveOpenDesignWorkspace(owner.workspaceId);
+  assert.equal(await providers.getAccountBalanceUsd(account.accountScope), 90);
+  assert.equal(await readFile(path.join(home, 'cli-calls'), 'utf8'), 'called\n');
+  process.env.TEST_SUMMARY = '{"workspaceId":"ws_member","totalAvailableCreditsUsd":12}';
+  assert.equal(await providers.getAccountBalanceUsd(account.accountScope), null);
+
+  await providers.setActiveOpenDesignWorkspace(member.workspaceId);
+  await rm(configPath);
+  const cliOnly = await providers.getAccountStatus(true);
+  assert.equal(cliOnly.signedIn, true);
+  assert.equal(cliOnly.workspaceId, member.workspaceId);
+  process.env.TEST_SUMMARY = '{"totalAvailableCreditsUsd":90}';
+  assert.equal(await providers.getAccountBalanceUsd(cliOnly.accountScope), null);
+
+  process.env.TEST_IDENTITY = 'fixture@example.test';
+  const emailOnly = await providers.getAccountStatus(true);
+  assert.equal(emailOnly.userId, undefined);
+  assert.equal(emailOnly.billingWorkspaceUnresolved, true);
+  assert.equal(await providers.getAccountBalanceUsd(emailOnly.accountScope), null);
+  assert.ok(emailOnly.billingSyncWarning);
+  assert.equal(await readFile(path.join(home, 'cli-calls'), 'utf8'), 'called\ncalled\n');
+});
+
+async function createUnresolvedWorkspaceFixture(context: TestContext) {
+  const fixture = await createCliWorkspaceFixture(context);
+  const { providers, owner, member, config, configPath } = fixture;
+  await providers.setActiveOpenDesignWorkspace(member.workspaceId);
+  const user = config.profiles.prod.user;
+  const workspaceByUser = { [user.id]: member.workspaceId };
+  delete user.id;
+  await writeFile(configPath, JSON.stringify(config));
+  process.env.TEST_IDENTITY = user.email;
+  process.env.VELA_WORKSPACE_ID = owner.workspaceId;
+  fixture.state.billingSummaryRequests = 0;
+  clearOpenDesignCaches();
+  return { ...fixture, workspaceByUser };
+}
+
+test('OPEND-7354: a missing user ID cannot replace a saved selection with an environment default', async t => {
+  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
+  const { home, state, providers, member, workspaceByUser } = await createUnresolvedWorkspaceFixture(t);
+  const account = await providers.getAccountStatus(true);
+  assert.equal(account.userId, undefined);
+  assert.equal(account.workspaceId, undefined);
+  assert.equal(account.plan, undefined);
+  assert.equal(account.billing, undefined);
+  assert.equal(account.billingWorkspaceUnresolved, true);
+  assert.ok(account.billingSyncWarning);
+  assert.equal(await providers.getAccountBalanceUsd(account.accountScope), null);
+  assert.equal(state.billingSummaryRequests, 0);
+  assert.equal(existsSync(path.join(home, 'cli-calls')), false);
+
+  const explicit = await getAccountStatus(true, { workspaceId: member.workspaceId, workspaceByUser });
+  assert.equal(explicit.workspaceId, member.workspaceId);
+  assert.equal(explicit.billing?.balanceUsd, 12);
+  assert.equal(explicit.billingSyncWarning, undefined);
+});
+
+test('OPEND-7354: unresolved selections block direct and cold workflow charges before dispatch', async t => {
+  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
+  const { state, providers, owner, workspaceByUser } = await createUnresolvedWorkspaceFixture(t);
+  const generate = () => generateOpenDesignAudio({ model: 'elevenlabs-sound-v3', prompt: 'rain', workspaceByUser });
+  await assert.rejects(providers.withWorkflowAccount(undefined, generate), { name: 'WorkspaceUnavailableError' });
+  const spaces = Object.values(state.workspacesByToken)[0];
+  spaces.splice(spaces.indexOf(owner), 1);
+  await assert.rejects(generate(), { name: 'WorkspaceUnavailableError' });
+  assert.deepEqual(state.recordedHeaders.filter(row => row.url.endsWith('/sound-effects')), []);
+  assert.equal(await providers.getAgentLinkProfile(), null);
+  clearOpenDesignCaches();
+  delete process.env.VELA_WORKSPACE_ID;
+  assert.equal(await providers.getAgentLinkProfile(), null);
+});
+
+test('OPEND-7354: a CLI-recovered user ID cannot authorize Link until membership is verified', async t => {
+  if (process.platform === 'win32') return t.skip('Uses a POSIX test executable');
+  const { state, member, workspaceByUser } = await createUnresolvedWorkspaceFixture(t);
+  process.env.TEST_IDENTITY = `ID: ${Object.keys(workspaceByUser)[0]}`;
+  const generate = () => generateOpenDesignText({
+    model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hello' }], workspaceByUser,
+  });
+  state.workspacesStatus = 503;
+  const submissions = () => state.recordedHeaders.filter(row => row.url.endsWith('/chat/completions'));
+  await assert.rejects(generate());
+  await assert.rejects(generate());
+  assert.deepEqual(submissions(), []);
+  state.workspacesStatus = 200;
+  clearOpenDesignCaches();
+  await generate();
+  assert.deepEqual(submissions().map(row => row.workspaceHeader), [member.workspaceId]);
+});
+
+test('OPEND-7354: a cached default read invalidated mid-flight cannot overwrite a new workspace', async t => {
+  const { state, signInAs } = await createWorkspaceFixture(t);
+  await signInAs('amy');
+  const { member } = addPersonalMemberWorkspace(state);
+  assert.equal((await getAccountStatus(true)).billing?.balanceUsd, 90);
+  const pending = getAccountStatus();
+  clearOpenDesignCaches();
+  const selected = { workspaceId: member.workspaceId };
+  const [old, current] = await Promise.allSettled([pending, getAccountStatus(true, selected)]);
+  assert.equal(old.status, 'rejected');
+  assert.match(old.reason.message, /account changed/i);
+  assert.equal(current.status, 'fulfilled');
+  assert.equal(current.value.workspaceId, member.workspaceId);
+  assert.equal((await getAccountStatus(false, selected)).billing?.balanceUsd, 12);
 });
 
 test('account status syncs workspaces and balances, switches to team workspace, propagates x-vela-workspace-id, and computes non-zero OpenDesign costs', async (t) => {

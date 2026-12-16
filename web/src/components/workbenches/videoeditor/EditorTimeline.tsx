@@ -23,6 +23,8 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import { cn } from 'open-design-ui/cn';
+import { api } from '@/api/client';
+import { useAppStore } from '@/store/useAppStore';
 import type {
   EditorSubtitleItem,
   EditorTimelineClip,
@@ -113,6 +115,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   const [snapEnabled, setSnapEnabled] = useState(true);
   const subtitleTrackHidden = timeline.burnSubtitles === false;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
   const rulerLaneRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
@@ -1049,15 +1052,23 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
 
                     <div className="otv-ve-clip-body">
                       <div className="otv-ve-clip-thumb">
-                        {clip.thumbnailUrl && clip.kind === 'image' ? (
-                          <img src={clip.thumbnailUrl} alt="" draggable={false} />
-                        ) : clip.thumbnailUrl && clip.kind === 'video' && widthPx >= 64 ? (
-                          <video src={clip.thumbnailUrl} muted preload="metadata" />
-                        ) : clip.kind === 'image' ? (
-                          <RiImageLine size={13} aria-hidden="true" />
-                        ) : (
-                          <RiFilmLine size={13} aria-hidden="true" />
-                        )}
+                        {(() => {
+                          const thumbSrc = api.getAssetFileUrl(
+                            activeProjectId,
+                            clip.thumbnailUrl || clip.assetPath,
+                          );
+                          if (thumbSrc && clip.kind === 'image') {
+                            return <img src={thumbSrc} alt="" draggable={false} />;
+                          }
+                          if (thumbSrc && clip.kind === 'video' && widthPx >= 64) {
+                            return <video src={thumbSrc} muted preload="metadata" />;
+                          }
+                          return clip.kind === 'image' ? (
+                            <RiImageLine size={13} aria-hidden="true" />
+                          ) : (
+                            <RiFilmLine size={13} aria-hidden="true" />
+                          );
+                        })()}
                       </div>
                       <div className="otv-ve-clip-info">
                         <span className="otv-ve-clip-title">{clip.label}</span>

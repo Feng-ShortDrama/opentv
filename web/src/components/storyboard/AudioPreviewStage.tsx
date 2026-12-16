@@ -6,6 +6,7 @@ import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import type { NodeStatus } from '@shared/types';
+import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { formatAudioClock } from './storyboardItems';
 
 const WAVEFORM_BARS = [
@@ -32,13 +33,9 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
   isZh,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState<number>(durationHint ?? 0);
 
   useEffect(() => {
-    setPlaying(false);
-    setCurrentTime(0);
     setDuration(durationHint ?? 0);
   }, [audioUrl, durationHint]);
 
@@ -47,6 +44,13 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
     if (typeof durationHint === 'number' && durationHint > 0) return durationHint;
     return 0;
   }, [duration, durationHint]);
+
+  const { playing, currentTime, scrubberStep, onSeekPreview, onSeekCommit, onSeekEnd } =
+    useMediaScrubber({
+      mediaRef: audioRef,
+      mediaKey: audioUrl,
+      duration: effectiveDuration,
+    });
 
   const progressRatio = effectiveDuration > 0 ? Math.min(1, Math.max(0, currentTime / effectiveDuration)) : 0;
   const isBusy = status === 'running' || status === 'queued';
@@ -59,13 +63,6 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
     } else {
       el.pause();
     }
-  };
-
-  const handleSeek = (next: number) => {
-    const el = audioRef.current;
-    if (!el || !Number.isFinite(next)) return;
-    el.currentTime = next;
-    setCurrentTime(next);
   };
 
   if (!audioUrl) {
@@ -95,17 +92,14 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
   return (
     <div className="otv-sb-audio-stage" aria-label={title}>
       <audio
+        key={audioUrl}
         ref={audioRef}
         src={audioUrl}
         preload="metadata"
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
       />
 
       <div className="otv-sb-waveform-box">
@@ -132,10 +126,11 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
           className="otv-sb-waveform-slider"
           min={0}
           max={effectiveDuration || 1}
-          step={0.05}
+          step={scrubberStep}
           value={Math.min(currentTime, effectiveDuration || 1)}
-          onPreview={handleSeek}
-          onCommit={handleSeek}
+          onPreview={onSeekPreview}
+          onCommit={onSeekCommit}
+          onTrack={onSeekEnd}
         />
       </div>
 

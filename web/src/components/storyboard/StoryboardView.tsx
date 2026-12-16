@@ -1,5 +1,6 @@
 import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatUserError } from '@/utils/errorDisplay';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
@@ -41,6 +42,7 @@ import { MediaLightbox } from '@/components/canvas/MediaLightbox';
 import { NodeParamDock } from '@/components/canvas/NodeParamDock';
 import { buildWorkspacePath, storyboardAdaptReturnPath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { formatShortModelName, openMediaLightbox } from '@/utils/nodeVisuals';
 import { AudioPreviewStage } from './AudioPreviewStage';
 import {
@@ -885,7 +887,11 @@ export const StoryboardView: React.FC = () => {
                 variant="plain"
                 className="otv-sb-menu-item"
                 disabled={stitching}
-                onClick={() => void handleStitchAll()}
+                onClick={() => {
+                  const pid = useAppStore.getState().activeProjectId;
+                  trackUiClick('storyboard', 'stitch_all', { ...(pid ? { work_id: pid } : {}) });
+                  void handleStitchAll();
+                }}
               >
                 <span className="otv-sb-menu-item-main">
                   <RiScissorsCutLine size={13} aria-hidden="true" />
@@ -1262,7 +1268,10 @@ export const StoryboardView: React.FC = () => {
 
               {selectedItem.node?.data.status === 'error' && selectedItem.node.data.errorMessage && (
                 <div className="otv-sb-status-banner" role="alert">
-                  {selectedItem.node.data.errorMessage}
+                  {formatUserError(selectedItem.node.data.errorMessage, isZh ? 'zh-CN' : 'en-US', {
+                    errorCode: selectedItem.node.data.errorCode,
+                    context: 'node',
+                  })}
                 </div>
               )}
 

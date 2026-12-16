@@ -107,7 +107,7 @@ test('mounted UI isolates slots, portals, animations and stage loading', {
   await page.waitForSelector(other, { hidden: true });
   await page.evaluate('window.showStage()');
   await page.waitForSelector('.otv-stage3d-placeholder');
-  assert.equal(await page.$$eval('.otv-node .react-flow__handle', handles => handles.length), 3);
+  assert.equal(await page.$$eval('.otv-node .react-flow__handle', handles => handles.length), 2);
   const placeholder = await page.$eval('.otv-node', el => el.getBoundingClientRect().height);
   release();
   await page.waitForSelector('.otv-stage3d-placeholder button');

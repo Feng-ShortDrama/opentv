@@ -1,6 +1,7 @@
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type BrowserWindowConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,10 +50,84 @@ const sidecar = new DesktopSidecarManager({
   packaged: app.isPackaged,
   projectsDir,
   appVersion: app.getVersion(),
+  isPackaged: app.isPackaged,
 });
 
 let mainWindow: BrowserWindow | null = null;
 let currentTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+let sidecarAppUrl: string | null = null;
+let drainingBundles = false;
+const pendingBundlePaths: string[] = [];
+
+function findBundleArg(argv: string[]): string | null {
+  for (const arg of argv) {
+    if (typeof arg !== 'string' || arg.startsWith('-')) continue;
+    if (arg.toLowerCase().endsWith('.opentv.zip') && existsSync(arg)) {
+      return arg;
+    }
+  }
+  return null;
+}
+
+const initialBundleArg = findBundleArg(process.argv.slice(1));
+if (initialBundleArg) {
+  pendingBundlePaths.push(initialBundleArg);
+}
+
+async function drainPendingBundleImports(): Promise<void> {
+  if (drainingBundles || !sidecarAppUrl || !mainWindow || mainWindow.isDestroyed() || pendingBundlePaths.length === 0) {
+    return;
+  }
+  drainingBundles = true;
+  try {
+    while (pendingBundlePaths.length > 0 && sidecarAppUrl && mainWindow && !mainWindow.isDestroyed()) {
+      const filePath = pendingBundlePaths.shift()!;
+      try {
+        const bytes = await readFile(filePath);
+        const res = await fetch(`${sidecarAppUrl}/api/projects/import?wait=1`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/zip' },
+          body: new Uint8Array(bytes),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const payload = (await res.json()) as {
+          project?: { id?: string; activeCanvasId?: string };
+          canvas?: { id?: string };
+        };
+        const projectId = payload.project?.id;
+        if (projectId && mainWindow && !mainWindow.isDestroyed()) {
+          const canvasId = payload.canvas?.id || payload.project?.activeCanvasId;
+          const targetUrl = canvasId
+            ? `${sidecarAppUrl}/projects/${encodeURIComponent(projectId)}/canvas/${encodeURIComponent(canvasId)}`
+            : `${sidecarAppUrl}/projects/${encodeURIComponent(projectId)}/canvas`;
+          const win = mainWindow;
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
+          if (afterCanvasSave) {
+            void afterCanvasSave('reload', () => {
+              if (!win.isDestroyed()) void win.loadURL(targetUrl);
+            });
+          } else {
+            void win.loadURL(targetUrl);
+          }
+        }
+      } catch (err) {
+        const zh = app.getLocale().startsWith('zh');
+        dialog.showErrorBox(
+          'OpenTV',
+          zh
+            ? `导入项目包失败：${err instanceof Error ? err.message : String(err)}`
+            : `Failed to import bundle: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  } finally {
+    drainingBundles = false;
+  }
+}
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
@@ -316,6 +391,7 @@ function installMenu(): void {
 async function openMainWindow(): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
   const started = await sidecar.start();
+  sidecarAppUrl = started.appUrl;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   const uiOrigin = new URL(started.appUrl).origin;
@@ -350,7 +426,18 @@ async function openMainWindow(): Promise<void> {
   });
 
   await win.loadURL(started.appUrl);
+  void drainPendingBundleImports();
 }
+
+app.on('open-file', (event, filePath) => {
+  if (!filePath.toLowerCase().endsWith('.opentv.zip') || !existsSync(filePath)) return;
+  event.preventDefault();
+  pendingBundlePaths.push(filePath);
+  if (app.isReady()) {
+    if (!mainWindow) void openMainWindow();
+    else void drainPendingBundleImports();
+  }
+});
 
 function focusMainWindow(win: BrowserWindow): void {
   if (win.isDestroyed()) return;
@@ -380,9 +467,14 @@ function focusMainWindow(win: BrowserWindow): void {
   applyFocus();
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     focusMainWindow(mainWindow);
+  }
+  const bundleArg = findBundleArg(argv);
+  if (bundleArg) {
+    pendingBundlePaths.push(bundleArg);
+    void drainPendingBundleImports();
   }
 });
 
@@ -426,8 +518,8 @@ void app.whenReady().then(async () => {
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `发现新版本 OpenTV ${version}` : `OpenTV ${version} is available`,
-        detail: zh ? '可在 GitHub 发布页手动下载。' : 'Download manually from GitHub Releases.',
-        buttons: zh ? ['打开下载页', '稍后', '不再提示这个版本'] : ['Open download page', 'Later', 'Skip this version'],
+        detail: zh ? '可通过浏览器下载安装包，手动更新。' : 'Download the installer in your browser to update manually.',
+        buttons: zh ? ['下载新版本', '稍后', '不再提示这个版本'] : ['Download update', 'Later', 'Skip this version'],
         defaultId: 1,
         cancelId: 1,
       });

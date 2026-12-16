@@ -23,6 +23,8 @@ import {
   buildSuggestionsSystemPrompt,
 } from './creative-sop.ts';
 import { cutToNextSchema, directShots } from './shot-continuity.ts';
+import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import type { TrackingCaller } from '../../shared/tracking-config.ts';
 import type {
   AdaptAnalysis,
   AdaptBeat,
@@ -369,6 +371,7 @@ interface AdaptOptions {
   generate?: Generate;
   download?: typeof downloadVideo;
   review?: Generate;
+  tracker?: OpenTvTracker;
 }
 
 function normalizedUrl(raw: string): string {
@@ -493,6 +496,7 @@ export class AdaptService {
   private readonly store: ProjectStore;
   private readonly providers: ProviderService;
   private readonly remake: RemakeService;
+  private readonly tracker?: OpenTvTracker;
 
   private readonly legacyRoot?: string;
   private readonly generate: Generate;
@@ -506,6 +510,7 @@ export class AdaptService {
     this.store = store;
     this.providers = providers;
     this.remake = remake;
+    this.tracker = options.tracker;
     this.legacyRoot = options.legacyRoot ?? defaultLegacyRoot(store.projectsRoot);
     this.generate = options.generate ?? callLinkLlmJson.bind(null, providers);
     this.download = options.download ?? downloadVideo;
@@ -1295,7 +1300,10 @@ export class AdaptService {
     return null;
   }
 
-  async buildWorkflow(input: BuildAdaptWorkflowInput): Promise<AdaptWorkflowResult> {
+  async buildWorkflow(
+    input: BuildAdaptWorkflowInput,
+    tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext },
+  ): Promise<AdaptWorkflowResult> {
     const analysis = await this.getAnalysis(input.analysisId);
     const requested = input.runId ?? input.draft?.runId;
     const generated = !requested && !input.draft ? await this.draftScript(input) : undefined;
@@ -1305,12 +1313,16 @@ export class AdaptService {
       const draft = input.draft ?? generated ?? await optionalJson<AdaptDraft>(path.join(dir, 'draft.json'));
       if (!draft) throw new RemakeError(404, 'NOT_FOUND', 'Adaptation run not found.');
       if (await this.liveWorkflow(dir)) runId = newRunId();
-      return this.createWorkflow(input, analysis, runId, draft);
+      return this.createWorkflow(input, analysis, runId, draft, tracking);
     });
   }
 
   private async createWorkflow(
-    input: BuildAdaptWorkflowInput, analysis: AdaptAnalysis, runId: string, draft: AdaptDraft,
+    input: BuildAdaptWorkflowInput,
+    analysis: AdaptAnalysis,
+    runId: string,
+    draft: AdaptDraft,
+    tracking?: { caller?: TrackingCaller; ctx?: RequestTrackingContext },
   ): Promise<AdaptWorkflowResult> {
     const chosenSuggestion = draft.suggestionSnapshot ??
       await this.suggestion(analysis, draft.suggestionId ?? input.suggestionId);
@@ -1392,6 +1404,14 @@ export class AdaptService {
       aspectRatio,
       tags: ['adaptation', '爆款改编', draft.genreTag || chosenSuggestion?.genreTag || '短剧改编'],
       initialCanvasName: '改编工作流画布',
+    });
+    this.tracker?.trackWorkCreated({
+      workId: project.id,
+      source: 'adapt',
+      kind: project.kind,
+      aspectRatio: project.aspectRatio,
+      caller: tracking?.caller ?? 'ui',
+      ctx: tracking?.ctx,
     });
 
     const nodes: CanvasNode[] = [];

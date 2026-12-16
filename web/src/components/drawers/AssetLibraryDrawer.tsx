@@ -23,6 +23,7 @@ import { isExternalAssetUrl } from '@shared/asset-urls';
 import type { AssetCategory, AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { OPENTV_ASSET_MIME } from '@/utils/canvasDrop';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 
@@ -113,6 +114,10 @@ export const AssetLibraryDrawer: React.FC = () => {
 
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || !activeProjectId) return;
+    trackUiClick('asset_drawer', 'upload_asset', {
+      file_count: files.length,
+      work_id: activeProjectId,
+    });
     setUploading(true);
     try {
       for (const file of Array.from(files)) {
@@ -128,6 +133,10 @@ export const AssetLibraryDrawer: React.FC = () => {
 
   const spawnAssetNode = async (source: AssetItem) => {
     if (!activeProjectId) return;
+    trackUiClick('asset_drawer', 'insert_asset', {
+      asset_kind: source.kind,
+      work_id: activeProjectId,
+    });
     let asset = source;
     if (source.projectId !== activeProjectId && !isExternalAssetUrl(source.url)) {
       const canvasId = useAppStore.getState().activeCanvasId;
@@ -231,7 +240,10 @@ export const AssetLibraryDrawer: React.FC = () => {
             type="button"
             variant="plain"
             className={cn('otv-chip', tab === item.id && 'active')}
-            onClick={() => setTab(item.id)}
+            onClick={() => {
+              setTab(item.id);
+              trackUiClick('asset_drawer', 'switch_tab', { option_value: item.id });
+            }}
           >
             {item.label}
           </Button>
@@ -243,7 +255,11 @@ export const AssetLibraryDrawer: React.FC = () => {
           variant="pill"
           size="sm"
           value={scope}
-          onValueChange={(value) => setScope(value as 'project' | 'all')}
+          onValueChange={(value) => {
+            const nextScope = value as 'project' | 'all';
+            setScope(nextScope);
+            trackUiClick('asset_drawer', 'switch_scope', { option_value: nextScope });
+          }}
           className="otv-asset-scope"
         >
           <TabsList className="w-full" aria-label={isZh ? '素材范围' : 'Asset scope'}>

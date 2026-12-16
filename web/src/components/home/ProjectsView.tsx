@@ -10,11 +10,13 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { Link, useNavigate } from 'react-router';
+import { isZipArchiveFile } from '@shared/asset-drop';
 import { useProjectActions } from '../chrome/ProjectActions';
 import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
 import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
@@ -31,7 +33,22 @@ export function ProjectsView() {
 
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<string>('all');
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportZipFile = async (f: File) => {
+    try {
+      const imported = await importProjectZip(f);
+      const cid =
+        useAppStore.getState().activeCanvasId ??
+        imported.activeCanvasId ??
+        imported.canvases?.[0]?.id;
+      void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
+    }
+  };
 
   const covers = useProjectCovers(projects);
   const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', hour12: false });
@@ -51,7 +68,46 @@ export function ProjectsView() {
   });
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="projects-view">
+    <div
+      className="otv-projects-drop-wrap"
+      data-drag-over={isDragOver || undefined}
+      style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }}
+      data-testid="projects-view"
+      onDragEnter={(e) => {
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setIsDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!isDragOver) setIsDragOver(true);
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setIsDragOver(false);
+      }}
+      onDrop={(e) => {
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        dragDepthRef.current = 0;
+        setIsDragOver(false);
+        if (files.length === 1 && isZipArchiveFile(files[0].name)) {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleImportZipFile(files[0]);
+        }
+      }}
+    >
+      {isDragOver && (
+        <div className="otv-bundle-drop-overlay" aria-hidden="true">
+          <div className="otv-bundle-drop-pill">
+            <RiUpload2Line size={16} aria-hidden="true" />
+            <span>{locale === 'zh-CN' ? '松开以导入 .opentv.zip 项目包' : 'Drop .opentv.zip bundle to import'}</span>
+          </div>
+        </div>
+      )}
       <div className="otv-page-header">
         <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
@@ -62,7 +118,10 @@ export function ProjectsView() {
             size="sm"
             aria-description={t.home.linkFolder}
             icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
-            onClick={() => openModal('link-folder')}
+            onClick={() => {
+              trackUiClick('project_import', 'link_folder', { page: 'projects' });
+              openModal('link-folder');
+            }}
           >
             <span>{t.home.projectActions.linkFolder}</span>
           </Button>
@@ -73,7 +132,10 @@ export function ProjectsView() {
             aria-description={importing ? undefined : t.home.projectActions.importHint}
             icon={<RiUpload2Line size={14} aria-hidden="true" />}
             disabled={!!importing}
-            onClick={() => fileRef.current?.click()}
+            onClick={() => {
+              trackUiClick('project_import', 'import_zip', { page: 'projects' });
+              fileRef.current?.click();
+            }}
           >
             <span>{importing ? `ZIP · ${importing.progress}%` : t.home.projectActions.importBundle}</span>
           </Button>
@@ -86,16 +148,7 @@ export function ProjectsView() {
               const f = e.target.files?.[0];
               e.currentTarget.value = '';
               if (!f) return;
-              try {
-                const imported = await importProjectZip(f);
-                const cid =
-                  useAppStore.getState().activeCanvasId ??
-                  imported.activeCanvasId ??
-                  imported.canvases?.[0]?.id;
-                void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
-              } catch (err) {
-                pushToast(err instanceof Error ? err.message : 'Import failed', 'error');
-              }
+              await handleImportZipFile(f);
             }}
           />
           <Button
@@ -106,7 +159,10 @@ export function ProjectsView() {
             aria-description={t.app.newProject}
             icon={<RiAddLine size={14} aria-hidden="true" />}
             disabled={busy}
-            onClick={() => void handleQuickNew()}
+            onClick={() => {
+              trackUiClick('project_create', 'create_blank', { page: 'projects', trigger: 'projects_new_btn' });
+              void handleQuickNew();
+            }}
           >
             <span>{t.home.projectActions.newProject}</span>
           </Button>

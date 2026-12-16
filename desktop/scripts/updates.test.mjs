@@ -1,12 +1,42 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createClient } from 'electron-updater/out/providerFactory.js';
+import { parse } from 'yaml';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
 import { checkDesktopUpdate, createShutdown } from '../src/updates.ts';
+
+const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
+
+test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
+  const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
+  assert.deepEqual(publish, { provider: 'generic', url: stable, channel: 'latest', useMultipleRangeRequest: false });
+  const zip = version => `${version}/OpenTV-${version}-mac-arm64.zip`;
+  for (const [platform, manifest] of [['win32', 'latest.yml'], ['darwin', 'latest-mac.yml']]) {
+    const provider = createClient(publish, {}, {
+      platform,
+      executor: {
+        async request({ protocol, hostname, path }) {
+          assert.equal(protocol + '//' + hostname + path, stable + manifest);
+          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenTV-0.1.0-win-x64-setup.exe';
+          return JSON.stringify({ version: '0.1.0', files: [{ url, sha512: 'digest' }] });
+        },
+      },
+    });
+    const info = await provider.getLatestVersion();
+    if (platform === 'darwin') {
+      const [file] = provider.resolveFiles(info);
+      assert.equal(file.url.href, stable + zip('0.1.0'));
+      assert.equal(provider.isUseMultipleRangeRequest, false);
+      const maps = await provider.getBlockMapFiles(file.url, '0.0.9', info.version);
+      assert.deepEqual(maps.map(url => url.href), ['0.0.9', '0.1.0'].map(v => stable + zip(v) + '.blockmap'));
+    }
+  }
+});
 
 async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
   signed = true, choice = 'open', accept = true, failure, version = '1.2.3', userData }) {
@@ -82,7 +112,8 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    assert.deepEqual(await simulate(options), [...prompt, 'https://github.com/nexu-io/opendesign-tv/releases']);
+    const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
+    assert.deepEqual(await simulate(options), [...prompt, stable + 'latest/' + installer]);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
     assert.deepEqual(await simulate(options), checked);

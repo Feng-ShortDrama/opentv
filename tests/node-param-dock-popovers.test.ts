@@ -357,6 +357,19 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     await page.waitForSelector(`${action}:only-child`);
     await check('second', 2);
     assert.equal(await page.$$eval('.preflight-error', nodes => nodes.length), 1);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('c');
+    await page.keyboard.up('Control');
+    await page.waitForSelector('.otv-app > .otv-toast-stack .otv-toast', { visible: true });
+    const gap = (selector: string) => page.evaluate(origin =>
+      document.querySelector('.otv-app > .otv-toast-stack .otv-toast')!.getBoundingClientRect().top -
+      document.querySelector(origin)!.getBoundingClientRect().bottom, selector);
+    assert.ok(await gap('.otv-workflow-errors .otv-toast') >= 8, 'workflow notice');
+    await page.addStyleTag({ content: '.otv-row2,.otv-workflow-errors{anchor-name:none!important}' });
+    assert.ok(await gap('.otv-workflow-errors .otv-toast') >= 8, 'workflow notice without anchors');
+    await page.click('.otv-workflow-errors [data-slot="alert-close"]');
+    await page.waitForSelector('.otv-workflow-errors', { hidden: true });
+    assert.equal(await gap('.otv-row2'), 12, 'released space after dismissal');
     assert.deepEqual(submissions, []);
   });
 
@@ -427,7 +440,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           const count = '.otv-dock-char-count';
           await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
           await page.$eval('.otv-dock-prompt-input', editor => {
-            const text = editor.firstChild!;
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+            const text = walker.nextNode() ?? editor.firstChild!;
             window.getSelection()!.setBaseAndExtent(text, 0, text, 80);
           });
           await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '80/588', {}, count);
@@ -604,7 +618,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await inspect('selected');
       if (type === 'image') {
         const before = await page.$eval('.otv-node-error-strip', strip => strip.clientHeight);
-        await page.$eval('.otv-node-error-strip span', span => { span.textContent = span.textContent!.repeat(3); });
+        await page.$eval('.otv-node-error-summary', span => { span.textContent = span.textContent!.repeat(3); });
+        assert.ok(await page.$eval('.otv-node-error-summary', span => span.scrollWidth > span.clientWidth));
+        assert.equal(await page.$eval('.otv-node-error-strip', strip => strip.clientHeight), before);
+        await page.$eval('.otv-node-error-strip', strip => { (strip as HTMLElement).style.minHeight = '72px'; });
         await page.waitForFunction(height => document.querySelector('.otv-node-error-strip')!.clientHeight > height, {}, before);
         await inspect('expanded error');
         await page.locator('.otv-bar-zoom-btn').click();

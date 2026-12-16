@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import type { QuickSpawnOption } from '@shared/canvas-ports';
+import type { UniversalQuickSpawnItem } from '@shared/canvas-ports';
 import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
 import { computeQuickConnectPosition } from './quickConnectPosition';
 
@@ -17,9 +18,9 @@ export interface QuickConnectMenuProps {
   stageHeight: number;
   direction: 'downstream' | 'upstream';
   anchorLabel?: string;
-  options: QuickSpawnOption[];
+  options: UniversalQuickSpawnItem[];
   isZh: boolean;
-  onSelect: (option: QuickSpawnOption) => void;
+  onSelect: (option: UniversalQuickSpawnItem) => void;
   onClose: () => void;
 }
 
@@ -40,17 +41,19 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const firstEnabledIndex = options.findIndex((opt) => !opt.disabled);
+  const [activeIndex, setActiveIndex] = useState(firstEnabledIndex);
   const [measuredHeight, setMeasuredHeight] = useState<number | undefined>(undefined);
 
   useEffect(() => {
-    setActiveIndex(0);
+    setActiveIndex(options.findIndex((opt) => !opt.disabled));
   }, [options]);
 
   useEffect(() => {
     const focusFirstItem = () => {
-      if (options.length > 0) {
-        itemRefs.current[0]?.focus({ preventScroll: true });
+      const idx = options.findIndex((opt) => !opt.disabled);
+      if (idx >= 0) {
+        itemRefs.current[idx]?.focus({ preventScroll: true });
       } else {
         menuRef.current?.focus({ preventScroll: true });
       }
@@ -62,7 +65,7 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [anchorNodeId, anchorHandleId, direction, origin, options.length]);
+  }, [anchorNodeId, anchorHandleId, direction, origin, options]);
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -81,10 +84,11 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
       }
       if (origin === 'port-click') {
         const handleEl = target?.closest<HTMLElement>('.react-flow__handle');
+        const expectedHandleId = anchorHandleId ?? (direction === 'downstream' ? 'out' : 'in');
         if (
           handleEl &&
           handleEl.dataset.nodeid === anchorNodeId &&
-          (handleEl.dataset.handleid ?? null) === (anchorHandleId ?? null)
+          (handleEl.dataset.handleid ?? null) === expectedHandleId
         ) {
           return;
         }
@@ -105,9 +109,19 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
       window.removeEventListener('mousedown', handleMouseDown, true);
       window.removeEventListener('keydown', handleEscape, true);
     };
-  }, [anchorHandleId, anchorNodeId, onClose, origin]);
+  }, [anchorHandleId, anchorNodeId, direction, onClose, origin]);
+
+  const findNextEnabledIndex = (start: number, step: 1 | -1): number => {
+    if (options.length === 0) return -1;
+    for (let offset = 1; offset <= options.length; offset += 1) {
+      const idx = (start + step * offset + options.length) % options.length;
+      if (!options[idx]?.disabled) return idx;
+    }
+    return -1;
+  };
 
   const moveFocus = (nextIdx: number) => {
+    if (nextIdx < 0 || options[nextIdx]?.disabled) return;
     setActiveIndex(nextIdx);
     itemRefs.current[nextIdx]?.focus({ preventScroll: true });
   };
@@ -125,22 +139,29 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
       ev.stopPropagation();
-      moveFocus((activeIndex + 1) % options.length);
+      const base = activeIndex >= 0 ? activeIndex : -1;
+      moveFocus(findNextEnabledIndex(base, 1));
     } else if (ev.key === 'ArrowUp') {
       ev.preventDefault();
       ev.stopPropagation();
-      moveFocus((activeIndex - 1 + options.length) % options.length);
+      const base = activeIndex >= 0 ? activeIndex : 0;
+      moveFocus(findNextEnabledIndex(base, -1));
     } else if (ev.key === 'Home') {
       ev.preventDefault();
       ev.stopPropagation();
-      moveFocus(0);
+      moveFocus(options.findIndex((o) => !o.disabled));
     } else if (ev.key === 'End') {
       ev.preventDefault();
       ev.stopPropagation();
-      moveFocus(options.length - 1);
+      for (let idx = options.length - 1; idx >= 0; idx -= 1) {
+        if (!options[idx]?.disabled) {
+          moveFocus(idx);
+          break;
+        }
+      }
     } else if (ev.key === 'Enter' || ev.key === ' ') {
-      const chosen = options[activeIndex];
-      if (chosen) {
+      const chosen = activeIndex >= 0 ? options[activeIndex] : undefined;
+      if (chosen && !chosen.disabled) {
         ev.preventDefault();
         ev.stopPropagation();
         onSelect(chosen);
@@ -148,7 +169,7 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     }
   };
 
-  const estimatedHeight = 42 + Math.max(1, options.length) * 48 + 12;
+  const estimatedHeight = 40 + Math.max(1, options.length) * 38 + 12;
   const pos = computeQuickConnectPosition({
     anchorScreenX,
     anchorScreenY,
@@ -156,26 +177,18 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     stageHeight,
     direction,
     origin,
-    menuWidth: 256,
+    menuWidth: 228,
     menuHeight: measuredHeight ?? estimatedHeight,
   });
 
   const headerTitle =
     direction === 'downstream'
       ? isZh
-        ? anchorLabel
-          ? `从「${anchorLabel}」继续创建`
-          : '继续创建下游节点'
-        : anchorLabel
-          ? `Continue from "${anchorLabel}"`
-          : 'Add downstream node'
+        ? '引用该节点生成'
+        : 'Generate with this node'
       : isZh
-        ? anchorLabel
-          ? `为「${anchorLabel}」添加上游输入`
-          : '添加上游输入节点'
-        : anchorLabel
-          ? `Add upstream input for "${anchorLabel}"`
-          : 'Add upstream input';
+        ? '添加上游参考节点'
+        : 'Add upstream input';
 
   return (
     <div
@@ -184,7 +197,7 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
       tabIndex={-1}
       data-testid="quick-connect-menu"
       data-flipped-x={pos.flippedHorizontal ? 'true' : undefined}
-      aria-label={headerTitle}
+      aria-label={anchorLabel ? `${headerTitle} · ${anchorLabel}` : headerTitle}
       className="otv-quick-connect-menu nowheel"
       style={{
         left: pos.left,
@@ -204,7 +217,6 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
           )}
           <span className="otv-quick-connect-title-text">{headerTitle}</span>
         </span>
-        <span className="otv-ctx-shortcut">Esc</span>
       </div>
 
       <div className="otv-quick-connect-list">
@@ -213,35 +225,58 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
             {isZh ? '暂无可连接的推荐节点' : 'No compatible nodes available'}
           </div>
         ) : (
-          options.map((opt, idx) => (
-            <Button
-              key={opt.id}
-              ref={(el) => {
-                itemRefs.current[idx] = el;
-              }}
-              type="button"
-              role="menuitem"
-              variant="plain"
-              className={cn('otv-quick-connect-item', idx === activeIndex && 'active')}
-              onMouseEnter={() => setActiveIndex(idx)}
-              onFocus={() => setActiveIndex(idx)}
-              onClick={() => onSelect(opt)}
-            >
-              <span className="otv-node-icon" aria-hidden="true">
-                {getNodeTypeIcon(opt.nodeType)}
-              </span>
-              <span className="otv-quick-connect-body">
-                <span className="otv-quick-connect-label-row">
-                  <span className="otv-quick-connect-label">{isZh ? opt.labelZh : opt.labelEn}</span>
-                  <span
-                    className={cn('otv-port-dot', `otv-port-ch-${opt.channel}`)}
-                    aria-hidden="true"
-                  />
+          options.map((opt, idx) => {
+            const isDisabled = Boolean(opt.disabled);
+            return (
+              <Button
+                key={opt.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
+                type="button"
+                role="menuitem"
+                variant="plain"
+                disabled={isDisabled}
+                aria-disabled={isDisabled ? 'true' : undefined}
+                data-disabled={isDisabled ? 'true' : undefined}
+                title={
+                  isDisabled
+                    ? isZh
+                      ? opt.disabledReasonZh
+                      : opt.disabledReasonEn
+                    : isZh
+                      ? opt.descZh
+                      : opt.descEn
+                }
+                className={cn(
+                  'otv-quick-connect-item',
+                  !isDisabled && idx === activeIndex && 'active',
+                )}
+                onMouseEnter={() => {
+                  if (!isDisabled) setActiveIndex(idx);
+                }}
+                onFocus={() => {
+                  if (!isDisabled) setActiveIndex(idx);
+                }}
+                onClick={() => {
+                  if (!isDisabled) onSelect(opt);
+                }}
+              >
+                <span className="otv-node-icon" aria-hidden="true">
+                  {getNodeTypeIcon(opt.nodeType)}
                 </span>
-                <span className="otv-quick-connect-desc">{isZh ? opt.descZh : opt.descEn}</span>
-              </span>
-            </Button>
-          ))
+                <span className="otv-quick-connect-label">{isZh ? opt.labelZh : opt.labelEn}</span>
+                {opt.badge && (
+                  <span className="otv-badge otv-badge-accent otv-quick-connect-badge">
+                    {opt.badge}
+                  </span>
+                )}
+                {opt.nodeType === 'script' && (
+                  <RiArrowRightSLine size={13} className="otv-quick-connect-chevron" aria-hidden="true" />
+                )}
+              </Button>
+            );
+          })
         )}
       </div>
     </div>

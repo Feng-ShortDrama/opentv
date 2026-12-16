@@ -1,9 +1,47 @@
 import type { CanvasEdge, CanvasNode, NodeType } from './types.ts';
 import { inferModeFromModelId } from './model-capabilities.ts';
-import { getNodeInputPorts, getNodeOutputPorts, type PortChannel, type PortSpec } from './canvas-port-specs.ts';
+import {
+  NODE_CONNECTION_WHITELIST,
+  getNodeInputPorts,
+  getNodeOutputPorts,
+  type PortChannel,
+  type PortSpec,
+} from './canvas-port-specs.ts';
 
-export { getNodeInputPorts, getNodeOutputPorts, type PortChannel, type PortSpec } from './canvas-port-specs.ts';
-export { getQuickSpawnOptions, type QuickSpawnOption } from './canvas-quick-spawn.ts';
+export {
+  NODE_CONNECTION_WHITELIST,
+  getNodeInputPorts,
+  getNodeOutputPorts,
+  type PortChannel,
+  type PortSpec,
+} from './canvas-port-specs.ts';
+export {
+  getQuickSpawnOptions,
+  getUniversalQuickSpawnCatalog,
+  type QuickSpawnOption,
+  type UniversalQuickSpawnItem,
+} from './canvas-quick-spawn.ts';
+
+export function defaultTargetHandleForChannel(channel: PortChannel): string {
+  switch (channel) {
+    case 'text':
+      return 'prompt';
+    case 'image':
+      return 'ref_image';
+    case 'video':
+      return 'video';
+    case 'audio':
+      return 'audio';
+  }
+}
+
+export function canNodesConnect(
+  sourceType: NodeType,
+  targetType: NodeType,
+  _targetMode?: string,
+): boolean {
+  return NODE_CONNECTION_WHITELIST[sourceType].includes(targetType);
+}
 
 export function canvasPortMode(node: Pick<CanvasNode, 'type' | 'data'>) {
   const { mode, model } = node.data;

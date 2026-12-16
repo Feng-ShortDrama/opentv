@@ -1054,3 +1054,36 @@ test('OPEND-7137: canvas task previews belong to the receiving conversation and 
   assert.notEqual(key, canvasTaskKey(session, null));
   assert.equal(key, canvasTaskKey(session, { ...account, accountScope: 'reauthorized' }));
 });
+
+test('OPEND-7199: expanding a run into other director branches requires confirmation, explicit selections stay exact', async t => {
+  const { store, api } = await loadUi(t);
+  const canvas = {
+    ...canvasFixture(),
+    nodes: [
+      { id: 'director', type: 'director', data: { prompt: 'Build', scriptShots: [{ imageNodeId: 'current' }] } },
+      { id: 'current', type: 'image', data: { prompt: 'Current' } },
+      { id: 'old', type: 'image', data: { prompt: 'Original', status: 'completed', stale: true } },
+    ],
+    edges: [{ source: 'director', target: 'old' }, { source: 'director', target: 'current' }],
+  };
+  const confirmations: string[] = [];
+  window.confirm = message => { confirmations.push(message ?? ''); return false; };
+  const submitted: unknown[] = [];
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+    refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+  });
+  api.saveCanvas = async () => canvas;
+  api.runWorkflow = async (_p: string, _c: string, scope: unknown) => { submitted.push(scope); return {}; };
+  const { runFromNode, runStaleNodes, runWorkflow } = store.getState();
+  await runStaleNodes();
+  await runFromNode('director');
+  assert.equal(confirmations.length, 2);
+  assert.deepEqual(submitted, []);
+  await runWorkflow({ nodeIds: ['old'] });
+  assert.equal(confirmations.length, 2);
+  assert.deepEqual(submitted, [{ nodeIds: ['old'] }]);
+  window.confirm = () => true;
+  await runStaleNodes();
+  assert.deepEqual(submitted[1], { nodeIds: ['old'] });
+});

@@ -21,6 +21,7 @@ import { useNavigate } from 'react-router';
 import type { WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
 import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 
@@ -114,6 +115,8 @@ export const AllToolsDrawer: React.FC = () => {
   };
 
   const spawnUpscale = () => {
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_preset_chain', { option_value: 'upscale', trigger: 'all_tools', ...(pid ? { work_id: pid } : {}) });
     addNode('image', {
       data: {
         label: isZh ? '高清放大 (Image Upscaler)' : 'HD Upscale',
@@ -129,6 +132,8 @@ export const AllToolsDrawer: React.FC = () => {
   };
 
   const spawnFirstLastVideo = () => {
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_preset_chain', { option_value: 'first_last_video', trigger: 'all_tools', ...(pid ? { work_id: pid } : {}) });
     const first = addNode('image', {
       position: { x: 140, y: 120 },
       data: { label: isZh ? '首帧关键画' : 'First Frame', aspectRatio: '9:16' },
@@ -154,6 +159,8 @@ export const AllToolsDrawer: React.FC = () => {
   };
 
   const spawnLipSync = () => {
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_preset_chain', { option_value: 'lipsync', trigger: 'all_tools', ...(pid ? { work_id: pid } : {}) });
     const vidSrc = addNode('video', {
       position: { x: 140, y: 120 },
       data: {
@@ -187,6 +194,8 @@ export const AllToolsDrawer: React.FC = () => {
   };
 
   const spawnVideoExtend = () => {
+    const pid = useAppStore.getState().activeProjectId;
+    trackUiClick('canvas_create', 'add_preset_chain', { option_value: 'video_extend', trigger: 'all_tools', ...(pid ? { work_id: pid } : {}) });
     addNode('video', {
       data: {
         label: isZh ? '视频续写' : 'Video Extend',
