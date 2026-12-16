@@ -119,7 +119,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-premise',
           type: 'text',
-          position: { x: 60, y: 190 },
+          position: { x: 80, y: 420 },
           data: {
             label: '仙侠剧情设定',
             nodeType: 'text',
@@ -132,7 +132,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-img-1',
           type: 'image',
-          position: { x: 400, y: 50 },
+          position: { x: 560, y: 80 },
           data: {
             label: '画格 1 · 悬崖御剑',
             nodeType: 'image',
@@ -147,7 +147,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-img-2',
           type: 'image',
-          position: { x: 400, y: 360 },
+          position: { x: 560, y: 700 },
           data: {
             label: '画格 2 · 万剑破云',
             nodeType: 'image',
@@ -162,7 +162,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-vid-1',
           type: 'video',
-          position: { x: 700, y: 50 },
+          position: { x: 970, y: 80 },
           data: {
             label: '动效 1 · 御剑蓄势',
             nodeType: 'video',
@@ -177,7 +177,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-vid-2',
           type: 'video',
-          position: { x: 700, y: 360 },
+          position: { x: 970, y: 700 },
           data: {
             label: '动效 2 · 万剑归宗',
             nodeType: 'video',
@@ -192,7 +192,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-tts',
           type: 'audio',
-          position: { x: 700, y: 650 },
+          position: { x: 970, y: 1320 },
           data: {
             label: '剑修台词配音',
             nodeType: 'audio',
@@ -209,7 +209,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'xx-editor',
           type: 'editor',
-          position: { x: 1020, y: 240 },
+          position: { x: 1470, y: 460 },
           data: {
             label: '仙侠漫剧成片',
             nodeType: 'editor',
@@ -255,7 +255,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-premise',
           type: 'text',
-          position: { x: 60, y: 190 },
+          position: { x: 80, y: 420 },
           data: {
             label: '黄金 3 秒反转梗概',
             nodeType: 'text',
@@ -268,7 +268,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-img-1',
           type: 'image',
-          position: { x: 400, y: 60 },
+          position: { x: 560, y: 80 },
           data: {
             label: '镜头 1 · 宴会厅对峙',
             nodeType: 'image',
@@ -283,7 +283,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-img-2',
           type: 'image',
-          position: { x: 400, y: 360 },
+          position: { x: 560, y: 700 },
           data: {
             label: '镜头 2 · 亮牌特写',
             nodeType: 'image',
@@ -298,7 +298,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-vid-1',
           type: 'video',
-          position: { x: 700, y: 60 },
+          position: { x: 970, y: 80 },
           data: {
             label: '镜头 1 · 推镜压迫',
             nodeType: 'video',
@@ -313,7 +313,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-vid-2',
           type: 'video',
-          position: { x: 700, y: 360 },
+          position: { x: 970, y: 700 },
           data: {
             label: '镜头 2 · 反转定格',
             nodeType: 'video',
@@ -328,7 +328,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-tts',
           type: 'audio',
-          position: { x: 700, y: 650 },
+          position: { x: 970, y: 1320 },
           data: {
             label: '反转台词配音',
             nodeType: 'audio',
@@ -345,7 +345,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'tw-editor',
           type: 'editor',
-          position: { x: 1020, y: 240 },
+          position: { x: 1470, y: 460 },
           data: {
             label: '竖屏成片合成',
             nodeType: 'editor',
@@ -433,7 +433,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc-premise',
           type: 'text',
-          position: { x: 60, y: 170 },
+          position: { x: 80, y: 220 },
           data: {
             label: '废土机甲设定',
             nodeType: 'text',
@@ -446,7 +446,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc-img-1',
           type: 'image',
-          position: { x: 400, y: 100 },
+          position: { x: 560, y: 80 },
           data: {
             label: '宽屏关键帧 · 赤隼机甲',
             nodeType: 'image',
@@ -461,7 +461,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc-vid-1',
           type: 'video',
-          position: { x: 800, y: 100 },
+          position: { x: 1180, y: 80 },
           data: {
             label: '沙暴推进动态漫',
             nodeType: 'video',
@@ -476,7 +476,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc-sfx',
           type: 'audio',
-          position: { x: 800, y: 360 },
+          position: { x: 1180, y: 440 },
           data: {
             label: '机甲轰鸣音效',
             nodeType: 'audio',
@@ -490,7 +490,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc-editor',
           type: 'editor',
-          position: { x: 1180, y: 180 },
+          position: { x: 1800, y: 220 },
           data: {
             label: '16:9 成片合成',
             nodeType: 'editor',
@@ -533,7 +533,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc2-premise',
           type: 'text',
-          position: { x: 60, y: 170 },
+          position: { x: 80, y: 240 },
           data: {
             label: '午夜悬疑开场',
             nodeType: 'text',
@@ -546,7 +546,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc2-img-1',
           type: 'image',
-          position: { x: 400, y: 90 },
+          position: { x: 560, y: 80 },
           data: {
             label: '首帧 · 末班地铁冷光',
             nodeType: 'image',
@@ -561,7 +561,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc2-vid-1',
           type: 'video',
-          position: { x: 700, y: 90 },
+          position: { x: 970, y: 80 },
           data: {
             label: '动态镜头 · 车厢闪烁',
             nodeType: 'video',
@@ -576,7 +576,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc2-tts',
           type: 'audio',
-          position: { x: 700, y: 390 },
+          position: { x: 970, y: 700 },
           data: {
             label: '低语旁白配音',
             nodeType: 'audio',
@@ -593,7 +593,7 @@ export const FEATURED_CANVAS_CASES: FeaturedCanvasCase[] = [
         {
           id: 'mc2-editor',
           type: 'editor',
-          position: { x: 1020, y: 200 },
+          position: { x: 1470, y: 240 },
           data: {
             label: '竖屏成片输出',
             nodeType: 'editor',
