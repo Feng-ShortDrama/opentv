@@ -43,7 +43,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | --- | --- | --- | --- | --- | --- |
 | Web 浏览器 | `web` | Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
 | Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上 | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
-| Electron 主进程（原生更新） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
+| Electron 主进程（原生更新与会话健康） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
 | Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
 | 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
@@ -70,7 +70,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ---
 
-## 3. 事件总览（共 20 个事件）
+## 3. 事件总览（共 22 个事件）
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
@@ -80,6 +80,8 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `element_viewed` | 界面曝光 | Web / Desktop 前端 | 12 处核心卡点、弹窗、付费墙、空态引导与 Agent 交互卡片真实曝光时（StrictMode 去重单报） | [`web/src/tracking/useElementViewed.ts`](../web/src/tracking/useElementViewed.ts) 及各卡点组件 | 曝光→点击转化分母、阻断率与关闭流失 |
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
 | `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
+| `desktop_launch_finished` | 业务事实 | Electron 主进程 | 首次窗口显示且加载成功、启动失败或发现上次启动中断 | [会话健康](../desktop/src/sessionHealth.ts) | 启动成功率、分阶段耗时 |
+| `desktop_session_ended` | 业务事实 | Electron 主进程 | 下次启动回报上次运行终态 | 同上 | 无崩溃会话和设备占比、异常退出率 |
 | `desktop_update_check_started` | 业务事实 | Electron 主进程 | 支持的安装包实际开始检查 | [更新流程](../desktop/src/updates.ts) | 检查次数 |
 | `desktop_update_check_finished` | 业务事实 | Electron 主进程 | 检查结束，含已是最新、发现新版和失败 | 同上 | 检查成功率、新版可用率 |
 | `desktop_update_download_finished` | 业务事实 | Electron 主进程 | macOS 或 Windows NSIS 下载并验证完成或失败 | 同上 | 下载成功率、耗时和差分占比 |
@@ -250,7 +252,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 主进程通过 [`updateTracking.ts`](../desktop/src/updateTracking.ts) 复用 `OpenTvTracker`，本机服务停止后仍能记录安装错误。仅打包的正式版启用。测试渠道可以检查更新，但和开发版一样不记录更新事件。主进程按本机服务的配置路径检查用户授权，沿用环境禁用、测试静默和配置损坏时停报的规则。
 
-所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source=stable`。版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误仅传 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`。不传异常原文、日志、路径、用户名、URL 或查询参数。
+所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source=stable`、`release_channel=stable`。版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误仅传 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`、`not_applied`（仅安装确认）。不传异常原文、日志、路径、用户名、URL 或查询参数。
 
 | 事件 | 计数与属性 |
 | --- | --- |
@@ -259,7 +261,16 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
 | `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。 |
 | `desktop_update_install_started` | 停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 仅记目标版本和方式。安装前复查不通过时取消安装。 |
-| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。下次启动时只消费一次标记，运行版本匹配才记成功，版本不符或授权撤回时丢弃。立即重启时，联网复核失败、Squirrel 验签失败、停止服务或安装错误当场报一次失败并清理标记。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。退出钩子内的安装错误只追加白名单类别，留待下次启动上报一次失败。未确认的安装没有终态。 |
+| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。下次启动时只消费一次标记，运行版本匹配才记成功。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败、停止服务或安装错误当场报一次失败并清理标记。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。退出钩子内的安装错误只追加白名单类别，留待下次启动上报一次失败。未确认的安装没有终态。 |
+
+### 4.7 桌面启动与会话健康
+
+[主进程](../desktop/src/main.ts) 获得单实例锁后，启动、会话和原生更新共用一个 [OpenTvTracker](../desktop/src/desktopTracking.ts)。健康事件带 `surface=desktop`、`current_version`（三段数字，无法解析时为 `unknown`）、`release_channel`（`stable` 正式构建或 `candidate` 测试渠道、关闭更新或可切环境的候选构建）、`platform`、`arch`。分发来源另用已有的 `first_utm_source`。候选包只有使用 Prod API 时才可能记录健康事件。更新渠道独立选择，只有 stable 渠道上报更新事件。开发版、Test API、CI、环境禁用、缺少站点配置或配置损坏均停报。首次安装还没有 config.json 时沿用使用统计默认开启的规则，不另设诊断通道。
+
+- `desktop_launch_finished` 每个主进程至多一次。首次 `loadURL` 成功且窗口已在 `ready-to-show` 显示后记 `outcome=success`。以进程启动为零点，`electron_ready_ms`、`sidecar_ready_ms`、`window_revealed_ms` 是各节点累计整数毫秒，`duration_ms` 为到终态的总耗时。该指标衡量窗口启动，不代表 React 已可交互。重开窗口不重复计数。
+- 启动异常记 `outcome=failure`、`failure_stage=electron / sidecar / window`、`classifyTrackingError` 分类的 `error_category` 和已到达节点耗时，退出前最多排空 1 秒。若进程消失且只留下启动阶段，下次启动补记 `error_category=interrupted`，不推测耗时。用户确认退出或关闭尚在加载的窗口后取消启动记录，不算失败。选择「留下」则继续记录启动结果。启动失败不再计入运行期会话。
+- `desktop_session_ended` 在下次同渠道启动时回报已成功启动的上一会话。按事件属性 `current_version`、`arch` 和原 `identity.session_id` 归属，采集时的 `context.app_version` 可能已升级。版本无法解析时，当次启动记为 `unknown`，下次启动丢弃无法归属版本的记录。主窗口渲染器 `crashed` / `oom` 或未正常退出且期间发现新 Crashpad `.dmp` 记 `status=crashed`。正常退出、系统关机或注销记 `exited`。无崩溃证据的非正常退出记 `abnormal`，单独观察。只检查文件时间，不读内容、不传文件名或路径。未开启崩溃收集或转储已清理时，主进程崩溃可能落入 `abnormal`。
+- 用户数据目录 `desktop-session.json` 只保留一条记录（随机会话 UUID、启动时间、版本、渠道、架构和状态）。复用现有匿名安装身份，不新增设备标识。写入、发送和退出时复核授权。检测到撤回、渠道不符或记录损坏时丢弃，不在恢复授权后补发。没有再次启动、创建记录前退出、离线或磁盘故障均可能缺样。
 
 ---
 

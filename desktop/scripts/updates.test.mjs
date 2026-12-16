@@ -5,7 +5,7 @@ import { createServer, request } from 'node:http';
 import { MacUpdater } from 'electron-updater/out/MacUpdater.js';
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
-import { statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { configureTestChannel, updateChannel } from './update-channel.mjs';
@@ -577,10 +577,14 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', readiness = [], responses = [], channel = 'stable', testApi = false) {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', startup = {}) {
+    const { readiness = [], responses = [], channel = 'stable', testApi = false } = startup;
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
+    const healthEvents = [];
+    const errors = [];
+    let window;
     let updates;
     let menuCount = 0;
     let activate;
@@ -615,11 +619,6 @@ describe('desktop update entry points', () => {
     const electron = {
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
-        quit() {
-          let prevented = false;
-          this.emit('before-quit', { preventDefault() { prevented = true; } });
-          if (!prevented) actions.push('quit');
-        },
         requestSingleInstanceLock() {
           assert.equal(paths.get('userData'), profile);
           assert.equal(paths.get('sessionData'), profile);
@@ -627,6 +626,11 @@ describe('desktop update entry points', () => {
           assert.equal(paths.get('logs'), platform === 'darwin'
             ? path.join(home, 'Library', 'Logs', profileName) : path.join(profile, 'logs'));
           return true;
+        },
+        quit() {
+          let cancelled = false;
+          this.emit('before-quit', { preventDefault() { cancelled = true; } });
+          if (!cancelled) actions.push('quit');
         },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
@@ -641,8 +645,19 @@ describe('desktop update entry points', () => {
         webContents = sender;
         hide() { actions.push('hide'); }
         setEnabled(enabled) { this.enabled = enabled; }
-        isDestroyed() { return false; }
-        async loadURL() {}
+        show() {}
+        isDestroyed() { return this.destroyed === true; }
+        close() {
+          let cancelled = false;
+          this.emit('close', { preventDefault() { cancelled = true; } });
+          if (cancelled) return;
+          startup.load?.reject(new Error('ERR_ABORTED'));
+          setImmediate(() => {
+            this.destroyed = true;
+            this.emit('closed');
+          });
+        }
+        async loadURL() { window = this; await startup.load?.promise; }
       },
       autoUpdater: Object.assign(new EventEmitter(), { checkForUpdates() { this.emit('update-downloaded'); } }),
       Notification: class extends EventEmitter {
@@ -662,10 +677,10 @@ describe('desktop update entry points', () => {
       Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
       shell: { async openExternal(url) { actions.push(url); } },
       dialog: {
-        showErrorBox(_title, message) { dialogs.push({ message }); },
+        showErrorBox(_title, message) { actions.push('error'); errors.push(message); },
         async showMessageBox(_win, options) {
           dialogs.push(options);
-          const response = responses.shift();
+          const response = responses.shift() ?? startup.response;
           if (response !== undefined) return { response: response === 'escape' ? options.cancelId : response };
           return { response: options.type === 'warning' && options.message.startsWith('Update to ') ? 0 : 1 };
         },
@@ -687,11 +702,20 @@ describe('desktop update entry points', () => {
         API_ENV: 'test', desktopEnvironment: { candidate: { home, velaHome: home } },
       } }),
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
+      './desktopTracking.ts': { createDesktopTracker: () => ({
+        isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
+        capture: (event, facts) => healthEvents.push({ event, ...facts }),
+      }) },
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
         constructor(options) { sidecarDir = options.projectsDir; }
-        async stop() { actions.push('stop'); }
-        async start() { return { appUrl: 'http://localhost' }; }
+        async stop() {
+          actions.push('stop');
+          startup.sidecar?.reject(new Error('Stopped before healthy'));
+          startup.load?.reject(new Error('Connection closed'));
+          await startup.stopping?.promise;
+        }
+        async start() { return startup.sidecar?.promise ?? { appUrl: 'http://localhost' }; }
       } },
       './updates.ts': {
         createShutdown,
@@ -716,7 +740,8 @@ describe('desktop update entry points', () => {
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     return {
-      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir, app: electron.app,
+      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      app: electron.app, window, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
@@ -725,7 +750,7 @@ describe('desktop update entry points', () => {
   }
 
   test('a test API package still isolates its profile and logs with updates disabled', async t => {
-    const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', [], [], 'none', true);
+    const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { channel: 'none', testApi: true });
     assert.equal(fixture.checks, 0);
   });
 
@@ -735,7 +760,7 @@ describe('desktop update entry points', () => {
 
   test('a required update keeps the canvas usable during jobs and saves before restarting when idle', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', ['busy', 'busy', 'idle']);
+    const fixture = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { readiness: ['busy', 'busy', 'idle'] });
     fixture.result.resolve(requiredOffer);
     await fixture.updates.check('startup');
     assert.deepEqual(fixture.actions, ['notify']);
@@ -750,7 +775,7 @@ describe('desktop update entry points', () => {
   });
 
   test('quitting during generation requires an explicit choice and allows another quit attempt', async t => {
-    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', ['busy', 'busy', 'busy'], ['escape', 1]);
+    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { readiness: ['busy', 'busy', 'busy'], responses: ['escape', 1] });
     f.result.resolve(requiredOffer);
     await f.updates.check('startup');
     f.app.quit();
@@ -763,7 +788,7 @@ describe('desktop update entry points', () => {
   });
 
   test('unreachable service offers quit, Escape never opens a download, and normal quit can still save', async t => {
-    const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', ['unavailable'], ['escape', 'escape'], 'test');
+    const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { readiness: ['unavailable'], responses: ['escape', 'escape'], channel: 'test' });
     fixture.result.resolve(requiredOffer);
     await fixture.updates.check('startup');
     assert.match(fixture.dialogs[0].detail, /unavailable/);
@@ -777,7 +802,7 @@ describe('desktop update entry points', () => {
 
   test('required retries yield between checks and only an explicit download opens the browser', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const fixture = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', ['unavailable', 'idle'], [0, 1]);
+    const fixture = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { readiness: ['unavailable', 'idle'], responses: [0, 1] });
     fixture.result.resolve(requiredOffer);
     await fixture.updates.check('startup');
     assert.equal(fixture.checks, 1);
@@ -794,12 +819,111 @@ describe('desktop update entry points', () => {
     f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
     f.toast.emit('click');
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['notify', 'save']);
-    assert.match(f.dialogs[0].message, /withdrawn/);
+    assert.deepEqual(f.actions, ['notify', 'save', 'error']);
+    assert.match(f.errors[0], /withdrawn/);
+    assert.equal(f.window.enabled, true);
     assert.equal(f.updates.staged, undefined);
     f.app.quit();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['notify', 'save', 'save', 'hide', 'stop', 'quit']);
+    assert.deepEqual(f.actions, ['notify', 'save', 'error', 'save', 'hide', 'stop', 'quit']);
+  });
+
+  for (const stage of ['sidecar', 'load']) {
+    test('quitting while waiting for ' + stage + ' silently cancels launch before shutdown completes', async t => {
+      const stopping = Promise.withResolvers();
+      const pending = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { [stage]: pending, stopping });
+      assert.ok(existsSync(f.marker));
+      f.app.emit('before-quit', { preventDefault() {} });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(f.actions.includes('stop'));
+      assert.deepEqual(f.healthEvents, []);
+      assert.equal(existsSync(f.marker), false);
+      assert.ok(!f.actions.includes('error') && !f.actions.includes('quit'));
+      stopping.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.actions.at(-1), 'quit');
+    });
+  }
+
+  test('closing a loading Mac window drops the launch without forcing app quit', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { load: Promise.withResolvers() });
+    const closed = once(f.window, 'closed');
+    f.window.close();
+    await closed;
+    assert.ok(f.window.isDestroyed());
+    assert.deepEqual(f.actions, ['save']);
+    assert.deepEqual(f.healthEvents, []);
+    assert.equal(existsSync(f.marker), false);
+  });
+
+  test('renderer crashes and OOM during load report only one launch failure', async t => {
+    for (const reason of ['crashed', 'oom']) {
+      const load = Promise.withResolvers();
+      const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { load, response: 0 });
+      f.window.webContents.executeJavaScript = async () => { throw new Error('Renderer gone'); };
+      f.window.webContents.emit('render-process-gone', {}, { reason });
+      assert.equal(f.healthEvents.length, 1);
+      load.reject(new Error('ERR_ABORTED'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.failure_stage]), [
+        ['desktop_launch_finished', 'failure', 'window'],
+      ]);
+      assert.equal(existsSync(f.marker), false);
+      assert.deepEqual(f.dialogs, []);
+      assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+    }
+  });
+
+  test('a renderer crash after load but before reveal takes the fatal startup path exactly once', async t => {
+    for (const reason of ['crashed', 'oom']) {
+      const f = await desktopFixture(t, 'darwin', false, 'silent');
+      // The fixture has completed loadURL, but has not emitted ready-to-show.
+      assert.deepEqual(f.healthEvents, []);
+      f.window.webContents.emit('render-process-gone', {}, { reason });
+      f.window.webContents.emit('render-process-gone', {}, { reason });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.failure_stage]), [
+        ['desktop_launch_finished', 'failure', 'window'],
+      ]);
+      assert.deepEqual(f.actions, ['flush:1000', 'error', 'stop', 'quit']);
+      assert.deepEqual(f.dialogs, []);
+      assert.equal(existsSync(f.marker), false);
+    }
+  });
+
+  test('closing a loaded Mac window preserves the running session until quit', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent');
+    f.window.emit('ready-to-show');
+    const closed = once(f.window, 'closed');
+    f.window.close();
+    await closed;
+    assert.equal(JSON.parse(await readFile(f.marker, 'utf8')).state, 'running');
+    f.app.emit('quit');
+    assert.equal(JSON.parse(await readFile(f.marker, 'utf8')).state, 'exited');
+  });
+
+  test('choosing Stay preserves the launch and a real load error still reports failure', async t => {
+    for (const fail of [false, true]) {
+      const load = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { load, response: 0 });
+      f.window.webContents.executeJavaScript = async () => false;
+      if (fail) f.app.emit('before-quit', { preventDefault() {} });
+      else f.window.close();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.dialogs.length, 1);
+      assert.ok(existsSync(f.marker));
+      assert.deepEqual(f.actions, []);
+      f.window.emit('ready-to-show');
+      if (fail) load.reject(new Error('ERR_ABORTED'));
+      else load.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.healthEvents.map(e => [e.event, e.outcome, e.failure_stage]), [
+        ['desktop_launch_finished', fail ? 'failure' : 'success', fail ? 'window' : undefined],
+      ]);
+      assert.deepEqual(f.actions, fail ? ['flush:1000', 'error', 'stop', 'quit'] : []);
+      assert.equal(f.dialogs.length, 1);
+    }
   });
 
   test('desktop IPC has no path opener and only accepts the app main frame', async t => {

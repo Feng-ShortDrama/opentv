@@ -1,11 +1,10 @@
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { OpenTvTracker } from '../../server/tracking.ts';
+import { createDesktopTracker, releaseVersion } from './desktopTracking.ts';
 import { getUiClickSpec, getUiViewSpec } from '../../shared/tracking-registry.ts';
 
 export type UpdateTrigger = 'startup' | 'scheduled' | 'manual';
-const categories = ['network', 'checksum', 'signature', 'disk', 'other'] as const;
+const categories = ['network', 'checksum', 'signature', 'disk', 'other', 'not_applied'] as const;
 export type UpdateErrorCategory = typeof categories[number];
 type Check = { trigger: UpdateTrigger; metadata_only: boolean };
 type Install = { target: string; mode: 'quit' | 'restart' };
@@ -21,19 +20,9 @@ export type UpdateEvent =
   | ({ type: 'install_started' } & Install)
   | ({ type: 'install_finished' } & Install & ({ outcome: 'success' } | Failure));
 
-// Stable feed only. Never forward free-form prerelease/build labels from a manifest or local file.
-function releaseVersion(value?: string) {
-  return typeof value === 'string' && /^v?\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(value) ? value.replace(/^v/, '') : undefined;
-}
-
 export function createUpdateTracking(
   appRoot: string, userData: string, version: string,
-  tracker = new OpenTvTracker({
-    appVersion: releaseVersion(version) ?? 'unknown',
-    // The sidecar resolves relative OPENTV_CONFIG_PATH values from its own cwd.
-    configFilePath: path.resolve(appRoot, process.env.OPENTV_CONFIG_PATH?.trim() || path.join(os.homedir(), '.opentv', 'config.json')),
-    batchSize: 1,
-  }),
+  tracker = createDesktopTracker(appRoot, version),
 ) {
   const marker = path.join(userData, 'pending-update.json');
   const current = releaseVersion(version);
@@ -42,7 +31,7 @@ export function createUpdateTracking(
     const target = releaseVersion('target' in event ? event.target : undefined);
     const common = {
       current_version: current ?? 'unknown', target_version: target ?? 'unknown',
-      platform: process.platform, arch: process.arch, update_source: 'stable',
+      platform: process.platform, arch: process.arch, update_source: 'stable', release_channel: 'stable',
     };
     const ctx = { surface: 'desktop' } as const;
     if (event.type === 'prompt_shown' || event.type === 'prompt_choice') {
@@ -106,8 +95,10 @@ export function createUpdateTracking(
       const category = categories.find(value => value === pending.error_category);
       if (category) {
         capture({ type: 'install_finished', mode, target, outcome: 'failure', error_category: category });
-      } else if (pending.error_category === undefined && target === current) {
-        capture({ type: 'install_finished', mode, target, outcome: 'success' });
+      } else if (pending.error_category === undefined && current) {
+        capture(target === current
+          ? { type: 'install_finished', mode, target, outcome: 'success' }
+          : { type: 'install_finished', mode, target, outcome: 'failure', error_category: 'not_applied' });
       }
     }
   } catch { /* Missing or unreadable marker. */ }
