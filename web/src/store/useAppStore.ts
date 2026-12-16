@@ -2750,7 +2750,10 @@ function createAppStore(
     const stage = canvas?.nodes.find(n => n.id === nodeId);
     if (signal.aborted || stage?.type !== 'stage3d' || stage.data.prompt !== prompt) return;
     const nodes = canvas.nodes.map(n => n === stage ? { ...n, data: { ...n.data, prompt: '' } } : n);
-    set({ canvases: { ...canvases, [key]: { ...canvas, nodes } } });
+    const next = { ...canvas, nodes };
+    // The subscription only tracks the active canvas for revision conflicts.
+    rememberCanvasBase(canvas, next);
+    set({ canvases: { ...canvases, [key]: next } });
     void get().saveCanvas(projectId, canvasId, true);
   },
 
