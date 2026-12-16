@@ -1,6 +1,7 @@
 import { endpoints } from '../src/sentry.ts';
 import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
+import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
@@ -45,6 +46,7 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
     } : {}),
     define: {
       ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+      __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
       __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
       __OPENTV_SENTRY_DSN__: JSON.stringify(name === 'main' ? publicDsn : ''),
     },

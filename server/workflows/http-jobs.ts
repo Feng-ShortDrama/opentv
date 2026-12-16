@@ -190,6 +190,11 @@ export class HttpJobs {
     };
   }
 
+  get idleForUpdate() {
+    return this.active.size === 0 &&
+      !this.executor.listJobs().some(job => job.status === 'queued' || job.status === 'running');
+  }
+
   result(job: WorkflowJob, prefix: string) {
     // The same job can be polled through either public mount.
     const archive = this.archives.get(job.id);
