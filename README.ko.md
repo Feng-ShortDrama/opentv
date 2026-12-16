@@ -98,7 +98,7 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 
 실제 환경에서 완주한 완성본([`examples/`](examples/)), 원클릭 복제 가능한 8종 템플릿([`featuredCases.ts`](web/src/data/featuredCases.ts)), 순수 Rust **Sculta** 3D 세트 5종([`examples/sets/`](examples/sets/)), 16종 내장 디렉터 Skills([`skills/`](skills/))를 제공합니다.
 
-### 실제 완성 사례 & 3D 세트
+### 실제 완성 사례
 
 <table width="100%">
 <tr>
@@ -115,38 +115,9 @@ npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 n
 <a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 보기</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">비용 리포트 →</a>
 </td>
 </tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D 보조 서스펜스 단편"><br>
-<strong>Last Ferry (마지막 페리)</strong> · <code>16:9 서스펜스 · 3D 소품 + .opentv.zip</code><br>
-스토리보드 3컷과 Sculta 3D 카세트 소품(<code>cassette.glb</code>) 듀얼 카메라를 결합한 즉시 임포트 프로젝트.<br>
-<a href="examples/last-ferry/README.md">가이드 보기</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">.opentv.zip 다운로드 →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D 세트"><br>
-<strong>GPU 불필요 Sculta 3D 세트 5종</strong> · <code>.glb + 다각도 블로킹</code><br>
-당나라 누각, 사이버 가로등, 실내 무대, SF 에어록, 히어로 소품 받침대를 <code>stage3d</code>에 바로 배치.<br>
-<a href="examples/sets/README.md">3D 세트 5종 둘러보기 →</a>
-</td>
-</tr>
 </table>
 
-### 원클릭 복제 8종 스튜디오 템플릿
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain"><br><strong>네온 레인</strong><br><code>9:16 · ~$0.21</code> · 도시 미스터리</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an"><br><strong>사이버 장안</strong><br><code>16:9 · ~$0.34</code> · 동양 사이버 코믹</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker"><br><strong>청봉파운</strong><br><code>9:16 · ~$0.26</code> · 선협 모션 코믹</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal"><br><strong>블랙카드 반전</strong><br><code>9:16 · ~$0.24</code> · 도시 반전 사이다</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Lip-Sync"><br><strong>디지털 립싱크</strong><br><code>9:16 · ~$0.18</code> · 진행자·UGC 광고</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 동일 샷 A/B 비교</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome"><br><strong>아이언 돔</strong><br><code>16:9 · ~$0.20</code> · 폐허 메카 코믹</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call"><br><strong>심야의 전화</strong><br><code>9:16 · ~$0.14</code> · 심리 스릴러</td>
-</tr>
-</table>
+> 추가로 **[Last Ferry](examples/last-ferry/README.md)**(즉시 임포트 가능한 3D 서스펜스 `.opentv.zip`) 및 **[GPU 불필요 Rust Sculta 3D 세트 5종](examples/sets/README.md)**도 함께 제공됩니다.
 
 ### Studio 핵심 화면
 
