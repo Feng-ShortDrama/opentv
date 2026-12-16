@@ -36,12 +36,15 @@ function Assert-Installed {
   if ($entries.Count -ne 1 -or !$entries[0].UninstallString.StartsWith('"' + $uninstaller + '"') -or
       (Get-ItemPropertyValue "HKCU:\$key" InstallLocation) -ne $Root -or !(Test-Path $exe) -or
       !(Test-Path $uninstaller)) { throw 'Wrong install location, files or uninstall entry count' }
-  $shell = New-Object -ComObject WScript.Shell
+  # WScript.Shell can replace non-ANSI characters in TargetPath with question marks.
+  # Read the Unicode target through the Shell Link automation interface.
+  $shell = New-Object -ComObject Shell.Application
   foreach ($folder in 'DesktopDirectory', 'Programs') {
     $links = @(Get-Links $folder)
-    if ($links.Count -ne 1 -or $shell.CreateShortcut($links[0].FullName).TargetPath -ne $exe) {
-      throw "Expected one correct shortcut in $folder"
-    }
+    if ($links.Count -ne 1) { throw "Expected one shortcut in $folder, found $($links.Count)" }
+    $item = $shell.NameSpace($links[0].DirectoryName).ParseName($links[0].Name)
+    $target = $item.GetLink.Path
+    if ($target -ne $exe) { throw "Wrong shortcut in $folder, expected '$exe', got '$target'" }
   }
   # Get-StartApps depends on an interactive shell and a refreshed Start cache.
   if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {

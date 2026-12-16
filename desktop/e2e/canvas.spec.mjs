@@ -126,6 +126,10 @@ test('pricing, help, canvas save, local generation and MP4 export', async ({ des
     ]);
     video = await readFile(clip, 'base64');
     await ui('dock-run-btn').click();
+    // The canvas shows a poster until the user requests playback.
+    const stage = page.locator('.react-flow__node .otv-video-stage');
+    await stage.hover();
+    await stage.getByRole('button', { name: /^(播放|Play)$/ }).click();
     await page.waitForFunction(() => document.querySelector('.react-flow__node video')?.readyState >= 2);
     assert.ok(generated, 'Expected a request to the local SGLang fixture');
     await capture();
