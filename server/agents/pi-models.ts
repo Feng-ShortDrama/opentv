@@ -1,4 +1,5 @@
 import { KEY_REQUIRED_PRESETS } from '../../shared/compatible-provider.ts';
+import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-defaults.ts';
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
@@ -104,6 +105,8 @@ export async function selectAgentModel(
     if (matches.length === 1) return matches[0];
     if (providerId || matches.length > 1) throw unavailable();
   }
+  const automatic = !requested || requested === DEFAULT_MODEL_BY_MODALITY.text;
+  if (!signedIn && !automatic && !requested.startsWith('opendesign:')) throw unavailable();
   if (!signedIn) throw new AgentTurnError('not_signed_in', 'Sign in to OpenDesign.');
   const models = await account.listModels(signal).catch(() => {
     signal.throwIfAborted();
@@ -111,7 +114,7 @@ export async function selectAgentModel(
   });
   const accountId = requested.replace(/^opendesign:/, '');
   const match = models.find((m) => m.id === accountId);
-  if (!match && requested.startsWith('opendesign:')) throw unavailable();
+  if (!match && !automatic) throw unavailable();
   const selected = match ?? models.find((m) => m.isDefault) ?? models[0];
   if (!selected) throw unavailable();
   return { source: account, model: selected };

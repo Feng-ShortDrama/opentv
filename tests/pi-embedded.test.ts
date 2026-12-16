@@ -689,6 +689,41 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal(compat.routes.filter((route) => route === '/v1/models').length, 4);
     assert.deepEqual(atlas.models, ['atlas-text', 'atlas-text']);
     assert.ok(authorized && compat.authorized() && atlas.authorized());
+    await t.test('OPEND-7132: a disabled text provider requires reselection before sharing history', async t => {
+      const custom = await provider('openai-compatible', ['private-text'], 'studio');
+      const runtime = handle.agentRuntime;
+      const modelId = 'private-text';
+      const chat = await runtime.createSession(project.id, { modelId });
+      const turn = (content: string) => runtime.sendMessage(project.id, chat.id, { content, modelId });
+      process.env.OPENTV_PI_AGENT = '0';
+      t.after(() => { delete process.env.OPENTV_PI_AGENT; });
+      const first = await turn('first private turn');
+      assert.deepEqual(custom.models, [modelId]);
+      await handle.providers.upsertProvider({ id: 'studio', enabled: false });
+      const beforeAtlas = atlas.models.length;
+      const beforeLink = requests.length;
+      // Sessions saved by older versions contain only the bare model ID.
+      await runtime.updateSession(project.id, chat.id, { modelId });
+      for (const engine of ['0', '1']) {
+        process.env.OPENTV_PI_AGENT = engine;
+        await assert.rejects(turn('second private turn'), { code: 'model_unavailable' });
+        assert.equal(atlas.models.length, beforeAtlas);
+        assert.equal(requests.length, beforeLink);
+      }
+      await runtime.compactSession(project.id, chat.id);
+      assert.equal(first.modelId, agentProviderModelId('studio', modelId));
+      await runtime.updateSession(project.id, chat.id, { modelId: first.modelId });
+      process.env.OPENTV_PI_AGENT = '0';
+      await assert.rejects(runtime.sendMessage(project.id, chat.id, { content: 'retry' }), { code: 'model_unavailable' });
+      assert.equal(atlas.models.length, beforeAtlas);
+      assert.equal(requests.length, beforeLink);
+      await runtime.updateSession(project.id, chat.id, { modelId: agentProviderModelId('atlascloud', 'atlas-text') });
+      const resumed = await runtime.sendMessage(project.id, chat.id, { content: 'continue' });
+      assert.equal(resumed.messages.at(-1)?.content, 'atlascloud');
+      assert.ok(resumed.messages.some(m => m.content === 'first private turn'));
+      assert.equal(atlas.models.length, beforeAtlas + 1);
+      assert.equal(atlas.models.at(-1), 'atlas-text');
+    });
     const local = await provider('openai-compatible', ['gpt-4o', 'no-credit'], 'local:one', true);
     const other = await provider('openai-compatible', ['gpt-4o'], 'other');
     const localModel = agentProviderModelId('local:one', 'gpt-4o');

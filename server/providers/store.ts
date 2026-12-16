@@ -201,6 +201,7 @@ export interface AudioGenerationRequest {
 }
 
 export interface ResolveModelContext {
+  requireTextModel?: boolean;
   requireProvider?: boolean;
   imagePaths?: string[];
   missingImageInput?: boolean;
@@ -392,6 +393,14 @@ export class ModelUnavailableError extends Error {
     super(message);
     this.name = 'ModelUnavailableError';
     this.modelId = modelId;
+  }
+}
+
+class UnavailableSessionModelError extends ModelUnavailableError {
+  readonly code = 'model_unavailable';
+
+  constructor(id: string) {
+    super(id, 'Select an available model and provider.');
   }
 }
 
@@ -1407,6 +1416,10 @@ export class ProviderService {
     if (localOnly && !enabled.length) {
       throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
     }
+    if (context?.requireTextModel && explicitProviderId &&
+        !enabled.some(p => p.id === explicitProviderId && !providerNeedsApiKey(p))) {
+      throw new UnavailableSessionModelError(rawId);
+    }
     if (!enabled.length) {
       if (missingArkKey(providers, fallbackModality, rawId, explicitProviderId)) throw new MissingArkCredentialsError();
       if (requireProvider) throw new MissingProviderCredentialsError(`Required provider "${explicitProviderId}" is unavailable. No fallback is authorized.`);
@@ -1569,6 +1582,13 @@ export class ProviderService {
         const provider = pickProvider(exact.providerId, exact.providerKind);
         if (provider && !providerNeedsApiKey(provider)) return { model: exact, provider };
       }
+    }
+
+    // Session history must never follow a synthetic model or a provider default
+    // after a catalog miss. Account IDs have their own catalog check below.
+    if (context?.requireTextModel && !resolvedId.startsWith('opendesign:') &&
+        pinned?.defaultTextModel !== rawId) {
+      throw new UnavailableSessionModelError(rawId);
     }
 
     if (requireProvider && pinned?.kind === 'local-video') {
@@ -2374,7 +2394,10 @@ export class ProviderService {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
-      resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal);
+      resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal, {
+        requireTextModel: req.requireExactProvider && !!req.model &&
+          (!!req.providerId || req.model !== DEFAULT_MODEL_BY_MODALITY.text),
+      });
     } catch (error) {
       if (!req.model && requested && error instanceof ModelUnavailableError) {
         resolved = await this.resolveModel(undefined, 'text', req.providerId, req.signal);
