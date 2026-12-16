@@ -38,7 +38,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     const { HOST, PORT, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
     http.createServer((req, res) => res.end(JSON.stringify({
       NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
-    }))).listen(+PORT, HOST);
+    }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
     process.on('message', () => process.exit(0));
   `);
   const original = process.env;
