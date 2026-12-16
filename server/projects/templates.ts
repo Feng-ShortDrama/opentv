@@ -443,7 +443,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     delete clonedData.errorMessage;
     // A/B comparisons need distinct video families even when only one alternative exists.
     const compare = template.id === 'tpl-ab-compare-h3-happywan' && node.type === 'video';
-    routing?.bind(node.type, clonedData, !compare);
+    routing?.bind(node.type, clonedData, !compare, !compare);
     return {
       ...structuredClone(node),
       id: newId,
@@ -661,9 +661,34 @@ export class TemplateStore {
       const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
       opts.signal?.throwIfAborted();
       opts.onPersist?.();
-      const { project, canvas } = await importProjectZip(projectStore, zipBytes, {
+      let { project, canvas } = await importProjectZip(projectStore, zipBytes, {
         name: opts.name?.trim() || template.name,
       });
+      if (opts.providers) {
+        const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
+        if (routing) {
+          for (const ref of project.canvases) {
+            const doc = ref.id === canvas.id ? canvas : await projectStore.getCanvas(project.id, ref.id);
+            let changed = false;
+            const nextNodes = doc.nodes.map((node) => {
+              if (node.type !== 'image' && node.type !== 'video') return node;
+              const cloned = structuredClone(node.data);
+              const beforeModel = cloned.model;
+              const beforeProvider = cloned.providerId;
+              routing.bind(node.type, cloned, true, true);
+              if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
+                changed = true;
+                return { ...node, data: cloned };
+              }
+              return node;
+            });
+            if (changed) {
+              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: nextNodes });
+              if (ref.id === canvas.id) canvas = saved;
+            }
+          }
+        }
+      }
       return { project: await projectStore.updateProject(project.id, { sourceTemplateId: template.id }), canvas, template };
     }
 
@@ -711,10 +736,31 @@ export class TemplateStore {
       const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
       opts.signal?.throwIfAborted();
       opts.onPersist?.();
-      const canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
+      let canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
         name: opts.name?.trim() || template.name,
         agentSource: opts.agentSource,
       });
+      if (opts.providers) {
+        const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
+        if (routing) {
+          let changed = false;
+          const nextNodes = canvas.nodes.map((node) => {
+            if (node.type !== 'image' && node.type !== 'video') return node;
+            const cloned = structuredClone(node.data);
+            const beforeModel = cloned.model;
+            const beforeProvider = cloned.providerId;
+            routing.bind(node.type, cloned, true, true);
+            if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
+              changed = true;
+              return { ...node, data: cloned };
+            }
+            return node;
+          });
+          if (changed) {
+            canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: nextNodes });
+          }
+        }
+      }
       return { canvas, template };
     }
     const { nodes, edges, ...report } = await cloneAndRemapTemplateGraph(template, opts.providers);

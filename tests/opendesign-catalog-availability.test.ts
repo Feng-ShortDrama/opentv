@@ -12,6 +12,7 @@ import { createServer as createStudio } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
+import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
@@ -197,6 +198,10 @@ async function createCatalogFixture(t: TestContext) {
       return json({});
     }
     if (req.url?.endsWith('/commit')) return json({});
+    if (req.method === 'POST' && req.url === '/api/v1/media/images/edits') return json({ task_id: 'edit' });
+    if (req.url === '/api/v1/media/images/tasks/edit') {
+      return json({ status: 'succeeded', assets: [{ url: 'data:image/png;base64,' + makeValidPng(10, 20, 30).toString('base64') }] });
+    }
     if (req.method === 'POST' && req.url === '/api/v1/media/videos/tasks') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
@@ -1975,4 +1980,46 @@ test('TV-60: dynamic text-only images reject references in HTTP, MCP and workflo
   await adapter.validateMediaBindings([edit], undefined, new Map([['ref', { mode: 'image-to-image', hasReferenceImages: true }]]));
   assert.ok(state.requests.some(request => request.startsWith('GET /api/v1/media/models')));
   assert.deepEqual(state.requests.filter(request => /^(POST|PUT) /.test(request)), []);
+});
+
+test('#223 preflights bare media catalog image IDs before upstream work', async t => {
+  const { providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'text-only', kind: 'image', enabled: true, capabilities: { max_input_images: 0 } }];
+  await signIn();
+  const target: CanvasNode = {
+    id: 'ref', type: 'image', position: { x: 0, y: 0 },
+    data: { label: 'Ref', nodeType: 'image', status: 'idle', mode: 'text-to-image', model: 'text-only' },
+  };
+  const adapter = createWorkflowProviderAdapter(providers);
+  await assert.rejects(adapter.validateMediaBindings([target], undefined,
+    new Map([['ref', { mode: 'text-to-image', hasReferenceImages: true }]])), { code: 'image_reference_model_conflict' });
+});
+
+test('#223 resolves legacy Atlas presets to account editing capabilities before rejecting references', async t => {
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'nano-banana-3', kind: 'image', enabled: true, capabilities: { edits: true } }];
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { project, canvas } = await studio.store.createProject({ name: 'Legacy image input' });
+  const source = await studio.store.saveAssetBuffer(project.id, {
+    buffer: makeValidPng(10, 20, 30), filename: 'source.png', kind: 'image', role: 'reference',
+  });
+  for (const model of ['google/nano-banana-3/text-to-image', 'nano-banana-3']) {
+    const target: CanvasNode = {
+      id: 'ref', type: 'image', position: { x: 0, y: 0 },
+      data: { label: 'Ref', nodeType: 'image', status: 'idle', mode: 'text-to-image',
+        model, providerId: 'atlascloud', prompt: 'red coat', inputAssets: [source] },
+    };
+    await studio.store.updateCanvas(project.id, canvas.id, { nodes: [target], edges: [] });
+    const binding = await providers.resolveModel(model, 'image', 'atlascloud', undefined, { mode: 'text-to-image', hasReferenceImages: true });
+    assert.equal(binding.model.id, 'opendesign:nano-banana-3');
+    assert.equal(validateCanvasNodeInputs(canvas, target, { models: [binding.model] }), null);
+    const before = state.uploads.size;
+    await studio.executor.runNode(project.id, canvas.id, target.id);
+    assert.equal(state.uploads.size, before + 1);
+  }
 });

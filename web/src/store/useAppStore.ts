@@ -1369,7 +1369,8 @@ function createAppStore(
     const take = pendingTakes.get(key);
     if (take) {
       const revision = await take;
-      return mayProceed() ? revision : undefined;
+      if (!mayProceed()) return;
+      if (revision) return revision;
     }
     const doc = store.getState().canvases[key];
     if (action === 'run') await store.getState().saveActiveCanvas(true);
@@ -1396,6 +1397,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
+  const takeSelectionSeqByNode = new Map<string, number>();
   const mediaHealthSeq = new Map<string, number>();
   const hasCanvasMediaRef = (doc?: CanvasDocument) =>
     Boolean(
@@ -3724,19 +3726,40 @@ function createAppStore(
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
+    const nodeSeqKey = `${key}:${nodeId}`;
+    const seq = (takeSelectionSeqByNode.get(nodeSeqKey) ?? 0) + 1;
+    takeSelectionSeqByNode.set(nodeSeqKey, seq);
     // Chain later takes and sends to this write before yielding to the next click.
     const pending = prepareCanvas(activeProjectId, activeCanvasId, 'take').then(async (revision) => {
       if (!revision) return;
-      const { canvas } = await api.selectNodeTake(activeProjectId, activeCanvasId, nodeId, index, revision);
-      if (!canvas || hasUnsavedChanges(key)) {
-        get().pushToast(get().locale === 'zh-CN' ? '请核对最新素材版本。' : 'Check the latest take.', 'warning');
-        return;
+      // If a newer click on this same node already queued while waiting, skip the stale request.
+      if (takeSelectionSeqByNode.get(nodeSeqKey) !== seq) {
+        return revision;
       }
-      applyRemoteCanvas(activeProjectId, activeCanvasId, canvas);
-      return get().canvases[key]?.revision === canvas.revision ? canvas.revision : undefined;
+      const { canvas } = await api.selectNodeTake(
+        activeProjectId,
+        activeCanvasId,
+        nodeId,
+        index,
+        revision,
+        seq,
+      );
+      if (!canvas || hasUnsavedChanges(key)) {
+        if (takeSelectionSeqByNode.get(nodeSeqKey) === seq) {
+          get().pushToast(get().locale === 'zh-CN' ? '请核对最新素材版本。' : 'Check the latest take.', 'warning');
+        }
+        return canvas?.revision;
+      }
+      if (takeSelectionSeqByNode.get(nodeSeqKey) === seq) {
+        applyRemoteCanvas(activeProjectId, activeCanvasId, canvas);
+        return get().canvases[key]?.revision === canvas.revision ? canvas.revision : undefined;
+      }
+      return canvas.revision;
     }).catch((err) => {
       if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
-      get().pushToast(err instanceof Error ? err.message : 'Failed to switch take', 'error');
+      if (takeSelectionSeqByNode.get(nodeSeqKey) === seq) {
+        get().pushToast(err instanceof Error ? err.message : 'Failed to switch take', 'error');
+      }
       return undefined;
     });
     pendingTakes.set(key, pending);
