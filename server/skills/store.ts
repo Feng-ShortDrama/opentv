@@ -67,6 +67,7 @@ export interface SkillStoreOptions {
   homeDir?: string;
   sourceMode?: 'auto' | 'repository' | 'hosted';
   hostedCatalogUrl?: string;
+  hostedCatalogEnabled?: () => boolean;
   /** When false (hosted multi-tenant mode), ignore host-local custom skills, disabled state, and local install targets. */
   includeCustom?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -436,6 +437,7 @@ export class SkillStore {
   private readonly configuredCatalogUrl?: string;
   private readonly includeCustom: boolean;
   private readonly packagedDesktop: boolean;
+  private readonly hostedCatalogEnabled: () => boolean;
   private readonly pendingCatalogs = new Map<'automatic' | 'manual', Promise<LoadedCatalogBundle>>();
   private cachedHostedBundle: { bundle: LoadedCatalogBundle; loadedAt: number } | null = null;
   private mutationQueue: Promise<unknown> = Promise.resolve();
@@ -451,6 +453,7 @@ export class SkillStore {
 
   constructor(options: SkillStoreOptions = {}) {
     this.env = options.env ?? process.env;
+    this.hostedCatalogEnabled = options.hostedCatalogEnabled ?? (() => true);
     this.packagedDesktop = this.env.OPENTV_DESKTOP_APP === '1' && this.env.OPENTV_DESKTOP_PACKAGED === '1';
     this.fetcher = options.fetcher ?? fetch;
     this.repoSkillsDir = path.resolve(options.repoSkillsDir ?? path.join(REPO_ROOT, 'skills'));
@@ -469,7 +472,7 @@ export class SkillStore {
 
   private resolveEffectiveSourceMode(): 'repository' | 'hosted' {
     // Without a release mirror, stick to the catalog shipped with the app.
-    if (!endpoints.releases) return 'repository';
+    if (!endpoints.releases || !this.hostedCatalogEnabled()) return 'repository';
     if (this.configuredSourceMode === 'repository') return 'repository';
     if (this.packagedDesktop || this.configuredSourceMode === 'hosted') return 'hosted';
     if (this.configuredCatalogUrl) return 'hosted';
@@ -625,6 +628,7 @@ export class SkillStore {
     if (pending) return pending;
     const previous = this.cachedHostedBundle;
     const request = this.loadHostedCatalog(refresh).then(bundle => {
+      if (!this.hostedCatalogEnabled()) return this.loadCatalogBundle();
       const current = this.cachedHostedBundle;
       if (this.packagedDesktop && current && current !== previous) {
         // A late fallback must not replace a successful parallel read of the same or a newer revision.
@@ -1007,6 +1011,9 @@ export class SkillStore {
       }
     }
 
+    if (!this.hostedCatalogEnabled()) {
+      throw new SkillStoreError('SKILL_FETCH_FAILED', 'Hosted skills disabled. Reload the bundled catalog.', 503);
+    }
     const remoteUrl = this.resolveHostedObjectUrl(bundle, skill, fileEntry);
     const readBundled = async () => {
       const local = await readSafeFileWithin(path.join(this.repoSkillsDir, skill.id), relPath).catch(() => null);
