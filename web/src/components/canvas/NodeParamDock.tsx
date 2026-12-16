@@ -104,6 +104,7 @@ import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
+import { activeVisualTake, measuredSpecs, outputDuration, requestSpecs } from '@/utils/takeSpecs';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { getMaterialCategoryIcon, MaterialVisualPreview } from '../common/MaterialVisualPreview';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -680,6 +681,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
   const takes = node.data.takeHistory ?? [];
   const currentTake = node.data.activeTakeIndex ?? takes.length - 1;
+  const visualTake = node.type === 'video' || node.type === 'image' ? activeVisualTake(node.data) : undefined;
+  const output = visualTake?.outputAssets?.[0];
   const cost = takes[currentTake]?.costUsd ?? node.data.lastCostUsd;
   const updateNode = useAppStore((s) => s.updateNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
@@ -3078,10 +3081,33 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         </div>
                       </div>
                     )}
+                    {visualTake && output && (node.type === 'video' || node.type === 'image') && (
+                      <div className="otv-form-stack" data-testid="take-specs">
+                        <div className="otv-form-row">
+                          <span>v{currentTake + 1} {isZh ? '实测' : 'File'}</span>
+                          <span>{measuredSpecs(node.type, isZh, output.width, output.height, outputDuration(node.data))}</span>
+                        </div>
+                        <div className="otv-form-row">
+                          <span>{isZh ? '提交规格' : 'Submitted'}</span>
+                          <span>{requestSpecs(visualTake, node.type === 'video') || (isZh ? '未知' : 'Unknown')}</span>
+                        </div>
+                        <div className="otv-subtle" style={{ overflowWrap: 'anywhere' }}>
+                          {[formatShortModelName(visualTake.modelId, models),
+                            modeOptions.find(option => option.id === visualTake.mode)?.label ?? visualTake.mode,
+                          ].filter(Boolean).join(' · ')}
+                        </div>
+                      </div>
+                    )}
                     {cost != null && cost > 0 && (
                       <div className="otv-form-row">
                         <span>{isZh ? '当前版本费用' : 'Current take cost'}</span>
                         <span>${cost.toFixed(4)}</span>
+                      </div>
+                    )}
+                    {visualTake && (
+                      <div className="otv-form-row">
+                        <span>{isZh ? '下次生成' : 'Next run'}</span>
+                        <span>{requestSpecs(node.data, node.type === 'video') || (isZh ? '默认' : 'Default')}</span>
                       </div>
                     )}
                     {!isAudioNode && !upscaler && (

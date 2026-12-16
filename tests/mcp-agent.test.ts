@@ -2370,6 +2370,7 @@ esac
       // 5. opentv_update_node rejects out-of-bounds data.activeTakeIndex and syncs take metadata
       await handle.store.updateNode(projectId, canvasId, nodeId, {
         data: {
+          model: 'next-image-model',
           takeHistory: [
             {
               id: 't1',
@@ -2408,7 +2409,9 @@ esac
         activeTakeIndex: 0,
       });
       assert.notEqual(syncedTake.isError, true);
-      assert.equal(syncedTake.structuredContent?.node.data.model, 'model-take-1');
+      assert.equal(syncedTake.structuredContent?.node.data.model, 'next-image-model');
+      assert.equal(syncedTake.structuredContent?.node.data.activeTakeIndex, 0);
+      assert.equal(syncedTake.structuredContent?.node.data.takeHistory?.[0]?.modelId, 'model-take-1');
       assert.equal(syncedTake.structuredContent?.node.data.lastCostUsd, 0.12);
       assert.equal(syncedTake.structuredContent?.node.data.lastDurationMs, 2400);
 

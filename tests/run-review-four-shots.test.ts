@@ -1,0 +1,278 @@
+import { existsSync } from 'node:fs';
+import puppeteer from 'puppeteer-core';
+import { buildWorkspacePath } from '../web/src/router/paths.ts';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { createServer } from '../server/index.ts';
+import type { ImageGenerationRequest, VideoGenerationRequest } from '../server/providers/store.ts';
+import { findCuratedModel } from '../shared/model-presets.ts';
+import type { RunReview } from '../shared/run-review.ts';
+import type { CanvasNode, ModelDescriptor } from '../shared/types.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
+
+const image = 'google/nano-banana-3/text-to-image';
+const editor = 'google/nano-banana-3/edit';
+const video = 'minimax/h3-developer/text-to-video';
+const providerId = 'atlascloud';
+
+async function fourShots(t: TestContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-four-shots-'));
+  const env = t.mock.property(process, 'env');
+  env.env = {
+    PATH: env.env.PATH, SystemRoot: env.env.SystemRoot, NODE_TEST_CONTEXT: env.env.NODE_TEST_CONTEXT,
+    HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'),
+    OPENTV_HOME: home, OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off',
+  };
+  const studio = await createServer({
+    webDistDir: path.resolve('web/dist'),
+    projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(async () => {
+    await studio.close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const { app, providers, store } = studio;
+  const models: ModelDescriptor[] = [
+    { ...findCuratedModel(video)!, capabilities: { durations: [5, 10], resolutions: ['720p'] } },
+    { ...findCuratedModel(image)! }, { ...findCuratedModel(editor)! },
+  ];
+  const provider = { id: providerId, kind: providerId, name: 'Mock AtlasCloud', enabled: true, hasApiKey: true };
+  t.mock.method(providers, 'listProviders', async () => [provider]);
+  t.mock.method(providers, 'resolveModel', async (id: string) => {
+    const model = models.find(item => item.id === id);
+    assert.ok(model, 'Unexpected model: ' + id);
+    return { model, provider };
+  });
+  t.mock.method(providers, 'listModelsWithWarnings', async () => ({ models, warnings: [] }));
+  const imageCalls: ImageGenerationRequest[] = [];
+  const videoCalls: VideoGenerationRequest[] = [];
+  t.mock.method(providers, 'generateImage', async (request: ImageGenerationRequest) => {
+    await request.beforeDispatch?.();
+    imageCalls.push(request);
+    return {
+      modelId: request.model!, providerId, estimatedCostUsd: 0,
+      outputs: [{ buffer: makeValidPng(20, 40, imageCalls.length), mimeType: 'image/png' }],
+    };
+  });
+  t.mock.method(providers, 'generateVideo', async (request: VideoGenerationRequest) => {
+    await request.beforeDispatch?.();
+    videoCalls.push(request);
+    return {
+      modelId: request.model!, providerId, estimatedCostUsd: 0,
+      outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }],
+    };
+  });
+
+  const { project, canvas } = await store.createProject({ name: '四镜修复' });
+  const reference = await store.saveAssetBuffer(project.id, {
+    filename: 'reference.png', buffer: makeValidPng(50, 90, 120),
+    kind: 'image', role: 'reference', mimeType: 'image/png', source: 'uploaded',
+  });
+  const referencePath = await store.resolveAssetAbsolutePath(project.id, reference.relativePath);
+  const nodes: CanvasNode[] = ['01', '02', '03', '04'].map((id, index) => {
+    const type = id === '02' ? 'video' : 'image';
+    return {
+      id, type, position: { x: index * 350, y: 0 },
+      data: {
+        label: '镜头 ' + id, nodeType: type, status: 'idle', prompt: 'shot ' + id, providerId,
+        model: type === 'video' ? video : image, mode: type === 'video' ? 'text-to-video' : 'text-to-image',
+        ...(id === '02' ? { durationSec: 8, resolution: '1080p' } : {}),
+        ...(id === '03' ? { inputAssets: [reference] } : {}),
+        ...(id === '04' ? { aspectRatio: '16:9', resolution: '2K', seed: 42 } : {}),
+      },
+    };
+  });
+  await store.updateCanvas(project.id, canvas.id, { nodes });
+  const read = () => store.getCanvas(project.id, canvas.id);
+  const post = (route: string, body: object) => app.request(`/api/projects/${project.id}/canvases/${canvas.id}/${route}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  // Generate the reusable take through the same executor and file store used by a regular single-node run.
+  const first = await post('nodes/01/run?wait=1', { expectedRevision: (await read()).revision });
+  assert.equal(first.status, 200, await first.text());
+  const original = await read();
+  assert.equal(original.nodes[0].data.status, 'completed');
+  assert.ok(original.nodes[0].data.takeHistory?.[0].inputFingerprint);
+  assert.deepEqual(imageCalls.map(call => call.prompt), ['shot 01']);
+  const reusablePath = await store.resolveAssetAbsolutePath(project.id, original.nodes[0].data.outputAssets![0].relativePath);
+  imageCalls.length = 0;
+  const jobsBeforeReview = studio.executor.listJobs(project.id).map(job => job.id);
+  const scope = { all: true, expectedRevision: original.revision };
+  const review = async () => {
+    const response = await post('run-review', scope);
+    const result = await response.json() as RunReview;
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  };
+  const plan = await review();
+  assert.deepEqual(plan.rows.map(row => [row.id, row.state, row.reason]), [
+    ['01', 'reuse', undefined], ['02', 'blocked', 'spec'], ['03', 'blocked', 'reference'], ['04', 'run', undefined],
+  ]);
+  const selections = {
+    '02': plan.rows[1].choices.findIndex(choice => choice.durationSec === 5 && choice.resolution === '720p'),
+    '03': plan.rows[2].choices.findIndex(choice => choice.model === editor && choice.mode === 'image-to-image'),
+  };
+  assert.ok(selections['02'] >= 0 && selections['03'] >= 0);
+  const run = (picks: Record<string, number> = selections) => post('run?wait=1', {
+    ...scope, confirmation: { signature: plan.signature, selections: picks },
+  });
+  const zeroDispatch = () => {
+    assert.equal(imageCalls.length + videoCalls.length, 0);
+    assert.deepEqual(studio.executor.listJobs(project.id).map(job => job.id), jobsBeforeReview);
+  };
+  return { studio, original, read, review, run, plan, selections, imageCalls, videoCalls, referencePath, zeroDispatch,
+    models, reusablePath, editPrompt: () => store.updateNode(project.id, canvas.id, '04', { data: { prompt: 'revised shot 04' } }) };
+}
+
+test('four-shot review blocks partial repairs, reuses 01 and sends only the three approved requests without rewriting the graph', async t => {
+  const { original, read, run, selections, imageCalls, videoCalls, referencePath, zeroDispatch } = await fourShots(t);
+  for (const id of ['02', '03'] as const) {
+    const response = await run({ [id]: selections[id] });
+    assert.equal(response.status, 400, await response.text());
+    zeroDispatch();
+    assert.deepEqual(await read(), original);
+  }
+
+  const result = await run();
+  assert.equal(result.status, 200, await result.text());
+  assert.equal(imageCalls.length, 2);
+  assert.equal(videoCalls.length, 1);
+  const [clip] = videoCalls;
+  assert.deepEqual([clip.prompt, clip.providerId, clip.model, clip.mode, clip.duration, clip.resolution],
+    ['shot 02', providerId, video, 'text-to-video', 5, '720p']);
+  const repaired = imageCalls.find(call => call.prompt === 'shot 03')!;
+  assert.deepEqual([repaired.providerId, repaired.model, repaired.mode, repaired.referenceImages],
+    [providerId, editor, 'image-to-image', [referencePath]]);
+  const untouched = imageCalls.find(call => call.prompt === 'shot 04')!;
+  assert.deepEqual([untouched.providerId, untouched.model, untouched.mode, untouched.referenceImages],
+    [providerId, image, 'text-to-image', []]);
+
+  assert.deepEqual([untouched.aspectRatio, untouched.resolution, untouched.extraParams?.seed], ['16:9', '2K', 42]);
+
+  const saved = await read();
+  assert.deepEqual(saved.nodes[0], original.nodes[0]);
+  assert.deepEqual(saved.edges, original.edges);
+  assert.deepEqual(await readFile(referencePath), makeValidPng(50, 90, 120));
+  for (const [i, node] of saved.nodes.entries()) {
+    const { data } = node;
+    assert.equal(data.status, 'completed');
+    assert.equal(data.takeHistory?.length, 1);
+    for (const key of ['model', 'mode', 'providerId', 'prompt', 'inputAssets', 'durationSec', 'resolution', 'aspectRatio', 'seed'] as const) {
+      assert.deepEqual(data[key], original.nodes[i].data[key], node.id + ' · ' + key);
+    }
+  }
+  const clipTake = saved.nodes[1].data.takeHistory![0];
+  assert.deepEqual([clipTake.durationSec, clipTake.resolution], [5, '720p']);
+  const editTake = saved.nodes[2].data.takeHistory![0];
+  assert.deepEqual([editTake.modelId, editTake.mode], [editor, 'image-to-image']);
+});
+
+test('four-shot review requires fresh confirmation after same-path reference replacement, catalog change or a concurrent edit', async t => {
+  const { read, review, run, plan, referencePath, models, original, editPrompt, zeroDispatch } = await fourShots(t);
+  const source = await readFile(referencePath);
+  await writeFile(referencePath, makeValidPng(99, 90, 120));
+  assert.notEqual((await review()).signature, plan.signature);
+  assert.equal((await run()).status, 400);
+  zeroDispatch();
+  await writeFile(referencePath, source);
+  assert.equal((await review()).signature, plan.signature);
+
+  const edit = models.find(model => model.id === editor)!;
+  edit.available = false;
+  const changed = await review();
+  assert.notEqual(changed.signature, plan.signature);
+  assert.deepEqual(changed.rows[2].choices, []);
+  assert.equal((await run()).status, 400);
+  zeroDispatch();
+  delete edit.available;
+  assert.equal((await review()).signature, plan.signature);
+  assert.deepEqual(await read(), original);
+
+  await editPrompt();
+  const current = await read();
+  assert.notEqual(current.revision, original.revision);
+  assert.equal((await run()).status, 409);
+  assert.deepEqual(await read(), current);
+  zeroDispatch();
+});
+
+test('four-shot review never silently adds a fourth request when the reusable take changes on disk', async t => {
+  const { review, plan, run, reusablePath, zeroDispatch } = await fourShots(t);
+  // Both images decode successfully. An existence or decodability check alone cannot establish reuse.
+  await writeFile(reusablePath, makeValidPng(70, 80, 90));
+  const changed = await review();
+  assert.equal(changed.rows[0].state, 'run');
+  assert.notEqual(changed.signature, plan.signature);
+  assert.equal((await run()).status, 400);
+  zeroDispatch();
+});
+
+test('OPEND-7140 browser walks through all four shots and can cancel and recheck', async t => {
+  const executablePath = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires Chrome and built web/dist');
+  const { studio, original, imageCalls, videoCalls, zeroDispatch } = await fourShots(t);
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5500);
+    await page.setViewport({ width: 1440, height: 900 });
+    await page.goto(url + buildWorkspacePath(original.projectId, 'canvas', original.id));
+    const click = (selector: string) => page.locator(selector).click();
+    const open = async () => {
+      await click('.otv-bar-run-btn');
+      await page.waitForSelector('[data-testid="run-review"]', { visible: true });
+    };
+    const choose = async (id: string, text: string) => {
+      await click('[data-testid="review-choice-' + id + '"]');
+      await click('::-p-text(' + text + ')');
+    };
+    const submit = '[data-testid="review-run"]';
+    const disabled = () => page.$eval(submit, el => (el as HTMLButtonElement).disabled);
+    await open();
+    assert.equal(await disabled(), true);
+    await choose('02', '720p');
+    assert.equal(await disabled(), true);
+    zeroDispatch();
+    await click('[data-testid="review-cancel"]');
+    await page.waitForSelector(submit, {hidden: true});
+    zeroDispatch();
+    await open();
+    assert.equal(await page.$$eval('.otv-run-row[data-state="blocked"]', el => el.length), 2);
+    await choose('02', '720p');
+    await choose('03', '/edit');
+    assert.equal(await disabled(), false);
+    await click(submit);
+    await page.waitForFunction(() => !document.querySelector('[data-testid="run-review"]'));
+    for (let i = 0; i < 70 && imageCalls.length + videoCalls.length < 3; i++) await new Promise(r => setTimeout(r, 100));
+    assert.equal(imageCalls.length, 2);
+    assert.equal(videoCalls.length, 1);
+  } finally { await browser.close(); }
+});
+
+test('single shot uses only its reviewed choice and rejects additional unreviewed fields', async t => {
+  const { studio, original, videoCalls, zeroDispatch, read } = await fourShots(t);
+  const prefix = `/api/projects/${original.projectId}/canvases/${original.id}/`;
+  const post = (route: string, patch: object) => studio.app.request(prefix + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: original.revision, ...patch }),
+  });
+  const review = await (await post('run-review', { nodeIds: ['02'] })).json() as RunReview;
+  const confirmation = { signature: review.signature, selections: { '02': 0 } };
+  const endpoint = 'nodes/02/run?wait=1';
+  assert.equal((await post(endpoint, { confirmation, prompt: 'changed' })).status, 400);
+  zeroDispatch();
+  const res = await post(endpoint, { confirmation });
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(videoCalls.length, 1);
+  assert.equal(videoCalls[0].duration, 5);
+  assert.equal(videoCalls[0].resolution, '720p');
+  const saved = (await read()).nodes[1];
+  assert.equal(saved.data.durationSec, 8);
+  assert.equal(saved.data.resolution, '1080p');
+});

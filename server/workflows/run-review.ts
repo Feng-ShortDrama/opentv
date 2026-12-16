@@ -1,0 +1,113 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { collectConsumedNodeMediaRefs, NodeValidationError, applyNodeOverrides, validateCanvasWorkflowInputs } from '../../shared/node-validation.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, ModelDescriptor, ProjectMetadata } from '../../shared/types.ts';
+import { reviewModel, reviewRow, type RunChoice, type RunConfirmation, type RunReview } from '../../shared/run-review.ts';
+import type { WorkflowScope } from '../../shared/workflow-scope.ts';
+import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
+import { assertValidMediaInputs } from '../media/validate-media.ts';
+
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+async function fileDigest(store: ProjectStore, projectId: string, relativePath: string) {
+  const path = await store.resolveAssetAbsolutePath(projectId, relativePath);
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// Exclude execution state and the available versions. Editing the request, its incoming
+// connections or the selected upstream take must invalidate the previous result.
+export async function fingerprint(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode) {
+  const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
+    lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
+  const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
+    const source = canvas.nodes.find(n => n.id === edge.source);
+    return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];
+  });
+  const files: string[] = [];
+  for (const ref of collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities })) {
+    files.push(await fileDigest(store, project.id, ref.relativePath));
+  }
+  return digest([project.id, canvas.id, node.id, inputs, incoming, project.aspectRatio, project.entities,
+    canvas.consistencyLock, files]);
+}
+
+export async function takeFingerprint(store: ProjectStore, projectId: string, inputs: string, assets: AssetRef[]) {
+  const files = [];
+  for (const ref of assets) {
+    files.push([ref.id, ref.relativePath, await fileDigest(store, projectId, ref.relativePath)]);
+  }
+  return digest([inputs, files]);
+}
+
+export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
+  revision: string, models: readonly ModelDescriptor[]): Promise<RunReview> {
+  const project = await store.getProject(projectId);
+  const canvas = await store.getCanvas(projectId, canvasId);
+  if (!revision || revision !== canvas.revision) throw new CanvasRevisionConflictError(revision, canvas.revision ?? '');
+  const targets = new Set('nodeIds' in scope ? scope.nodeIds : canvas.nodes.map(n => n.id));
+  const nodes = canvas.nodes.filter(n => targets.has(n.id));
+  if (!nodes.length || targets.size !== nodes.length) throw new NodeValidationError('Check the selected nodes again.');
+  const rows = nodes.map(node => reviewRow(canvas, node, models, targets));
+  const inputs = [];
+  for (const [i, node] of nodes.entries()) {
+    const model = reviewModel(node, models);
+    const input = await fingerprint(store, project, canvas, node);
+    const alternatives = rows[i].choices.flatMap(choice => choice.model
+      ? models.filter(m => m.id === choice.model && m.providerId === model?.providerId)
+        .map(m => [m.id, m.supportedModes, m.capabilities])
+      : []);
+    inputs.push([input, model?.providerId, model?.id, model?.available, model?.supportedModes, model?.capabilities,
+      model && models.includes(model), alternatives]);
+    const take = node.data.takeHistory?.[node.data.activeTakeIndex ?? -1];
+    const assets = node.data.outputAssets;
+    if (rows[i].state !== 'run' || node.data.stale || node.data.status !== 'completed' ||
+        !take?.inputFingerprint || !assets?.length || !['image', 'video'].includes(node.type) ||
+        take.modelId !== node.data.model || (node.data.providerId && take.providerId !== node.data.providerId)) continue;
+    try {
+      if (take.inputFingerprint !== await takeFingerprint(store, projectId, input, assets)) continue;
+      for (const ref of assets) {
+        if (ref.kind !== 'image' && ref.kind !== 'video') throw new Error('Unexpected take output');
+        await assertValidMediaInputs([{ kind: ref.kind, absPath: await store.resolveAssetAbsolutePath(projectId, ref.relativePath) }]);
+      }
+      rows[i].state = 'reuse';
+    } catch {
+      // A missing or damaged prior result must be regenerated.
+    }
+  }
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const pending = rows.filter(row => row.state !== 'reuse');
+  for (const row of pending) {
+    for (const edge of canvas.edges) {
+      const downstream = edge.source === row.id && byId.get(edge.target);
+      if (downstream && downstream.state === 'reuse') {
+        downstream.state = 'run';
+        pending.push(downstream);
+      }
+    }
+  }
+  return { rows, signature: digest([canvas.id, revision, scope, rows, inputs]) };
+}
+
+export function confirmRun(review: RunReview, confirmation: RunConfirmation, canvas: CanvasDocument,
+  models: readonly ModelDescriptor[], project: ProjectMetadata) {
+  const invalid = () => new NodeValidationError('画布、输入或可用规格已变化，请重新检查。 Recheck the canvas, inputs and available settings.');
+  if (!confirmation || review.signature !== confirmation.signature || !confirmation.selections ||
+      typeof confirmation.selections !== 'object' || Array.isArray(confirmation.selections)) throw invalid();
+  const overrides = new Map<string, RunChoice>();
+  const nodeIds: string[] = [];
+  for (const row of review.rows) {
+    if (row.state === 'reuse') continue;
+    nodeIds.push(row.id);
+    if (row.state !== 'blocked') continue;
+    const index = confirmation.selections[row.id];
+    if (!Object.hasOwn(confirmation.selections, row.id) || !Number.isInteger(index) || !row.choices[index]) throw invalid();
+    overrides.set(row.id, row.choices[index]);
+  }
+  if (!nodeIds.length || !overrides.size || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
+  const snapshot = { ...canvas, nodes: canvas.nodes.map(n => applyNodeOverrides(n, { ...overrides.get(n.id) })) };
+  const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models);
+  if (issue) throw new NodeValidationError(issue.message, issue.code);
+  return { nodeIds, overrides, snapshot };
+}

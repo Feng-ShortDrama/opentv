@@ -1751,8 +1751,10 @@ test('OPEND-7130: REST take switch restores the audio provider and reconciles bo
   await assertAudio(2, byteplus, 'opendesign-account', 'bp2');
   await assertAudio(0, eleven, 'opendesign-account', 'el1');
   const imageData = await postTake(imageNode.id, 0);
-  assert.equal(imageData.model, 'google/nano-banana-3-lite/text-to-image');
-  assert.equal(imageData.providerId, 'byok');
+  assert.equal(imageData.model, 'google/nano-banana-3/text-to-image');
+  assert.equal(imageData.providerId, 'atlascloud');
+  assert.equal(imageData.takeHistory?.[0]?.modelId, 'google/nano-banana-3-lite/text-to-image');
+  assert.equal(imageData.takeHistory?.[0]?.providerId, 'byok');
 });
 
 test('OpenDesign family matching and capability pools honor requested sub-modality modes', async (t) => {

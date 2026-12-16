@@ -1,3 +1,4 @@
+import type { RunConfirmation, RunReview } from '@shared/run-review';
 import type { MediaHealthMap } from '@shared/media-refs';
 import type { AgentContext, PendingSelection, SendOptions } from './agentSend';
 import { getHost, nativeTheme } from '../host';
@@ -782,6 +783,7 @@ export interface AppState {
   canvasInputMode: CanvasInputMode;
   canvasScrollbarMode: CanvasScrollbarMode;
   syncState: 'synced' | 'syncing' | 'error';
+  runReview?: { review: RunReview; finish: (selection?: RunConfirmation) => void };
   modal: ModalState;
   toasts: ToastItem[];
   sessionExpired: boolean;
@@ -1353,6 +1355,37 @@ function createAppStore(
       return;
     }
     return saved.revision;
+  }
+
+  async function reviewBeforeRun(doc: CanvasDocument, scope: WorkflowScope, revision: string) {
+    const initial = store.getState();
+    const zh = initial.locale === 'zh-CN';
+    const current = () => stillOnCanvas(doc) &&
+      store.getState().accountStatus?.accountScope === initial.accountStatus?.accountScope &&
+      store.getState().models === initial.models;
+    try {
+      const review = await api.reviewRun(doc.projectId, doc.id, scope, revision);
+      if (!current() || !review.rows.some(row => row.state === 'blocked')) {
+        initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
+        return;
+      }
+      store.getState().runReview?.finish();
+      const confirmation = await new Promise<RunConfirmation | undefined>(resolve => {
+        const cancel = () => finish();
+        const finish = (value?: RunConfirmation) => {
+          signal.removeEventListener('abort', cancel);
+          if (store.getState().runReview?.finish === finish) store.setState({ runReview: undefined });
+          resolve(value);
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+        store.setState({ runReview: { review, finish } });
+      });
+      if (!confirmation) return;
+      if (current()) return confirmation;
+      initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
+    } catch (err) {
+      initial.pushToast(err instanceof Error ? err.message : zh ? '请重新检查画布。' : 'Check the canvas again.', 'error');
+    }
   }
 
   let bootstrapPromise: Promise<void> | null = null;
@@ -3219,6 +3252,9 @@ function createAppStore(
     // saving canvas, optimistic running state, or creating any job.
     const activeEntities = get().getActiveProject()?.entities;
     const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
+    const { reviewRow } = await import('@shared/run-review');
+    const needsReview = Boolean(currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
+      reviewRow(currentCanvas, targetNode, models, new Set([nodeId])).state === 'blocked');
     if (targetNode) {
       const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
         overrides,
@@ -3227,7 +3263,7 @@ function createAppStore(
         models,
         mediaHealth,
       });
-      if (validationIssue) {
+      if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
         get().pushToast(validationIssue.message, 'warning');
         return;
       }
@@ -3309,6 +3345,9 @@ function createAppStore(
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
     if (!revision) return;
+    const confirmation = needsReview && currentCanvas
+      ? await reviewBeforeRun(currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
+    if (needsReview && !confirmation) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
     if (onTarget()) get().updateNode(
       nodeId,
@@ -3323,7 +3362,7 @@ function createAppStore(
       false,
     );
     try {
-      const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope);
+      const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, confirmation);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
@@ -3414,8 +3453,12 @@ function createAppStore(
     const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
     const activeEntities = get().getActiveProject()?.entities;
     const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
+    const { reviewRow } = await import('@shared/run-review');
+    const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
+    const needsReview = canvas && activeNodes.some(n =>
+      requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds).state === 'blocked');
     const validationIssue = validateCanvasWorkflowInputs(canvas, nodeIds, locale, activeEntities, models, mediaHealth);
-    if (validationIssue) {
+    if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
       get().pushToast(validationIssue.message, 'warning');
       return;
     }
@@ -3488,8 +3531,10 @@ function createAppStore(
     if (!stillOnCanvas(canvas)) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
     if (!revision) return;
+    const confirmation = needsReview ? await reviewBeforeRun(canvas, scope, revision) : undefined;
+    if (needsReview && !confirmation) return;
     try {
-      const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope);
+      const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, confirmation);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }

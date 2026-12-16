@@ -1,3 +1,5 @@
+import { fingerprint, takeFingerprint } from './run-review.ts';
+import type { RunChoice } from '../../shared/run-review.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -215,6 +217,7 @@ export interface RunNodeOptions extends ExecutionOptions {
 }
 
 export interface RunWorkflowOptions extends ExecutionOptions {
+  reviewedOverrides?: ReadonlyMap<string, RunChoice>;
   onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
   signal?: AbortSignal;
@@ -1483,6 +1486,9 @@ export class WorkflowExecutor {
       new Map([[effectiveNode.id, validationContext]]),
     );
 
+    const inputFingerprint = effectiveNode.type === 'image' || effectiveNode.type === 'video'
+      ? await fingerprint(this.store, project, canvas, effectiveNode).catch(() => undefined)
+      : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
     const receipt = new ExecutionReceipt(project.rootDir, canvas.id, nodeId, options.idempotencyKey?.trim());
@@ -1559,6 +1565,7 @@ export class WorkflowExecutor {
         options.idempotencyKey?.trim() || `${jobId}:${effectiveNode.id}`;
       // Effective generation params resolved for the provider call, persisted on the take.
       let resolvedTakeAspectRatio: AspectRatio | undefined;
+      let resolvedTakeResolution = effectiveNode.data.resolution;
       let resolvedTakeDurationSec: number | undefined;
 
       const mediaRoute = { requiredProviderId, providerId: effectiveNode.data.providerId };
@@ -1758,6 +1765,7 @@ export class WorkflowExecutor {
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
+        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -1774,7 +1782,7 @@ export class WorkflowExecutor {
           prompt: videoPrompt,
           negativePrompt: effectiveNode.data.negativePrompt,
           aspectRatio,
-          resolution: effectiveNode.data.resolution ?? (atlasUpscalerId('video', effectiveNode.data) ? undefined : '720p'),
+          resolution: resolvedTakeResolution,
           durationSec,
           generateAudio: effectiveNode.data.generateAudio ?? false,
           firstFramePath,
@@ -1810,7 +1818,6 @@ export class WorkflowExecutor {
             model: usedModel,
             prompt: combinedPrompt,
             source: 'generated',
-            durationSec,
           });
           let emittedAsset = saved;
           try {
@@ -1824,7 +1831,7 @@ export class WorkflowExecutor {
               saved.relativePath,
               {
                 ...saved,
-                durationSec: probe.durationSec || durationSec,
+                durationSec: probe.hasVideo && probe.durationSec > 0 ? probe.durationSec : undefined,
                 width: probe.width || undefined,
                 height: probe.height || undefined,
               },
@@ -2028,8 +2035,15 @@ export class WorkflowExecutor {
         ...(isVisualNode && resolvedTakeAspectRatio !== undefined
           ? { aspectRatio: resolvedTakeAspectRatio }
           : {}),
-        ...(isVisualNode && effectiveNode.data.resolution !== undefined
-          ? { resolution: effectiveNode.data.resolution }
+        ...(isVisualNode && resolvedTakeResolution !== undefined
+          ? { resolution: resolvedTakeResolution }
+          : {}),
+        ...(effectiveNode.type === 'image' || effectiveNode.type === 'video'
+          ? {
+              mode: validationContext.mode,
+              outputMetadataSource: 'file' as const,
+              ...(effectiveNode.type === 'image' ? { outscale: effectiveNode.data.outscale } : {}),
+            }
           : {}),
         ...((effectiveNode.type === 'video' || effectiveNode.type === 'audio') &&
         resolvedTakeDurationSec !== undefined
@@ -2045,6 +2059,10 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
+      if (inputFingerprint && updatePatch.outputAssets?.length) {
+        take.inputFingerprint = await takeFingerprint(this.store, project.id, inputFingerprint, updatePatch.outputAssets)
+          .catch(() => undefined);
+      }
       const nextTakes = [...(latestNode.data.takeHistory ?? []), take];
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
@@ -2221,13 +2239,19 @@ export class WorkflowExecutor {
           ...(enrichedOutputs.assets ? { outputAssets: enrichedOutputs.assets } : {}),
           ...(nextTakeHistory ? { takeHistory: nextTakeHistory } : {}),
           ...(chosen.textContent !== undefined ? { outputText: chosen.textContent } : {}),
-          ...(chosen.modelId ? { model: chosen.modelId, providerId: chosen.providerId } : {}),
-          ...(chosen.aspectRatio !== undefined ? { aspectRatio: chosen.aspectRatio } : {}),
-          ...(chosen.resolution !== undefined ? { resolution: chosen.resolution } : {}),
-          ...(chosen.durationSec !== undefined ? { durationSec: chosen.durationSec } : {}),
           ...(chosen.costUsd !== undefined ? { lastCostUsd: chosen.costUsd } : {}),
           ...(chosen.durationMs !== undefined ? { lastDurationMs: chosen.durationMs } : {}),
         };
+        // Selecting a visual result must not replace the next run's settings.
+        if (existing.type !== 'image' && existing.type !== 'video') {
+          if (chosen.modelId) {
+            dataPatch.model = chosen.modelId;
+            dataPatch.providerId = chosen.providerId;
+          }
+          if (chosen.aspectRatio !== undefined) dataPatch.aspectRatio = chosen.aspectRatio;
+          if (chosen.resolution !== undefined) dataPatch.resolution = chosen.resolution;
+          if (chosen.durationSec !== undefined) dataPatch.durationSec = chosen.durationSec;
+        }
         if (existing.type === 'audio') {
           if (chosen.providerId) dataPatch.providerId = chosen.providerId;
           reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
@@ -2536,7 +2560,8 @@ export class WorkflowExecutor {
         (_, index) => level.slice(index * concurrency, (index + 1) * concurrency)));
       for (const batch of batches) {
         for (const original of batch) {
-          const { node, requiredProviderId } = bindExecutionProvider(original, options);
+          const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
+          const { node, requiredProviderId } = bindExecutionProvider(requested, options);
           try {
             const { upstream, videoMode, firstFramePath, lastFramePath } = await this.prepareAndValidateNodeInputs(
               project,
@@ -2633,6 +2658,7 @@ export class WorkflowExecutor {
                 requiredProviderId: options.requiredProviderId,
                 requiredProviderIds: options.requiredProviderIds,
                 conversationKey: options.conversationKey,
+                overrides: options.reviewedOverrides?.get(node.id),
                 autoCreateWorkflow: false,
                 signal,
                 idempotencyKey: `${workflowIdempotencyKey}:${node.id}`,

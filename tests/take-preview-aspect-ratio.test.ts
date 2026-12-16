@@ -390,14 +390,17 @@ test('OPEND-7194: image takes persist actual dimensions and take spec across clo
   assert.equal(switchedToV1.node.data.activeTakeIndex, 0);
   assert.equal(switchedToV1.node.data.outputAssets?.[0]?.width, 1584);
   assert.equal(switchedToV1.node.data.outputAssets?.[0]?.height, 2816);
-  assert.equal(switchedToV1.node.data.aspectRatio, '9:16');
-  assert.equal(switchedToV1.node.data.resolution, '2K');
+  assert.equal(switchedToV1.node.data.takeHistory?.[0]?.aspectRatio, '9:16');
+  assert.equal(switchedToV1.node.data.takeHistory?.[0]?.resolution, '2K');
+  assert.equal(switchedToV1.node.data.aspectRatio, '16:9');
+  assert.equal(switchedToV1.node.data.resolution, '1K');
 
   const switchedToV2 = await reopenedExecutor.selectNodeTake(project.id, canvas.id, node.id, 1);
   assert.equal(switchedToV2.node.data.outputAssets?.[0]?.width, 2816);
   assert.equal(switchedToV2.node.data.outputAssets?.[0]?.height, 1584);
   assert.equal(switchedToV2.node.data.aspectRatio, '16:9');
-  assert.equal(switchedToV2.node.data.resolution, '2K');
+  assert.equal(switchedToV2.node.data.takeHistory?.[1]?.resolution, '2K');
+  assert.equal(switchedToV2.node.data.resolution, '1K');
 
   const switchedToV3 = await reopenedExecutor.selectNodeTake(project.id, canvas.id, node.id, 2);
   assert.equal(switchedToV3.node.data.outputAssets?.[0]?.width, 1280);
@@ -406,7 +409,7 @@ test('OPEND-7194: image takes persist actual dimensions and take spec across clo
   assert.equal(switchedToV3.node.data.resolution, '1K');
 });
 
-test('OPEND-7194: takes record resolved aspectRatio inherited from project and switching back restores it', async (context) => {
+test('OPEND-7194: switching to a take with inherited aspectRatio preserves the next request', async (context) => {
   const { store, executor } = await setupArkHarness(context);
   const { project, canvas } = await store.createProject({ name: 'Inherited Aspect Takes', aspectRatio: '9:16' });
   const { node } = await store.addNode(project.id, canvas.id, {
@@ -433,9 +436,11 @@ test('OPEND-7194: takes record resolved aspectRatio inherited from project and s
   const r2 = await executor.runNode(project.id, canvas.id, node.id);
   assert.equal(r2.node.data.takeHistory?.[1]?.aspectRatio, '16:9');
 
-  // Switching back to v1 restores the inherited 9:16 effective aspect ratio
+  // The selected version is portrait and the editable settings remain landscape.
   const switchedToV1 = await executor.selectNodeTake(project.id, canvas.id, node.id, 0);
-  assert.equal(switchedToV1.node.data.aspectRatio, '9:16');
+  assert.equal(switchedToV1.node.data.takeHistory?.[0]?.aspectRatio, '9:16');
+  assert.equal(switchedToV1.node.data.outputAssets?.[0]?.height, 2816);
+  assert.equal(switchedToV1.node.data.aspectRatio, '16:9');
   const switchedToV2 = await executor.selectNodeTake(project.id, canvas.id, node.id, 1);
   assert.equal(switchedToV2.node.data.aspectRatio, '16:9');
 });
@@ -471,7 +476,10 @@ test('OPEND-7194: legacy takeHistory missing width/height is backfilled from rea
       activeTakeIndex: 1,
       takeHistory: [
         { id: 'take-legacy-1', createdAt: v1Saved.createdAt, prompt: 'v1', outputAssets: [legacyV1Ref] },
-        { id: 'take-legacy-2', createdAt: v2Saved.createdAt, prompt: 'v2', outputAssets: [legacyV2Ref] },
+        {
+          id: 'take-legacy-2', createdAt: v2Saved.createdAt, prompt: 'v2', outputAssets: [legacyV2Ref],
+          aspectRatio: '9:16', resolution: '2K', modelId: 'old-model',
+        },
       ],
     },
   });
@@ -503,6 +511,9 @@ test('OPEND-7194: legacy takeHistory missing width/height is backfilled from rea
   )) as { node: typeof node };
   assert.equal(mcpRes.node.data.outputAssets?.[0]?.width, 1280);
   assert.equal(mcpRes.node.data.outputAssets?.[0]?.height, 720);
+  assert.equal(mcpRes.node.data.model, undefined);
+  assert.equal(mcpRes.node.data.aspectRatio, '16:9');
+  assert.equal(mcpRes.node.data.resolution, '1K');
 
   // Also verify importAssetFile and registerExistingAsset extract real image dimensions
   const externalPng = path.join(root, 'external-portrait.png');

@@ -13,6 +13,7 @@ import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
+import { activeVisualTake, measuredSpecs, outputDuration } from '@/utils/takeSpecs';
 
 function fmtSec(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -30,6 +31,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
 
+  const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
   const videoUrl = output
     ? api.getAssetFileUrl(activeProjectId, output)
@@ -37,13 +39,12 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ? (getUploadPreviewUrl(id) ?? '')
       : '';
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const fallbackDurationRef = useRef(output?.durationSec ?? nodeData.durationSec ?? 0);
-  fallbackDurationRef.current = output?.durationSec ?? nodeData.durationSec ?? 0;
+  const fileDuration = outputDuration(nodeData) ?? 0;
 
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(output?.durationSec ?? nodeData.durationSec ?? 0);
+  const [duration, setDuration] = useState(fileDuration);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
   const eyebrowRight =
@@ -69,23 +70,24 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   useLayoutEffect(() => {
     setPlaying(false);
     setCurrentTime(0);
-    setDuration(fallbackDurationRef.current);
+    setDuration(fileDuration);
     const el = videoRef.current;
     if (el && videoUrl && el.readyState >= 1) {
       syncNaturalDimensions(el, videoUrl);
       if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
     }
-  }, [videoUrl, syncNaturalDimensions]);
+  }, [videoUrl, fileDuration, syncNaturalDimensions]);
 
   const activeNatural = naturalDims?.url === videoUrl ? naturalDims : null;
   const { width, cssAspect, mediaWidth, mediaHeight } = resolveMediaStageLayout({
-    aspectRatio: nodeData.aspectRatio,
+    aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
     asset: videoUrl ? output : null,
     natural: activeNatural,
   });
-  const modelShort = formatShortModelName(nodeData.model, models);
-  const sizeLabel = mediaWidth && mediaHeight ? `${mediaWidth}×${mediaHeight}` : nodeData.aspectRatio;
-  const previewSubtitle = [modelShort, sizeLabel, nodeData.resolution?.toUpperCase(), nodeData.durationSec ? `${nodeData.durationSec}s` : '']
+  const previewSubtitle = [
+    formatShortModelName(take?.modelId, models),
+    measuredSpecs('video', isZh, mediaWidth, mediaHeight, duration),
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -223,7 +225,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               onPreview={handleSeek}
               onCommit={handleSeek}
             />
-            <span className="otv-video-hud-time">{fmtSec(duration)}</span>
+            <span className="otv-video-hud-time">{duration ? fmtSec(duration) : '–:––'}</span>
             <Button
               type="button"
               variant="plain"

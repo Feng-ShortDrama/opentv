@@ -1,3 +1,4 @@
+import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
@@ -3052,6 +3053,14 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             for (const path of context.imagePaths ?? []) {
               if (!path.startsWith('__planned_image__:')) await arkImageInput(path, true);
             }
+          }
+          continue;
+        }
+        if (type === 'video' && rawModel && modeLower !== 'upscale' &&
+            (data.durationSec !== undefined || data.resolution)) {
+          const { model } = await service.resolveModel(rawModel, type, data.providerId, signal, context);
+          if (videoChoices(data, model).length) {
+            throw new ModelUnavailableError(model.id, '当前镜头的时长或分辨率不受支持，请先选择兼容规格。 Choose a supported duration and resolution.');
           }
           continue;
         }
