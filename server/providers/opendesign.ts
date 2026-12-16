@@ -2126,7 +2126,7 @@ async function listOpenDesignMediaModelsDetailed(
   }
   const staleModels = () => {
     if (!matchingCache) return [];
-    const models = matchingCache.models.map(model => {
+    const asStale = (model: ModelDescriptor) => {
       const stale = isLiteModelId(model.id) ? withoutPrice(model) : model;
       if (!stale.capabilities?.supportsOmniReferenceExtend) return stale;
       return {
@@ -2134,9 +2134,11 @@ async function listOpenDesignMediaModelsDetailed(
         capabilities: { ...stale.capabilities, supportsOmniReferenceExtend: false },
         supportedModes: stale.supportedModes?.filter(mode => mode !== 'video-extend'),
       };
-    });
-    if (!hasWorkflowAccount() && cachedModels === matchingCache) cachedModels = { ...matchingCache, models, speechModels: undefined };
-    return models;
+    };
+    const models = matchingCache.models.map(asStale);
+    const speechModels = matchingCache.speechModels?.then(resolved => resolved.map(asStale));
+    if (!hasWorkflowAccount() && cachedModels === matchingCache) cachedModels = { ...matchingCache, models, speechModels };
+    return includeSpeechChoices && speechModels ? speechModels : models;
   };
 
   try {
@@ -2151,7 +2153,7 @@ async function listOpenDesignMediaModelsDetailed(
     });
     if (!res.ok) {
       return {
-        models: staleModels(),
+        models: await staleModels(),
         status: res.status,
         warning: {
           providerId: 'opendesign-account',
@@ -2187,7 +2189,7 @@ async function listOpenDesignMediaModelsDetailed(
     return { models: await readModels(catalog) };
   } catch {
     return {
-      models: staleModels(),
+      models: await staleModels(),
       warning: {
         providerId: 'opendesign-account',
         code: 'media_catalog_failed',
@@ -2881,6 +2883,20 @@ export async function generateOpenDesignVideo(opts: {
     duration: payload.duration,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
+}
+
+// A partial catalog can describe a valid voice, but it is not enough to start a
+// multi-node workflow. Verify the individual schema before any upstream work.
+export async function validateOpenDesignSpeechVoice(
+  model: ModelDescriptor, requested: string | undefined, options: GetAccountStatusOptions, signal?: AbortSignal,
+) {
+  const auth = await getOpenDesignBearer(options);
+  if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
+  const modelId = stripProviderPrefix(model.id);
+  const resolved = await loadSpeechModel(auth, modelId, model, signal);
+  if (!resolveSpeechVoice(resolved, requested)) {
+    throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
+  }
 }
 
 export async function generateOpenDesignAudio(opts: {

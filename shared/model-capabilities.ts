@@ -184,7 +184,10 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   const account = model?.providerKind === 'opendesign-account';
   const required = model?.capabilities?.voiceRequired;
   // A model with no voice parameter can record a voiceover without a voice ID on every take.
-  const builtIn = model && !voices.length && !required && !account && !hasNamedVoice;
+  const canUseBuiltIn = model?.providerKind === 'openai-compatible' && !voices.length && !required;
+  const builtIn = model && !voices.length && !required && !account &&
+    (!hasNamedVoice || (canUseBuiltIn && data.voiceSource === 'built-in'));
+  const acceptsVoiceId = model?.providerKind === 'atlascloud' && !!model.capabilities?.acceptsVoiceId;
   const needsConfirmation = Boolean(conflict || (!requested && hasHistory && !builtIn));
   const verified = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
   // An omitted enum (even with a default) cannot invalidate an explicit ID. Never carry
@@ -192,14 +195,14 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   const prior = data.previousVoice;
   const inherited = prior && prior.voiceId === requested && (prior.model !== model?.id || prior.providerId !== model?.providerId);
   const unlisted = !verified && !needsConfirmation && !inherited && requested &&
-    !model?.capabilities?.voices?.length && (account || (!required && model?.providerKind === 'openai-compatible'));
+    !model?.capabilities?.voices?.length && (account || acceptsVoiceId || (!required && model?.providerKind === 'openai-compatible'));
   const voice = verified || (unlisted ? requested : undefined);
   const source = requested ? data.voiceSource === 'default' ? 'default' : 'selected' : voice ? 'default' : undefined;
   // A new account shot may have only a model ID while its individual schema is unavailable.
   // Defer to dispatch without choosing a voice, never bypass an existing shot's confirmation.
   const blocked = !voice && Boolean(requested || needsConfirmation || voices.length || required);
   const pendingVerification = account && !blocked && (Boolean(unlisted) || !voice);
-  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification } as const;
+  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification, canUseBuiltIn, acceptsVoiceId } as const;
 }
 
 // A shot keeps its own previous model and voice. Changing a model never consents to replacing a voice.
@@ -216,6 +219,10 @@ export function speechVoicePatch(current: SpeechData, patch: SpeechData, model?:
     source: current.voiceSource === 'default' ? 'default' : 'selected',
   } : prior;
   const restore = changed && prior && prior.model === next.model && prior.providerId === next.providerId ? prior : undefined;
+  if (!changed && !nonSpeech && !explicit && next.voiceSource === 'built-in' &&
+      speechVoiceState(model, next).canUseBuiltIn) {
+    return { previousVoice: prior, voiceId: undefined, speakerVoice: undefined, voiceSource: 'built-in' };
+  }
   const voice = nonSpeech ? undefined : explicit?.trim() ?? restore?.voiceId ?? old ?? prior?.voiceId;
   const source = explicit !== undefined ? (voice ? 'selected' : 'unconfirmed')
     : restore?.source ?? (old ? current.voiceSource : prior?.source);

@@ -353,7 +353,20 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
           ))}
         </div>
       )}
-      {(state.pendingVerification || (blocked && !voices.length)) && (
+      {blocked && state.canUseBuiltIn && (
+        <Button type="button" size="xs" variant="primary"
+          onClick={() => apply({ voiceId: '', speakerVoice: '', voiceSource: 'built-in' })}>
+          {isZh ? '本镜使用内置音色' : 'Use built-in voice for this shot'}
+        </Button>
+      )}
+      {state.acceptsVoiceId && (
+        <label className="otv-form-stack">
+          {isZh ? '音色 ID' : 'Voice ID'}
+          <input type="text" value={draft ?? ''} placeholder={isZh ? '输入模型支持的音色 ID' : 'Enter a supported voice ID'}
+            onChange={event => setDraft(event.target.value)} />
+        </label>
+      )}
+      {(state.pendingVerification || (blocked && !voices.length && !state.canUseBuiltIn && !state.acceptsVoiceId)) && (
         <Button type="button" variant="secondary" size="xs" loading={refreshing}
           onClick={async () => {
             setRefreshing(true);
@@ -373,12 +386,12 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
           {isZh ? '恢复原模型' : 'Restore model'} · {speechVoiceLabel(previous.voiceId, isZh)}
         </Button>
       )}
-      {voices.length > 0 && (
+      {(voices.length > 0 || state.acceptsVoiceId) && (
         <>
           <span className="otv-subtle">{isZh ? '只改本镜，确认后不会自动生成。' : 'Only this shot changes. Generating is a separate step.'}</span>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-4)' }}>
             <Button type="button" size="xs" variant="plain" onClick={cancel}>{isZh ? '取消' : 'Cancel'}</Button>
-            <Button type="button" size="xs" variant="primary" disabled={!draft || !voices.includes(draft)}
+            <Button type="button" size="xs" variant="primary" disabled={!draft?.trim() || (!state.acceptsVoiceId && !voices.includes(draft))}
               onClick={() => apply({ voiceId: draft, speakerVoice: draft })}>
               {isZh ? '确认音色' : 'Confirm voice'}
             </Button>
@@ -1031,6 +1044,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const voiceBlocked = supportsTtsVoice && nodeModelCheck.catalogState === 'ready' && voiceState.blocked;
   const displayedVoice = voiceState.voice ?? (!voiceBlocked ? voiceState.requested : undefined);
   const voiceLabel = displayedVoice ? speechVoiceLabel(displayedVoice, isZh)
+    : voiceState.canUseBuiltIn && node.data.voiceSource === 'built-in' ? (isZh ? '内置音色' : 'Built-in voice')
     : voiceState.pendingVerification ? (isZh ? '音色待核验' : 'Voice pending')
     : voiceBlocked ? (isZh ? '选择音色' : 'Choose voice') : (isZh ? '模型默认' : 'Model default');
   const isRunBlocked = voiceBlocked || !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);

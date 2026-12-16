@@ -91,6 +91,7 @@ import {
   withWorkflowAccount,
   hasWorkflowAccount,
   generateOpenDesignAudio,
+  validateOpenDesignSpeechVoice,
   generateOpenDesignImage,
   generateOpenDesignText,
   generateOpenDesignVideo,
@@ -2906,6 +2907,10 @@ export class ProviderService {
     throw new Error(`Provider "${provider.id}" does not support video generation.`);
   }
 
+  async validateSpeechVoice(model: ModelDescriptor, requested?: string, signal?: AbortSignal) {
+    await validateOpenDesignSpeechVoice(model, requested, await this.getOpenDesignScopeOptions(), signal);
+  }
+
   async generateAudio(req: AudioGenerationRequest): Promise<MediaGenerationResult> {
     const { model, provider } = await this.resolveModel(req.model, 'audio', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
@@ -3109,6 +3114,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           if (state.blocked) {
             throw new ModelUnavailableError(model.id, `${data.label || id}: choose a supported voice for this shot. 请为本镜选择可用音色。`);
           }
+          if (state.pendingVerification) await service.validateSpeechVoice(model, state.requested, signal);
           continue;
         }
         if (type === 'video' && context.mode === 'lipsync' && context.hasAudioInput) {

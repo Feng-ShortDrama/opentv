@@ -31,6 +31,7 @@ const DEFAULT_POLL_INTERVAL_MS = 3_000;
 
 export interface AtlasCloudModelSchemaProperty {
   type?: string;
+  required?: boolean;
   enum?: Array<string | number>;
   default?: string | number | boolean;
   description?: string;
@@ -313,9 +314,11 @@ export async function fetchAtlasCloudModels(options: {
       }
     }
 
-    if (!options.preview) await Promise.all([...liveMap.values()].filter(atlasUpscaler).map(async model => {
+    if (!options.preview) await Promise.all([...liveMap.values()].map(async model => {
+      const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
+      if (!speech && !atlasUpscaler(model)) return;
       const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
-      liveMap.set(model.id, withUpscaleSchema(model, schema));
+      liveMap.set(model.id, speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
     }));
     const ordered: ModelDescriptor[] = [];
     for (const preset of CURATED_MODELS) {
@@ -345,6 +348,23 @@ export async function fetchAtlasCloudModels(options: {
     }
     return [...merged.values()];
   }
+}
+
+export function withSpeechSchema(
+  model: ModelDescriptor,
+  schema: Record<string, AtlasCloudModelSchemaProperty> | null,
+): ModelDescriptor {
+  const spec = schema?.voice;
+  if (!spec) return model;
+  const voices = Array.isArray(spec.enum) ? [...new Set(spec.enum.map(id => String(id).trim()).filter(Boolean))] : [];
+  const preferred = typeof spec.default === 'string' ? spec.default.trim() : '';
+  const defaultVoice = voices.length ? voices.find(id => id.toLowerCase() === preferred.toLowerCase()) : preferred || undefined;
+  return {
+    ...model, capabilities: {
+      ...model.capabilities, voices, defaultVoice, voiceRequired: spec.required === true,
+      acceptsVoiceId: !voices.length && spec.type === 'string',
+    },
+  };
 }
 
 export function withUpscaleSchema(
@@ -399,6 +419,10 @@ async function readAtlasSchema(resolvedId: string, url?: string, signal?: AbortS
       | Record<string, AtlasCloudModelSchemaProperty>
       | undefined;
     if (!props || typeof props !== 'object') return null;
+    const required = inputSchema?.required ?? raw.required;
+    if (props.voice && Array.isArray(required) && required.includes('voice')) {
+      props.voice = { ...props.voice, required: true };
+    }
     schemaCache.set(schemaUrl, { fetchedAt: Date.now(), properties: props });
     return props;
   } catch {
@@ -1315,11 +1339,15 @@ export async function generateAtlasAudio(opts: {
   let voiceId: string | undefined;
   if (isTts) {
     if (!opts.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
-    const voices = schema?.voice?.enum?.length ? schema.voice.enum.map(String) : getSpeechVoices(curated);
-    const preferred = typeof schema?.voice?.default === 'string' ? schema.voice.default : curated?.capabilities?.defaultVoice;
-    const requested = opts.voice?.trim() || preferred;
-    voiceId = voices.length ? voices.find(item => item.toLowerCase() === requested?.toLowerCase()) : preferred;
-    if ((!voiceId && (requested || voices.length || schema?.voice)) || (!voices.length && requested !== preferred)) {
+    const entry = withSpeechSchema(curated ?? {
+      id: model, providerId: 'atlascloud', providerKind: 'atlascloud', modality: 'audio', categories,
+      costTier: 'standard', name: model, displayName: model,
+    }, schema);
+    const voices = getSpeechVoices(entry);
+    const requested = opts.voice?.trim() || entry.capabilities?.defaultVoice;
+    voiceId = entry.capabilities?.acceptsVoiceId
+      ? requested : voices.find(item => item.toLowerCase() === requested?.toLowerCase());
+    if (!voiceId && (requested || voices.length || entry.capabilities?.voiceRequired)) {
       throw new Error('Choose a supported voice for this shot. 请为本镜选择可用音色。');
     }
     if (voiceId) payload.voice = voiceId;

@@ -402,7 +402,7 @@ test('OPEND-7130: an empty account catalog defers a new shot to the schema witho
       model: partial.id, providerId: partial.providerId, prompt: '对白' },
   };
   const adapter = createWorkflowProviderAdapter(providers);
-  await adapter.validateMediaBindings([target]);
+  await assert.rejects(adapter.validateMediaBindings([target]), /voice schema unavailable/);
   const previousVoice = { model: 'opendesign:old', providerId: partial.providerId, voiceId: 'old', source: 'selected' } as const;
   for (const history of [
     { voiceSource: 'unconfirmed' as const },
@@ -419,6 +419,48 @@ test('OPEND-7130: an empty account catalog defers a new shot to the schema witho
   assert.equal(audio.length, 0);
   await generateOpenDesignAudio({ model, prompt: '对白', voice: ' el1 ' });
   assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el1']);
+});
+
+test('OPEND-7130: a stale catalog retains speech choices resolved before the outage', async t => {
+  const { state, signIn, providers, audio } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech' }];
+  await signIn();
+  const list = (refresh: boolean) => providers.listModelsWithWarnings({ providerId: 'opendesign-account', modality: 'audio', refresh });
+  assert.deepEqual((await list(false)).models[0].capabilities?.voices, ['el1', 'el2']);
+  state.mediaStatus = state.speechSchemaStatus = 503;
+  const stale = await list(true);
+  assert.equal(stale.warnings[0].code, 'media_catalog_failed');
+  assert.deepEqual(stale.models[0].capabilities?.voices, ['el1', 'el2']);
+  assert.equal(state.requests.filter(url => url.endsWith('/schema')).length, 1);
+  assert.equal(audio.length, 0);
+});
+
+test('OPEND-7130: an unverified voice stops the entire workflow before any upstream generation', async t => {
+  const { state, signIn, providers, runtime, home } = await createCatalogFixture(t);
+  state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech' }, { model: 'nano-banana-3', kind: 'image' }];
+  state.speechSchemaStatus = 503;
+  await signIn();
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { project, canvas } = await studio.store.createProject({ name: 'Speech guard' });
+  const providerId = 'opendesign-account';
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'image', type: 'image', data: { model: 'opendesign:nano-banana-3', providerId, prompt: 'Rain' },
+  });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'speech', type: 'audio', data: { model: 'opendesign:elevenlabs-v3', providerId, prompt: '对白',
+      mode: 'text-to-speech', voiceId: 'old', previousVoice: { model: 'opendesign:old', providerId, voiceId: 'old', source: 'selected' } },
+  });
+  const run = () => studio.executor.runWorkflow(project.id, canvas.id, { all: true });
+  await assert.rejects(run(), /supported voice/);
+  // Legacy projects can have the inherited ID without previousVoice metadata.
+  await studio.store.updateNode(project.id, canvas.id, 'speech', { data: { previousVoice: undefined } });
+  await assert.rejects(run(), /voice schema unavailable/);
+  assert.equal(studio.executor.listJobs(project.id).length, 0);
+  assert.deepEqual(state.requests.filter(url => url.startsWith('POST ')), []);
 });
 
 test('OPEND-7130: a default alone is not an exhaustive voice list', async t => {
@@ -836,6 +878,15 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   assert.deepEqual([track.data.model, track.data.providerId, track.data.mode, track.data.voiceId, track.data.speakerVoice],
     ['byteplus-tts-2', 'byok', 'text-to-speech', 'el2', 'el2']);
   assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /选择音色/);
+  await page.click(paramsButton);
+  await choose(popoverButtons, '使用内置音色');
+  assert.match(await page.$eval(paramsButton, button => button.textContent), /内置音色/);
+  assert.equal(await page.$('[data-testid="dock-run-btn"]:disabled'), null);
+  await page.waitForNetworkIdle();
+  const confirmed = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(item => item.id === track.id)!;
+  assert.deepEqual([confirmed.data.voiceId, confirmed.data.speakerVoice, confirmed.data.voiceSource,
+    confirmed.data.previousVoice?.voiceId], [undefined, undefined, 'built-in', 'el2']);
+  assert.equal(state.requests.some(request => request.startsWith('POST /api/v1/media/audio/')), false);
   const chooseMode = async (label: string) => {
     await page.click('[data-testid="dock-modes-btn"]');
     await choose('.otv-dock-popover-modes .otv-mention-item', label);
