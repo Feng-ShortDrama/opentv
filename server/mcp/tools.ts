@@ -224,6 +224,23 @@ const EXPECTED_REVISION_SCHEMA = z
   .optional()
   .describe('Optional 64-char SHA-256 canvasRevision from opentv_get_canvas for optimistic concurrency control.');
 
+const TARGET_HANDLE_ALIASES = new Map([
+  ['first-frame', 'first_frame'], ['start_frame', 'first_frame'],
+  ['last-frame', 'last_frame'], ['end_frame', 'last_frame'],
+  ['ref-image', 'ref_image'], ['reference', 'ref_image'],
+]);
+const TARGET_HANDLE_SCHEMA = z.enum([
+  'in', 'prompt', 'first_frame', 'last_frame', 'ref_image', 'video', 'audio',
+  ...TARGET_HANDLE_ALIASES.keys(),
+]).nullable().optional().describe(
+  'Use first_frame or last_frame for video frames, ref_image for references only, prompt, video or audio for other inputs. Omit or use in for legacy routing.',
+);
+
+function normalizeTargetHandle(handle: string | null | undefined) {
+  const parsed = TARGET_HANDLE_SCHEMA.parse(handle);
+  return parsed == null ? parsed : TARGET_HANDLE_ALIASES.get(parsed) ?? parsed;
+}
+
 const STYLE_PRESETS_SCHEMA = z
   .object({
     styleId: z.string().optional(),
@@ -1688,7 +1705,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       source: z.string().min(1),
       target: z.string().min(1),
       sourceHandle: z.string().nullable().optional(),
-      targetHandle: z.string().nullable().optional(),
+      targetHandle: TARGET_HANDLE_SCHEMA,
       label: z.string().optional(),
     },
     handler: async (args, deps) => {
@@ -1699,7 +1716,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           source: String(args.source),
           target: String(args.target),
           sourceHandle: args.sourceHandle,
-          targetHandle: args.targetHandle,
+          targetHandle: normalizeTargetHandle(args.targetHandle),
           label: args.label,
         },
         args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
@@ -1809,7 +1826,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             sourceKey: z.string().min(1).optional(),
             targetKey: z.string().min(1).optional(),
             sourceHandle: z.string().nullable().optional(),
-            targetHandle: z.string().nullable().optional(),
+            targetHandle: TARGET_HANDLE_SCHEMA,
             label: z.string().optional(),
           }),
         )
@@ -1819,7 +1836,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projectId = String(args.projectId);
       const rawNodes = args.nodes as Array<Record<string, any>>;
       const routing = await loadGraphModels(deps.providers, rawNodes.map(node => ({ ...node.data, ...node })));
-      const rawEdges = (args.edges ?? []) as Array<Record<string, any>>;
+      const edges = (args.edges ?? []) as Array<Partial<CanvasEdge> & { sourceKey?: string; targetKey?: string }>;
+      const normalizedEdges = edges.map(edge => ({
+        ...edge,
+        targetHandle: normalizeTargetHandle(edge.targetHandle),
+      }));
 
       const aliasTypeMap = new Map<string, NodeType>();
       for (const rawNode of rawNodes) {
@@ -1834,19 +1855,17 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const explicitLastFrame = new Set<string>();
       const incomingRefImage = new Set<string>();
       const incomingVideoInput = new Set<string>();
-      for (const rawEdge of rawEdges) {
+      for (const rawEdge of normalizedEdges) {
         const src = rawEdge.source ?? rawEdge.sourceKey;
         const tgt = rawEdge.target ?? rawEdge.targetKey;
         if (typeof src !== 'string' || typeof tgt !== 'string') continue;
         const srcType = aliasTypeMap.get(src);
-        const tgtHandle = typeof rawEdge.targetHandle === 'string' ? rawEdge.targetHandle : '';
+        const tgtHandle = rawEdge.targetHandle;
         if (srcType === 'image') {
-          if (tgtHandle === 'first_frame' || tgtHandle === 'start_frame') {
+          if (tgtHandle === 'first_frame') {
             explicitFirstFrame.add(tgt);
-          } else if (tgtHandle === 'last_frame' || tgtHandle === 'end_frame') {
+          } else if (tgtHandle === 'last_frame') {
             explicitLastFrame.add(tgt);
-          } else if (tgtHandle === 'ref_image' || tgtHandle === 'reference') {
-            incomingRefImage.add(tgt);
           } else if (!tgtHandle || tgtHandle === 'in') {
             legacyImgCount.set(tgt, (legacyImgCount.get(tgt) ?? 0) + 1);
             incomingRefImage.add(tgt);
@@ -1992,7 +2011,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }
 
           const addedEdges: CanvasEdge[] = [];
-          for (const rawEdge of (args.edges ?? []) as Array<Record<string, any>>) {
+          for (const rawEdge of normalizedEdges) {
             const rawSource = rawEdge.source ?? rawEdge.sourceKey;
             const rawTarget = rawEdge.target ?? rawEdge.targetKey;
             if (typeof rawSource !== 'string' || !rawSource.trim()) {
