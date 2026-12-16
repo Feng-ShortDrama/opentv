@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
@@ -1993,6 +1994,16 @@ async function uploadOpenDesignReference(
     bytes = await readFile(input);
     mimeType = mimeTypeFromPath(input);
   }
+
+  const label = typeof input === 'string' && !/^(?:https?:|data:)/i.test(input)
+    ? path.basename(input)
+    : slot;
+  const mediaKind = slot.startsWith('video')
+    ? 'video'
+    : slot.startsWith('audio')
+      ? 'audio'
+      : 'image';
+  await validateProviderMediaInput(bytes, mediaKind, { signal, label });
 
   const { initKey, commitKey } = deriveOpenDesignUploadKeys(taskKey?.trim() || randomUUID(), slot);
   const baseHeaders = {

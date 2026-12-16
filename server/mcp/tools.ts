@@ -29,6 +29,7 @@ import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 import { emitEvent, eventBus } from '../events.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
+import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -2418,6 +2419,24 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             })),
           )
         : [];
+
+      await assertValidMediaInputs(
+        [
+          ...resolvedClips.map((clip, i) => ({
+            absPath: clip.path,
+            kind: (IMAGE_EXTENSIONS.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as 'image' | 'video',
+            label: path.basename((args.clipPaths as string[])[i] || clip.path),
+            relativePath: (args.clipPaths as string[])[i] || path.basename(clip.path),
+          })),
+          ...resolvedAudio.map((track, i) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename((args.audioPaths as Array<{ path: string }>)[i]?.path || track.path),
+            relativePath: (args.audioPaths as Array<{ path: string }>)[i]?.path || path.basename(track.path),
+          })),
+        ],
+        { signal: deps.signal },
+      );
 
       const rawName = args.outputFilename
         ? sanitizeFilename(String(args.outputFilename))

@@ -15,6 +15,7 @@ import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -187,9 +188,9 @@ async function createCatalogFixture(t: TestContext) {
       return json({ asset_id: assetId, upload_url: `${apiUrl}/storage/${assetId}` });
     }
     if (req.method === 'PUT' && req.url?.startsWith('/storage/')) {
-      let content = '';
-      for await (const chunk of req) content += chunk;
-      state.uploads.set(req.url.slice('/storage/'.length), content);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      state.uploads.set(req.url.slice('/storage/'.length), Buffer.concat(chunks).toString('base64'));
       return json({});
     }
     if (req.url?.endsWith('/commit')) return json({});
@@ -958,7 +959,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
   context.after(() => studio.close());
   const { project, canvas } = await studio.store.createProject({ name: 'Video extension' });
   const source = await studio.store.saveAssetBuffer(project.id, {
-    buffer: Buffer.from('source'), filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
+    buffer: VALID_MP4_BUFFER, filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
   });
   const upstream: CanvasNode = {
     id: 'source', type: 'video', position: { x: 0, y: 0 },
@@ -985,7 +986,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
       edges: [{ id: 'clip', source: upstream.id, target: 'video', targetHandle: 'video' }],
     });
     await studio.executor.runNode(project.id, canvas.id, 'video');
-    assert.deepEqual([...state.uploads.values()], ['source']);
+    assert.deepEqual([...state.uploads.values()], [VALID_MP4_BUFFER.toString('base64')]);
     const [assetId] = state.uploads.keys();
     assert.deepEqual(state.videoTasks, [{
       model: 'happywan', prompt: 'train', videos: [{ asset_id: assetId, role: 'reference' }],
@@ -1009,8 +1010,16 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
   t.after(() => studio.close());
   const { store, executor } = studio;
   const { project, canvas } = await store.createProject({ name: 'Video image roles' });
-  const saveImage = (name: string) => store.saveAssetBuffer(project.id, {
-    buffer: Buffer.from(name), filename: `${name}.png`, kind: 'image', category: 'image',
+  const sampleImages = {
+    person: makeValidPng(200, 10, 10),
+    bridge: makeValidPng(10, 200, 10),
+    scene: makeValidPng(10, 10, 200),
+    actor: makeValidPng(200, 200, 10),
+    one: makeValidPng(10, 200, 200),
+    two: makeValidPng(200, 10, 200),
+  };
+  const saveImage = (name: 'person' | 'bridge') => store.saveAssetBuffer(project.id, {
+    buffer: sampleImages[name], filename: `${name}.png`, kind: 'image', category: 'image',
   });
   const first = await saveImage('person');
   const second = await saveImage('bridge');
@@ -1053,11 +1062,11 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
         bodies.push(JSON.parse(String(options.body)));
         return new Response('{}', { status: 400 });
       });
-      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('scene')] };
+      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [sampleImages.scene] };
       await assert.rejects(() => providers.generateVideo(request), /400/);
-      assert.match(bodies[0][field], /c2NlbmU=/);
+      assert.ok(bodies[0][field].includes(sampleImages.scene.toString('base64')));
       await assert.rejects(() => providers.generateVideo({
-        ...request, referenceImages: [...request.referenceImages, Buffer.from('actor')],
+        ...request, referenceImages: [...request.referenceImages, sampleImages.actor],
       }), /一张参考图/);
       assert.equal(bodies.length, 1);
       context.mock.restoreAll();
@@ -1086,7 +1095,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
         ? { properties: { start_image_url: {}, end_image_url: {}, reference_images: {} } } : { data: [] });
     });
     await assert.rejects(() => providers.generateVideo({
-      mode: 'reference_to_video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+      mode: 'reference_to_video', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
     }), /400/);
     assert.equal(bodies[0].reference_images.length, 2);
     assert.equal(bodies[0].start_image_url, undefined);
@@ -1136,7 +1145,10 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       assert.equal(state.uploads.size, expected.length);
       const images = state.videoTasks[0].images ?? [];
       assert.deepEqual(images.map((image) => image.role), expected);
-      assert.deepEqual(images.map((image) => state.uploads.get(image.asset_id)), ['person', 'bridge'].slice(0, expected.length));
+      assert.deepEqual(
+        images.map((image) => state.uploads.get(image.asset_id)),
+        [sampleImages.person.toString('base64'), sampleImages.bridge.toString('base64')].slice(0, expected.length),
+      );
     });
   }
 });

@@ -69,6 +69,8 @@ import {
   getMediaToolStatus,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
+import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -760,6 +762,48 @@ export async function createServer(
     return c.json({ canvas });
   });
 
+  api.on(['GET', 'POST'], '/projects/:id/canvases/:cid/media-health', async (c) => {
+    const projectId = c.req.param('id');
+    const canvasId = c.req.param('cid');
+    const project = await store.getProject(projectId);
+    const canvas = await store.getCanvas(projectId, canvasId);
+    let assets: ConsumedMediaRef[] | undefined;
+    if (c.req.method === 'POST') {
+      // fail-open: request body is optional; fall back to scanning canvas assets when omitted or non-JSON
+      const body = (await c.req.json().catch(() => ({}))) as {
+        assets?: Array<{ kind?: unknown; relativePath?: unknown; label?: unknown }>;
+      };
+      if (Array.isArray(body.assets) && body.assets.length <= 1000) {
+        const validKinds = new Set<MediaInputKind>(['image', 'video', 'audio']);
+        assets = [];
+        for (const item of body.assets) {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.kind !== 'string' ||
+            !validKinds.has(item.kind as MediaInputKind) ||
+            typeof item.relativePath !== 'string' ||
+            !item.relativePath.trim()
+          ) {
+            continue;
+          }
+          assets.push({
+            kind: item.kind as MediaInputKind,
+            relativePath: item.relativePath.trim(),
+            label: typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim()
+              : path.basename(item.relativePath.trim()),
+          });
+        }
+      }
+    }
+    const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
+      signal: c.req.raw.signal,
+      assets,
+    });
+    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
+  });
+
   api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
@@ -1129,6 +1173,7 @@ export async function createServer(
           jobId,
           idempotencyKey,
           overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1197,6 +1242,7 @@ export async function createServer(
           nodeIds: body.nodeIds,
           concurrency: body.concurrency,
           stopOnError: body.stopOnError,
+          signal,
         });
         const outcome =
           result.job.status === 'cancelled'
@@ -1319,6 +1365,24 @@ export async function createServer(
         });
       }
       signal?.throwIfAborted();
+      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif']);
+      await assertValidMediaInputs(
+        [
+          ...absClips.map((clip, i) => ({
+            absPath: clip.path,
+            kind: (imageExts.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as MediaInputKind,
+            label: path.basename(clipRelPaths[i] || clip.path),
+            relativePath: clipRelPaths[i] || path.basename(clip.path),
+          })),
+          ...rawAudios.map((track, i) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(audioRelPaths[i]?.path || track.path),
+            relativePath: audioRelPaths[i]?.path || path.basename(track.path),
+          })),
+        ],
+        { signal },
+      );
       const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
         absClips,
         rawAudios,

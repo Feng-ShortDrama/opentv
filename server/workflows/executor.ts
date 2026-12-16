@@ -44,6 +44,7 @@ import {
   ffmpegMedia,
 } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
+import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
 import {
   type AudioModelSource,
   prepareAudioModelUpdate,
@@ -698,31 +699,57 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
-  ): Promise<{ promptSnippets: string[]; refImagePaths: string[]; missingRef?: boolean }> {
+  ): Promise<{
+    promptSnippets: string[];
+    refImagePaths: string[];
+    pathMeta: Map<string, { label: string; relativePath: string }>;
+    missingRef?: boolean;
+    missingMediaItems: MediaInputCheckItem[];
+  }> {
     const lock = canvas.consistencyLock;
+    const pathMeta = new Map<string, { label: string; relativePath: string }>();
     if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
-      return { promptSnippets: [], refImagePaths: [] };
+      return { promptSnippets: [], refImagePaths: [], pathMeta, missingMediaItems: [] };
     }
 
     const promptSnippets: string[] = [];
     const refImagePaths: string[] = [];
+    const missingMediaItems: MediaInputCheckItem[] = [];
     let missingRef = false;
     const seenPaths = new Set<string>();
 
-    const pushAssetPath = async (relativePath?: string) => {
+    const pushAssetPath = async (relativePath?: string, label?: string) => {
       if (!relativePath) return;
+      const displayLabel = label?.trim() || path.basename(relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           project.id,
           relativePath,
         );
-        if (!existsSync(abs)) missingRef = true;
+        if (!existsSync(abs)) {
+          missingRef = true;
+          missingMediaItems.push({
+            absPath: abs,
+            kind: 'image',
+            label: displayLabel,
+            relativePath,
+            forcedReason: 'missing',
+          });
+        }
         if (!seenPaths.has(abs)) {
           seenPaths.add(abs);
           refImagePaths.push(abs);
+          pathMeta.set(abs, { label: displayLabel, relativePath });
         }
       } catch {
         missingRef = true;
+        missingMediaItems.push({
+          absPath: relativePath,
+          kind: 'image',
+          label: displayLabel,
+          relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     };
 
@@ -752,7 +779,7 @@ export class WorkflowExecutor {
         if (entity.visualPrompt?.trim()) {
           promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
         }
-        await pushAssetPath(entity.refAssetPath);
+        await pushAssetPath(entity.refAssetPath, entity.name);
         if (entity.refNodeId) {
           const refNode = canvasNodesById.get(entity.refNodeId);
           if (refNode?.type === 'image' && plannedUpstreamNodeIds?.has(refNode.id)) {
@@ -761,7 +788,7 @@ export class WorkflowExecutor {
           }
           for (const out of refNode?.data.outputAssets ?? []) {
             if (out.kind === 'image') {
-              await pushAssetPath(out.relativePath);
+              await pushAssetPath(out.relativePath, out.name);
             }
           }
         }
@@ -774,7 +801,7 @@ export class WorkflowExecutor {
       }
     }
 
-    return { promptSnippets, refImagePaths, missingRef };
+    return { promptSnippets, refImagePaths, pathMeta, missingRef, missingMediaItems };
   }
 
   private async collectUpstreamInputs(
@@ -797,6 +824,11 @@ export class WorkflowExecutor {
       startSec?: number;
       volume?: number;
     }>;
+    pathMeta: Map<string, { label: string; relativePath: string }>;
+    missingDirectImages: MediaInputCheckItem[];
+    missingConsistencyImages: MediaInputCheckItem[];
+    missingVideos: MediaInputCheckItem[];
+    missingAudios: MediaInputCheckItem[];
   }> {
     const projectId = project.id;
     const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
@@ -926,21 +958,49 @@ export class WorkflowExecutor {
       if (ownRef.kind === 'audio') audioAssets.push({ ref: ownRef, node });
     }
 
+    const pathMeta = new Map<string, { label: string; relativePath: string }>();
+    const rememberMeta = (abs: string, ref: AssetRef) => {
+      if (!pathMeta.has(abs)) {
+        pathMeta.set(abs, {
+          label: ref.name?.trim() || path.basename(ref.relativePath || abs),
+          relativePath: ref.relativePath || path.basename(abs),
+        });
+      }
+    };
+
     const resolvedImages: Array<{ path: string; ref: AssetRef; targetHandle?: string }> = [];
+    const missingDirectImages: MediaInputCheckItem[] = [];
     for (const entry of imageEntries) {
+      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
-        if (!existsSync(abs)) continue;
+        if (!existsSync(abs)) {
+          missingDirectImages.push({
+            absPath: abs,
+            kind: 'image',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
+          continue;
+        }
+        rememberMeta(abs, entry.ref);
         resolvedImages.push({
           path: abs,
           ref: entry.ref,
           targetHandle: entry.targetHandle,
         });
       } catch {
-        // Skip invalid asset path
+        missingDirectImages.push({
+          absPath: entry.ref.relativePath,
+          kind: 'image',
+          label: displayLabel,
+          relativePath: entry.ref.relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     }
 
@@ -956,14 +1016,26 @@ export class WorkflowExecutor {
     );
 
     const videoClipPaths: Array<{ path: string; durationSec?: number }> = [];
+    const missingVideos: MediaInputCheckItem[] = [];
     const videoNodeIdToClipIndex = new Map<string, number>();
     for (const entry of videoAssets) {
+      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
-        if (!existsSync(abs)) continue;
+        if (!existsSync(abs)) {
+          missingVideos.push({
+            absPath: abs,
+            kind: 'video',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
+          continue;
+        }
+        rememberMeta(abs, entry.ref);
         if (!videoNodeIdToClipIndex.has(entry.node.id)) {
           videoNodeIdToClipIndex.set(entry.node.id, videoClipPaths.length);
         }
@@ -972,7 +1044,13 @@ export class WorkflowExecutor {
           durationSec: entry.ref.durationSec ?? entry.node.data.durationSec,
         });
       } catch {
-        // Skip missing video path
+        missingVideos.push({
+          absPath: entry.ref.relativePath,
+          kind: 'video',
+          label: displayLabel,
+          relativePath: entry.ref.relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     }
     videoClipPaths.push(...plannedVideoPaths);
@@ -1002,13 +1080,25 @@ export class WorkflowExecutor {
       clipIndex?: number;
       volume?: number;
     }> = [];
+    const missingAudios: MediaInputCheckItem[] = [];
     for (const entry of audioAssets) {
+      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
-        if (!existsSync(abs)) continue;
+        if (!existsSync(abs)) {
+          missingAudios.push({
+            absPath: abs,
+            kind: 'audio',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
+          continue;
+        }
+        rememberMeta(abs, entry.ref);
         const audioMode = normalizeAudioMode(
           entry.node.data.mode,
           entry.node.data.audioTrackKind,
@@ -1029,7 +1119,13 @@ export class WorkflowExecutor {
           volume: role === 'bgm' ? 0.25 : 1.0,
         });
       } catch {
-        // Skip missing audio path
+        missingAudios.push({
+          absPath: entry.ref.relativePath,
+          kind: 'audio',
+          label: displayLabel,
+          relativePath: entry.ref.relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     }
 
@@ -1048,6 +1144,9 @@ export class WorkflowExecutor {
       node,
       plannedUpstreamNodeIds,
     );
+    for (const [abs, meta] of consistency.pathMeta) {
+      if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
+    }
     const directImagePaths = allDirectImages.map(img => img.path);
     const mergedRefPaths = new Set(node.type === 'image'
       ? [...directImagePaths, ...consistency.refImagePaths]
@@ -1064,6 +1163,11 @@ export class WorkflowExecutor {
       referenceImagePaths: [...mergedRefPaths],
       videoClipPaths,
       audioTracks,
+      pathMeta,
+      missingDirectImages,
+      missingConsistencyImages: consistency.missingMediaItems,
+      missingVideos,
+      missingAudios,
     };
   }
 
@@ -1119,11 +1223,85 @@ export class WorkflowExecutor {
     return { mode: node.data.mode };
   }
 
+  private collectConsumedMediaItemsForValidation(
+    node: CanvasNode,
+    upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
+    videoMode?: string,
+    firstFramePath?: string,
+    lastFramePath?: string,
+  ): MediaInputCheckItem[] {
+    const items: MediaInputCheckItem[] = [];
+    const push = (kind: MediaInputCheckItem['kind'], filePath?: string) => {
+      if (!filePath || filePath.startsWith('__planned_') || /^(?:https?:|data:)/i.test(filePath)) {
+        return;
+      }
+      const meta = upstream.pathMeta.get(filePath);
+      items.push({
+        absPath: filePath,
+        kind,
+        label: meta?.label || path.basename(filePath),
+        relativePath: meta?.relativePath || path.basename(filePath),
+      });
+    };
+
+    if (node.type === 'image') {
+      const imageMode = normalizeImageMode(node.data.mode, node.data.model);
+      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : upstream.referenceImagePaths;
+      for (const p of imagePaths) push('image', p);
+      items.push(...upstream.missingDirectImages);
+      if (imageMode !== 'upscale') {
+        items.push(...upstream.missingConsistencyImages);
+      }
+      return items;
+    }
+
+    if (node.type === 'video') {
+      if (videoMode === 'text-to-video') return items;
+      const isLipsync = videoMode === 'lipsync';
+      const isUpscale = videoMode === 'upscale';
+      const isExtend = videoMode === 'video-extend';
+      const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+      if (usesVideoInput) {
+        push('video', upstream.videoClipPaths[0]?.path);
+        items.push(...upstream.missingVideos);
+      }
+      if (isLipsync) {
+        push('audio', upstream.audioTracks[0]?.path);
+        items.push(...upstream.missingAudios);
+        return items;
+      }
+      if (isUpscale || isExtend) {
+        return items;
+      }
+      push('image', firstFramePath);
+      push('image', lastFramePath);
+      for (const p of upstream.referenceImagePaths) push('image', p);
+      items.push(...upstream.missingDirectImages, ...upstream.missingConsistencyImages);
+      return items;
+    }
+
+    if (node.type === 'editor') {
+      if (upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0) {
+        for (const clip of upstream.videoClipPaths) push('video', clip.path);
+        items.push(...upstream.missingVideos);
+      } else {
+        for (const imgPath of upstream.directImagePaths) push('image', imgPath);
+        items.push(...upstream.missingDirectImages);
+      }
+      for (const track of upstream.audioTracks) push('audio', track.path);
+      items.push(...upstream.missingAudios);
+      return items;
+    }
+
+    return items;
+  }
+
   private async prepareAndValidateNodeInputs(
     project: ProjectMetadata,
     canvas: CanvasDocument,
     effectiveNode: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
+    signal?: AbortSignal,
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
@@ -1157,6 +1335,14 @@ export class WorkflowExecutor {
     if (issue) {
       throw new NodeValidationError(issue.message, issue.code);
     }
+    const mediaItems = this.collectConsumedMediaItemsForValidation(
+      effectiveNode,
+      upstream,
+      videoMode,
+      firstFramePath,
+      lastFramePath,
+    );
+    await assertValidMediaInputs(mediaItems, { signal });
     return { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath };
   }
 
@@ -1198,6 +1384,8 @@ export class WorkflowExecutor {
       project,
       canvas,
       effectiveNode,
+      undefined,
+      options.signal,
     );
     const validationContext = this.buildModelValidationContext(
       effectiveNode,
@@ -2156,6 +2344,7 @@ export class WorkflowExecutor {
               initialCanvas,
               node,
               planned,
+              options.signal,
             );
             validatedNodes.push(node);
             validationContexts.set(

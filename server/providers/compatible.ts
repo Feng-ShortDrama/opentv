@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
 import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -409,6 +410,9 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   const { size = opts.size, error } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error) throw new Error(error);
   const images = await Promise.all(refs.map(input => arkImageInput(input)));
+  for (const input of refs) {
+    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+  }
   const prompt = images.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   const res = await fetch(`${baseUrl}/images/generations`, {
     method: 'POST',

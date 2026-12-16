@@ -387,6 +387,27 @@ export const api = {
     return unwrap<CanvasDocument>(data, 'canvas');
   },
 
+  async checkCanvasMediaHealth(
+    projectId: string,
+    canvasId: string,
+    assets?: ReadonlyArray<{ kind: 'image' | 'video' | 'audio'; relativePath: string; label?: string }>,
+    signal?: AbortSignal,
+  ): Promise<import('@shared/node-validation').MediaHealthMap> {
+    const pathUrl = `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/media-health`;
+    const data = await request<unknown>(
+      pathUrl,
+      assets
+        ? {
+            method: 'POST',
+            cache: 'no-store',
+            signal,
+            body: JSON.stringify({ assets }),
+          }
+        : { cache: 'no-store', signal },
+    );
+    return unwrap<import('@shared/node-validation').MediaHealthMap>(data, 'mediaHealth');
+  },
+
   async saveCanvas(projectId: string, canvas: CanvasDocument): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,

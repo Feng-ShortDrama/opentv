@@ -27,6 +27,7 @@ import {
 } from '../shared/prompt-mentions.ts';
 import type { CanvasEdge, CanvasNode, NodeStatus, NodeType } from '../shared/types.ts';
 import { ProjectStore } from '../server/projects/store.ts';
+import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
   type ProviderGatewayLike,
   WorkflowExecutor,
@@ -712,7 +713,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from(`fake-png-${imageCounter}`),
+              buffer: makeValidPng(imageCounter, 10, 20),
               filename: `gen-${imageCounter}.png`,
               mimeType: 'image/png',
             },
@@ -730,7 +731,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from('fake-mp4-bytes'),
+              buffer: VALID_MP4_BUFFER,
               filename: 'clip.mp4',
               mimeType: 'video/mp4',
             },
@@ -743,7 +744,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from('fake-mp3-bytes'),
+              buffer: VALID_MP3_BUFFER,
               filename: 'voice.mp3',
               mimeType: 'audio/mpeg',
             },
@@ -890,14 +891,14 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       async generateImage() {
         counter += 1;
         return {
-          outputs: [{ buffer: Buffer.from(`img-${counter}`), filename: `legacy-${counter}.png`, mimeType: 'image/png' }],
+          outputs: [{ buffer: makeValidPng(counter, 40, 50), filename: `legacy-${counter}.png`, mimeType: 'image/png' }],
           model: 'mock-img',
         };
       },
       async generateVideo(input) {
         videoCalls.push({ firstFramePath: input.firstFramePath, lastFramePath: input.lastFramePath });
         return {
-          outputs: [{ buffer: Buffer.from('vid'), filename: 'legacy.mp4', mimeType: 'video/mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, filename: 'legacy.mp4', mimeType: 'video/mp4' }],
           model: 'mock-vid',
         };
       },
@@ -963,14 +964,14 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       async generateImage() {
         counter += 1;
         return {
-          outputs: [{ buffer: Buffer.from(`role-img-${counter}`), filename: `role-${counter}.png`, mimeType: 'image/png' }],
+          outputs: [{ buffer: makeValidPng(counter, 60, 70), filename: `role-${counter}.png`, mimeType: 'image/png' }],
           model: 'mock-img',
         };
       },
       async generateVideo(input) {
         videoCalls.push({ firstFramePath: input.firstFramePath, lastFramePath: input.lastFramePath });
         return {
-          outputs: [{ buffer: Buffer.from('vid'), filename: 'role.mp4', mimeType: 'video/mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, filename: 'role.mp4', mimeType: 'video/mp4' }],
           model: 'mock-vid',
         };
       },

@@ -183,6 +183,8 @@ export const zh = {
     undo: '撤销',
     redo: '重做',
     cancelJob: '取消任务',
+    recheckMedia: '重新检测素材',
+    replaceMedia: '请替换素材',
     nodeList: '节点列表',
     materialSquare: '素材广场',
     assetLibrary: '资产库',
