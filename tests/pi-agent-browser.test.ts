@@ -583,7 +583,11 @@ test('first stage messages and setup replay persist the actual session destinati
         if (toggle) {
           const expected = scenario === 'account' ? 'on-request' : 'auto';
           assert.equal(saved[0].permissionMode, expected);
-          const patched = page.waitForResponse(res => res.url().endsWith('/api/settings') && res.request().method() === 'PATCH');
+          // Locale migration can finish its own settings PATCH before the permission change.
+          const patched = page.waitForResponse(res =>
+            res.url().endsWith('/api/settings') && res.request().method() === 'PATCH' &&
+            JSON.parse(res.request().postData() ?? '{}').permissionMode === expected,
+          );
           savePermission.resolve();
           assert.ok((await patched).ok());
           const settings = async () => (await (await fetch(url + '/api/settings')).json()).settings;

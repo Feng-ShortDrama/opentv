@@ -22,6 +22,10 @@ on:
         description: Replace the published Latest release in place (force-moves the tag and deletes old assets)
         type: boolean
         default: false
+      publish_and_sync:
+        description: Publish the new draft or sync the replacement, then run R2 and Feishu delivery (main only)
+        type: boolean
+        default: false
       dry_run:
         description: Validate and preview without changing tags or releases
         type: boolean
@@ -31,7 +35,10 @@ permissions:
   actions: read
   contents: write
 
-concurrency: desktop-release-${{ inputs.tag }}
+# Both spellings of a version must share the same check-and-create lock.
+concurrency:
+  group: desktop-release-${{ inputs.dry_run && github.run_id || 'write' }}
+  queue: max
 
 jobs:
   release:
@@ -41,6 +48,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag }}
       NOTES_PATH: ${{ inputs.notes_path }}
       PRERELEASE: ${{ inputs.prerelease }}
+      PUBLISH_AND_SYNC: ${{ inputs.publish_and_sync }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,20 +75,47 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: node scripts/release/replace.ts
 
-      - name: Create draft with all assets for manual publication
+      - name: Upload all assets and optionally publish
         if: inputs.dry_run == false && inputs.replace_existing == false
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
         run: |
-          # GitHub ignores --target for existing tags. Never silently reuse one.
-          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG")
-          if jq -e --arg tag "refs/tags/$RELEASE_TAG" 'any(.[]; .ref == $tag)' <<< "$refs"; then
-            echo "::error::Tag $RELEASE_TAG already exists"
-            exit 1
-          fi
+          # GitHub ignores --target for existing tags. Drafts may not have a tag ref yet.
+          version=${RELEASE_TAG#v}
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          for tag in "$version" "v$version"; do
+            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+            exists=$(jq -r --arg tag "refs/tags/$tag" 'any(.[]; .ref == $tag)' <<< "$refs")
+            if [[ "$exists" == true ]] || grep -Fxq "$tag" <<< "$releases"; then
+              echo "::error::Tag or release $tag already exists for version $version"
+              exit 1
+            fi
+          done
           notes=()
           if [[ -n "$NOTES_PATH" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          # With assets, gh creates a draft, uploads, then publishes by ID unless --draft is set.
+          draft=(--draft)
+          if [[ "$PUBLISH_AND_SYNC" == true ]]; then draft=(); fi
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
-            --repo "$GITHUB_REPOSITORY" --draft --target "$CANDIDATE_SHA" \
+            --repo "$GITHUB_REPOSITORY" "${draft[@]}" --target "$CANDIDATE_SHA" \
             --title "OpenDesign TV $RELEASE_TAG" --prerelease="$PRERELEASE" "${notes[@]}"
+
+  # GITHUB_TOKEN publication does not trigger release.published. In-place replacements
+  # do not emit that event either. Keep sync failures visible in this run.
+  sync:
+    needs: release
+    if: inputs.publish_and_sync && !inputs.dry_run
+    uses: ./.github/workflows/release-sync.yml
+    with:
+      tag: ${{ inputs.tag }}
+      dry_run: false
+      prune_github: true
+      notify: true
+      replace_existing: ${{ inputs.replace_existing }}
+      require_sync: true
+    secrets:
+      CLOUDFLARE_R2_RELEASES_AK: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
+      CLOUDFLARE_R2_RELEASES_SK: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
+      FEISHU_DESKTOP_NOTIFY_WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
+      FEISHU_DESKTOP_NOTIFY_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}

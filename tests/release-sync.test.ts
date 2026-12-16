@@ -390,7 +390,7 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
       checks.push(key);
     },
   };
-  async function sync(build: string, expectedReplacements = 0, percentage?: number) {
+  async function sync(build: string, expectedReplacements = 0, percentage?: number, tag = 'v0.1.0', replace?: boolean) {
     const feed = (name: string) => `version: 0.1.0\nfiles:\n- url: ${name}\n  sha512: ${build}\npath: ${name}\n`;
     const binaries = [...installers.slice(0, 3), zip, intel, ...[zip, intel, win].map(name => name + '.blockmap')];
     const contents = {
@@ -400,19 +400,26 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
     };
     const names = Object.keys(contents);
     const { release, checksums } = fixture(names, names.length, contents);
-    const manifest = plan({ ...release, tag_name: 'v0.1.0', prerelease: false });
+    const manifest = plan({ ...release, tag_name: tag, prerelease: false });
     for (const [name, body] of Object.entries(contents)) writeFileSync(join(files, name), body);
     writeFileSync(join(files, sums), checksums);
     await verify(manifest, files);
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest));
     writes.length = checks.length = 0;
-    const status = await publish(manifest, dir, store, true, percentage);
+    const status = await publish(manifest, dir, store, true, percentage, replace);
     assert.match(status, new RegExp(`Replaced ${expectedReplacements} versioned objects`));
     return manifest;
   }
 
   await sync('old');
-  const rebuilt = await sync('new', 11); // Different SHA-256, identical byte counts.
+  // Even identical files must not change the tag stored in the channel manifest.
+  await assert.rejects(sync('old', 0, undefined, '0.1.0'), /Refusing to overwrite/);
+  assert.deepEqual(writes, []);
+  for (const tag of ['0.1.0', 'v0.1.0']) {
+    await assert.rejects(sync('new', 11, undefined, tag), /Refusing to overwrite/);
+    assert.deepEqual(writes, []);
+  }
+  const rebuilt = await sync('new', 11, undefined, 'v0.1.0', true); // Different SHA-256, identical byte counts.
   const versionKeys = rebuilt.files.map(f => root + '0.1.0/' + f.name);
   const pointers = ['latest.json', ...stableDownloads, 'latest-mac.yml', 'latest.yml'].map(key => root + key);
   assert.deepEqual(writes, [...versionKeys, ...pointers]);
@@ -678,4 +685,29 @@ test('cleanup is blocked on dry-run, opt-out, pointer-only and missing sync conf
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /cleanup requires a successful full sync/);
   }
+});
+
+test('automatic sync requires R2 configuration while a manual backfill can still skip it', t => {
+  const upload = (required: boolean) => spawnSync(process.execPath, ['scripts/release/sync.ts', 'upload'], {
+    encoding: 'utf8', env: { RUNNER_TEMP: temp(t), DRY_RUN: 'false', REQUIRE_SYNC: String(required) },
+  });
+  const required = upload(true);
+  assert.notEqual(required.status, 0);
+  assert.match(required.stderr, /Missing R2 configuration/);
+  const manual = upload(false);
+  assert.equal(manual.status, 0);
+  assert.match(manual.stdout, /R2 skipped/);
+});
+
+test('sync requires explicit replacement permission and checks the upload result before cleanup or delivery', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  for (const event of ['workflow_call', 'workflow_dispatch']) {
+    assert.equal(workflow.on[event].inputs.replace_existing.default, false);
+  }
+  const { env, steps } = workflow.jobs.sync;
+  assert.match(env.REPLACE_EXISTING, /inputs.replace_existing/);
+  assert.match(env.REQUIRE_SYNC, /inputs.require_sync/);
+  const upload = steps.findIndex((step: { id?: string }) => step.id === 'upload');
+  assert.match(steps[upload + 1].if, /REQUIRE_SYNC == 'true'.*steps.upload.outputs.synced != 'true'/);
+  assert.match(steps[upload + 1].run, /exit 1/);
 });
