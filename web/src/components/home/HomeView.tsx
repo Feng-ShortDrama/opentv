@@ -647,11 +647,10 @@ export function HomeView() {
             title={t.home.importFilesHint}
             data-testid="import-files-card"
           >
-            <RiFolderFill
-              size={32}
-              className="otv-hero-folder-icon"
-              aria-hidden="true"
-            />
+            <span className="otv-hero-folder-icon" aria-hidden="true">
+              <RiFolderFill size={32} />
+              <span className="otv-hero-folder-sheets" />
+            </span>
             <span className="otv-hero-title">
               {isImportDragOver ? t.home.importFilesDropHint : (
                 <>
@@ -1159,7 +1158,7 @@ export function HomeView() {
             )}
           </div>
 
-          <PillRail variant="examples">
+          <PillRail>
             <Button
               type="button"
               variant="plain"
@@ -1182,7 +1181,14 @@ export function HomeView() {
                   aria-pressed={isSelected}
                   onClick={() => {
                     setPrompt(item.prompt);
-                    composerInputRef.current?.focus();
+                    const input = composerInputRef.current;
+                    input?.focus();
+                    if (!isSelected && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+                      input?.animate(
+                        [{ opacity: 0.35, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
+                        { duration: 220, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+                      );
+                    }
                   }}
                 >
                   <span>{item.label}</span>

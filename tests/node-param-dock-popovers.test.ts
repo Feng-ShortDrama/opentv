@@ -112,6 +112,51 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     assert.equal(stickyBottom.top, 236);
   });
 
+  it('fits dock menus between canvas chrome and node actions (OPEND-7327)', () => {
+    const input = {
+      triggerRect: { top: 365, bottom: 571, left: 631, right: 712, width: 81, height: 206 },
+      popoverSize: { width: 348, height: 282 },
+      viewport: { width: 1280, height: 800 },
+      bounds: { top: 115, bottom: 751, left: 57, right: 925 },
+      align: 'end' as const,
+    };
+    const above = computeDockPopoverLayout(input);
+    assert.equal(above.placement, 'top');
+    assert.equal(800 - above.bottom! - above.maxHeight, 127);
+
+    const nodeActions = { left: 406, right: 576, top: 186.4, bottom: 224.4 };
+    const below = computeDockPopoverLayout({ ...input, nodeActions });
+    assert.equal(below.placement, 'bottom');
+    assert.equal(below.top, 579);
+    assert.equal(below.top + below.maxHeight, 739);
+
+    const narrow = computeDockPopoverLayout({
+      ...input, nodeActions,
+      bounds: { ...input.bounds, right: 385, bottom: 605 },
+    });
+    assert.equal(narrow.placement, 'top');
+    assert.equal(narrow.left, 69);
+    assert.equal(narrow.maxWidth, 304);
+    assert.equal(800 - narrow.bottom! - narrow.maxHeight, 127);
+
+    const flippedDock = computeDockPopoverLayout({
+      ...input,
+      triggerRect: { ...input.triggerRect, top: 180, bottom: 386 },
+      nodeActions: { ...nodeActions, top: 400, bottom: 438 },
+    });
+    assert.equal(flippedDock.placement, 'bottom');
+    assert.equal(flippedDock.top, 446);
+    assert.equal(flippedDock.top + flippedDock.maxHeight, 739);
+
+    const cramped = computeDockPopoverLayout({
+      ...input,
+      triggerRect: { ...input.triggerRect, top: 165, bottom: 415 },
+      bounds: { ...input.bounds, bottom: 450 },
+    });
+    assert.equal(cramped.maxHeight, 60);
+    assert.equal(800 - cramped.bottom! - cramped.maxHeight, 127);
+  });
+
   it('undoes and redoes a style independently of adding a video node (OPEND-7135)', async (t) => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -560,6 +605,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           if (!pop) return null;
           const rect = pop.getBoundingClientRect();
           const style = window.getComputedStyle(pop);
+          const stage = document.querySelector('.otv-flow-wrap')!.getBoundingClientRect();
+          const bar = document.querySelector('.otv-canvas-bottom-bar')!.getBoundingClientRect();
+          const actions = document.querySelector('.otv-node-actions')?.getBoundingClientRect();
           const vw = window.innerWidth;
           const vh = window.innerHeight;
           const points: Array<[number, number]> = [
@@ -586,6 +634,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
             placement: pop.dataset.popoverPlacement ?? null,
             zIndex: style.zIndex,
             inBodyPortal: pop.parentElement === document.body,
+            inCanvas: rect.top >= stage.top + 11 && rect.bottom <= bar.top - 11 &&
+              rect.left >= stage.left + 11 && rect.right <= stage.right - 11,
+            clearOfActions: !actions || rect.top >= actions.bottom || rect.bottom <= actions.top ||
+              rect.left >= actions.right || rect.right <= actions.left,
             inViewport:
               rect.left >= 0 &&
               rect.top >= 0 &&
@@ -652,6 +704,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.equal(info.inBodyPortal, true, `${triggerId} popover must portal to document.body`);
         assert.equal(info.zIndex, '90', `${triggerId} popover must render above floating agent panel (z-index: 90)`);
         assert.equal(info.inViewport, true, `${triggerId} popover must stay inside viewport`);
+        assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear canvas and node controls (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} popover must be 100% hittable`);
 
         if (triggerId === 'dock-presets-btn') {
@@ -733,6 +786,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       }
       for (const [triggerId, kind] of [
         ['dock-presets-btn', 'presets'],
+        ['dock-add-ref-btn', 'add-ref'],
+        ['dock-at-ref-btn', 'at-ref'],
         ['dock-models-btn', 'models'],
         ['dock-modes-btn', 'modes'],
         ['dock-params-btn', 'params'],
@@ -741,6 +796,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         const info = await inspectActivePopover();
         assert.ok(info, `${triggerId} in 900x600 must open`);
         assert.equal(info.inViewport, true, `${triggerId} in 900x600 must stay in viewport`);
+        assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear controls at 900x600 (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} in 900x600 must be 100% hittable`);
         if (triggerId === 'dock-presets-btn') {
           for (const tab of info.tabVisibility) {
