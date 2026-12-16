@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
+import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
@@ -31,9 +32,12 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 
 const platform = normalizePlatform(process.platform);
 const candidate = desktopEnvironment?.candidate;
+declare const __OPENTV_UPDATE_CHANNEL__: UpdateChannel;
+const updateChannel = typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined' ? 'none' : __OPENTV_UPDATE_CHANNEL__;
 
 // Pin the 0.1.0 profile before the singleton lock, session or updater can read it.
-const profileName = candidate ? 'OpenTV-Candidate' : 'OpenTV';
+const isolated = Boolean(candidate) || updateChannel === 'test';
+const profileName = isolated ? 'OpenTV Test' : 'OpenTV';
 const profile = path.join(app.getPath('appData'), profileName);
 const crashDumps = path.join(profile, 'Crashpad');
 const logs = platform === 'darwin'
@@ -50,7 +54,7 @@ app.setPath('logs', logs);
 // Electron 43 takes the macOS Keychain service and Linux password store name
 // from app.name during PostCreateMainMessageLoop, before ready.
 if (platform !== 'win32') app.setName(profileName);
-if (platform === 'win32' && app.isPackaged) app.setAppUserModelId(candidate ? 'io.opentv.desktop.candidate' : 'io.opentv.desktop');
+if (platform === 'win32' && app.isPackaged) app.setAppUserModelId(isolated ? 'io.opentv.desktop.candidate' : 'io.opentv.desktop');
 
 function resolveAppRoot(): string {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -183,7 +187,7 @@ let startupFailed = false;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 const pending: Activation[] = [];
-const initial = pendingOpenTarget ? undefined : findActivation(process.argv.slice(1), Boolean(candidate));
+const initial = pendingOpenTarget ? undefined : findActivation(process.argv.slice(1), isolated);
 if (initial) pending.push(initial);
 let draining = false;
 let opening: Promise<void> | undefined;
@@ -237,9 +241,9 @@ async function drainActivations(): Promise<void> {
 }
 // Installation errors can arrive after the sidecar has exited.
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
-const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), candidate ? 'candidate' : 'stable');
+const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), candidate || updateChannel !== 'stable' ? 'candidate' : 'stable');
 app.on('quit', () => health?.end());
-const updateTracking = tracker && !candidate
+const updateTracking = tracker && !candidate && updateChannel === 'stable'
   ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
   : undefined;
 const shutdown = createShutdown(
@@ -250,8 +254,14 @@ const shutdown = createShutdown(
     return sidecar.stop();
   },
   () => app.quit(),
-  () => dialog.showErrorBox('OpenDesign TV', strings().installFailed),
+  reason => {
+    const t = strings();
+    const detail = reason === 'withdrawn' ? t.withdrawn : reason === 'offline' ? t.offline :
+      reason === 'failed' ? t.verificationFailed : t.installFailed;
+    dialog.showErrorBox('OpenDesign TV', detail);
+  },
   updateTracking && { ...updateTracking, staged: () => updates?.staged },
+  async mode => updates ? updates.prepareInstall(mode) : { status: 'withdrawn' },
 );
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
@@ -519,7 +529,7 @@ function installMenu(): void {
   const t = strings();
   const checkItem = {
     label: t.check,
-    enabled: app.isPackaged && !candidate,
+    enabled: app.isPackaged && updateChannel !== 'none',
     click: () => { void checkForUpdates()?.catch(() => {}); },
   };
   const template: Array<Record<string, unknown>> = [
@@ -699,12 +709,12 @@ async function createMainWindow(preferences: typeof startupPreferences): Promise
 
 app.on('open-url', (event, url) => {
   event.preventDefault();
-  const link = parseLink(url, Boolean(candidate));
+  const link = parseLink(url, isolated);
   if (link) enqueue(link);
 });
 
 app.on('open-file', (event, filePath) => {
-  const activation = findActivation([filePath], Boolean(candidate));
+  const activation = findActivation([filePath], isolated);
   if (!activation || !('file' in activation)) return;
   event.preventDefault();
   enqueue(activation);
@@ -741,7 +751,7 @@ function focusMainWindow(win: BrowserWindow): void {
 app.on('second-instance', (_event, argv, cwd) => {
   const args = argv.slice(1);
   const target = parseOpenTargetArgs(args);
-  const activation = target ? { route: desktopTargetRoute(target) } : findActivation(args, Boolean(candidate), cwd);
+  const activation = target ? { route: desktopTargetRoute(target) } : findActivation(args, isolated, cwd);
   if (activation) enqueue(activation);
   else if (mainWindow && !mainWindow.isDestroyed()) focusMainWindow(mainWindow);
   else if (app.isReady() && !shutdown.active) void openMainWindow();
@@ -766,22 +776,43 @@ app.on('before-quit', event => {
   if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
-  void afterCanvasSave('quit', () => {
+  void afterCanvasSave('quit', async () => {
+    if (updates?.mandatory && await updateReadiness(sidecar.origin) === 'busy') {
+      const t = strings();
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'warning', message: t.stopTasks,
+        buttons: t.stopButtons,
+        defaultId: 0, cancelId: 0,
+      });
+      if (response !== 1) return false as const;
+    }
     win.hide();
     shutdown.beforeQuit(event);
   });
 });
 
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
+  if (updates.staged?.target !== version) return;
+  if (await updateReadiness(sidecar.origin) !== 'idle') {
+    if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', strings().waitForTasks);
+    return;
+  }
   const win = mainWindow;
   if (!win || win.isDestroyed()) return shutdown.restartAndInstall(updater, version);
-  await afterCanvasSave('quit', () => {
-    win.hide();
-    void shutdown.restartAndInstall(updater, version);
+  await afterCanvasSave('quit', async () => {
+    // Never hide the window or stop the service until the final check succeeds.
+    win.setEnabled(false);
+    try {
+      await shutdown.restartAndInstall(updater, version);
+      if (!shutdown.active) return false as const;
+    } finally {
+      if (!shutdown.active && !win.isDestroyed()) win.setEnabled(true);
+    }
   });
 };
 
 function createUpdates() {
+  let waitingForJobs: string | undefined;
   // The macOS application menu remains available after closing the last window.
   function show(options: MessageBoxOptions) {
     options.title = 'OpenDesign TV';
@@ -791,10 +822,55 @@ function createUpdates() {
   }
 
   return createDesktopUpdates({
-    // A release update would replace a candidate with a production-only app.
     report: updateTracking?.report,
     packaged: app.isPackaged,
-    candidate: Boolean(candidate),
+    channel: updateChannel,
+    currentVersion: app.getVersion(),
+    invalidated() {
+      if (menuUpdateVersion) {
+        menuUpdateVersion = undefined;
+        installMenu();
+      }
+    },
+    async required(version, ready, url) {
+      const t = strings();
+      const state = await updateReadiness(sidecar.origin);
+      if (shutdown.active) return;
+      const message = t.required(version);
+      if (state === 'busy') {
+        // Leave the canvas usable so the user can inspect or cancel stuck work.
+        if (waitingForJobs !== version && Notification.isSupported()) {
+          waitingForJobs = version;
+          const notice = new Notification({
+            title: message, silent: true,
+            body: t.waiting,
+          });
+          notice.show();
+        }
+        return 'wait';
+      }
+      waitingForJobs = undefined;
+      const install = state === 'idle' && ready;
+      const { response } = await show({
+        type: 'warning', message,
+        detail: state === 'unavailable' ? t.paused : install ? t.unsupportedVersion : t.retryRequired,
+        buttons: [install ? t.saveRestart : t.recheck, t.downloadManually, t.quit + '…'],
+        defaultId: 0, cancelId: 2,
+      });
+      if (shutdown.active) return;
+      if (response === 0) return install ? 'restart' : 'retry';
+      if (response === 1) {
+        await shell.openExternal(url).catch(() => dialog.showErrorBox('OpenDesign TV', url));
+      } else {
+        // Escape also reaches this path. Never exit or launch a browser implicitly.
+        const confirm = await show({
+          type: 'question', message: t.confirmQuit,
+          buttons: [t.cancel, t.quit], defaultId: 0, cancelId: 0,
+        });
+        if (confirm.response === 1) app.quit();
+      }
+      return 'wait';
+    },
     async notify(notice) {
       if (shutdown.active) return;
       const t = strings();

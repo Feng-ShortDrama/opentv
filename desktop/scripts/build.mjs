@@ -1,4 +1,5 @@
 import { generateLicenses } from './licenses.mjs';
+import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
@@ -27,13 +28,13 @@ if (rootSpki !== null) {
 }
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
-  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
+  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
 const common = { platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
     ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    define: { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,

@@ -38,6 +38,24 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('a prod API build on the test feed also uses candidate handlers and the matching NSIS identity', t => {
+  const { UUID } = require('builder-util-runtime');
+  const old = { OPENTV_API_ENV: process.env.OPENTV_API_ENV, OPENTV_UPDATE_CHANNEL: process.env.OPENTV_UPDATE_CHANNEL };
+  t.after(() => {
+    for (const key of Object.keys(old)) {
+      if (old[key] === undefined) delete process.env[key];
+      else process.env[key] = old[key];
+    }
+  });
+  process.env.OPENTV_API_ENV = 'prod';
+  process.env.OPENTV_UPDATE_CHANNEL = 'test';
+  const config = require('./channel.cjs')();
+  assert.deepEqual(config.fileAssociations, []);
+  assert.deepEqual(config.protocols[0].schemes, ['opendesign-tv-candidate']);
+  const namespace = UUID.parse('50e065bc-3134-11e6-9bab-38c9862bdaf3');
+  assert.equal(UUID.v5(config.appId, namespace), '2ab22c32-2d01-5c91-b44c-95da1bdf6c17');
+});
+
 test('candidate keeps separate OS handlers and leaves stable project associations alone', async t => {
   const old = process.env.OPENTV_API_ENV;
   t.after(() => {

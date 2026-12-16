@@ -232,7 +232,7 @@ export class DesktopSidecarManager {
         ? envPort
         // Leave the conventional MCP port to the stable profile, even if the
         // candidate starts first or both apps probe for a port at once.
-        : desktopEnvironment?.candidate ? 0 : DEFAULT_SIDECAR_PORT);
+        : (desktopEnvironment?.candidate || desktopEnvironment?.testChannel) ? 0 : DEFAULT_SIDECAR_PORT);
   }
 
   get origin(): string {

@@ -42,6 +42,7 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
   });
 
   run('release', 'prod');
+  run('test-feed', 'prod');
   run('candidate', 'test', 'prod');
   run('candidate', 'prod', 'test');
   run('candidate', 'test');

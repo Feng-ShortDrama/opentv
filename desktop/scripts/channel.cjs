@@ -1,6 +1,6 @@
 // Match build.mjs. Switching a test binary to prod never changes its OS identity.
 module.exports = () => {
-  const candidate = process.env.OPENTV_API_ENV === 'test';
+  const candidate = process.env.OPENTV_API_ENV === 'test' || process.env.OPENTV_UPDATE_CHANNEL === 'test';
   const name = candidate ? 'OpenDesign TV Candidate' : 'OpenDesign TV';
   return {
     appId: candidate ? 'io.opentv.desktop.candidate' : 'io.opentv.desktop',
