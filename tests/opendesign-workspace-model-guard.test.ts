@@ -567,13 +567,13 @@ test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote
   const failed = page.waitForResponse(response => response.url().endsWith('/api/models/estimate'));
   await page.locator('button.otv-chip::-p-text(4s)').click();
   assert.deepEqual(await (await failed).json(), { costUsd: null });
-  await expectLabel('估价待定');
+  await page.waitForFunction(() => document.querySelector('[data-testid="dock-run-btn"]')?.textContent?.trim() === '生成');
   await page.close();
   state.mediaStatus = 403;
   clearOpenDesignCaches();
   const reopened = await openDock('sand-ai/magi-2/text-to-video', 'atlascloud');
   await reopened.waitForSelector('[data-testid="dock-catalog-error-notice"]');
-  assert.match(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent ?? ''), /估价待定/);
+  assert.equal(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent?.trim()), '生成');
   assert.equal(state.videoSubmissions.length, 0);
 });
 

@@ -1742,6 +1742,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const loadingState = await readDockRun();
     assert.equal(loadingState.catalogState, 'loading');
+    assert.equal(loadingState.text, '生成');
     assert.equal(loadingState.disabled, false, 'loading state must not disable run button');
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     holdModelsRequest = false;
@@ -1942,7 +1943,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const upstreamErrDock = await readDockRun();
     assert.equal(upstreamErrDock.catalogState, 'error');
     assert.equal(upstreamErrDock.disabled, false, 'media_catalog_failed must not lock dock run button');
-    assert.match(upstreamErrDock.text, /估价待定/);
+    assert.equal(upstreamErrDock.text, '生成');
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     await capture('03-catalog-error-not-locked');
 

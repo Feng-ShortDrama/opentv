@@ -1535,7 +1535,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
   const costLabel = useDockCostLabel({
-    node, canvas, models, modelId, model: effectiveModel, promptLength, locale, atlasHasApiKey,
+    node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
     blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
