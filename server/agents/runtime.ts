@@ -1,4 +1,5 @@
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
+import { hasTextHistory } from '../../shared/agent-session-utils.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
@@ -822,7 +823,7 @@ function historyWithOrigin(session: AgentSession): AgentMessage[] {
 
 function summarizeConversationDigest(messages: AgentMessage[], maxItems = 12): string {
   const relevant = messages
-    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+    .filter((m) => !m.omitFromContext && (m.role === 'user' || m.role === 'assistant') && m.content.trim())
     .slice(-maxItems);
   return relevant
     .map((m) => {
@@ -4140,9 +4141,14 @@ ${choiceHint}
     }
     if (input.singleReference !== undefined && (!session.textOnly || typeof input.singleReference !== 'string' ||
         input.singleReference.length > 8000)) throw new SessionProviderMismatchError();
-    // Legacy bare model IDs resolve later. bindTextRoute rejects any saved transcript
-    // without a matching binding, including when no provider can be checked here.
-    if (!session.textTarget) return;
+    // Do not migrate a legacy transcript by appending a rejected turn. Newer
+    // sessions with bare IDs resolve later and are checked again at dispatch.
+    if (!session.textTarget) {
+      if (session.messages.some(m => m.role === 'assistant' && (!m.agentId || !m.canvasId))) {
+        throw new SessionProviderMismatchError();
+      }
+      return;
+    }
     const current = await currentTextTarget(this.providers, session.textTarget.providerId).catch(() => null);
     if (!current || current.id !== session.textTarget.id) throw new SessionProviderMismatchError();
   }
@@ -4426,7 +4432,7 @@ ${choiceHint}
     const selected = input.selectedNodeIds ?? [];
     const previousCanvas = session.canvasId;
     const previousAgent = session.agentId;
-    const history = historyWithOrigin(session);
+    const history = historyWithOrigin(session).filter(m => !m.omitFromContext);
     session.canvasId = canvas.id;
     if (input.mode) session.mode = input.mode;
     if (input.permissionMode) session.permissionMode = input.permissionMode;
@@ -4463,7 +4469,7 @@ ${choiceHint}
     const sameOrigin = (m: { agentId?: string; canvasId?: string }) =>
       m.agentId === session.agentId && m.canvasId === canvas.id;
     const { prior, decisions, requiredProviderIds } = session.textOnly ? {
-      prior: history.filter(m => sameOrigin(m) && !m.omitFromContext), decisions: [], requiredProviderIds: {},
+      prior: history.filter(sameOrigin), decisions: [], requiredProviderIds: {},
     } : resolveTurnDecisions(
       history.filter(sameOrigin), userMsg, session, selected, session.compactedDecisions?.filter(sameOrigin),
     );
@@ -4560,7 +4566,7 @@ ${choiceHint}
     }
 
     if (queueId) session.queuedMessages = session.queuedMessages?.filter(q => q.id !== queueId);
-    const allowFirst = !session.messages.some(m => m.role === 'user' || m.role === 'assistant') && !session.compactedSummary;
+    const allowFirst = !hasTextHistory(session);
     session.messages.push(userMsg);
     session.localDraft = undefined;
 
@@ -5053,6 +5059,10 @@ ${choiceHint}
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
         details: error instanceof AgentTurnError ? error.details : billing,
       };
+      // No native request can leave before bindTextRoute persists a recipient.
+      // Keep the failed input for explicit retry, out of later turns and summaries.
+      const pending = session.messages.at(-1);
+      if (native && !session.textTarget && pending?.role === 'user') pending.omitFromContext = true;
       session.billing = aborted ? undefined : billing;
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;
@@ -5176,7 +5186,7 @@ ${choiceHint}
 
   private async compactHistory(session: AgentSession): Promise<AgentSession> {
     if (session.textOnly) return session;
-    const history = historyWithOrigin(session);
+    const history = historyWithOrigin(session).filter(m => !m.omitFromContext);
     const sameOrigin = session.compactedAgentId === session.agentId && session.compactedCanvasId === session.canvasId;
     const existingDigest = sameOrigin && session.compactedSummary ? `${session.compactedSummary}\n` : '';
     const relevant = history.filter(m => m.agentId === session.agentId && m.canvasId && m.canvasId === session.canvasId);

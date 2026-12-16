@@ -54,6 +54,7 @@ export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string;
       revision?: string;
       delivery?: 'turn' | 'message';
       sessionId?: string;
+      originSessionId?: string;
       rememberSession: (sessionId: string) => void;
       draft: SetupDraft;
       agentId: string;

@@ -24,13 +24,13 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   });
   delete process.env.OPENTV_PI_AGENT;
   let missing = false;
-  const received: string[] = [];
+  const received: { model: string; messages: unknown[]; tools?: unknown }[] = [];
   const link = httpServer(async (req, res) => {
     if (req.url === '/mini/models') return res.end(JSON.stringify({ data: [{ id: 'gpt-4o' }] }));
     if (req.url === '/mini/chat/completions') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      received.push(JSON.parse(raw).model);
+      received.push(JSON.parse(raw));
       const choices = [{ index: 0, delta: { role: 'assistant', content: 'Mini received' }, finish_reason: 'stop' }];
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       return res.end('data: ' + JSON.stringify({ id: 'mini', model: 'gpt-4o', choices }) + '\n\ndata: [DONE]\n\n');
@@ -177,14 +177,35 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const unchanged = (await (await fetch(sessionUrl)).json()).session;
   assert.equal(unchanged.modelId, saved.modelId);
   assert.deepEqual(unchanged.messages, saved.messages);
-  assert.deepEqual(received, []);
+  assert.equal(received.length, 0);
   await page.click('.otv-agent-composer .otv-picker-trigger');
   await page.locator('.otv-picker-model-select[data-model="' + modelId + '"]').click();
-  await page.focus(composer);
-  await page.keyboard.press('Enter');
+  const originalUrl = sessionUrl;
+  const action = (name: string) => page.locator('::-p-aria([name="' + name + '"][role="button"])').click();
+  await visible('Switch services in a blank chat');
+  await action('Open blank chat');
+  await page.waitForSelector('.otv-text-service textarea', { visible: true });
+  assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
+  const original = (await (await fetch(originalUrl)).json()).session;
+  assert.equal(original.modelId, saved.modelId);
+  assert.deepEqual(original.messages, saved.messages);
+  assert.equal(original.localDraft.content, 'Continue');
+  await page.type(composer, 'New message');
+  await action('Review');
+  await visible('Review message');
+  assert.equal(received.length, 0);
+  assert.deepEqual(changes, ['patch']); // Save the draft on the original session only.
+  await action('Send message');
   await visible('Mini received');
+  assert.notEqual(sessionUrl, originalUrl);
+  const fresh = (await (await fetch(sessionUrl)).json()).session;
+  assert.equal(fresh.textOnly, true);
+  assert.equal(fresh.returnSessionId, original.id);
   assert.deepEqual(changes, ['patch', 'turn']);
-  assert.deepEqual(received, ['gpt-4o']);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].model, 'gpt-4o');
+  assert.deepEqual(received[0].messages, [{ role: 'user', content: 'New message' }]);
+  assert.equal(received[0].tools, undefined);
   assert.equal((await sendDirect('byok:Mini-B:gpt-4o')).status, 409);
   assert.equal((await sendDirect('opendesign:director')).status, 409);
   missing = false;

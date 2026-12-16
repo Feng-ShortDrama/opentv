@@ -45,6 +45,7 @@ import {
   summarizeAgentSession,
   summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
+import { hasTextHistory } from '@shared/agent-session-utils';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { isModelAvailable } from '@shared/model-capabilities';
@@ -181,12 +182,19 @@ export const AgentPanel: React.FC = () => {
 
   const { markRead, isUnread } = useReadTaskResults();
 
-  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined, activeSession?.id);
-  const [input, setInput] = useCanvasDraftField<string>(composerKey, activeSession?.localDraft?.content ?? '');
+  // A setup retry can create a session before the server accepts the turn.
+  // Keep the originating composer until confirmation, so rejection and acceptance use one draft.
+  const setup = useAppStore(s => {
+    const pending = s.modal?.kind === 'provider-setup' ? s.modal.pendingAction : undefined;
+    return pending?.kind === 'agent-message' && pending.delivery === 'turn' &&
+      pending.projectId === activeProjectId && pending.canvasId === activeCanvasId ? pending : undefined;
+  });
+  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
+  const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, activeSession?.localDraft?.mentions ?? []);
-  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, activeSession?.localDraft?.attachments ?? []);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
+  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
@@ -247,7 +255,7 @@ export const AgentPanel: React.FC = () => {
   const liveTarget = useTextTarget(bound?.providerId);
   const paused = currentAgentId === 'opentv-native' && !!activeSession && (
     bound ? liveTarget !== undefined && liveTarget?.id !== bound.id
-      : !!(activeSession.textOnly || activeSession.compactedSummary || activeSession.messages.length && activeSession.state !== 'running')
+      : !!(activeSession.textOnly || activeSession.state !== 'running' && hasTextHistory(activeSession))
   );
   const switching = !!serviceChoice && serviceChoice.sessionId === activeSession?.id;
   const isolated = !!activeSession?.textOnly || paused || switching;
@@ -910,13 +918,14 @@ export const AgentPanel: React.FC = () => {
       textToSend: string,
       extra?: {
         clearInput?: boolean;
+        retry?: AgentSession['messages'][number];
         choiceCardResponse?: AgentChoiceCardResponse;
       },
     ): Promise<boolean> => {
       const ctx = latestCtxRef.current;
       if (ctx.isolated) return false;
       const trimmed = textToSend.trim();
-      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : [];
+      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : extra.retry?.attachments ?? [];
       if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
@@ -991,7 +1000,7 @@ export const AgentPanel: React.FC = () => {
         setAttachOpen(false);
       };
 
-      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
+      const currentMentions = extra?.clearInput !== false ? ctx.mentions : extra.retry?.mentions ?? [];
       const explicitSettings = Object.values(turnChoices).some(Boolean) ? turnChoices : undefined;
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
@@ -1048,7 +1057,9 @@ export const AgentPanel: React.FC = () => {
 
   const handleContinueTurn = useCallback(
     (promptText: string) => {
-      void handleSendText(promptText, { clearInput: false });
+      const last = latestCtxRef.current.activeSession?.messages.at(-1);
+      const retry = last?.role === 'user' && last.omitFromContext ? last : undefined;
+      void handleSendText(retry?.content ?? promptText, { clearInput: false, retry });
     },
     [handleSendText],
   );
