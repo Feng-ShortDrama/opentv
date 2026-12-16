@@ -194,6 +194,13 @@ export function ProjectsView() {
                     </div>
                   </div>
                 </Link>
+                {p.adaptationMeta?.sourceAnalysisId && (
+                  <Link className="otv-project-meta" data-testid="project-adaptation-link"
+                    to={'/remake?session=' + encodeURIComponent(p.adaptationMeta.sourceAnalysisId) +
+                      (p.adaptationMeta.runId ? '&run=' + encodeURIComponent(p.adaptationMeta.runId) : '')}>
+                    {locale === 'zh-CN' ? '改编自' : 'Adapted from '}{p.adaptationMeta.sourceTitle}
+                  </Link>
+                )}
                 <div className="otv-project-actions">
                   <ProjectDownload projectId={p.id} projectLabel={label} />
                   <IconButton

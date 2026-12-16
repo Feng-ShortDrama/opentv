@@ -382,6 +382,7 @@ test('OPEND-7130: incomplete speech rows use the individual schema and preserve 
   assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2']);
   await assert.rejects(speak('el2', 'elevenlabs-v3', '超长了'), /parameters.text.*2/);
   await assert.rejects(speak('Puck', 'unlisted-tts'), /no supported voice/);
+  await assert.rejects(speak(undefined, 'unknown-tts'), /no supported voice/);
   await assert.rejects(speak('bp1', 'byteplus-tts-2'), /voice schema unavailable/);
   assert.equal(audio.length, 1);
 });

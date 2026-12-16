@@ -74,29 +74,52 @@
   height: var(--od-control-sm);
 }
 
-.otv-subbar-sync-pill,
-.otv-subbar-sync-error-btn,
-.otv-subbar-jobs-pill,
-.otv-subbar-models-pill,
-.otv-subbar-cost-pill {
+.otv-subbar-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
   height: var(--od-control-sm);
-  padding: 0 var(--od-space-10);
+  padding: 0 var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.otv-subbar-sync-pill.is-syncing {
+  color: var(--otv-warning);
+}
+
+.otv-subbar-sync-pill.is-error {
+  color: var(--otv-danger);
 }
 
 .otv-subbar-sync-error-btn,
-.otv-subbar-jobs-pill,
-.otv-subbar-models-pill,
-.otv-subbar-cost-pill {
+.otv-subbar-jobs-pill {
+  height: var(--od-control-sm);
+  padding: 0 var(--od-space-10);
   cursor: pointer;
 }
 
-.otv-row2-right :is(.otv-subbar-save-template-btn, .otv-subbar-share-btn, .otv-subbar-export-btn) {
+.otv-row2-right :is(.otv-subbar-share-btn, .otv-subbar-export-btn) {
   padding-inline: var(--od-space-10);
   white-space: nowrap;
 }
 
+.otv-subbar-jobs-pill.otv-subbar-jobs-idle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--otv-text-2);
+}
+
+.otv-subbar-jobs-pill.otv-subbar-jobs-idle:hover {
+  background: var(--otv-hover);
+  color: var(--otv-text-1);
+}
+
 .otv-subbar-more-btn {
-  display: none;
+  display: inline-flex;
 }
 
 /* Current canvas, create and switch */
@@ -155,8 +178,6 @@
     display: none;
   }
   .otv-subbar-sync-pill,
-  .otv-subbar-models-pill,
-  .otv-subbar-icon-pill,
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
     width: var(--od-control-sm);
     min-width: var(--od-control-sm);
@@ -168,16 +189,6 @@
   .otv-subbar-jobs-pill {
     padding: 0 var(--od-space-8);
     gap: var(--od-space-4);
-  }
-}
-
-@container canvas-subbar (max-width: 1220px) {
-  .otv-subbar-cost-pill,
-  .otv-subbar-save-template-btn {
-    display: none;
-  }
-  .otv-subbar-more-btn {
-    display: inline-flex;
   }
 }
 
