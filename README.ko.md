@@ -42,13 +42,25 @@
 ## 🎛️ OpenDesign TV 작업 화면
 
 <details open>
-<summary><strong>화면 미리보기 (6장)</strong></summary>
+<summary><strong>화면 미리보기 (7장)</strong></summary>
 
 <table width="100%">
 <tr>
 <td colspan="2">
 <a href="docs/assets/readme/workspace.ko.webp"><img src="docs/assets/readme/workspace.ko.webp" width="100%" alt="OpenDesign TV 캔버스 왼쪽의 인물과 의상 참고 이미지, 가운데의 배경과 스토리보드, 오른쪽의 영상 두 장면과 AI 감독 패널"></a><br>
 <strong>작업 캔버스</strong> (Zeno의 MV 템플릿 <a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">〈UnTouchable〉</a> 중 일부)
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/director-3d.ko.webp"><img src="docs/assets/readme/studio/director-3d.ko.webp" width="100%" alt="궤도 정거장 세트에 세 인물을 배치하고 로우 앵글 카메라의 화면 비율과 초점 거리 조정"></a><br>
+<strong>3D 디렉터 데스크</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.ko.webp"><img src="docs/assets/readme/studio/editor.ko.webp" width="100%" alt="타임라인에서 장면 순서와 길이를 조정하고 편집 결과 미리 보기"></a><br>
+<strong>동영상 편집</strong>
 </td>
 </tr>
 <tr>
@@ -59,12 +71,6 @@
 <td width="50%" valign="top">
 <a href="docs/assets/readme/studio/adapt.ko.webp"><img src="docs/assets/readme/studio/adapt.ko.webp" width="100%" alt="동영상 링크, 이야기, 샘플 또는 로컬 동영상으로 숏드라마 제작"></a><br>
 <strong>숏드라마 각색</strong>
-</td>
-</tr>
-<tr>
-<td colspan="2">
-<a href="docs/assets/readme/studio/editor.ko.webp"><img src="docs/assets/readme/studio/editor.ko.webp" width="100%" alt="타임라인에서 장면 순서와 길이를 조정하고 편집 결과 미리 보기"></a><br>
-<strong>동영상 편집</strong>
 </td>
 </tr>
 <tr>
