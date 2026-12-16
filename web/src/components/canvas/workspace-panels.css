@@ -269,10 +269,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-inline: calc(-1 * var(--od-space-4));
-  padding: var(--od-space-10) var(--od-space-4);
-  border-radius: var(--otv-radius-md);
+  gap: var(--od-space-8);
+  margin-inline: calc(-1 * var(--od-space-6));
+  padding: var(--od-space-6);
+  border-radius: var(--otv-radius-lg);
   background: transparent;
   text-align: left;
   cursor: pointer;
@@ -284,9 +284,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--otv-radius-sm);
+  width: var(--od-space-40);
+  height: var(--od-space-40);
+  border-radius: var(--otv-radius-md);
   background: var(--otv-surface-2);
   color: var(--otv-text-1);
   flex-shrink: 0;
