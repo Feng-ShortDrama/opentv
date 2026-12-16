@@ -244,7 +244,7 @@ const CanvasInner: React.FC = () => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
   const [dimsTick, setDimsTick] = useState(0);
-  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0, barTop: 0 });
   const [activeConnect, setActiveConnect] = useState<ActiveConnectState | null>(null);
   const [quickConnect, setQuickConnect] = useState<QuickConnectState | null>(null);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuTarget | null>(null);
@@ -1553,16 +1553,16 @@ const CanvasInner: React.FC = () => {
   useEffect(() => {
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
-      const cr = entries[0]?.contentRect;
-      if (!cr) return;
+    const bar = el.querySelector<HTMLElement>('.otv-canvas-bottom-bar');
+    const ro = new ResizeObserver(() => {
+      const { width: w, height: h, top } = el.getBoundingClientRect();
+      const barTop = bar ? Math.floor(bar.getBoundingClientRect().top - top) : h;
       setStageSize((prev) =>
-        Math.abs(prev.w - cr.width) < 1 && Math.abs(prev.h - cr.height) < 1
-          ? prev
-          : { w: cr.width, h: cr.height },
+        prev.w === w && prev.h === h && prev.barTop === barTop ? prev : { w, h, barTop },
       );
     });
     ro.observe(el);
+    if (bar) ro.observe(bar, { box: 'border-box' });
     return () => ro.disconnect();
   }, []);
 
@@ -1571,6 +1571,7 @@ const CanvasInner: React.FC = () => {
     style?: React.CSSProperties;
     panUp?: number;
     fitBottom?: number;
+    needsRoom?: boolean;
     placement: 'bottom' | 'top';
     popoverDirection: 'up' | 'down';
   } => {
@@ -1580,7 +1581,7 @@ const CanvasInner: React.FC = () => {
     const rect = stageRef.current.getBoundingClientRect();
     const stageW = stageSize.w || rect.width;
     const stageH = stageSize.h || rect.height;
-    if (stageW < 360 || stageH < 280) {
+    if (!stageW || !stageH) {
       return { style: undefined, placement: 'bottom', popoverDirection: 'up' };
     }
     const measured = measuredRef.current[singleSelectedNode.id];
@@ -1602,28 +1603,20 @@ const CanvasInner: React.FC = () => {
       stageW - dockHalfW - 16,
     );
 
-    const visualDock = singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video';
-    const estimatedDockH = singleSelectedNode.type === 'stage3d' ? 124 : 256;
-    const bottomSafeEdge = stageH - 68;
-    const gap = 14;
+    const workbench = singleSelectedNode.type === 'stage3d' || singleSelectedNode.type === 'editor';
+    const bottomSafeEdge = Math.floor(Math.min(stageH - 60, (stageSize.barTop || stageH) - 12));
+    const estimatedDockH = Math.min(singleSelectedNode.type === 'stage3d' ? 124 : 264, Math.max(40, bottomSafeEdge - 100));
+    const gap = 8;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
     // and the 36px NodeActions toolbar so a flipped dock never obscures them.
     const topClearance = Math.round(30 * viewport.zoom) + 56;
-    const spaceBelow = bottomSafeEdge - (nodeBottomY + gap);
+    const belowTop = Math.max(16, Math.ceil(nodeBottomY + gap));
+    const roomBelow = bottomSafeEdge - belowTop;
     const spaceAbove = nodeTopY - topClearance - 12;
-
-    const maxTop = Math.max(16, bottomSafeEdge - estimatedDockH);
-    // When neither side fits, keep the card clear and make room for the dock
-    // by panning only as far as the NodeActions toolbar permits (44px minimum).
-    const overlap = nodeBottomY - maxTop;
-    const panUp = overlap > 0 ? Math.min(overlap + 8, Math.max(0, nodeTopY - 44)) : 0;
-
-    // Manual pans cannot trigger a refit. Keep the visual presets, one line
-    // of prompt and the entire action row accessible even beside a tall card.
-    const compactHeight = visualDock ? 200 : 40;
-    const bottomLimit = stageH - 60;
-    const roomBelow = bottomLimit - Math.ceil(nodeBottomY + 8);
-    const flipAbove = spaceAbove >= estimatedDockH && spaceBelow < estimatedDockH;
+    const compactHeight = workbench ? 40 : Math.min(200, estimatedDockH);
+    const panUp = Math.min(Math.max(0, estimatedDockH - roomBelow), Math.max(0, nodeTopY - 44));
+    const fitBottom = stageH - bottomSafeEdge + estimatedDockH + gap;
+    const flipAbove = spaceAbove >= estimatedDockH && roomBelow < estimatedDockH;
     if (flipAbove || (roomBelow < compactHeight && spaceAbove >= compactHeight)) {
       const clampedTop = Math.min(nodeTopY - topClearance, bottomSafeEdge);
       const dockTopEdge = clampedTop - estimatedDockH;
@@ -1637,7 +1630,7 @@ const CanvasInner: React.FC = () => {
         placement: 'top',
         // On resize/selection prefer a full bottom dock to a clipped top dock.
         panUp: !flipAbove && roomBelow + panUp > spaceAbove ? panUp : 0,
-        fitBottom: !flipAbove && roomBelow + panUp < estimatedDockH ? estimatedDockH + 76 : undefined,
+        fitBottom: !flipAbove && roomBelow + panUp < estimatedDockH ? fitBottom : undefined,
         popoverDirection,
         style: {
           left: `${Math.round(clampedLeft)}px`,
@@ -1650,21 +1643,17 @@ const CanvasInner: React.FC = () => {
       };
     }
 
-    const preferredTop = overlap > 0
-      ? Math.ceil(nodeBottomY + 8)
-      : Math.min(Math.max(nodeBottomY + gap, 16), maxTop);
-    const maxHeight = bottomLimit - preferredTop;
     // If even a compact prompt won't fit, use the wider side of the card.
     // Leave 24px for connection handles and 12px at the canvas edge.
-    if (maxHeight + panUp < 96 || maxHeight < 40) {
+    if (roomBelow < compactHeight) {
       const right = nodeCenterX <= stageW / 2;
       const halfCard = nodeWidth * viewport.zoom / 2;
       const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
-      const width = Math.min(540, Math.floor(sideSpace - 36));
-      if (width >= 156) {
+      const width = Math.min(540, stageW - 24, Math.floor(sideSpace - 36));
+      if (width >= (workbench ? 156 : 264)) {
         return {
           placement: 'bottom',
-          panUp,
+          panUp: roomBelow + panUp >= estimatedDockH ? panUp : Math.min(panUp, Math.max(0, -roomBelow)),
           popoverDirection: 'down',
           style: {
             left: right ? stageW - width - 12 : 12,
@@ -1672,13 +1661,12 @@ const CanvasInner: React.FC = () => {
             bottom: 'auto',
             width,
             transform: 'none',
-            '--otv-dock-max-h': `${stageH - 84}px`,
+            '--otv-dock-max-h': `${bottomSafeEdge - 16}px`,
           } as React.CSSProperties,
         };
       }
     }
-    // When a zoomed card fills the stage, keep the compact dock within the stage.
-    const clampedTop = Math.min(preferredTop, bottomLimit - compactHeight);
+    const clampedTop = belowTop + Math.min(6, Math.max(0, roomBelow - estimatedDockH));
     const spaceAboveDock = clampedTop - 12;
     const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
     const popoverDirection: 'up' | 'down' =
@@ -1688,22 +1676,20 @@ const CanvasInner: React.FC = () => {
     return {
       placement: 'bottom',
       panUp,
-      // Only refit if neither panning nor a side dock leaves even one usable row.
-      fitBottom: maxHeight + panUp < estimatedDockH ? estimatedDockH + 76 : undefined,
+      fitBottom: roomBelow + panUp < estimatedDockH ? fitBottom : undefined,
+      needsRoom: roomBelow < compactHeight && (panUp > 0 || viewport.zoom > 0.08),
       popoverDirection,
       style: {
         left: `${Math.round(clampedLeft)}px`,
         top: `${Math.round(clampedTop)}px`,
         bottom: 'auto',
         transform: 'translateX(-50%)',
-        '--otv-dock-max-h': `${Math.max(compactHeight, maxHeight)}px`,
+        '--otv-dock-max-h': `${Math.max(0, bottomSafeEdge - clampedTop)}px`,
         '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
       } as React.CSSProperties,
     };
   }, [singleSelectedNode, viewport, dimsTick, stageSize]);
 
-  // Only adjust on selection, resize (including drawers) and initial fit.
-  // Following every viewport change would fight manual pan, drag and zoom.
   const makeDockRoom = React.useEffectEvent(() => {
     if (dockAnchor.fitBottom && singleSelectedNode) {
       void reactFlow.fitView({
@@ -1720,6 +1706,11 @@ const CanvasInner: React.FC = () => {
   React.useLayoutEffect(() => {
     if (selectedHeight) makeDockRoom();
   }, [singleSelectedNode?.id, selectedHeight, stageSize, fitRevision]);
+  useEffect(() => {
+    if (!dockAnchor.needsRoom || !selectedHeight) return;
+    const timer = window.setTimeout(() => makeDockRoom(), 120);
+    return () => window.clearTimeout(timer);
+  }, [dockAnchor.needsRoom, selectedHeight, viewport]);
 
   const interactionCtx = useMemo(
     () => ({
