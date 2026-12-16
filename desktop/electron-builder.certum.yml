@@ -1,8 +1,0 @@
-extends: ./electron-builder.yml
-forceCodeSigning: true
-win:
-  # electron-builder already signs .exe files, including extraResources and NSIS helpers.
-  signExts: [.dll, .DLL, .EXE]
-  signtoolOptions:
-    signingHashAlgorithms: [sha256]
-    sign: ./scripts/sign-windows.mjs

@@ -1,14 +1,29 @@
-# Run after disconnecting SimplySign. Verify the files NSIS actually installs,
-# including the uninstaller that electron-builder deletes from the build tree.
+# Verify what NSIS actually installs, including its embedded uninstaller.
 $ErrorActionPreference = 'Stop'
-function Test-SignedFile([string]$Path) {
-    & $env:CERTUM_SIGNTOOL_PATH verify /pa /all /tw $Path
+$vendors = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'opentv-vendors.json') |
+    ConvertFrom-Json -AsHashtable
+
+function Test-SignedFile([string]$Path, [string]$RelativePath) {
+    & $env:SIGNTOOL_PATH verify /pa /all $Path *> $null
     if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed for $Path" }
-    $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
-        $signature.SignerCertificate.Thumbprint -ne $env:CERTUM_CERT_THUMBPRINT) {
-        throw "Missing timestamp or unexpected Authenticode signer for $Path"
+
+    if ($RelativePath -and $vendors.ContainsKey($RelativePath)) {
+        if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $vendors[$RelativePath]) {
+            throw "Installed vendor binary differs from the verified original at $Path"
+        }
+        Write-Host "Verified original vendor signature on $RelativePath"
+        return
     }
+
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    $cert = $signature.SignerCertificate
+    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+        $cert.Issuer -notlike '*Certum*' -or $cert.Subject -notlike $env:WINDOWS_PUBLISHER -or
+        ($script:thumbprint -and $cert.Thumbprint -ne $script:thumbprint)) {
+        throw "Missing timestamp or unexpected Certum publisher on $Path"
+    }
+    $script:thumbprint = $cert.Thumbprint
+    Write-Host "Verified Certum signature and timestamp on $Path"
 }
 
 $installer = @(Get-ChildItem -File desktop/release/*-setup.exe)
@@ -24,4 +39,6 @@ foreach ($file in 'OpenTV.exe', 'Uninstall OpenTV.exe', 'resources/app-server/me
 }
 Get-ChildItem -LiteralPath $root -File -Recurse -Force |
     Where-Object { $_.Extension -in '.exe', '.dll' } |
-    ForEach-Object { Test-SignedFile $_.FullName }
+    ForEach-Object {
+        Test-SignedFile $_.FullName ([IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/'))
+    }

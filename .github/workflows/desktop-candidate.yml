@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       sign:
-        description: Sign macOS with Developer ID and Windows with Certum
+        description: Sign macOS and enable Windows signing when WINDOWS_SIGNER is configured
         type: boolean
         default: true
       notarize:
@@ -47,7 +47,7 @@ jobs:
       # GitHub would silently create an unprotected environment if it did not exist.
       - name: Check for the Windows signing environment
         id: signing
-        if: inputs.sign
+        if: inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -59,6 +59,7 @@ jobs:
         id: plan
         env:
           SIGN: ${{ inputs.sign }}
+          WINDOWS_SIGNER: ${{ vars.WINDOWS_SIGNER || 'none' }}
           NOTARIZE: ${{ inputs.notarize }}
           MAC_ARM64_RUNNER: ${{ inputs.mac_arm64_runner }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
@@ -69,8 +70,12 @@ jobs:
             exit 1
           fi
           matrix=$(node -e '
+            const signer = process.env.SIGN === "true" ? process.env.WINDOWS_SIGNER : "none";
+            if (!["none", "ssign"].includes(signer)) {
+              throw new Error("WINDOWS_SIGNER must be none or ssign.");
+            }
             const include = [
-              { runner: "windows-2025", arch: "x64", certum: process.env.SIGN === "true" },
+              { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
               { runner: process.env.MAC_ARM64_RUNNER === "macos-26" ? "macos-26" : "macos-15", arch: "arm64" },
             ];
             if (process.env.INCLUDE_MAC_X64 === "true") {
@@ -100,19 +105,20 @@ jobs:
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
     steps:
-      - name: Require Certum credentials for signed Windows candidates
-        if: matrix.certum
+      - name: Check Windows signing configuration
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
+          SIGN_WINDOWS: ${{ matrix.certum }}
           SIGNING_READY: ${{ needs.validate.outputs.signing_ready }}
-          HAS_USERNAME: ${{ secrets.CERTUM_USERNAME != '' }}
-          HAS_TOTP_SECRET: ${{ secrets.CERTUM_TOTP_SECRET != '' }}
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
         run: |
-          if ($env:SIGNING_READY -ne 'true') {
-            throw 'sign=true requires an accessible windows-signing environment with CERTUM_USERNAME and CERTUM_TOTP_SECRET.'
-          }
-          if ($env:HAS_USERNAME -ne 'true' -or $env:HAS_TOTP_SECRET -ne 'true') {
-            throw 'sign=true requires CERTUM_USERNAME and CERTUM_TOTP_SECRET in windows-signing.'
+          if ($env:SIGN_WINDOWS -ne 'true') {
+            Write-Host '::warning::Windows candidate will be unsigned. Signing requires sign=true and WINDOWS_SIGNER=ssign.'
+          } elseif ($env:SIGNING_READY -ne 'true') {
+            throw 'WINDOWS_SIGNER=ssign requires the windows-signing environment with CERTUM_EMAIL and CERTUM_OTP.'
+          } elseif ($env:WINDOWS_PUBLISHER -notmatch '[\p{L}\p{N}]') {
+            throw 'Set WINDOWS_PUBLISHER to a specific certificate subject pattern.'
           }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,7 +127,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-          cache: ${{ (!inputs.sign || runner.os == 'Linux') && 'npm' || '' }}
+          cache: ${{ (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
@@ -135,7 +141,7 @@ jobs:
       # Native media tools (ffmpeg + openh264 + zlib) are pinned by SHA-256 in
       # desktop/scripts/media.sh. Restore from the trusted R2 release channel
       # first (write-once, protected environment), with GHA cache fallback for
-      # unsigned or Linux builds.
+      # builds that do not sign on this runner.
       - name: Restore native media tools from R2
         id: media_r2
         shell: bash
@@ -154,7 +160,7 @@ jobs:
             --base-dir .
       - name: Restore native media tools (GHA fallback)
         id: media_gha
-        if: steps.media_r2.outputs.cache-hit != 'true' && (!inputs.sign || runner.os == 'Linux')
+        if: steps.media_r2.outputs.cache-hit != 'true' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS'))
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -231,7 +237,7 @@ jobs:
             --path desktop/.media \
             --path desktop/media.sha256
       - name: Cache verified media before packaging (GHA fallback)
-        if: (!inputs.sign || runner.os == 'Linux') && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
+        if: (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -268,13 +274,9 @@ jobs:
         run: |
           ./node_modules/.bin/electron-builder --linux AppImage --x64 --publish never
           npm run smoke:linux -- --no-sandbox
-      - name: Test Windows signing helpers without credentials
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/windows-signing/Test-SimplySign.ps1
       - name: Package unsigned NSIS
         shell: pwsh
-        if: runner.os == 'Windows' && !inputs.sign
+        if: runner.os == 'Windows' && !matrix.certum
         working-directory: desktop
         run: |
           .\node_modules\.bin\electron-builder.cmd --win nsis --x64 --publish never
@@ -282,45 +284,34 @@ jobs:
           if ((Get-AuthenticodeSignature -FilePath release/*-setup.exe).Status -ne 'NotSigned') {
             throw 'Unexpected signature on unsigned NSIS candidate.'
           }
-      - name: Install pinned SimplySign Desktop
+      - name: Prepare pinned ssign and Windows SDK SignTool
+        id: tools
         if: matrix.certum
         shell: pwsh
-        run: |
-          . ./scripts/windows-signing/SimplySign.ps1
-          Install-SimplySign
-      - name: Connect to Certum SimplySign
-        id: certum
-        if: matrix.certum
-        shell: pwsh
-        env:
-          CERTUM_USERNAME: ${{ secrets.CERTUM_USERNAME }}
-          CERTUM_TOTP_SECRET: ${{ secrets.CERTUM_TOTP_SECRET }}
-          CERTUM_TOTP_ALGORITHM: ${{ vars.CERTUM_TOTP_ALGORITHM || 'SHA-256' }}
-        run: |
-          . ./scripts/windows-signing/SimplySign.ps1
-          Connect-SimplySign
+        run: ./scripts/windows-signing/Setup-Tools.ps1
       - name: Sign Windows app, uninstaller and NSIS installer
         if: matrix.certum
         working-directory: desktop
         shell: pwsh
         env:
-          CERTUM_CERT_THUMBPRINT: ${{ steps.certum.outputs.cert-thumbprint }}
-          CERTUM_SIGNTOOL_PATH: ${{ steps.certum.outputs.signtool-path }}
-        run: .\node_modules\.bin\electron-builder.cmd --win nsis --x64 --config electron-builder.certum.yml --publish never
-      - name: Disconnect Certum SimplySign
-        if: always() && matrix.certum && steps.certum.outcome != 'skipped'
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          SSIGN_PATH: ${{ steps.tools.outputs.ssign }}
+          SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/opentv-signing-session
+        run: node scripts/sign-windows.mjs
+      - name: Remove Certum session cache
+        if: always() && matrix.certum
         shell: pwsh
-        env:
-          CERTUM_CERT_THUMBPRINT: ${{ steps.certum.outputs.cert-thumbprint }}
         run: |
-          . ./scripts/windows-signing/SimplySign.ps1
-          Disconnect-SimplySign
+          $session = Join-Path $env:RUNNER_TEMP 'opentv-signing-session'
+          if (Test-Path -LiteralPath $session) { Remove-Item -LiteralPath $session -Recurse -Force }
       - name: Verify NSIS installer and every installed Windows executable and DLL
         if: matrix.certum
         shell: pwsh
         env:
-          CERTUM_CERT_THUMBPRINT: ${{ steps.certum.outputs.cert-thumbprint }}
-          CERTUM_SIGNTOOL_PATH: ${{ steps.certum.outputs.signtool-path }}
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+          SIGNTOOL_PATH: ${{ steps.tools.outputs.signtool }}
         run: ./scripts/windows-signing/Verify-Installer.ps1
       - name: Package unsigned macOS app
         if: runner.os == 'macOS' && !inputs.sign
