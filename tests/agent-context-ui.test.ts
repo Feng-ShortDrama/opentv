@@ -798,14 +798,10 @@ test('OPEND-7232: confirm once for outstanding orders in the resolved workflow s
   const retry = store.getState().modal.pendingAction;
   assert.equal(retry.kind, 'run-workflow');
   assert.equal(prompts.length, 4);
-  // A signed-in retry also needs an available video model before confirmation.
   store.setState({
     accountStatus: { signedIn: true }, modelsLoaded: true, modelsStatus: 'ready',
-    models: [{
-      id: 'opendesign:magi-2', name: 'Magi-2', displayName: 'Magi-2', modality: 'video',
-      providerId: 'opendesign-account', providerKind: 'opendesign-account', available: true,
-      categories: ['TEXT-TO-VIDEO', 'IMAGE-TO-VIDEO'], supportedModes: ['text-to-video', 'image-to-video'],
-    }],
+    models: [{ id: 'opendesign:happywan', modality: 'video', providerKind: 'opendesign-account',
+      providerId: 'opendesign-account', categories: ['TEXT-TO-VIDEO'] }],
   });
   await runWorkflow(retry.scope);
   assert.equal(prompts.length, 5);

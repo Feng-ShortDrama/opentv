@@ -192,6 +192,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
               <LayoutGrid size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '自动整理布局' : 'Auto-Layout'}</span>
             </span>
+            <span className="otv-ctx-shortcut">⇧L</span>
           </Button>
 
           <Button
