@@ -116,7 +116,8 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   const { project } = await server.store.createProject({ name: 'Test' });
   const file = join(project.rootDir, 'assets', 'clip.mp4');
   await writeFile(file, '1234');
-  const get = headers => server.app.request('/api/projects/' + project.id + '/assets/file?path=assets/clip.mp4', { headers });
+  const url = '/api/projects/' + project.id + '/assets/file?path=assets/clip.mp4';
+  const get = headers => server.app.request(url, { headers });
   const first = await get();
   assert.equal(await first.text(), '1234');
   const etag = first.headers.get('etag');
@@ -126,6 +127,13 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   assert.equal(cached.status, 304);
   assert.equal(await cached.text(), '');
   assert.equal((await get({ 'if-modified-since': date })).status, 304);
+  const head = await server.app.request(url, { method: 'HEAD', headers: { range: 'bytes=1-2' } });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-length'), '4');
+  assert.equal(head.body, null);
+  const full = await get({ range: 'bytes=1-2', 'if-range': etag });
+  assert.equal(full.status, 200);
+  assert.equal(await full.text(), '1234');
   const range = await get({ range: 'bytes=1-2' });
   assert.equal(range.status, 206);
   assert.equal(await range.text(), '23');

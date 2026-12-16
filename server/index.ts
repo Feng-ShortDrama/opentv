@@ -1510,7 +1510,8 @@ export async function createServer(
     const contentType = mimeTypeFromFilename(absPath);
     const rangeHeader = c.req.header('range');
 
-    if (!c.req.header('if-range') && rangeHeader?.startsWith('bytes=')) {
+    // Weak validators cannot satisfy If-Range. HEAD never needs a file stream.
+    if (c.req.method === 'GET' && !c.req.header('if-range') && rangeHeader?.startsWith('bytes=')) {
       const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
       let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
       let end = endRaw ? Number.parseInt(endRaw, 10) : fileSize - 1;
@@ -3791,7 +3792,9 @@ export async function createServer(
                   },
                 });
               }
-              const stream = Readable.toWeb(createReadStream(candidate)) as ReadableStream<Uint8Array>;
+              const stream = c.req.method === 'HEAD'
+                ? null
+                : Readable.toWeb(createReadStream(candidate)) as ReadableStream<Uint8Array>;
               return new Response(stream, {
                 status: 200,
                 headers: {

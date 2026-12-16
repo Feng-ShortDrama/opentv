@@ -11,6 +11,31 @@ import { checkPricing } from '../e2e/pricing.mjs';
 import puppeteer from 'puppeteer-core';
 import { checkBudgets } from './budgets.cjs';
 
+async function checkLoopbackConnections(page) {
+  // Hold more than Chromium's default HTTP/1.1 pool while making an API call.
+  const status = await page.evaluate(async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const { signal } = controller;
+    try {
+      const streams = await Promise.all(Array.from({ length: 8 }, async () => {
+        const response = await fetch('/api/events', { signal });
+        if (!response.ok || !response.body) throw new Error('Expected an event stream');
+        const reader = response.body.getReader();
+        if ((await reader.read()).done) throw new Error('Stream ended early');
+        return reader;
+      }));
+      const health = await fetch('/api/health?media=0', { signal });
+      await Promise.all(streams.map(reader => reader.cancel()));
+      return health.status;
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  });
+  assert.equal(status, 200);
+}
+
 async function sampleMemory(browser, pid, label) {
   const session = await browser.target().createCDPSession();
   const { processInfo } = await session.send('SystemInfo.getProcessInfo');
@@ -175,6 +200,7 @@ async function launch(previous) {
     const label = previous ? 'reopen' : 'create';
     checkBudgets(label, { healthyMs, homeMs });
     await sampleMemory(browser, pid, label + '-home');
+    await checkLoopbackConnections(page);
     assert.ok(await page.evaluate(async () =>
       typeof window.opentvDesktop?.selectFolder === 'function' &&
       (await window.__OPENTV_DESKTOP__.getAppInfo()).isPackaged));
