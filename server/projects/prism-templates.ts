@@ -1,3 +1,4 @@
+import { API_ENV, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -12,7 +13,6 @@ import {
   MAX_TEMPLATE_BUNDLE_BYTES,
   MAX_TEMPLATE_CREATION_PROMPT_CHARS,
   parsePrismTemplatePublication,
-  OPENTV_PRISM_PUBLIC_ORIGIN,
   prismChannelBaseUrl,
   r2TemplateBundleUrl,
   sanitizeBeats,
@@ -70,7 +70,7 @@ function defaultCacheDir(): string {
 function resolvePrismMode(override?: 'prod' | 'dev' | 'off'): 'prod' | 'dev' | 'off' {
   const raw = (override ?? process.env.OPENTV_PRISM_ENV ?? 'prod').trim().toLowerCase();
   if (raw === 'off' || raw === '0' || raw === 'false' || raw === 'disabled') return 'off';
-  if (raw === 'dev') return 'dev';
+  if (API_ENV === 'test' || raw === 'dev') return 'dev';
   return 'prod';
 }
 
@@ -207,7 +207,21 @@ export async function loadRepositoryTemplates(
       // skip invalid template file cleanly
     }
   }
-  return out;
+  return filterTemplateLinks(out);
+}
+
+// Published manifests and repository locks can reference production-only R2
+// objects. Keep the local workflow, but never fetch those assets from Test.
+function filterTemplateLinks(templates: WorkflowTemplate[]) {
+  if (API_ENV === 'test') {
+    for (const template of templates) {
+      for (const key of ['coverImageUrl', 'previewVideoUrl', 'bundleUrl', 'sourceUrl'] as const) {
+        const url = template[key];
+        if (url && URL.canParse(url) && isProductionHost(new URL(url).hostname)) delete template[key];
+      }
+    }
+  }
+  return templates;
 }
 
 export class PrismTemplateCatalog {
@@ -236,21 +250,21 @@ export class PrismTemplateCatalog {
       DEFAULT_PRISM_OPENTV_RESOURCE_ID
     ).trim();
     this.repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot());
-    this.cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir());
+    this.cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir(), API_ENV === 'test' ? 'test' : '.');
     this.fetcher = options.fetcher ?? globalThis.fetch;
     this.extraAllowedOrigins = [...(options.extraAllowedOrigins ?? [])];
     if (options.channelBaseUrlOverride) {
       this.channelBaseUrl = options.channelBaseUrlOverride.replace(/\/+$/, '') + '/';
       this.extraAllowedOrigins.push(this.channelBaseUrl);
     } else if (this.mode === 'dev') {
-      const raw = process.env.OPENTV_PRISM_DEV_ORIGIN?.trim();
+      const raw = API_ENV === 'test' ? endpoints.prism : process.env.OPENTV_PRISM_DEV_ORIGIN?.trim();
       const url = raw && URL.canParse(raw) ? new URL(raw) : undefined;
       if (url?.protocol === 'https:' && url.href === `${url.origin}/`) {
         this.channelBaseUrl = prismChannelBaseUrl(url.origin, this.resourceId);
         this.extraAllowedOrigins.push(url.origin);
       }
     } else if (this.mode === 'prod') {
-      this.channelBaseUrl = prismChannelBaseUrl(OPENTV_PRISM_PUBLIC_ORIGIN, this.resourceId);
+      this.channelBaseUrl = prismChannelBaseUrl(endpoints.prism, this.resourceId);
     }
   }
 
@@ -397,7 +411,7 @@ export class PrismTemplateCatalog {
     if (this.mode === 'off') return [];
     await this.sync(forceRefresh);
     if (!this.publication) return [];
-    return mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins);
+    return filterTemplateLinks(mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins));
   }
 
   async getStatus(): Promise<PrismTemplateCatalogStatus> {
@@ -437,8 +451,10 @@ export class PrismTemplateCatalog {
       await rm(cachedFile, { force: true }).catch(() => undefined);
     }
 
-    const trusted = allowedTemplateMediaOrigins(this.extraAllowedOrigins);
-    const targetUrl = bundleUrl || r2TemplateBundleUrl(bundleSha256);
+    const trusted = API_ENV === 'test'
+      ? new Set<string>([endpoints.prism])
+      : allowedTemplateMediaOrigins(this.extraAllowedOrigins);
+    const targetUrl = bundleUrl || (endpoints.releases && r2TemplateBundleUrl(bundleSha256));
     if (!isTrustedHttpsUrl(targetUrl, trusted)) {
       throw new Error(`Refused untrusted template bundle URL for "${id}": ${targetUrl}`);
     }

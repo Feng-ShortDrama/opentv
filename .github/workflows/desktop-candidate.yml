@@ -3,6 +3,11 @@ name: Desktop candidates
 on:
   workflow_dispatch:
     inputs:
+      api_env:
+        description: Default API environment (test enables switching and requires a fresh login)
+        type: choice
+        default: prod
+        options: [prod, test]
       mac_arm64_runner:
         description: GitHub-hosted runner for the Apple silicon build
         type: choice
@@ -73,6 +78,8 @@ jobs:
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      OPENTV_API_ENV: ${{ inputs.api_env }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

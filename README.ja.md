@@ -45,11 +45,11 @@ OpenDesign TV は、**オープンソース・ローカルファーストの Hig
 
 ### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 
-ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opentv/releases) で順次公開予定）：
+ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases) で順次公開予定）：
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ OpenDesign TV MCP ツールと opentv://skills/short-drama を使って、9:16 �
 ### 4. ソースから Web Studio を起動（ブラウザモード）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY を設定（または設定画面で OpenDesign Go にログイン）
 npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は npm run dev）
 ```
@@ -94,9 +94,9 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="showcase"></a>
 
-## 🎬 実機レンダリング事例 & Studio プレビュー
+## 🎬 実機レンダリング事例・内蔵テンプレート & Studio プレビュー
 
-実機で完走した完成作品（[`examples/`](examples/)）と再利用テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）を同梱。編集可能な DAG、カット別コスト明細、ローカル FFmpeg 生成の `final.mp4` を含みます。
+実機で完走した完成作品（[`examples/`](examples/)）、ワンクリック複製可能な 8 種テンプレート（[`featuredCases.ts`](web/src/data/featuredCases.ts)）、5 種の純 Rust **Sculta** 3D セット（[`examples/sets/`](examples/sets/)）、16 種の監督 Skills（[`skills/`](skills/)）を同梱。
 
 ### 実機完成作品
 
@@ -117,13 +117,15 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 </tr>
 </table>
 
+> さらに **[Last Ferry](examples/last-ferry/README.md)**（そのまま読み込める 3D サスペンス `.opentv.zip`）と **[5 種の GPU 不要 Rust Sculta 3D セット](examples/sets/README.md)** も同梱。
+
 ### Studio コア画面
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
 <img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 無限キャンバス DAG"><br>
-<strong>無限キャンバス DAG</strong> · 7 種ノード、A/B 比較、v1/v2 テイク管理、リアルタイムコスト計測。
+<strong>無限キャンバス DAG</strong> · 8 種ノード（<code>stage3d</code> 含む）、A/B 比較、v1/v2 テイク管理、リアルタイムコスト計測。
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV ストーリーボード"><br>
@@ -132,40 +134,35 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent パネル"><br>
-<strong>BYOA Agent コパイロット</strong> · <code>@model / @node / @asset</code> 参照に対応。サイドバー／フローティング切替可。
+<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D"><br>
+<strong>Stage3D · Rust Sculta 3D 配置</strong> · GPU 不要でカメラワーク（<code>A → B</code>）を組み、キーフレームと動画生成へ直結。
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV パラメータドック"><br>
-<strong>フローティング設定ドック</strong> · モデル・比率・秒数・リップシンク・Ref2V・見積り費用を即座に調整。
+<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV リメイクスタジオ"><br>
+<strong>ワンクリック短編ドラマ翻案スタジオ</strong> · バズ動画や短編小説を入れるだけで構成解析・配役・翻案・書き出しまで完結。
 </td>
 </tr>
 </table>
 
 <details>
-<summary><strong>その他 6 枚の画面スクリーンショットとテンプレート一覧を展開</strong></summary>
+<summary><strong>その他 6 枚の画面スクリーンショットとテンプレート / Skill 一覧を展開</strong></summary>
 
 <table width="100%">
 <tr>
+<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="ホーム画面"><br><strong>ホーム &amp; テンプレート集</strong> · フォルダ直開き、<code>.opentv.zip</code> 移行、8 種テンプレート即起動。</td>
+<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent パネル"><br><strong>BYOA Agent コパイロット</strong> · <code>@model / @node / @asset</code> 参照に対応。サイドバー／フローティング切替可。</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV パラメータドック"><br><strong>フローティング設定ドック</strong> · モデル・比率・秒数・リップシンク・Ref2V・見積り費用を即座に調整。</td>
 <td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="コスト分析"><br><strong>10 倍コスト削減アナリティクス</strong> · フラグシップ基準との差額をリアルタイム可視化。</td>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="ホーム画面"><br><strong>ホーム &amp; ローカルライブラリ</strong> · フォルダ直開き、<code>.opentv.zip</code> 移行、テンプレート複製。</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="モデル設定"><br><strong>デュアルモード設定</strong> · OpenDesign Go ログイン＋AtlasCloud / Fal / WaveSpeed BYOK。</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="Agent 自動検出"><br><strong>ローカル Agent 自動検出</strong> · Codex、Claude Code、Antigravity、Cursor などを自動認識。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="フローティングウィンドウ"><br><strong>フローティング Agent</strong> · フルスクリーン作業に最適な自由配置ウィンドウ。</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="ライトテーマ"><br><strong>ダーク / ライト両対応</strong> · キャンバス・ストーリーボード・設定画面まで完全対応。</td>
+<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="モデル設定"><br><strong>デフォルトモデル &amp; プロバイダ</strong> · OpenDesign Go ログイン＋AtlasCloud / Fal / WaveSpeed BYOK。</td>
+<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="ライトテーマ"><br><strong>ダーク / ライト両対応</strong> · キャンバス・ストーリーボード・翻案・設定画面まで完全対応。</td>
 </tr>
 </table>
 
-| テンプレート ID | ジャンル | 比率 | パイプライン |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | 都市ミステリー短編ドラマ | `9:16` | 概要 → 監督 → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | サイバー時代劇モーションコミック | `16:9` | 脚本 → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` → FFmpeg |
-| `tpl-digital-human-lipsync` | デジタルヒューマン UGC 広告 | `9:16` | 人物写真 → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | Video Arena A/B 比較 | `9:16` | 単一キーフレームから `MiniMax H3 Dev ($0.015/s)` vs `HappyWan ($0.045/s)` を同時比較 |
+> 全 16 種の組み込み監督 Skills は [`skills/catalog.json`](skills/catalog.json)、ワークフローテンプレート定義は [`server/projects/templates.ts`](server/projects/templates.ts) を参照してください。
 
 </details>
 
@@ -343,7 +340,7 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ショートドラマ／広告テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）、演出 Skill（[`skills/`](skills/)）、ローカル GPU／BYOK アダプタ（[`server/providers/`](server/providers/)）などのコントリビューションを歓迎します。
 
-[Issue を投稿](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Issue を投稿](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign オープンソースファミリー：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -359,17 +356,17 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ## コントリビューター
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

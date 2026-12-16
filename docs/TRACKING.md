@@ -1,6 +1,6 @@
 # OpenTV Tracert 埋点上报文档
 
-本文档为 `nexu-io/opentv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
+本文档为 `nexu-io/opendesign-tv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
 
 ---
 
@@ -12,6 +12,8 @@
   - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数，挂载包不包含 SDK，也不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
+
+桌面候选包或源码选择 Test API 环境时，OpenTV 强制关闭 Node、MCP 和渲染进程的 Tracert 上报，锁定遥测开关，出站链接不附带归因参数。切换环境会重启。Prod 继续使用下表的配置和用户授权。挂载版只使用宿主的埋点机制。
 
 ### 环境变量说明
 

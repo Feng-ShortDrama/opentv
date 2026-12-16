@@ -120,7 +120,7 @@ function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key:
   return [fields[key] ?? initial, update] as const;
 }
 
-export const AgentPanel: React.FC = () => {
+export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock }) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -662,6 +662,10 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelsLoading = modelsStatus !== 'error' && (!modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle');
+
   const latestCtxRef = useRef({
     activeProjectId,
     activeCanvasId,
@@ -688,6 +692,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    modelsLoading,
     isolated,
     isZh,
   });
@@ -717,6 +722,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    modelsLoading,
     isolated,
     isZh,
   };
@@ -959,17 +965,21 @@ export const AgentPanel: React.FC = () => {
       if (!pending && ctx.activeSession && !ctx.currentModelId) {
         const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
         pushToast(
-          signIn
+          ctx.modelsLoading
             ? ctx.isZh
-              ? '请先登录 OpenDesign 账号。'
-              : 'Sign in to OpenDesign first.'
-            : ctx.needsSelection
+              ? '正在加载模型…'
+              : 'Loading models…'
+            : signIn
               ? ctx.isZh
-                ? '请先选择可用模型。'
-                : 'Select an available model first.'
-              : ctx.isZh
-                ? '暂无可用模型，请在设置中检查模型配置。'
-                : 'No models available. Check model settings.',
+                ? '请先登录 OpenDesign 账号。'
+                : 'Sign in to OpenDesign first.'
+              : ctx.needsSelection
+                ? ctx.isZh
+                  ? '请先选择可用模型。'
+                  : 'Select an available model first.'
+                : ctx.isZh
+                  ? '暂无可用模型，请在设置中检查模型配置。'
+                  : 'No models available. Check model settings.',
           'warning',
         );
         return false;
@@ -1204,23 +1214,6 @@ export const AgentPanel: React.FC = () => {
 
   if (!activeProjectId) return null;
 
-  if (agentDock === 'closed') {
-    return (
-      <Button
-        variant="primary"
-        size="sm"
-        type="button"
-        className="otv-agent-reopen-pill"
-        onClick={() => setAgentDock('sidebar')}
-        title={isZh ? '打开 Agent 导演助手' : 'Open Super Agent'}
-      >
-        <RiSparkling2Line size={15} />
-        <span>Agent</span>
-        {unreadCount > 0 && <span className="otv-unread-badge">{unreadCount}</span>}
-      </Button>
-    );
-  }
-
   const isRunning = activeSession?.state === 'running';
   const pendingApprovals = activeSession?.approvals ?? [];
   const activeApproval = pendingApprovals[0] ?? null;
@@ -1228,7 +1221,7 @@ export const AgentPanel: React.FC = () => {
   const queuedMessages = activeSession?.queuedMessages ?? [];
   const hasNonDefaultSettings =
     currentMode !== 'auto' || currentPermissionMode === 'on-request';
-  const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
+  const panelClass = dock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
   const sessionScopeLabel =
     currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
 
@@ -1293,6 +1286,7 @@ export const AgentPanel: React.FC = () => {
   return (
     <aside
       className={panelClass}
+      inert={agentDock === 'closed'}
       aria-label="OpenDesign TV Agent"
       data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}

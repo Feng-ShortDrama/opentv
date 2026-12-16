@@ -30,6 +30,7 @@ import {
 } from '../utils/agentSelectionMemory';
 import {
   computeAlignedPositions,
+  computeNonOverlappingPosition,
   findDownstreamNodeIds,
   getStaleNodeIds,
   markDownstreamStale,
@@ -82,6 +83,7 @@ import type {
   ModelCatalogWarning,
   ModelDescriptor,
   NodeType,
+  MissingArchiveAsset,
   ProjectMetadata,
   ProviderConfig,
   ProviderSaveInput,
@@ -113,6 +115,7 @@ import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { classifyNodeError } from '../utils/monetization';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
+import type { WorkflowErrors } from './runPreflight';
 
 declare const __OPENTV_MOUNTED__: boolean;
 
@@ -193,6 +196,7 @@ export type ModalState =
   | { kind: 'shortcuts' }
   | { kind: 'help' }
   | { kind: 'link-folder' }
+  | { kind: 'missing-assets'; items: MissingArchiveAsset[] }
   | { kind: 'sculta-3d'; initialAssetPath?: string }
   | { kind: 'director-3d'; nodeId: string }
   | { kind: 'video-editor'; nodeId: string }
@@ -765,6 +769,9 @@ export interface AppState {
   activeSessionId: Record<string, string>;
   agentTasks: AgentTaskSummary[];
   focusNodeId: string | null;
+  workflowErrors?: WorkflowErrors;
+  locateWorkflowError: (next?: boolean) => void;
+  dismissWorkflowErrors: () => void;
   pendingAgentMention: MentionItem | null;
   filePreview: { projectId: string; path: string; line?: number } | null;
   jobs: WorkflowJob[];
@@ -1069,7 +1076,7 @@ export interface AppState {
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
   openModal: (
-    kind: NonNullable<ModalState>['kind'],
+    kind: Exclude<NonNullable<ModalState>['kind'], 'missing-assets'>,
     section?: string,
     hookId?: OpenTvHookId,
   ) => void;
@@ -2158,9 +2165,16 @@ function createAppStore(
   },
 
   importProjectZip: async (file) => {
-    const { project } = await api.importProjectZip(file);
+    const { project, missingAssets } = await api.importProjectZip(file);
     await get().refreshProjects();
-    await get().openProject(project.id);
+    const opened = await get().openProject(project.id, missingAssets?.[0]?.canvasId);
+    if (opened.ok) {
+      if (missingAssets?.length) {
+        set({ modal: { kind: 'missing-assets', items: missingAssets } });
+      } else {
+        get().pushToast(get().locale === 'zh-CN' ? '项目包导入成功' : 'Project imported', 'success');
+      }
+    }
     return project;
   },
 
@@ -2487,15 +2501,22 @@ function createAppStore(
     const project = get().getActiveProject();
     const id = `node-${nodeType}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const count = current.nodes.length;
-    const position = opts?.position ?? {
-      x: 160 + (count % 4) * 320,
-      y: 120 + Math.floor(count / 4) * 260,
-    };
     const defaults = makeDefaultNodeData(
       nodeType,
       project?.aspectRatio ?? defaultAspectRatio,
       get(),
       opts?.data?.mode,
+    );
+    const resolvedAspectRatio = opts?.data?.aspectRatio ?? defaults.aspectRatio;
+    const position = opts?.position ?? computeNonOverlappingPosition(
+      current.nodes,
+      {
+        x: 160 + (count % 4) * 320,
+        y: 120 + Math.floor(count / 4) * 260,
+      },
+      nodeType,
+      {},
+      resolvedAspectRatio,
     );
     const newNode: CanvasNode = {
       id,
@@ -3500,6 +3521,7 @@ function createAppStore(
   runWorkflow: async (target) => {
     const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
+    get().dismissWorkflowErrors();
     let scope: WorkflowScope;
     try {
       scope = parseWorkflowScope(target);
@@ -3509,9 +3531,9 @@ function createAppStore(
     }
     const canvas = get().getActiveCanvas();
     const {
-      validateCanvasWorkflowInputs, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
+      workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
     } = await import('./runPreflight');
-    if (!stillOnCanvas(canvas)) return;
+    if (!canvas || !stillOnCanvas(canvas)) return;
     const activeNodes = canvas?.nodes ?? [];
     const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
     const activeEntities = get().getActiveProject()?.entities;
@@ -3519,11 +3541,12 @@ function createAppStore(
     const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
     const needsReview = canvas && activeNodes.some(n =>
       requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds).state === 'blocked');
-    const validationIssue = validateCanvasWorkflowInputs(canvas, nodeIds, locale, activeEntities, models, mediaHealth);
-    if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
-      get().pushToast(validationIssue.message, 'warning');
-      return;
+    const issues: WorkflowErrors['issues'] = [];
+    for (const { issue } of workflowInputIssues(canvas, nodeIds, locale, activeEntities, models, mediaHealth)) {
+      if (needsReview && issue.code === 'image_reference_model_conflict') continue;
+      issues.push(issue);
     }
+    if (issues.length) return showWorkflowErrors(store, canvas, issues);
     const promptForProvider = (revision?: string, forceSetup = false, providerName?: string) => {
       trackUiClick('overlay', 'open_modal', { modal_kind: 'provider-setup', trigger: 'run_workflow' });
       set({
@@ -3547,6 +3570,7 @@ function createAppStore(
       ? activeNodes.filter((node) => nodeIds.includes(node.id))
       : activeNodes;
     const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
+    if (!stillOnCanvas(canvas)) return;
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (targetNodes.length > 0) {
       const {
@@ -3586,15 +3610,12 @@ function createAppStore(
           isZh: locale === 'zh-CN',
         });
         if (!availability.ready) {
-          const label =
-            typeof targetNode.data.label === 'string' && targetNode.data.label.trim()
-              ? targetNode.data.label.trim()
-              : targetNode.data.title;
-          get().pushToast(label ? `${label}: ${availability.reason}` : availability.reason, 'warning');
-          return;
+          issues.push({ nodeId: targetNode.id, message: availability.reason });
+          continue;
         }
         if (availability.videoSpec) expectedVideoSpecs[targetNode.id] = availability.videoSpec;
       }
+      if (issues.length) return showWorkflowErrors(store, canvas, issues);
     }
     if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
@@ -4935,6 +4956,19 @@ function createAppStore(
 
   requestFocusNode: (nodeId) => set({ focusNodeId: nodeId }),
 
+  locateWorkflowError: (next = false) => {
+    const errors = get().workflowErrors;
+    if (!errors) return;
+    const index = next ? (errors.index + 1) % errors.issues.length : errors.index;
+    set({ workflowErrors: { ...errors, index }, focusNodeId: errors.issues[index].nodeId });
+  },
+
+  dismissWorkflowErrors: () => {
+    const { workflowErrors, focusNodeId } = get();
+    if (!workflowErrors) return;
+    set({ workflowErrors: undefined, focusNodeId: focusNodeId === workflowErrors.issues[workflowErrors.index].nodeId ? null : focusNodeId });
+  },
+
   queueAgentMention: (item) =>
     set((state) => ({
       pendingAgentMention: item,
@@ -5314,6 +5348,14 @@ function createAppStore(
 }));
 
   store.subscribe((state, previous) => {
+    if (state.workflowErrors) {
+      const { canvas } = state.workflowErrors;
+      const key = canvasKey(canvas.projectId, canvas.id);
+      if (!stillOnCanvas(canvas) || state.locale !== previous.locale || state.viewMode !== previous.viewMode ||
+          state.canvasMediaHealth[key] !== previous.canvasMediaHealth[key]) {
+        state.dismissWorkflowErrors();
+      }
+    }
     const before = previous.accountStatus;
     const next = state.accountStatus;
     if (before !== next && (agentDraftScope(before) !== agentDraftScope(next) ||

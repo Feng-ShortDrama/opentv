@@ -408,9 +408,10 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       const prism = { ...saved, source: 'prism', category: 'short-drama' };
       t.mock.method(handle.templateStore, 'listTemplates', async () => [
         saved,
-        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
         { ...prism, id: 'repeat', name: 'Second cut', coverImageUrl: '/covers/neon-rain.jpg' },
         { ...prism, id: 'repeat-title', name: 'Second cut', coverImageUrl: '/stills/neon-rain.webp' },
+        { ...prism, id: 'other-cat', name: 'Other scene', category: 'mv', coverImageUrl: '/stills/cyber-changan.webp' },
+        { ...prism, id: 'tpl-short-drama-9x16', name: '都市悬疑短剧' },
       ]);
       const { url } = await handle.listen(0, '127.0.0.1');
       const page = await browser.newPage();
@@ -469,7 +470,9 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       assert.ok(narrow.create > narrow.upload && narrow.create > narrow.project);
       assert.equal(new Set(narrow.height).size, 1);
       await page.setViewport({ width: 1440, height: 1550 });
-      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 10);
+      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 4);
+      assert.equal(await page.$('[data-testid="featured-case-case-xianxia-sword"]'), null);
+      assert.equal(await page.$('[data-testid="featured-case-case-cyber-changan"]'), null);
       assert.equal(new Set(featured).size, featured.length - 1);
       const sources = await page.$$eval('.otv-featured-card img:not(.otv-cover-blur)', (imgs) =>
         imgs.map((img) => img.getAttribute('src')),
@@ -1300,6 +1303,29 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('.otv-storyboard', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), storyboardPath);
+
+      // The back button must stay outside both scroll regions as the layout stacks.
+      await page.waitForSelector('.otv-sb-back-pill');
+      for (const width of [680, 1366]) {
+        await page.setViewport({ width, height: 860 });
+        const layout = await page.evaluate(() => {
+          const back = document.querySelector('.otv-sb-back-pill')!;
+          const button = back.getBoundingClientRect();
+          const regions = document.querySelectorAll('.otv-sb-overview-audio, .otv-sb-overview-media');
+          return {
+            clear: [...regions].every(region => {
+              const rect = region.getBoundingClientRect();
+              return rect.bottom <= button.top || rect.left >= button.right;
+            }),
+            centered: [...back.children].every(child => {
+              const rect = child.getBoundingClientRect();
+              return Math.abs(rect.top + rect.height / 2 - button.top - button.height / 2) < 1;
+            }),
+          };
+        });
+        assert.ok(layout.clear, `Back button overlaps storyboard content at ${width}px`);
+        assert.ok(layout.centered, `Back button icon and label misaligned at ${width}px`);
+      }
 
       // Navigate back to Canvas via browser History back -> store & view sync cleanly
       await page.evaluate(() => window.history.back());

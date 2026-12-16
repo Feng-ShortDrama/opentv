@@ -1,6 +1,6 @@
 # Contributing to OpenTV
 
-Check [existing issues](https://github.com/nexu-io/opentv/issues) before
+Check [existing issues](https://github.com/nexu-io/opendesign-tv/issues) before
 opening a bug or proposing a feature. Discuss larger changes there first.
 For sensitive issues follow [the security policy](SECURITY.md). Please
 observe the [code of conduct](CODE_OF_CONDUCT.md).

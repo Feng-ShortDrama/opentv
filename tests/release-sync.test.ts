@@ -133,7 +133,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(text.includes('macOS 已签名并公证'), !prerelease);
       assert.ok(text.includes('https://ops.inner.nexu.space/mirror/search?q=opentv'));
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
+        : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
       if (prerelease && synced) {
         assert.equal(buttons.length, 2);
         assert.ok(text.includes('curl -fsSL https://cdn.example.org/opentv/desktop/test/install.sh | bash'));
