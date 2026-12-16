@@ -120,7 +120,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   });
   await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', location.search.includes('zh-CN') ? 'zh-CN' : 'en-US'));
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:director"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:director"]');
   await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'remove');
   await page.keyboard.press('Enter');
@@ -156,7 +156,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const composer = '.otv-agent-composer textarea';
   await page.type(composer, 'Continue');
   await page.keyboard.press('Enter');
-  await visible('This model is unavailable. Please choose another model.');
+  await visible('Select an available model first.');
   assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'Continue');
   assert.deepEqual(changes, []);
   const modelId = 'byok:Mini-A:gpt-4o';
@@ -185,7 +185,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   missing = false;
 
   await page.goto(url + '/?lang=zh-CN', { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('[data-testid="home-model"][data-value="opendesign:director"]');
+  await page.waitForSelector('[data-testid="home-agent-picker"][data-value="opendesign:director"]');
   await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'generate');
   await page.keyboard.press('Enter');
@@ -284,7 +284,7 @@ test('first stage messages and setup replay persist the actual session destinati
     const [projectId, sessionId, input] = args;
     sent.push({ sessionId, canvasId: input.canvasId, modelId: input.modelId });
     turns.push(input);
-    return { session: await runtime.getSession(projectId, sessionId), queued: false };
+    return { session: (await runtime.getSession(projectId, sessionId))!, queued: false };
   });
   const account = { id: 'opendesign-account', kind: 'opendesign-account', name: 'Cloud', enabled: true };
   const atlas = { id: 'atlascloud', kind: 'atlascloud', name: 'Atlas', enabled: true };
@@ -370,16 +370,26 @@ test('first stage messages and setup replay persist the actual session destinati
       try {
         await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
         await page.goto(homeLaunch ? url : url + '/projects/' + project.id + '/canvas/' + canvas.id, { waitUntil: 'domcontentloaded' });
-        const stage = '[data-testid="stage3d-ai-prompt-input"]';
+        const stage = '.otv-agent-composer textarea';
         const composer = '.otv-agent-composer textarea';
         const input = homeLaunch ? '[data-testid="home-composer-input"]' : panel ? composer : stage;
-        const draft = () => page.$eval(input, el => (el as HTMLInputElement).value);
-        if (input === stage) {
+        const draft = () => page.$eval(input, el => (el as HTMLTextAreaElement).value);
+        if (!homeLaunch && !panel) {
           await page.waitForSelector('.react-flow__node[data-id="stage"]');
           await page.click('.react-flow__node[data-id="stage"]');
         }
+        const togglePermission = async (target: 'on-request' | 'auto') => {
+          await page.click('.otv-composer-settings-btn');
+          const label = target === 'on-request' ? 'Step-by-step' : 'Auto-approve';
+          await page.waitForSelector('.otv-composer-seg-btn');
+          await page.evaluate((text) => {
+            const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.otv-composer-seg-btn'));
+            buttons.find((btn) => btn.textContent?.trim() === text)?.click();
+          }, label);
+          await page.keyboard.press('Escape');
+        };
         await page.waitForSelector(input + ':enabled');
-        if (toggle) await page.click('.otv-perm-toggle');
+        if (toggle) await togglePermission(scenario === 'account' ? 'on-request' : 'auto');
         if (scenario === 'setup') {
           await page.type(composer, 'draft');
           await page.keyboard.press('Enter');
@@ -388,38 +398,19 @@ test('first stage messages and setup replay persist the actual session destinati
           await checkUnchanged();
           await page.click('[data-testid="provider-setup-modal"] .otv-modal-header button');
           await page.waitForSelector('[data-testid="provider-setup-modal"]', { hidden: true });
+          await page.$eval(composer, el => (el as HTMLTextAreaElement).select());
+          await page.keyboard.press('Backspace');
         }
-        const poll = () => page.waitForResponse(res => res.url().includes('/jobs/') && res.ok());
+        const poll = () => page.waitForResponse(res => (res.url().includes('/jobs/') || res.url().includes('/turn')) && res.ok());
         if (panel) {
           await page.locator('.react-flow__node[data-id="stage"]').click();
-          await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes selected'));
+          await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes'));
           await page.click('[data-testid="agent-scope"]');
           await page.locator('[data-testid="agent-scope-option-selected"]').click();
           await page.type(input, '@');
           await page.locator('.otv-mention-popover .otv-picker-row').click();
         }
-        const build = '[data-testid="stage3d-ai-build-btn"]';
-        let writes = 0;
-        const savedPrompt = Promise.withResolvers<void>();
-        if (legacy) {
-          const canvasPath = '/canvases/' + canvas.id;
-          page.on('request', req => {
-            if (req.method() === 'PUT' && req.url().endsWith(canvasPath)) writes++;
-          });
-          page.on('response', res => {
-            if (res.request().method() === 'PUT' && res.url().endsWith(canvasPath) && res.ok()) savedPrompt.resolve();
-          });
-          assert.equal(await draft(), legacy);
-          await page.focus(input);
-          if (scenario === 'setup-retry') {
-            await page.$eval(input, el => (el as HTMLTextAreaElement).select());
-            await page.keyboard.press('Backspace');
-            assert.equal(await draft(), '');
-            assert.ok(await page.$(build + ':disabled'));
-          }
-        }
-        // Send the untouched seed directly in the Atlas case.
-        if (scenario !== 'atlas') await page.type(input, 'Build stage');
+        await page.type(input, 'Build stage');
         if (scenario === 'home') {
           await Promise.all([
             page.waitForResponse(res => res.url().endsWith('/turn') && res.ok()),
@@ -431,7 +422,7 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForFunction(() => document.body.innerText.includes('This model is unavailable'));
           await checkUnchanged();
           assert.equal(sent.length, before);
-          assert.equal(await page.$eval(stage, el => (el as HTMLInputElement).value), 'Build stage');
+          assert.equal(await page.$eval(stage, el => (el as HTMLTextAreaElement).value), 'Build stage');
           return;
         }
         if (scenario.startsWith('setup')) {
@@ -495,7 +486,6 @@ test('first stage messages and setup replay persist the actual session destinati
             if (panel) assert.ok(await page.$('[data-testid="agent-scope"][data-value="selected"]'));
             assert.equal(sent.length, before);
             if (scenario === 'setup-retry') {
-              assert.equal(writes, 0, 'editing and rejection must not save the canvas');
               assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, legacy);
               // Settings unmounts the modal. Repeated detours must keep the same retry destination.
               for (let visit = 0; visit < 2; visit++) {
@@ -538,24 +528,6 @@ test('first stage messages and setup replay persist the actual session destinati
         }
         if (scenario.startsWith('setup')) {
           assert.equal(await draft(), '', 'clear the originating draft after acceptance');
-          if (scenario === 'setup') {
-            assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'draft');
-          }
-        }
-        if (legacy) {
-          await page.waitForSelector(input + ':enabled');
-          assert.equal(await draft(), '');
-          assert.ok(await page.$(build + ':disabled'));
-          if (scenario === 'setup-retry') {
-            assert.match(turns.at(-1)!.content, /Build stage/);
-            assert.doesNotMatch(turns.at(-1)!.content, /Legacy stored brief/);
-          }
-          await savedPrompt.promise;
-          await page.reload({ waitUntil: 'domcontentloaded' });
-          await page.locator('.react-flow__node[data-id="stage"]').click();
-          await page.waitForSelector(input + ':enabled');
-          assert.equal(await draft(), '', 'accepted prompt must stay cleared after reload');
-          assert.ok(await page.$(build + ':disabled'));
         }
         const saved = await sessions();
         assert.equal(saved.length, 1);
@@ -568,9 +540,14 @@ test('first stage messages and setup replay persist the actual session destinati
           assert.ok((await patched).ok());
           const settings = async () => (await (await fetch(url + '/api/settings')).json()).settings;
           assert.equal((await settings()).permissionMode, expected);
-          await page.click('.otv-perm-toggle');
-          await page.waitForSelector(expected === 'auto' ? '.otv-perm-toggle.is-ask' : '.otv-perm-toggle:not(.is-ask)');
-          assert.equal((await sessions())[0].permissionMode, expected === 'auto' ? 'on-request' : 'auto');
+          const toggled = expected === 'auto' ? 'on-request' : 'auto';
+          await togglePermission(toggled);
+          await page.waitForFunction(
+            (want) => document.querySelectorAll('.otv-mode-status-chip.is-confirm').length === (want === 'on-request' ? 1 : 0),
+            {},
+            toggled,
+          );
+          assert.equal((await sessions())[0].permissionMode, toggled);
           assert.equal((await settings()).permissionMode, expected);
 
           await page.click('[data-testid="agent-session-trigger"]');

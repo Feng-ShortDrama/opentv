@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -27,6 +27,7 @@ import {
 } from '../shared/prompt-mentions.ts';
 import type { CanvasEdge, CanvasNode, NodeStatus, NodeType } from '../shared/types.ts';
 import { ProjectStore } from '../server/projects/store.ts';
+import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
   type ProviderGatewayLike,
   WorkflowExecutor,
@@ -591,9 +592,10 @@ describe('shared/canvas-graph', () => {
       makeNode('c3', 'image', { x: 140, y: 0 }),
     ];
     const distCramped = computeAlignedPositions(cramped, ['c1', 'c2', 'c3'], {}, 'distribute-x');
+    const defaultImgW = 500;
     assert.equal(distCramped.get('c1')?.x, 100);
-    assert.equal(distCramped.get('c2')?.x, 100 + 280 + 36);
-    assert.equal(distCramped.get('c3')?.x, 100 + 280 + 36 + 280 + 36);
+    assert.equal(distCramped.get('c2')?.x, 100 + defaultImgW + 36);
+    assert.equal(distCramped.get('c3')?.x, 100 + defaultImgW + 36 + defaultImgW + 36);
   });
 
   it('lays out DAG without overlaps for tall measured nodes and handles cycles', () => {
@@ -712,7 +714,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from(`fake-png-${imageCounter}`),
+              buffer: makeValidPng(imageCounter, 10, 20),
               filename: `gen-${imageCounter}.png`,
               mimeType: 'image/png',
             },
@@ -730,7 +732,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from('fake-mp4-bytes'),
+              buffer: VALID_MP4_BUFFER,
               filename: 'clip.mp4',
               mimeType: 'video/mp4',
             },
@@ -743,7 +745,7 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
         return {
           outputs: [
             {
-              buffer: Buffer.from('fake-mp3-bytes'),
+              buffer: VALID_MP3_BUFFER,
               filename: 'voice.mp3',
               mimeType: 'audio/mpeg',
             },
@@ -890,14 +892,14 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       async generateImage() {
         counter += 1;
         return {
-          outputs: [{ buffer: Buffer.from(`img-${counter}`), filename: `legacy-${counter}.png`, mimeType: 'image/png' }],
+          outputs: [{ buffer: makeValidPng(counter, 40, 50), filename: `legacy-${counter}.png`, mimeType: 'image/png' }],
           model: 'mock-img',
         };
       },
       async generateVideo(input) {
         videoCalls.push({ firstFramePath: input.firstFramePath, lastFramePath: input.lastFramePath });
         return {
-          outputs: [{ buffer: Buffer.from('vid'), filename: 'legacy.mp4', mimeType: 'video/mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, filename: 'legacy.mp4', mimeType: 'video/mp4' }],
           model: 'mock-vid',
         };
       },
@@ -963,14 +965,14 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
       async generateImage() {
         counter += 1;
         return {
-          outputs: [{ buffer: Buffer.from(`role-img-${counter}`), filename: `role-${counter}.png`, mimeType: 'image/png' }],
+          outputs: [{ buffer: makeValidPng(counter, 60, 70), filename: `role-${counter}.png`, mimeType: 'image/png' }],
           model: 'mock-img',
         };
       },
       async generateVideo(input) {
         videoCalls.push({ firstFramePath: input.firstFramePath, lastFramePath: input.lastFramePath });
         return {
-          outputs: [{ buffer: Buffer.from('vid'), filename: 'role.mp4', mimeType: 'video/mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, filename: 'role.mp4', mimeType: 'video/mp4' }],
           model: 'mock-vid',
         };
       },
@@ -1076,5 +1078,45 @@ describe('shared/prompt-mentions', () => {
       computeVisiblePromptLength(prompt, refs, true),
       '让 '.length + '图片 1'.length + ' 沿着 '.length + '剧本分镜'.length + ' 走进 '.length + '参考图'.length + ' 场景'.length,
     );
+  });
+});
+
+describe('canvas handle & semantic edge anchoring', () => {
+  it('positions handles outside node cards with hover bridge and routes SemanticEdge from card border through handle centers', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    const [workspaceCss, enhancementsCss, edgeSource, frameSource] = await Promise.all([
+      readFile(path.join(repoRoot, 'web/src/components/canvas/workspace-panels.css'), 'utf8'),
+      readFile(path.join(repoRoot, 'web/src/components/canvas/canvas-enhancements.css'), 'utf8'),
+      readFile(path.join(repoRoot, 'web/src/components/canvas/edges/SemanticEdge.tsx'), 'utf8'),
+      readFile(path.join(repoRoot, 'web/src/components/canvas/nodes/NodeFrame.tsx'), 'utf8'),
+    ]);
+
+    assert.match(
+      workspaceCss,
+      /\.otv-handle-left\.react-flow__handle\s*\{[^}]*left:\s*-13px;[^}]*transform:\s*translate\(-50%,\s*-50%\);/s,
+    );
+    assert.match(
+      workspaceCss,
+      /\.otv-handle-right\.react-flow__handle\s*\{[^}]*right:\s*-13px;[^}]*transform:\s*translate\(50%,\s*-50%\);/s,
+    );
+    assert.match(workspaceCss, /\.otv-handle-left\.react-flow__handle::before/);
+    assert.match(workspaceCss, /\.otv-handle-right\.react-flow__handle::before/);
+
+    assert.match(
+      enhancementsCss,
+      /\.otv-node\s+\.otv-handle-port\.react-flow__handle\s*\{[^}]*z-index:\s*\d+;/s,
+    );
+    assert.doesNotMatch(enhancementsCss, /\.otv-handle-connected/);
+
+    assert.doesNotMatch(frameSource, /otv-handle-connected/);
+    assert.match(frameSource, /updateNodeInternals\(id\)/);
+
+    assert.match(edgeSource, /export function anchorToHandleCenter/);
+    assert.match(edgeSource, /export function computeEdgeAnchors/);
+    assert.match(edgeSource, /export function buildStemmedBezierPath/);
+    assert.match(edgeSource, /cardSource/);
+    assert.match(edgeSource, /bezierSource/);
+    assert.match(edgeSource, /bezierTarget/);
+    assert.match(edgeSource, /cardTarget/);
   });
 });

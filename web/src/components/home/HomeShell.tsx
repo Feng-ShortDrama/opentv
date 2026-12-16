@@ -233,6 +233,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     <span className="otv-sidebar-name" title={userLabel}>
                       {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
                     </span>
+                    {accountStatus?.signedIn && plan && (
+                      <span className="otv-member-micro-pill">{plan.toUpperCase()}</span>
+                    )}
                   </Button>
                 }
               />
@@ -310,20 +313,22 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
               <Divider hairline="subtle" />
 
-              {pricing && (<Button
-                type="button"
-                variant="plain"
-                className="otv-nav-item"
-                data-testid="sidebar-membership-btn"
-                onClick={() => {
-                  setShowUserMenu(false);
-                  trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
-                  openModal('pricing', undefined, 'sidebar_pricing');
-                }}
-              >
-                <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
-                <span>{t.app.memberCenter}</span>
-              </Button>)}
+              {pricing && (
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  data-testid="sidebar-membership-btn"
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
+                    openModal('pricing', undefined, 'sidebar_pricing');
+                  }}
+                >
+                  <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
+                  <span>{t.app.memberCenter}</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="plain"
@@ -424,7 +429,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </div>
           )}
           <LazyBoundary
-            variant="page"
+            variant="content"
             resetKey={location.pathname}
             onGoHome={() => void navigate('/')}
           >

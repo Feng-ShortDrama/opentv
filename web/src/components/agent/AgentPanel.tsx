@@ -1,71 +1,118 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getTranslations } from '@/i18n';
 import { trackUiClick } from '@/tracking/tracert';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AtSign,
-  Bot,
+  ArrowRight,
+  ArrowUp,
   ChevronDown,
+  ChevronRight,
+  CirclePlus,
+  Compass,
+  Cpu,
   Download,
-  ExternalLink,
-  FileCode2,
+  FileUp,
   Film,
+  FolderOpen,
+  FolderUp,
   Layers,
+  Loader2,
   Minimize2,
-  PanelRightClose,
+  Minus,
+  PanelRight,
+  Paperclip,
+  PictureInPicture2,
   Play,
-  Plus,
-  Send,
   ShieldCheck,
-  Slash,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   Upload,
   User,
+  Users,
   Wand2,
+  Workflow,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AgentChoiceCardResponse,
   AgentFollowUpMode,
   AgentPermissionMode,
 } from '@shared/agent-types';
-import { defaultAgentId } from '@shared/agent-selection';
-import { isAgentAssetPath } from '@shared/agent-import';
 import {
+  getAgentModelItems,
   resolveLegacyCanvasId,
   sessionBelongsToCanvas,
   summarizeAgentSession,
+  summarizeChoiceCardSelections,
 } from '@shared/agent-utils';
-import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, AssetRef, MentionItem } from '@shared/types';
+import { buildAssetUrl } from '@shared/asset-urls';
+import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { isModelAvailable } from '@shared/model-capabilities';
+import type {
+  AgentExecutionMode,
+  AgentExplicitSettings,
+  AgentSession,
+  AssetKind,
+  AssetRef,
+  LocalAgentInfo,
+  MentionItem,
+} from '@shared/types';
 import { api } from '@/api/client';
+import { ModelAvatar } from '@/components/common/BrandIcons';
+import {
+  ComposerAttachmentTray,
+  FileKindIcon,
+} from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { hasPendingSelection, saveAgentSelection } from '@/store/agentSend';
 import { agentDraftKey, canvasKey, useAppStore } from '@/store/useAppStore';
+import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
+import {
+  MAX_COMPOSER_FILES,
+  MAX_UPLOAD_FILE_BYTES,
+  collectDroppedFiles,
+  extractClipboardFiles,
+  formatFileSize,
+} from '@/utils/composerFiles';
+import { hasConfiguredRemoteProvider } from '../../utils/providerReadiness';
+import { SelectDropdown } from '../common/SelectDropdown';
+import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { AgentModelPicker } from './AgentModelPicker';
-import { ExecutionTimeline } from './ExecutionTimeline';
+import {
+  ApprovalCard,
+  ExecutionTimeline,
+  type AgentAuthRecoveryInfo,
+  type AgentChoiceCardDraft,
+} from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
-import './agent-panel.css';
-import { Button } from 'open-design-ui/button';
-import { isModelAvailable } from '@shared/model-capabilities';
-import { hasConfiguredRemoteProvider } from '../../utils/providerReadiness';
-import { SelectDropdown } from '../common/SelectDropdown';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import agentPanelCss from './agent-panel.css?inline';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
 
 const EMPTY_SESSIONS: AgentSession[] = [];
 
+function canonicalAgentId(raw?: string): string {
+  if (!raw || raw === 'builtin' || raw === 'native') return 'opentv-native';
+  return raw;
+}
+
 // Keep the original destination even when an upload finishes after a tab switch.
 function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key: string, initial: T) {
   const [fields, setFields] = useState<Record<string, T>>({});
-  const update = (next: React.SetStateAction<T>) => {
-    setFields(prev => ({
-      ...prev,
-      [key]: typeof next === 'function' ? next(prev[key] ?? initial) : next,
-    }));
-  };
+  const update = useCallback(
+    (next: React.SetStateAction<T>) => {
+      setFields((prev) => ({
+        ...prev,
+        [key]: typeof next === 'function' ? next(prev[key] ?? initial) : next,
+      }));
+    },
+    [key, initial],
+  );
   return [fields[key] ?? initial, update] as const;
 }
 
@@ -76,7 +123,11 @@ export const AgentPanel: React.FC = () => {
   const projects = useAppStore((s) => s.projects);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
-  const sessions = useAppStore((s) => (activeProjectId ? s.sessions[activeProjectId] ?? EMPTY_SESSIONS : EMPTY_SESSIONS));
+  const allLocalAgents = useAppStore((s) => s.allLocalAgents);
+  const localAgents = useAppStore((s) => s.localAgents);
+  const sessions = useAppStore((s) =>
+    activeProjectId ? s.sessions[activeProjectId] ?? EMPTY_SESSIONS : EMPTY_SESSIONS,
+  );
   const activeSessionId = useAppStore((s) =>
     activeProjectId && activeCanvasId
       ? s.activeSessionId[canvasKey(activeProjectId, activeCanvasId)] ?? ''
@@ -93,20 +144,27 @@ export const AgentPanel: React.FC = () => {
   const savingPermission = useAppStore((s) => s.savingPermission);
   const updateUserSettings = useAppStore((s) => s.updateUserSettings);
   const agentTasks = useAppStore((s) => s.agentTasks);
+  const pendingAgentMention = useAppStore((s) => s.pendingAgentMention);
+  const queueAgentMention = useAppStore((s) => s.queueAgentMention);
+  const openModal = useAppStore((s) => s.openModal);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const loadSessions = useAppStore((s) => s.loadSessions);
+  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
+  const openFilePreview = useAppStore((s) => s.openFilePreview);
   const createSession = useAppStore((s) => s.createSession);
   const updateAgentSession = useAppStore((s) => s.updateAgentSession);
   const startAgentTurn = useAppStore((s) => s.startAgentTurn);
-  const pushToast = useAppStore((s) => s.pushToast);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
+  const approveAgentAction = useAppStore((s) => s.approveAgentAction);
   const updateQueuedAgentMessage = useAppStore((s) => s.updateQueuedAgentMessage);
   const deleteQueuedAgentMessage = useAppStore((s) => s.deleteQueuedAgentMessage);
   const sendQueuedAgentMessageNow = useAppStore((s) => s.sendQueuedAgentMessageNow);
   const compactAgentSession = useAppStore((s) => s.compactAgentSession);
+  const lastAgentSelection = useAppStore((s) => s.lastAgentSelection);
+  const rememberAgentSelection = useAppStore((s) => s.rememberAgentSelection);
 
   const isZh = locale === 'zh-CN';
-  const feedback = getTranslations(locale).agentFeedback;
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const legacyCanvasId = useMemo(
     () => resolveLegacyCanvasId(activeProject?.canvases),
@@ -128,47 +186,125 @@ export const AgentPanel: React.FC = () => {
   const [input, setInput] = useCanvasDraftField<string>(composerKey, '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
   const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, []);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
   const choices = explicitSelection?.key === draftKey ? explicitSelection.values : {};
   const setChoices = (values: AgentExplicitSettings) => setSelection({ key: draftKey, values });
-  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [projectFiles, setProjectFiles] = useState<
+    Array<{
+      relativePath: string;
+      name: string;
+      kind: AssetKind;
+      mimeType: string;
+      sizeBytes?: number;
+      url?: string;
+    }>
+  >([]);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionTab, setMentionTab] = useState<MentionTab>('node');
   const [slashOpen, setSlashOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(true);
   const [followUpMode, setFollowUpMode] = useState<AgentFollowUpMode>('queue');
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
   const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
 
-  // Draft agent/model/reasoning before a session exists
-  const defaultReasoning = userSettings.defaultAgent?.reasoning;
+  const activeChoiceCardDraftRef = useRef<AgentChoiceCardDraft | null>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const sendingRef = useRef(false);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const panelDragDepthRef = useRef(0);
+  const attachmentsRef = useRef<AssetRef[]>([]);
+  attachmentsRef.current = attachments;
 
-  const rawActiveId = activeSession?.agentId ?? defaultAgentId(userSettings.defaultAgent?.agentId);
-  const currentAgentId =
-    rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
+  // Draft agent/model/reasoning before a session exists
+  const persistedDefault = lastAgentSelection ?? userSettings.defaultAgent;
+  const defaultAgentId = canonicalAgentId(persistedDefault?.agentId);
+  const defaultReasoning = persistedDefault?.reasoning;
+
+  const currentAgentId = canonicalAgentId(activeSession?.agentId ?? defaultAgentId);
   const selection = useAgentTextModels(
-    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId, undefined, 'session',
+    currentAgentId,
+    activeSession?.modelId ?? persistedDefault?.modelId,
+    undefined,
+    'session',
   );
-  const { textModels, selectedModelId: currentModelId } = selection;
-  const signedIn = useAppStore(s => s.accountStatus?.signedIn);
+  const currentModelId = selection.selectedModelId;
+  const signedIn = useAppStore((s) => s.accountStatus?.signedIn);
   const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
-  // A signed-out preset can still be previewed in the picker. Only a
-  // currently available model may be submitted with the conversation.
-  const previewModelId = needsSelection && !signedIn
-    ? textModels.find(m => m.id === activeSession?.modelId && m.providerKind === 'atlascloud')?.id
-    : undefined;
+  const previewModelId =
+    needsSelection && !signedIn
+      ? selection.textModels.find(
+          (m) => m.id === activeSession?.modelId && m.providerKind === 'atlascloud',
+        )?.id
+      : undefined;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode =
     (activeSession ? activeSession.permissionMode : userSettings.permissionMode) ?? 'auto';
 
-  const streamEndRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLDivElement>(null);
+  const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+
+  const activeAgentInfo = useMemo<LocalAgentInfo | undefined>(() => {
+    if (currentAgentId === 'opentv-native') {
+      return {
+        id: 'opentv-native',
+        label: isZh ? 'OpenTV 智能导演' : 'OpenTV Native',
+        bin: 'builtin',
+        installed: true,
+        builtin: true,
+        supportsMcp: true,
+        auth: 'ready',
+        models: models.filter((m) => m.modality === 'text').map((m) => m.id),
+      };
+    }
+    return discoveredAgents.find((a) => a.id === currentAgentId);
+  }, [currentAgentId, discoveredAgents, models, isZh]);
+
+  const engineLabel = activeAgentInfo?.label || currentAgentId;
+
+  const authRecovery = useMemo<AgentAuthRecoveryInfo>(() => {
+    const alts: Array<{ id: string; label: string }> = [];
+    if (currentAgentId !== 'opentv-native') {
+      alts.push({
+        id: 'opentv-native',
+        label: isZh ? 'OpenTV 智能导演' : 'OpenTV Native',
+      });
+    }
+    for (const ag of discoveredAgents) {
+      if (ag.id !== currentAgentId && ag.installed && ag.auth !== 'missing') {
+        alts.push({ id: ag.id, label: ag.label });
+      }
+    }
+    const inferredLoginCmd =
+      activeAgentInfo?.id === 'codex'
+        ? 'codex login'
+        : activeAgentInfo?.id === 'claude' || activeAgentInfo?.id === 'openclaude'
+          ? 'claude login'
+          : activeAgentInfo?.id === 'gemini'
+            ? 'gemini auth login'
+            : activeAgentInfo?.loginHint && /^[a-z0-9_-]+\s+\S+/i.test(activeAgentInfo.loginHint.trim())
+              ? activeAgentInfo.loginHint.trim()
+              : undefined;
+    return {
+      agentLabel: engineLabel,
+      loginCommand: inferredLoginCmd,
+      loginHint: activeAgentInfo?.loginHint,
+      alternatives: alts,
+    };
+  }, [currentAgentId, discoveredAgents, engineLabel, activeAgentInfo, isZh]);
 
   useEffect(() => {
     if (activeProjectId && activeCanvasId) {
@@ -186,12 +322,47 @@ export const AgentPanel: React.FC = () => {
     setDraftMode('auto');
   }, [activeProjectId, activeCanvasId]);
 
+  const scheduleScrollToBottom = useCallback((force = false) => {
+    if (force) isNearBottomRef.current = true;
+    if (!isNearBottomRef.current) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = streamRef.current;
+      if (!el || !isNearBottomRef.current) return;
+      el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+
+  const handleStreamScroll = useCallback(() => {
+    const el = streamRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distFromBottom < 96;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reset choice card draft & snap scroll when switching sessions
+  useEffect(() => {
+    activeChoiceCardDraftRef.current = null;
+    scheduleScrollToBottom(true);
+  }, [activeSession?.id, scheduleScrollToBottom]);
+
   // Mark active session completed turn as read when viewed
   useEffect(() => {
     if (
       activeSession &&
       agentDock !== 'closed' &&
       activeSession.state !== 'running' &&
+      activeSession.state !== 'waiting' &&
       activeSession.lastTurnId
     ) {
       markRead(activeSession.id, activeSession.lastTurnId);
@@ -199,7 +370,7 @@ export const AgentPanel: React.FC = () => {
   }, [activeSession, agentDock, markRead]);
 
   useEffect(() => {
-    setSelection((prev) => prev?.key === draftKey ? prev : undefined);
+    setSelection((prev) => (prev?.key === draftKey ? prev : undefined));
   }, [draftKey]);
 
   useEffect(() => {
@@ -207,7 +378,8 @@ export const AgentPanel: React.FC = () => {
     // A first send can create a session and change the draft key before it fails.
     // Restore its settings only when the composer still holds the submitted draft.
     const empty = !input && !mentions.length && !attachments.length;
-    const unchanged = input === rejected.content &&
+    const unchanged =
+      input === rejected.content &&
       (mentions === rejected.mentions || (!mentions.length && !rejected.mentions?.length)) &&
       (attachments === rejected.attachments || (!attachments.length && !rejected.attachments?.length));
     if (empty) {
@@ -224,30 +396,66 @@ export const AgentPanel: React.FC = () => {
       delete remaining[draftKey];
       return { rejectedTurns: remaining };
     });
-  }, [draftKey, rejected, sending, input, mentions, attachments]);
+  }, [draftKey, rejected, sending, input, mentions, attachments, setInput, setMentions, setAttachments]);
 
-  // Auto-scroll when messages or turn activity updates
+  // Coalesced sticky auto-scroll during streaming (never fights user scroll-up)
+  const lastMsgLen = activeSession?.messages.at(-1)?.content.length ?? 0;
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    scheduleScrollToBottom(false);
   }, [
     activeSession?.messages.length,
+    lastMsgLen,
     activeSession?.turnActivity?.phase,
+    activeSession?.approvals?.length,
     activeSession?.state,
+    scheduleScrollToBottom,
   ]);
 
-  // Dismiss mention/slash popovers on outside click or Escape
+  // Set webkitdirectory attribute for folder upload input
   useEffect(() => {
-    if (!mentionOpen && !slashOpen && !drawerOpen) return;
+    if (folderInputRef.current) {
+      folderInputRef.current.setAttribute('webkitdirectory', '');
+    }
+  }, []);
+
+  // Load live project files when the file tab in mention popover opens
+  useEffect(() => {
+    if (!mentionOpen || mentionTab !== 'file' || !activeProjectId) return;
+    let cancelled = false;
+    api
+      .listProjectFiles(activeProjectId)
+      .then((files) => {
+        if (!cancelled) setProjectFiles(files);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [mentionOpen, mentionTab, activeProjectId]);
+
+  // Reset attachments when switching projects
+  useEffect(() => {
+    setAttachments([]);
+    setProjectFiles([]);
+  }, [activeProjectId]);
+
+  // Dismiss composer popovers on outside click or Escape
+  useEffect(() => {
+    if (!mentionOpen && !slashOpen && !settingsOpen && !attachOpen && !drawerOpen) return;
     const onDown = (e: MouseEvent) => {
       if (composerRef.current && !composerRef.current.contains(e.target as Node)) {
         setMentionOpen(false);
         setSlashOpen(false);
+        setSettingsOpen(false);
+        setAttachOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMentionOpen(false);
         setSlashOpen(false);
+        setSettingsOpen(false);
+        setAttachOpen(false);
         setDrawerOpen(false);
       }
     };
@@ -257,7 +465,7 @@ export const AgentPanel: React.FC = () => {
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [mentionOpen, slashOpen, drawerOpen]);
+  }, [mentionOpen, slashOpen, settingsOpen, attachOpen, drawerOpen]);
 
   const unreadCount = useMemo(() => {
     const curProjectTasks = sessions.map((s) => summarizeAgentSession(s, activeProject?.name));
@@ -298,73 +506,97 @@ export const AgentPanel: React.FC = () => {
       modality: m.modality,
     }));
 
-    const fileList: MentionItem[] = [
-      {
-        kind: 'file',
-        id: 'project.json',
-        label: 'project.json',
-        sublabel: isZh ? '项目配置与设定集' : 'Project metadata',
-        value: 'project.json',
-        relativePath: 'project.json',
-      },
-    ];
-    for (const c of activeProject?.canvases ?? []) {
-      fileList.push({
-        kind: 'file',
-        id: c.file,
-        label: c.name || c.file,
-        sublabel: c.file,
-        value: c.file,
-        relativePath: c.file,
-      });
-    }
+    const fileList: MentionItem[] =
+      projectFiles.length > 0
+        ? projectFiles.map((f) => ({
+            kind: 'file',
+            id: f.relativePath,
+            label: f.name,
+            sublabel: [f.relativePath, formatFileSize(f.sizeBytes)].filter(Boolean).join(' · '),
+            value: f.relativePath,
+            relativePath: f.relativePath,
+          }))
+        : [
+            {
+              kind: 'file',
+              id: 'project.json',
+              label: 'project.json',
+              sublabel: isZh ? '项目配置与设定集' : 'Project metadata',
+              value: 'project.json',
+              relativePath: 'project.json',
+            },
+            ...(activeProject?.canvases ?? []).map<MentionItem>((c) => ({
+              kind: 'file',
+              id: c.file,
+              label: c.name || c.file,
+              sublabel: c.file,
+              value: c.file,
+              relativePath: c.file,
+            })),
+          ];
 
     return { node: nodes, entity: entities, model: topModels, file: fileList };
-  }, [canvas?.nodes, activeProject, models, isZh]);
+  }, [canvas?.nodes, activeProject, models, projectFiles, isZh]);
 
   const slashCommands = useMemo(
     () => [
       {
         cmd: '/plan',
-        label: isZh ? '/plan 切换方案规划模式' : '/plan Switch to Plan mode',
+        icon: <Compass size={13} aria-hidden="true" />,
+        label: isZh ? '切换方案规划模式' : 'Switch to Plan mode',
         action: 'mode:plan',
       },
       {
+        cmd: '/ask',
+        icon: <ShieldCheck size={13} aria-hidden="true" />,
+        label: isZh ? '开启逐步确认操作模式' : 'Enable step-by-step approvals',
+        action: 'perm:on-request',
+      },
+      {
         cmd: '/compact',
-        label: isZh ? '/compact 压缩当前会话上下文' : '/compact Summarize & compact context',
+        icon: <Minimize2 size={13} aria-hidden="true" />,
+        label: isZh ? '压缩当前会话上下文' : 'Summarize & compact context',
         action: 'compact',
       },
       {
         cmd: '/export',
-        label: isZh ? '/export 导出 Markdown 剧本与记录' : '/export Download Markdown transcript',
+        icon: <Download size={13} aria-hidden="true" />,
+        label: isZh ? '导出 Markdown 剧本与记录' : 'Download Markdown transcript',
         action: 'export',
       },
       {
         cmd: '/story',
-        label: isZh ? '/story 创建古风短剧分镜工作流' : '/story Create short-drama workflow',
+        icon: <Film size={13} aria-hidden="true" />,
+        label: isZh ? '创建古风短剧分镜工作流' : 'Create short-drama workflow',
         text: isZh
-          ? '为我策划一部 4 个镜头的古风短剧分镜，抽取主角与场景设定并搭建完整画布。'
-          : 'Plan a 4-shot drama storyboard, extract character/scene entities, and build the canvas workflow.',
+          ? '为我策划一部 4 个镜头的古风短剧分镜，先和我分步确认风格、节奏和配音方案，再搭建完整画布。'
+          : 'Plan a 4-shot drama storyboard, walk me through style, pacing, and voiceover choices step by step, then build the workflow.',
       },
       {
         cmd: '/storyboard',
-        label: isZh ? '/storyboard 根据画布节点生成动态分镜' : '/storyboard Build visual storyboard from nodes',
+        icon: <Wand2 size={13} aria-hidden="true" />,
+        label: isZh ? '检查画布并补全下游节点' : 'Inspect canvas & complete pipeline',
         text: isZh
-          ? '检查当前画布节点与人物设定，补全缺失分镜生图、生视频和配音剪辑链路。'
-          : 'Inspect existing canvas nodes and characters, then wire missing image, video, audio, and editor nodes.',
+          ? '检查当前画布节点与人物设定，给出清晰的分步执行计划，并补全缺失的分镜生图、生视频和配音剪辑链路。'
+          : 'Inspect existing canvas nodes and characters, lay out a step-by-step plan, and wire missing media nodes.',
       },
     ],
     [isZh],
   );
 
-  const selectedNodes = (canvas?.nodes ?? []).filter(n => selectedNodeIds.includes(n.id));
+  const selectedNodes = (canvas?.nodes ?? []).filter((n) => selectedNodeIds.includes(n.id));
   const mediaSources = providers
-    .filter(provider => provider.kind !== 'openai-compatible' ||
-      models.some(model => model.providerId === provider.id && model.modality !== 'text' && isModelAvailable(model)))
-    .map(provider => {
-      const ready = provider.enabled && (provider.kind === 'opendesign-account'
-        ? accountStatus?.signedIn
-        : provider.kind === 'local-video' || hasConfiguredRemoteProvider(null, [provider]));
+    .filter(
+      (provider) =>
+        provider.kind !== 'openai-compatible' ||
+        models.some((model) => model.providerId === provider.id && model.modality !== 'text' && isModelAvailable(model)),
+    )
+    .map((provider) => {
+      const ready =
+        provider.enabled &&
+        (provider.kind === 'opendesign-account'
+          ? accountStatus?.signedIn
+          : provider.kind === 'local-video' || hasConfiguredRemoteProvider(null, [provider]));
       return {
         value: provider.id,
         label: ready ? provider.name : provider.name + (isZh ? ' · 未配置' : ' · Not configured'),
@@ -397,133 +629,459 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
-  const handleUploadAttachment = async (files: FileList | null) => {
-    if (!files?.length || !activeProjectId) return;
-    setUpdating(true);
-    try {
-      for (const file of Array.from(files)) {
-        const uploaded = await uploadAsset(activeProjectId, file);
-        setAttachments((prev) => [...prev, uploaded]);
-      }
-      setMentionOpen(false);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
-    } finally {
-      setUpdating(false);
-    }
+  const latestCtxRef = useRef({
+    activeProjectId,
+    activeCanvasId,
+    activeSession,
+    currentAgentId,
+    currentModelId,
+    currentReasoning,
+    currentMode,
+    currentPermissionMode,
+    followUpMode,
+    mentions,
+    attachments,
+    selectedNodeIds,
+    discoveredAgents,
+    choices,
+    selectedNodes,
+    mediaSources,
+    draftKey,
+    setInput,
+    setMentions,
+    setAttachments,
+    canUseModel: selection.canUseModel,
+    signedIn,
+    needsSelection,
+    isZh,
+  });
+  latestCtxRef.current = {
+    activeProjectId,
+    activeCanvasId,
+    activeSession,
+    currentAgentId,
+    currentModelId,
+    currentReasoning,
+    currentMode,
+    currentPermissionMode,
+    followUpMode,
+    mentions,
+    attachments,
+    selectedNodeIds,
+    discoveredAgents,
+    choices,
+    selectedNodes,
+    mediaSources,
+    draftKey,
+    setInput,
+    setMentions,
+    setAttachments,
+    canUseModel: selection.canUseModel,
+    signedIn,
+    needsSelection,
+    isZh,
   };
 
-  const handleModelPickerSelect = async (next: {
-    agentId: string;
-    modelId: string;
-    reasoning?: string;
-  }) => {
-    if (!activeProjectId || !activeCanvasId) return;
-    await saveAgentSelection(activeProjectId, activeCanvasId, activeSession?.id, next, async id => {
-      const session = id
-        ? await updateAgentSession(activeProjectId, id, { ...next, reasoning: next.reasoning ?? '' })
-        : await createSession(activeProjectId, { ...next, mode: currentMode, permissionMode: currentPermissionMode, canvasId: activeCanvasId });
-      if (session && session.agentId === next.agentId && session.modelId === next.modelId) {
-        const key = agentDraftKey(activeProjectId, activeCanvasId, session.id);
-        setSelection(prev => ({
-          key,
-          values: { ...(prev?.key === key ? prev.values : choices), agentId: next.agentId, modelId: next.modelId },
-        }));
+  const handleModelPickerSelect = useCallback(
+    async (next: { agentId: string; modelId: string; reasoning?: string }) => {
+      if (next.agentId !== 'opentv-native') {
+        void rememberAgentSelection({
+          agentId: next.agentId,
+          modelId: next.modelId,
+          reasoning: next.reasoning,
+        });
       }
-      return session;
-    });
-  };
+      const ctx = latestCtxRef.current;
+      const switchingEngine = next.agentId !== ctx.currentAgentId;
+      const nextAgentLabel =
+        next.agentId === 'opentv-native'
+          ? ctx.isZh
+            ? 'OpenTV 智能导演'
+            : 'OpenTV Native'
+          : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
-  const handleSendText = async (
-    textToSend: string,
-    extra?: {
-      clearInput?: boolean;
-      choiceCardResponse?: AgentChoiceCardResponse;
-    },
-  ) => {
-    if (!textToSend.trim() || !activeProjectId || !activeCanvasId || !canvas || canvas.id !== activeCanvasId || sending || updating) return;
-    const pending = hasPendingSelection(canvasKey(activeProjectId, activeCanvasId));
-    if (!pending && activeSession && !currentModelId) {
-      const signIn = signedIn === false && activeSession?.modelId?.startsWith('opendesign:');
-      pushToast(signIn ? feedback.auth : needsSelection ? feedback.model :
-        (isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.'), 'warning');
-      return;
-    }
-    if (!pending && activeSession && !selection.canUseModel()) return;
-    if (choices.executionScope === 'selected' && !selectedNodes.length) {
-      return pushToast(isZh ? '请先选择本轮允许运行的节点。' : 'Select nodes to allow for this turn.', 'warning');
-    }
-    if (choices.requiredProviderId && !mediaSources.some(s => s.value === choices.requiredProviderId && !s.disabled)) {
-      return pushToast(isZh ? '指定的媒体来源不可用，请重新选择。' : 'The selected media provider is unavailable. Choose another.', 'warning');
-    }
-    if ((!pending && ((choices.agentId && choices.agentId !== currentAgentId) ||
-        (choices.modelId && choices.modelId !== currentModelId))) || (choices.mode && choices.mode !== currentMode)) {
-      return pushToast(isZh ? 'Agent、模型或模式已变更，请重新选择后再发送。' : 'Agent, model or mode changed. Choose again before sending.', 'warning');
-    }
-    const fromComposer = extra?.clearInput !== false;
-    const clearDraft = () => {
-      setSelection(prev => prev?.key === draftKey ? undefined : prev);
-      if (!fromComposer) return;
-      setInput(value => value === textToSend ? '' : value);
-      setMentions(value => value === mentions ? [] : value);
-      setAttachments(value => value === attachments ? [] : value);
-      setMentionOpen(false);
-      setSlashOpen(false);
-    };
-    setSending(true);
-    setSelection(undefined);
-    try {
-      const accepted = await startAgentTurn(activeProjectId, activeSession?.id, {
-        canvasId: activeCanvasId,
-        content: textToSend,
-        reasoning: currentReasoning,
-        mode: currentMode,
-        permissionMode: currentPermissionMode,
-        followUpMode,
-        mentions: fromComposer ? mentions : [],
-        attachments: fromComposer ? attachments : [],
-        selectedNodeIds,
-        explicitSettings: Object.values(choices).some(Boolean) ? choices : undefined,
-        choiceCardResponse: extra?.choiceCardResponse,
-      }, { implicitModelId: currentModelId, onSetupAccepted: clearDraft });
-      if (accepted) clearDraft();
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const attachFiles = async (files: File[]) => {
-    if (!activeProjectId) return;
-    const store = useAppStore.getState();
-    for (const file of files) {
-      if (!isAgentAssetPath(file.webkitRelativePath || file.name)) {
-        store.pushToast(feedback.fileType, 'warning');
-        continue;
-      }
-      try {
-        const asset = await store.uploadAsset(activeProjectId, file);
-        if (useAppStore.getState().activeProjectId === activeProjectId) {
-          setInput(prev => [prev.trim(), asset.relativePath].filter(Boolean).join(' ') + ' ');
+      if (ctx.activeProjectId && ctx.activeCanvasId) {
+        await saveAgentSelection(
+          ctx.activeProjectId,
+          ctx.activeCanvasId,
+          ctx.activeSession?.id,
+          next,
+          (id) =>
+            id
+              ? updateAgentSession(ctx.activeProjectId!, id, {
+                  agentId: next.agentId,
+                  modelId: next.modelId,
+                  reasoning: next.reasoning ?? '',
+                })
+              : createSession(ctx.activeProjectId!, {
+                  agentId: next.agentId,
+                  modelId: next.modelId,
+                  reasoning: next.reasoning,
+                  mode: ctx.currentMode,
+                  permissionMode: ctx.currentPermissionMode,
+                  canvasId: ctx.activeCanvasId ?? undefined,
+                }),
+        );
+        if (ctx.activeSession && switchingEngine && ctx.activeSession.messages.length > 0) {
+          pushToast(
+            ctx.isZh
+              ? `已切换至 ${nextAgentLabel}，下一轮将自动携带对话上下文`
+              : `Switched to ${nextAgentLabel} — conversation context will carry over`,
+            'info',
+          );
         }
-      } catch {
-        store.pushToast(feedback.importFailed, 'error');
+      } else if (ctx.activeProjectId && ctx.activeSession) {
+        await updateAgentSession(ctx.activeProjectId, ctx.activeSession.id, {
+          agentId: next.agentId,
+          modelId: next.modelId,
+          reasoning: next.reasoning ?? '',
+        });
+        if (switchingEngine && ctx.activeSession.messages.length > 0) {
+          pushToast(
+            ctx.isZh
+              ? `已切换至 ${nextAgentLabel}，下一轮将自动携带对话上下文`
+              : `Switched to ${nextAgentLabel} — conversation context will carry over`,
+            'info',
+          );
+        }
+      } else if (ctx.activeProjectId) {
+        await createSession(ctx.activeProjectId, {
+          agentId: next.agentId,
+          modelId: next.modelId,
+          reasoning: next.reasoning,
+          mode: ctx.currentMode,
+          permissionMode: ctx.currentPermissionMode,
+          canvasId: ctx.activeCanvasId ?? undefined,
+        });
       }
+    },
+    [updateAgentSession, createSession, pushToast, rememberAgentSelection],
+  );
+
+  const handleQuickSwitchAgent = useCallback(
+    async (targetAgentId: string) => {
+      const ctx = latestCtxRef.current;
+      const target =
+        targetAgentId === 'opentv-native'
+          ? undefined
+          : ctx.discoveredAgents.find((a) => a.id === targetAgentId);
+      const items = target ? getAgentModelItems(target) : [];
+      const nextModel =
+        targetAgentId === 'opentv-native'
+          ? DEFAULT_MODEL_BY_MODALITY.text
+          : items[0]?.id || 'default';
+      await handleModelPickerSelect({
+        agentId: targetAgentId,
+        modelId: nextModel,
+      });
+    },
+    [handleModelPickerSelect],
+  );
+
+  const handleUpdateMode = async (nextMode: AgentExecutionMode) => {
+    setDraftMode(nextMode);
+    if (activeProjectId && activeSession) {
+      await updateAgentSession(activeProjectId, activeSession.id, { mode: nextMode });
     }
   };
 
-  const addMention = (item: MentionItem) => {
-    if (!mentions.some((m) => m.kind === item.kind && m.id === item.id)) {
-      setMentions((prev) => [...prev, item]);
+  const handleUpdatePermissionMode = async (nextPerm: AgentPermissionMode) => {
+    if (activeProjectId && activeSession) {
+      await updateAgentSession(activeProjectId, activeSession.id, { permissionMode: nextPerm });
+    } else {
+      await updateUserSettings({ permissionMode: nextPerm });
     }
-    const token = item.kind === 'file' ? `@file:${item.label} ` : `${item.value} `;
-    setInput((prev) => (prev.endsWith('@') ? `${prev.slice(0, -1)}${token}` : `${prev}${prev ? ' ' : ''}${token}`));
-    setMentionOpen(false);
   };
+
+  const handleFilesUpload = useCallback(
+    async (fileInput: FileList | File[] | null) => {
+      const ctx = latestCtxRef.current;
+      const incoming = fileInput ? Array.from(fileInput) : [];
+      if (!incoming.length || !ctx.activeProjectId || uploadingFiles) return;
+      if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return;
+
+      const availableSlots = Math.max(0, MAX_COMPOSER_FILES - attachmentsRef.current.length);
+      if (availableSlots === 0) {
+        pushToast(
+          ctx.isZh
+            ? `最多可同时附加 ${MAX_COMPOSER_FILES} 个文件`
+            : `Up to ${MAX_COMPOSER_FILES} files can be attached`,
+          'warning',
+        );
+        return;
+      }
+
+      const validFiles: File[] = [];
+      let skippedEmpty = 0;
+      let skippedLarge = 0;
+      let skippedLimit = 0;
+      for (const file of incoming) {
+        if (!file.size) {
+          skippedEmpty += 1;
+          continue;
+        }
+        if (file.size > MAX_UPLOAD_FILE_BYTES) {
+          skippedLarge += 1;
+          continue;
+        }
+        if (validFiles.length >= availableSlots) {
+          skippedLimit += 1;
+          continue;
+        }
+        validFiles.push(file);
+      }
+
+      if (skippedLarge > 0) {
+        pushToast(
+          ctx.isZh ? '部分文件超过 50 MB 限制，已跳过' : 'Skipped files exceeding 50 MB limit',
+          'warning',
+        );
+      } else if (skippedEmpty > 0) {
+        pushToast(ctx.isZh ? '空文件无法上传，已跳过' : 'Skipped empty file(s)', 'warning');
+      } else if (skippedLimit > 0) {
+        pushToast(
+          ctx.isZh
+            ? `最多可同时附加 ${MAX_COMPOSER_FILES} 个文件，超出部分已忽略`
+            : `Up to ${MAX_COMPOSER_FILES} files can be attached; extra files were skipped`,
+          'warning',
+        );
+      }
+
+      if (!validFiles.length) return;
+      setAttachOpen(false);
+      setMentionOpen(false);
+      setUploadingFiles(true);
+      try {
+        const uploaded: AssetRef[] = [];
+        for (const file of validFiles) {
+          const item = await api.uploadAsset(ctx.activeProjectId, file);
+          uploaded.push(item);
+        }
+        void refreshProjectAssets(ctx.activeProjectId);
+        setAttachments((prev) => {
+          const next = [...prev];
+          for (const item of uploaded) {
+            if (!next.some((existing) => existing.relativePath === item.relativePath)) {
+              next.push(item);
+            }
+          }
+          return next.slice(0, MAX_COMPOSER_FILES);
+        });
+        const ta = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+        requestAnimationFrame(() => ta?.focus());
+      } catch (err) {
+        pushToast(
+          err instanceof Error
+            ? err.message
+            : ctx.isZh
+              ? '上传文件失败'
+              : 'Failed to upload file',
+          'error',
+        );
+      } finally {
+        setUploadingFiles(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        if (folderInputRef.current) folderInputRef.current.value = '';
+      }
+    },
+    [uploadingFiles, pushToast, refreshProjectAssets],
+  );
+
+  const handleSendText = useCallback(
+    async (
+      textToSend: string,
+      extra?: {
+        clearInput?: boolean;
+        choiceCardResponse?: AgentChoiceCardResponse;
+      },
+    ): Promise<boolean> => {
+      const ctx = latestCtxRef.current;
+      const trimmed = textToSend.trim();
+      const currentAttachments = extra?.clearInput !== false ? ctx.attachments : [];
+      if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
+      if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
+      if (sendingRef.current) return false;
+      const pending = hasPendingSelection(canvasKey(ctx.activeProjectId, ctx.activeCanvasId));
+      if (!pending && ctx.activeSession && !ctx.currentModelId) {
+        const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
+        pushToast(
+          signIn
+            ? ctx.isZh
+              ? '请先登录 OpenDesign 账号。'
+              : 'Sign in to OpenDesign first.'
+            : ctx.needsSelection
+              ? ctx.isZh
+                ? '请先选择可用模型。'
+                : 'Select an available model first.'
+              : ctx.isZh
+                ? '暂无可用模型，请在设置中检查模型配置。'
+                : 'No models available. Check model settings.',
+          'warning',
+        );
+        return false;
+      }
+      if (!pending && ctx.activeSession && !ctx.canUseModel()) return false;
+
+      let finalContent =
+        trimmed ||
+        (ctx.isZh
+          ? `请查看并处理我上传的文件（${currentAttachments.map((a) => a.name).join('、')}）。`
+          : `Please inspect and work with my attached file(s): ${currentAttachments.map((a) => a.name).join(', ')}.`);
+      let finalChoiceResponse = extra?.choiceCardResponse;
+
+      // Merge dirty ChoiceCard draft if the user customized card options and typed extra notes in composer
+      if (!finalChoiceResponse && extra?.clearInput !== false) {
+        const draft = activeChoiceCardDraftRef.current;
+        if (draft?.isDirty) {
+          const items = summarizeChoiceCardSelections(draft.card, draft.selections);
+          if (items.length > 0) {
+            const summaryLines = items.map(
+              (item) => `- ${item.groupLabel}: ${item.optionLabels.join(', ')}`,
+            );
+            finalContent = [
+              ctx.isZh ? '按以下确认方案继续：' : 'Proceed with these choices:',
+              ...summaryLines,
+              '',
+              ctx.isZh ? `补充说明：${finalContent}` : `Additional notes: ${finalContent}`,
+            ].join('\n');
+            finalChoiceResponse = {
+              cardId: draft.card.id,
+              selections: draft.selections,
+              usedDefaults: false,
+            };
+            activeChoiceCardDraftRef.current = null;
+          }
+        }
+      }
+
+      const clearDraft = () => {
+        setSelection((prev) => (prev?.key === ctx.draftKey ? undefined : prev));
+        if (extra?.clearInput === false) return;
+        ctx.setInput((value) => (value === textToSend ? '' : value));
+        ctx.setMentions((value) => (value === ctx.mentions ? [] : value));
+        ctx.setAttachments([]);
+        setMentionOpen(false);
+        setSlashOpen(false);
+        setSettingsOpen(false);
+        setAttachOpen(false);
+      };
+
+      const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
+      const explicitSettings = Object.values(ctx.choices).some(Boolean) ? ctx.choices : undefined;
+
+      // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
+      scheduleScrollToBottom(true);
+      sendingRef.current = true;
+      setSending(true);
+      setSelection(undefined);
+      try {
+        const accepted = await startAgentTurn(
+          ctx.activeProjectId,
+          ctx.activeSession?.id,
+          {
+            content: finalContent,
+            reasoning: ctx.currentReasoning,
+            mode: ctx.currentMode,
+            permissionMode: ctx.currentPermissionMode,
+            followUpMode: ctx.followUpMode,
+            mentions: currentMentions,
+            attachments: currentAttachments.length ? currentAttachments : undefined,
+            selectedNodeIds: ctx.selectedNodeIds,
+            explicitSettings,
+            choiceCardResponse: finalChoiceResponse,
+            canvasId: ctx.activeCanvasId,
+          },
+          { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft },
+        );
+        if (accepted) clearDraft();
+        return accepted;
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    },
+    [startAgentTurn, scheduleScrollToBottom],
+  );
+
+  const handleCopyText = useCallback(
+    (text: string) => {
+      void navigator.clipboard?.writeText(text);
+      pushToast(latestCtxRef.current.isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'info');
+    },
+    [pushToast],
+  );
+
+  const handleChoiceSubmit = useCallback(
+    (summaryText: string, choiceCardResponse: AgentChoiceCardResponse) =>
+      handleSendText(summaryText, { clearInput: false, choiceCardResponse }),
+    [handleSendText],
+  );
+
+  const handleChoiceCardDraftChange = useCallback((draft: AgentChoiceCardDraft | null) => {
+    activeChoiceCardDraftRef.current = draft;
+  }, []);
+
+  const handleContinueTurn = useCallback(
+    (promptText: string) => {
+      void handleSendText(promptText, { clearInput: false });
+    },
+    [handleSendText],
+  );
+
+  const handleSwitchAgentCallback = useCallback(
+    (agentId: string) => {
+      void handleQuickSwitchAgent(agentId);
+    },
+    [handleQuickSwitchAgent],
+  );
+
+  const handleSignInAgent = useCallback(() => {
+    openModal('settings', 'local');
+  }, [openModal]);
+
+  const handleDockedApprove = useCallback(
+    async (approvalId: string, decision: 'approve' | 'deny' | 'session', alwaysAllow?: boolean) => {
+      const ctx = latestCtxRef.current;
+      if (!ctx.activeProjectId || !ctx.activeSession) return;
+      await approveAgentAction(
+        ctx.activeProjectId,
+        ctx.activeSession.id,
+        approvalId,
+        decision,
+        alwaysAllow,
+      );
+    },
+    [approveAgentAction],
+  );
+
+  const addMention = useCallback((item: MentionItem) => {
+    setMentions((prev) =>
+      prev.some((m) => m.kind === item.kind && m.id === item.id) ? prev : [...prev, item],
+    );
+    const token = item.kind === 'file' ? `@file:${item.label} ` : `${item.value} `;
+    setInput((prev) =>
+      prev.endsWith('@') ? `${prev.slice(0, -1)}${token}` : `${prev}${prev ? ' ' : ''}${token}`,
+    );
+    setMentionOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingAgentMention) return;
+    addMention(pendingAgentMention);
+    queueAgentMention(null);
+    const ta = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+    ta?.focus();
+  }, [pendingAgentMention, addMention, queueAgentMention]);
 
   const applySlashCommand = async (cmd: (typeof slashCommands)[number]) => {
     setSlashOpen(false);
     if (cmd.action === 'mode:plan') {
       await changeSession({ mode: 'plan' });
+      setInput('');
+      return;
+    }
+    if (cmd.action === 'perm:on-request') {
+      await changeSession({ permissionMode: 'on-request' });
       setInput('');
       return;
     }
@@ -562,51 +1120,122 @@ export const AgentPanel: React.FC = () => {
   }
 
   const isRunning = activeSession?.state === 'running';
+  const pendingApprovals = activeSession?.approvals ?? [];
+  const activeApproval = pendingApprovals[0] ?? null;
+  const hasPendingApproval = Boolean(activeApproval);
   const queuedMessages = activeSession?.queuedMessages ?? [];
+  const hasNonDefaultSettings =
+    currentMode !== 'auto' || currentPermissionMode === 'on-request';
   const panelClass = agentDock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
+  const sessionScopeLabel =
+    currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
 
-  const starterPrompts = isZh
-    ? [
-        {
-          icon: <Film size={14} />,
-          title: '古风奇幻短片工作流',
-          prompt: '策划一个 16:9 赛博古风短片《赛博长安》，生成剧本、人物设定、分镜首帧图、5秒视频及配音剪辑节点。',
-        },
-        {
-          icon: <User size={14} />,
-          title: '抽离并锁定角色资产',
-          prompt: '分析当前项目中的人物与场景，提取核心视觉描述为角色与场景设定卡，确保多镜头一致。',
-        },
-        {
-          icon: <Wand2 size={14} />,
-          title: '智能补全并运行画布',
-          prompt: '检查当前画布缺失的下游节点与提示词，补全连线并在确认方案后启动工作流。',
-        },
-      ]
-    : [
-        {
-          icon: <Film size={14} />,
-          title: 'Short Drama Workflow',
-          prompt: 'Plan a 16:9 cyberpunk ancient drama workflow with script, character bible, storyboard keyframes, video clips, and voiceover.',
-        },
-        {
-          icon: <User size={14} />,
-          title: 'Save Character & Scene Sheets',
-          prompt: 'Review the project and create reusable character and scene cards for consistent shot generation.',
-        },
-        {
-          icon: <Wand2 size={14} />,
-          title: 'Complete & Run Workflow',
-          prompt: 'Inspect current nodes, connect missing media pipelines, and propose next steps.',
-        },
-      ];
+  const starterPrompts = useMemo(
+    () =>
+      isZh
+        ? [
+            {
+              icon: <Film size={14} strokeWidth={1.6} />,
+              title: '从一句话策划分镜脚本',
+              prompt:
+                '策划一部 16:9 赛博古风短片《赛博长安》，先和我分步确认视觉风格、镜头节奏和配音方案，再搭建剧本、角色设定、分镜画面、动态视频与成片剪辑工作流。',
+            },
+            {
+              icon: <User size={14} strokeWidth={1.6} />,
+              title: '创建角色与场景视觉设定',
+              prompt:
+                '分析当前项目中的人物与场景，提取核心外观与氛围描述为角色与场景设定卡，确保多镜头画面一致。',
+            },
+            {
+              icon: <Wand2 size={14} strokeWidth={1.6} />,
+              title: '补全画布并批量生成镜头',
+              prompt:
+                '检查当前画布缺失的下游分镜与画面提示词，列出清晰步骤并逐步补全画面、视频与配音链路。',
+            },
+            {
+              icon: <FolderOpen size={14} strokeWidth={1.6} />,
+              title: '读取本地剧本与素材目录',
+              prompt:
+                '整理当前项目目录中的剧本、参考图与音视频素材，梳理可用资产并给出下一步制作方案。',
+            },
+          ]
+        : [
+            {
+              icon: <Film size={14} strokeWidth={1.6} />,
+              title: 'Plan a storyboard from one idea',
+              prompt:
+                'Plan a 16:9 short film workflow — confirm visual style, pacing, and voiceover choices with me first, then build the script, character sheets, keyframes, video clips, and final cut.',
+            },
+            {
+              icon: <User size={14} strokeWidth={1.6} />,
+              title: 'Create character & scene sheets',
+              prompt:
+                'Review the project and create reusable character and scene visual cards for consistent multi-shot generation.',
+            },
+            {
+              icon: <Wand2 size={14} strokeWidth={1.6} />,
+              title: 'Complete canvas & generate shots',
+              prompt:
+                'Inspect current canvas nodes, outline a clear step-by-step plan, and wire missing image, video, and audio steps.',
+            },
+            {
+              icon: <FolderOpen size={14} strokeWidth={1.6} />,
+              title: 'Import local scripts & media',
+              prompt:
+                'Inspect local project scripts, reference images, and media assets, then recommend a production workflow.',
+            },
+          ],
+    [isZh],
+  );
 
   return (
-    <aside className={panelClass} aria-label="OpenTV Agent" data-testid="agent-panel">
+    <aside
+      className={panelClass}
+      aria-label="OpenTV Agent"
+      data-testid="agent-panel"
+      data-dragging={draggingFiles || undefined}
+      onDragEnter={(e) => {
+        if (hasPendingApproval) return;
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        e.preventDefault();
+        panelDragDepthRef.current += 1;
+        setDraggingFiles(true);
+      }}
+      onDragOver={(e) => {
+        if (hasPendingApproval) return;
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!draggingFiles) setDraggingFiles(true);
+      }}
+      onDragLeave={() => {
+        panelDragDepthRef.current = Math.max(0, panelDragDepthRef.current - 1);
+        if (panelDragDepthRef.current === 0) setDraggingFiles(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        panelDragDepthRef.current = 0;
+        setDraggingFiles(false);
+        if (hasPendingApproval) return;
+        void collectDroppedFiles(e.dataTransfer).then((files) => {
+          void handleFilesUpload(files);
+        });
+      }}
+    >
+      <LazyStyle id="agent-panel" css={agentPanelCss} />
+      {draggingFiles && (
+        <div className="otv-agent-drop-overlay" aria-hidden="true">
+          <Upload size={24} />
+          <strong>
+            {isZh ? '松开即可将文件或文件夹附加到对话' : 'Drop files or folders to attach'}
+          </strong>
+        </div>
+      )}
       {/* Header */}
       <div className="otv-agent-header">
         <div className="otv-agent-header-row">
-          <Button variant="plain"
+          <Button
+            variant="plain"
             type="button"
             className="otv-session-trigger-btn"
             data-testid="agent-session-trigger"
@@ -615,20 +1244,22 @@ export const AgentPanel: React.FC = () => {
           >
             {isRunning ? (
               <span className="otv-state-dot is-running" />
-            ) : unreadCount > 0 ? (
-              <span className="otv-unread-badge">{unreadCount}</span>
-            ) : (
-              <Bot size={13} className="otv-picker-icon" />
-            )}
+            ) : hasPendingApproval ? (
+              <span className="otv-state-dot is-waiting" />
+            ) : null}
             <span className="otv-truncate">
-              {activeSession?.title || (isZh ? '新导演对话' : 'New Session')}
+              {activeSession?.title || (isZh ? '新对话' : 'New Chat')}
             </span>
-            <ChevronDown size={12} />
+            <span className="otv-session-scope-pill">{sessionScopeLabel}</span>
+            {unreadCount > 0 && !isRunning && !hasPendingApproval && (
+              <span className="otv-unread-badge">{unreadCount}</span>
+            )}
+            <ChevronDown size={12} className="otv-session-trigger-chevron" aria-hidden="true" />
           </Button>
 
-          <div className="otv-session-head-btns">
-            <Button variant="plain"
-              type="button"
+          <div className="otv-agent-head-btns">
+            <IconButton
+              variant="plain"
               className="otv-icon-action"
               onClick={() =>
                 selection.canUseModel() && void createSession(activeProjectId, {
@@ -641,80 +1272,106 @@ export const AgentPanel: React.FC = () => {
                 })
               }
               title={isZh ? '新建会话' : 'New session'}
-            >
-              <Plus size={14} />
-            </Button>
+              aria-label={isZh ? '新建会话' : 'New session'}
+              icon={<CirclePlus size={14} strokeWidth={1.6} />}
+            />
             {activeSession && activeSession.messages.length > 0 && (
               <>
-                <Button variant="plain"
-                  type="button"
+                <IconButton
+                  variant="plain"
                   className="otv-icon-action"
                   onClick={() => void compactAgentSession(activeProjectId, activeSession.id)}
                   title={isZh ? '压缩上下文' : 'Compact context'}
-                >
-                  <Minimize2 size={13} />
-                </Button>
+                  aria-label={isZh ? '压缩上下文' : 'Compact context'}
+                  icon={<Minimize2 size={13} strokeWidth={1.6} />}
+                />
                 <a
                   className="otv-icon-action"
                   href={api.getAgentSessionExportUrl(activeProjectId, activeSession.id)}
                   download={`session-${activeSession.id}.md`}
                   title={isZh ? '导出 Markdown' : 'Export Markdown'}
                 >
-                  <Download size={13} />
+                  <Download size={13} strokeWidth={1.6} />
                 </a>
               </>
             )}
-            <Button variant="plain"
-              type="button"
+            <IconButton
+              variant="plain"
               className="otv-icon-action"
               onClick={() => setAgentDock(agentDock === 'floating' ? 'sidebar' : 'floating')}
-              title={agentDock === 'floating' ? (isZh ? '停靠右侧栏' : 'Dock Sidebar') : isZh ? '浮动窗口' : 'Float Window'}
-            >
-              <ExternalLink size={13} />
-            </Button>
-            <Button variant="plain"
-              type="button"
+              title={
+                agentDock === 'floating'
+                  ? isZh
+                    ? '停靠右侧分栏'
+                    : 'Dock Sidebar'
+                  : isZh
+                    ? '切换悬浮窗口'
+                    : 'Float Window'
+              }
+              aria-label={
+                agentDock === 'floating'
+                  ? isZh
+                    ? '停靠右侧分栏'
+                    : 'Dock Sidebar'
+                  : isZh
+                    ? '切换悬浮窗口'
+                    : 'Float Window'
+              }
+              icon={
+                agentDock === 'floating' ? (
+                  <PanelRight size={14} strokeWidth={1.6} />
+                ) : (
+                  <PictureInPicture2 size={14} strokeWidth={1.6} />
+                )
+              }
+            />
+            <IconButton
+              variant="plain"
               className="otv-icon-action"
               onClick={() => setAgentDock('closed')}
-              title={isZh ? '收起面板' : 'Collapse'}
-            >
-              <PanelRightClose size={14} />
-            </Button>
+              title={isZh ? '收起对话面板' : 'Collapse panel'}
+              aria-label={isZh ? '收起对话面板' : 'Collapse panel'}
+              icon={<Minus size={14} strokeWidth={1.6} />}
+            />
           </div>
         </div>
 
-        <SessionDrawer
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          activeProjectId={activeProjectId}
-          activeCanvasId={activeCanvasId}
-          activeSessionId={activeSession?.id || ''}
-          isZh={isZh}
-          isUnread={isUnread}
-        />
+        {drawerOpen && (
+          <SessionDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            activeProjectId={activeProjectId}
+            activeCanvasId={activeCanvasId}
+            activeSessionId={activeSession?.id || ''}
+            isZh={isZh}
+            isUnread={isUnread}
+          />
+        )}
       </div>
 
       {/* Main timeline or empty state */}
-      <div className="otv-agent-stream">
+      <div
+        ref={streamRef}
+        className="otv-agent-stream"
+        data-scroll-reveal
+        onScroll={handleStreamScroll}
+      >
         {!activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
           <div className="otv-agent-empty" data-testid="agent-empty-state">
-            <div className="otv-agent-hero-icon">
-              <Sparkles size={20} />
+            <div className="otv-agent-hero-icon" aria-hidden="true">
+              <Sparkles size={18} strokeWidth={1.8} />
             </div>
-            <div style={{ fontSize: 'var(--od-text-md)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
-              {isZh ? 'OpenTV Super Agent 导演台' : 'OpenTV Super Agent'}
+            <div className="otv-agent-empty-title">
+              {isZh ? '让创作 Agent 帮你完成影视全流程' : 'Create films end-to-end with your AI Director'}
             </div>
-            <div style={{ fontSize: 'var(--od-text-sm)', color: 'var(--otv-text-2)', lineHeight: 1.5 }}>
-              {isZh
-                ? '可调用本地 CLI 与原生工作流工具：剧本策划、@人物资产锁定、节点搭建与成片合成。'
-                : 'Orchestrates canvas DAGs, @character bible entities, and local CLIs.'}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%', marginTop: 'var(--od-space-6)' }}>
+            <div className="otv-agent-starter-list">
               {starterPrompts.map((p, idx) => (
-                <Button variant="plain"
+                <Button
+                  variant="plain"
                   key={idx}
                   type="button"
                   className="otv-agent-prompt-card"
+                  title={p.prompt}
                   onClick={() => {
                     trackUiClick('agent_panel', 'starter_prompt', {
                       option_value: currentMode,
@@ -724,15 +1381,11 @@ export const AgentPanel: React.FC = () => {
                     void handleSendText(p.prompt, { clearInput: false });
                   }}
                 >
-                  <span style={{ color: 'var(--otv-accent-text)', marginTop: 'var(--od-space-2)' }}>{p.icon}</span>
-                  <div>
-                    <div style={{ fontSize: 'var(--od-text-sm)', fontWeight: 600, color: 'var(--otv-text-1)' }}>
-                      {p.title}
-                    </div>
-                    <div style={{ fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', marginTop: 'var(--od-space-2)' }}>
-                      {p.prompt}
-                    </div>
-                  </div>
+                  <span className="otv-agent-prompt-lead">
+                    <span className="otv-agent-prompt-icon" aria-hidden="true">{p.icon}</span>
+                    <span className="otv-agent-prompt-title otv-truncate">{p.title}</span>
+                  </span>
+                  <ArrowRight size={13} strokeWidth={1.6} className="otv-agent-prompt-arrow" aria-hidden="true" />
                 </Button>
               ))}
             </div>
@@ -741,153 +1394,215 @@ export const AgentPanel: React.FC = () => {
           <ExecutionTimeline
             session={activeSession}
             isZh={isZh}
-            onChoiceSubmit={(summaryText, choiceCardResponse) =>
-              void handleSendText(summaryText, { clearInput: false, choiceCardResponse })
-            }
-            onContinueTurn={(promptText) =>
-              void handleSendText(promptText, { clearInput: false })
-            }
+            sending={sending}
+            hideApprovals
+            engineLabel={engineLabel}
+            authRecovery={authRecovery}
+            onChoiceSubmit={handleChoiceSubmit}
+            onChoiceCardDraftChange={handleChoiceCardDraftChange}
+            onContinueTurn={handleContinueTurn}
+            onSwitchAgent={handleSwitchAgentCallback}
+            onSignInAgent={handleSignInAgent}
+            onCopyText={handleCopyText}
           />
         )}
-        <div ref={streamEndRef} />
       </div>
+
+      {/* Docked Step-by-Step Approval Panel above composer */}
+      {activeSession && activeApproval && (
+        <div className="otv-approval-dock" role="region" aria-label={isZh ? '待确认步骤' : 'Pending confirmation'}>
+          <ApprovalCard
+            key={activeApproval.id}
+            approval={activeApproval}
+            projectId={activeProjectId}
+            sessionId={activeSession.id}
+            isZh={isZh}
+            queueIndex={0}
+            queueTotal={pendingApprovals.length}
+            sending={sending}
+            onApprove={handleDockedApprove}
+          />
+        </div>
+      )}
 
       {/* Composer */}
       <div ref={composerRef} className="otv-agent-composer">
-        {/* Queued follow-ups tray */}
-        {(queuedMessages.length > 0 || isRunning) && activeSession && (
-          <div className="otv-queue-tray">
-            <div className="otv-queue-header">
-              <span>
-                {queuedMessages.length > 0
-                  ? isZh ? `排队跟进消息 (${queuedMessages.length})` : `Queued (${queuedMessages.length})`
-                  : isZh ? '运行中追加消息策略' : 'Follow-up while running'}
+        {/* Collapsible Queued Follow-ups Panel */}
+        {queuedMessages.length > 0 && activeSession && (
+          <div className="otv-queue-panel">
+            <Button
+              variant="plain"
+              type="button"
+              className="otv-queue-toggle-head"
+              aria-expanded={queueOpen}
+              onClick={() => setQueueOpen((v) => !v)}
+            >
+              <span className="otv-queue-toggle-left">
+                {queueOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span>
+                  {isZh
+                    ? `待发送队列 (${queuedMessages.length})`
+                    : `Queued messages (${queuedMessages.length})`}
+                </span>
               </span>
-              <div className="otv-queue-mode-toggle">
-                <Button variant="plain"
-                  type="button"
-                  className={`otv-scope-tab ${followUpMode === 'steer' ? 'is-active' : ''}`}
-                  onClick={() => setFollowUpMode('steer')}
-                >
-                  {isZh ? '即时插话' : 'Steer'}
-                </Button>
-                <Button variant="plain"
-                  type="button"
-                  className={`otv-scope-tab ${followUpMode === 'queue' ? 'is-active' : ''}`}
-                  onClick={() => setFollowUpMode('queue')}
-                >
-                  {isZh ? '排队等待' : 'Queue'}
-                </Button>
-              </div>
-            </div>
+              <span className="otv-queue-mode-hint">
+                {followUpMode === 'steer'
+                  ? isZh
+                    ? '即时插话'
+                    : 'Steer'
+                  : isZh
+                    ? '依次执行'
+                    : 'Queued'}
+              </span>
+            </Button>
 
-            {queuedMessages.map((q) => (
-              <div key={q.id} className="otv-queue-item">
-                {editingQueueId === q.id ? (
-                  <input
-                    type="text"
-                    className="otv-session-rename-input"
-                    value={editingQueueText}
-                    autoFocus
-                    onChange={(e) => setEditingQueueText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        void updateQueuedAgentMessage(activeProjectId, activeSession.id, q.id, editingQueueText);
-                        setEditingQueueId(null);
-                      }
-                      if (e.key === 'Escape') setEditingQueueId(null);
-                    }}
-                    onBlur={() => {
-                      void updateQueuedAgentMessage(activeProjectId, activeSession.id, q.id, editingQueueText);
-                      setEditingQueueId(null);
-                    }}
-                  />
-                ) : (
-                  <span
-                    className="otv-queue-text otv-truncate"
-                    onClick={() => {
-                      setEditingQueueId(q.id);
-                      setEditingQueueText(q.content);
-                    }}
-                    title={q.content}
-                  >
-                    {q.content}
-                  </span>
-                )}
-                <div className="otv-queue-actions">
-                  <Button variant="plain"
-                    type="button"
-                    className="otv-icon-action"
-                    onClick={() => void sendQueuedAgentMessageNow(activeProjectId, activeSession.id, q.id)}
-                    title={isZh ? '立即发送（打断当前步骤）' : 'Send now'}
-                  >
-                    <Play size={11} />
-                  </Button>
-                  <Button variant="plain"
-                    type="button"
-                    className="otv-icon-action is-danger"
-                    onClick={() => void deleteQueuedAgentMessage(activeProjectId, activeSession.id, q.id)}
-                    title={isZh ? '删除' : 'Remove'}
-                  >
-                    <Trash2 size={11} />
-                  </Button>
-                </div>
+            {queueOpen && (
+              <div className="otv-queue-list">
+                {queuedMessages.map((q) => (
+                  <div key={q.id} className="otv-queue-item">
+                    {editingQueueId === q.id ? (
+                      <input
+                        type="text"
+                        className="otv-session-rename-input"
+                        value={editingQueueText}
+                        autoFocus
+                        onChange={(e) => setEditingQueueText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void updateQueuedAgentMessage(
+                              activeProjectId,
+                              activeSession.id,
+                              q.id,
+                              editingQueueText,
+                            );
+                            setEditingQueueId(null);
+                          }
+                          if (e.key === 'Escape') setEditingQueueId(null);
+                        }}
+                        onBlur={() => {
+                          void updateQueuedAgentMessage(
+                            activeProjectId,
+                            activeSession.id,
+                            q.id,
+                            editingQueueText,
+                          );
+                          setEditingQueueId(null);
+                        }}
+                      />
+                    ) : (
+                      <span
+                        className="otv-queue-text otv-truncate"
+                        onClick={() => {
+                          setEditingQueueId(q.id);
+                          setEditingQueueText(q.content);
+                        }}
+                        title={q.content}
+                      >
+                        {q.content}
+                      </span>
+                    )}
+                    <div className="otv-queue-actions">
+                      <IconButton
+                        variant="plain"
+                        className="otv-icon-action"
+                        onClick={() =>
+                          void sendQueuedAgentMessageNow(activeProjectId, activeSession.id, q.id)
+                        }
+                        title={isZh ? '立即发送（打断当前步骤）' : 'Send now'}
+                        aria-label={isZh ? '立即发送' : 'Send now'}
+                        icon={<Play size={11} />}
+                      />
+                      <IconButton
+                        variant="plain"
+                        className="otv-icon-action is-danger"
+                        onClick={() =>
+                          void deleteQueuedAgentMessage(activeProjectId, activeSession.id, q.id)
+                        }
+                        title={isZh ? '删除' : 'Remove'}
+                        aria-label={isZh ? '删除' : 'Remove'}
+                        icon={<Trash2 size={11} />}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         )}
 
-        {/* @ Mention popover */}
+        {/* Context mention popover */}
         {mentionOpen && (
           <div className="otv-mention-popover">
             <div className="otv-mention-tabs">
               {(
                 [
-                  { id: 'node', label: isZh ? '节点' : 'Nodes' },
-                  { id: 'entity', label: isZh ? '人物/场景' : 'Characters' },
-                  { id: 'model', label: isZh ? '模型' : 'Models' },
-                  { id: 'file', label: isZh ? '文件' : 'Files' },
+                  { id: 'node', icon: <Workflow size={12} aria-hidden="true" />, label: isZh ? '节点' : 'Nodes' },
+                  { id: 'entity', icon: <Users size={12} aria-hidden="true" />, label: isZh ? '人物/场景' : 'Characters' },
+                  { id: 'model', icon: <Cpu size={12} aria-hidden="true" />, label: isZh ? '模型' : 'Models' },
+                  { id: 'file', icon: <FolderOpen size={12} aria-hidden="true" />, label: isZh ? '文件' : 'Files' },
                 ] as const
               ).map((tab) => (
-                <Button variant="plain"
+                <Button
+                  variant="plain"
                   key={tab.id}
                   type="button"
                   className={`otv-mention-tab ${mentionTab === tab.id ? 'is-active' : ''}`}
                   onClick={() => setMentionTab(tab.id)}
                 >
-                  {tab.label}
+                  {tab.icon}
+                  <span>{tab.label}</span>
                 </Button>
               ))}
             </div>
-            <div style={{ maxHeight: 200, overflowY: 'auto', padding: 'var(--od-space-4)' }}>
+            <div className="otv-mention-list">
               {mentionTab === 'file' && (
-                <>
-                  <input ref={fileInputRef} type="file" multiple hidden
-                    onChange={(e) => void handleUploadAttachment(e.target.files)} />
-                  <Button type="button" variant="plain" className="otv-picker-row"
-                    disabled={sending || updating} onClick={() => fileInputRef.current?.click()}>
-                    <Upload size={13} /> {isZh ? '上传本地文件/剧本' : 'Upload file'}
-                  </Button>
-                </>
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="otv-picker-row otv-mention-upload-row"
+                  disabled={uploadingFiles || hasPendingApproval}
+                  onClick={() => {
+                    setMentionOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <span className="otv-picker-row-lead">
+                    <FileUp size={13} aria-hidden="true" />
+                    <span className="otv-truncate">
+                      {isZh ? '上传本地文件…' : 'Upload local files…'}
+                    </span>
+                  </span>
+                </Button>
               )}
               {mentionCandidates[mentionTab].length === 0 ? (
-                <div style={{ padding: 'var(--od-space-12)', fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', textAlign: 'center' }}>
+                <div className="otv-mention-empty">
                   {isZh ? '暂无可引用项' : 'No items'}
                 </div>
               ) : (
                 mentionCandidates[mentionTab].map((item) => (
-                  <Button variant="plain"
+                  <Button
+                    variant="plain"
                     key={`${item.kind}:${item.id}`}
                     type="button"
                     className="otv-picker-row"
-                    style={{ width: '100%' }}
                     onClick={() => addMention(item)}
                   >
-                    <span className="otv-truncate">{item.label}</span>
-                    {item.sublabel && (
-                      <span style={{ fontSize: 'var(--od-text-xs)', color: 'var(--otv-text-3)', flexShrink: 0 }}>
-                        {item.sublabel}
+                    <span className="otv-picker-row-lead">
+                      <span className="otv-picker-row-icon" aria-hidden="true">
+                        {item.kind === 'node' ? (
+                          <Workflow size={13} />
+                        ) : item.kind === 'entity' ? (
+                          <User size={13} />
+                        ) : item.kind === 'model' ? (
+                          <ModelAvatar modelId={item.id} size="xs" />
+                        ) : (
+                          <FileKindIcon name={item.label} size={13} />
+                        )}
                       </span>
+                      <span className="otv-truncate">{item.label}</span>
+                    </span>
+                    {item.sublabel && (
+                      <span className="otv-mention-sublabel">{item.sublabel}</span>
                     )}
                   </Button>
                 ))
@@ -896,29 +1611,234 @@ export const AgentPanel: React.FC = () => {
           </div>
         )}
 
-        {/* Slash command popover */}
+        {/* Attachment menu popover */}
+        {attachOpen && (
+          <div
+            className="otv-mention-popover otv-slash-popover"
+            role="menu"
+            aria-label={isZh ? '附加文件与项目资源' : 'Attach files and project resources'}
+          >
+            <Button
+              variant="plain"
+              type="button"
+              role="menuitem"
+              className="otv-picker-row"
+              data-testid="agent-upload-files-btn"
+              onClick={() => {
+                setAttachOpen(false);
+                fileInputRef.current?.click();
+              }}
+            >
+              <span className="otv-picker-row-lead">
+                <FileUp size={13} aria-hidden="true" />
+                <span className="otv-truncate">{isZh ? '上传文件' : 'Upload files'}</span>
+              </span>
+            </Button>
+            <Button
+              variant="plain"
+              type="button"
+              role="menuitem"
+              className="otv-picker-row"
+              data-testid="agent-upload-folder-btn"
+              onClick={() => {
+                setAttachOpen(false);
+                folderInputRef.current?.click();
+              }}
+            >
+              <span className="otv-picker-row-lead">
+                <FolderUp size={13} aria-hidden="true" />
+                <span className="otv-truncate">{isZh ? '上传文件夹' : 'Upload folder'}</span>
+              </span>
+            </Button>
+            <Button
+              variant="plain"
+              type="button"
+              role="menuitem"
+              className="otv-picker-row"
+              data-testid="agent-browse-project-files-btn"
+              onClick={() => {
+                setAttachOpen(false);
+                setMentionTab('file');
+                setMentionOpen(true);
+              }}
+            >
+              <span className="otv-picker-row-lead">
+                <FolderOpen size={13} aria-hidden="true" />
+                <span className="otv-truncate">{isZh ? '引用项目文件' : 'Browse project files'}</span>
+              </span>
+            </Button>
+          </div>
+        )}
+
+        {/* Quick command popover */}
         {slashOpen && (
-          <div className="otv-mention-popover" style={{ padding: 'var(--od-space-6)' }}>
+          <div className="otv-mention-popover otv-slash-popover">
             {slashCommands.map((cmd) => (
-              <Button variant="plain"
+              <Button
+                variant="plain"
                 key={cmd.cmd}
                 type="button"
                 className="otv-picker-row"
-                style={{ width: '100%' }}
+                data-slash-cmd={cmd.cmd}
                 onClick={() => void applySlashCommand(cmd)}
               >
-                <span className="otv-truncate">{cmd.label}</span>
+                <span className="otv-picker-row-lead">
+                  {cmd.icon}
+                  <span className="otv-truncate">{cmd.label}</span>
+                </span>
               </Button>
             ))}
           </div>
         )}
 
-        {/* Selected mentions + selected canvas nodes */}
-        {(mentions.length > 0 || selectedNodes.length > 0 || attachments.length > 0) && (
+        {/* Agent settings popover (Execution mode + Step approval + Follow-up policy) */}
+        {settingsOpen && (
+          <div
+            className="otv-composer-settings-popover"
+            role="dialog"
+            aria-label={isZh ? '执行与确认设置' : 'Execution & confirmation settings'}
+          >
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '操作确认方式' : 'Confirmation mode'}
+              </div>
+              <div className="otv-composer-seg">
+                <Button
+                  variant="plain"
+                  type="button"
+                  disabled={!activeSession && savingPermission}
+                  className="otv-composer-seg-btn"
+                  data-active={currentPermissionMode === 'on-request' || undefined}
+                  onClick={() => void handleUpdatePermissionMode('on-request')}
+                >
+                  {isZh ? '逐步确认' : 'Step-by-step'}
+                </Button>
+                <Button
+                  variant="plain"
+                  type="button"
+                  disabled={!activeSession && savingPermission}
+                  className="otv-composer-seg-btn"
+                  data-active={currentPermissionMode === 'auto' || undefined}
+                  onClick={() => void handleUpdatePermissionMode('auto')}
+                >
+                  {isZh ? '自动放行' : 'Auto-approve'}
+                </Button>
+              </div>
+              <p className="otv-composer-settings-hint">
+                {currentPermissionMode === 'on-request'
+                  ? isZh
+                    ? '搭建节点、修改画布或生成素材前逐一展示详情并等待确认。'
+                    : 'Pause and show a plain-language summary before each canvas or media action.'
+                  : isZh
+                    ? '按计划连续自动执行所有工具步骤，无需中途弹窗确认。'
+                    : 'Run all canvas and media actions continuously without pausing.'}
+              </p>
+            </div>
+
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '工作模式' : 'Workflow mode'}
+              </div>
+              <div className="otv-composer-seg">
+                {(
+                  [
+                    { id: 'auto', label: isZh ? '完整执行' : 'Full' },
+                    { id: 'plan', label: isZh ? '仅做规划' : 'Plan only' },
+                    { id: 'canvas-only', label: isZh ? '仅搭画布' : 'Canvas only' },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.id}
+                    variant="plain"
+                    type="button"
+                    className="otv-composer-seg-btn"
+                    data-composer-mode={item.id}
+                    data-active={currentMode === item.id || undefined}
+                    onClick={() => {
+                      trackUiClick('agent_panel', 'switch_agent_mode', {
+                        option_value: item.id,
+                        ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                        ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
+                      });
+                      void changeSession({ mode: item.id });
+                    }}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="otv-composer-settings-group">
+              <div className="otv-composer-settings-label">
+                {isZh ? '运行中追加消息' : 'While running'}
+              </div>
+              <div className="otv-composer-seg">
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="otv-composer-seg-btn"
+                  data-active={followUpMode === 'queue' || undefined}
+                  onClick={() => setFollowUpMode('queue')}
+                >
+                  {isZh ? '排队依次执行' : 'Queue'}
+                </Button>
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="otv-composer-seg-btn"
+                  data-active={followUpMode === 'steer' || undefined}
+                  onClick={() => setFollowUpMode('steer')}
+                >
+                  {isZh ? '立即插话调整' : 'Steer'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Active context chips: mode indicators, selected nodes, mentions */}
+        {(mentions.length > 0 || selectedNodes.length > 0 || hasNonDefaultSettings) && (
           <div className="otv-agent-chips-row">
+            {currentPermissionMode === 'on-request' && (
+              <Button
+                variant="plain"
+                type="button"
+                className="otv-mode-status-chip is-confirm"
+                onClick={() => setSettingsOpen((v) => !v)}
+                title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
+              >
+                <ShieldCheck size={11} />
+                <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
+              </Button>
+            )}
+            {currentMode !== 'auto' && (
+              <Button
+                variant="plain"
+                type="button"
+                className="otv-mode-status-chip"
+                onClick={() => setSettingsOpen((v) => !v)}
+                title={isZh ? '点击切换工作模式' : 'Click to change mode'}
+              >
+                <span>
+                  {currentMode === 'plan'
+                    ? isZh
+                      ? '规划模式'
+                      : 'Plan mode'
+                    : isZh
+                      ? '仅搭画布'
+                      : 'Canvas only'}
+                </span>
+              </Button>
+            )}
             {selectedNodes.length > 0 && (
               <span className="otv-user-mention-tag">
-                {isZh ? `已选中 ${selectedNodes.length} 个画布节点` : `${selectedNodes.length} nodes selected`}
+                <Layers size={10} />
+                <span>
+                  {isZh
+                    ? `已选 ${selectedNodes.length} 个节点`
+                    : `${selectedNodes.length} nodes`}
+                </span>
               </span>
             )}
             {selectedNodes.map(n => (
@@ -944,17 +1864,26 @@ export const AgentPanel: React.FC = () => {
             ))}
             {mentions.map((m) => (
               <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
-                {m.kind === 'entity' ? (
-                  <User size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
-                ) : m.kind === 'file' ? (
-                  <FileCode2 size={10} style={{ marginRight: 'var(--od-space-2)', verticalAlign: 'middle' }} />
-                ) : null}
-                <span>@{m.label}</span>
-                <Button variant="plain"
+                {m.kind === 'node' ? (
+                  <Workflow size={10} aria-hidden="true" />
+                ) : m.kind === 'entity' ? (
+                  <User size={10} aria-hidden="true" />
+                ) : m.kind === 'model' ? (
+                  <Cpu size={10} aria-hidden="true" />
+                ) : (
+                  <FileKindIcon name={m.label} size={10} />
+                )}
+                <span>{m.label}</span>
+                <Button
+                  variant="plain"
                   type="button"
-                  style={{ border: 0, background: 'transparent', color: 'inherit', marginLeft: 'var(--od-space-4)', cursor: 'pointer', padding: 0 }}
-                  aria-label={isZh ? '移除引用' : 'Remove reference'}
-                  onClick={() => setMentions((prev) => prev.filter((x) => !(x.kind === m.kind && x.id === m.id)))}
+                  className="otv-chip-remove-btn"
+                  aria-label={isZh ? '移除引用' : 'Remove mention'}
+                  onClick={() =>
+                    setMentions((prev) =>
+                      prev.filter((x) => !(x.kind === m.kind && x.id === m.id)),
+                    )
+                  }
                 >
                   <X size={10} />
                 </Button>
@@ -992,140 +1921,202 @@ export const AgentPanel: React.FC = () => {
           />
         </div>
 
-        <div className="otv-agent-composer-box">
+        <div
+          className="otv-agent-composer-box"
+          data-composer-mode={currentMode}
+          data-approval-locked={hasPendingApproval || undefined}
+        >
+          {hasPendingApproval && (
+            <div className="otv-composer-lock-notice" role="status">
+              <ShieldCheck size={13} aria-hidden="true" />
+              <span>
+                {isZh
+                  ? '请先确认上方待执行步骤后再发送新消息。'
+                  : 'Confirm or skip the pending step above before sending a new message.'}
+              </span>
+            </div>
+          )}
+
+          <ComposerAttachmentTray
+            compact
+            isZh={isZh}
+            uploading={uploadingFiles}
+            items={attachments.map((att) => ({
+              id: att.relativePath,
+              name: att.name,
+              kind: att.kind,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              previewUrl: buildAssetUrl(activeProjectId, att),
+            }))}
+            onPreview={(item) => openFilePreview(activeProjectId, item.id)}
+            onRemove={(relPath) =>
+              setAttachments((prev) => prev.filter((item) => item.relativePath !== relPath))
+            }
+            onClear={() => setAttachments([])}
+          />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            data-testid="agent-file-input"
+            onChange={(e) => {
+              void handleFilesUpload(e.currentTarget.files);
+            }}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            hidden
+            data-testid="agent-folder-input"
+            onChange={(e) => {
+              void handleFilesUpload(e.currentTarget.files);
+            }}
+          />
           <textarea
-            onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-            onDrop={e => {
-              if (!e.dataTransfer.files.length) return;
-              e.stopPropagation();
-              e.preventDefault();
-              void attachFiles(Array.from(e.dataTransfer.files));
-            }}
-            onPaste={e => {
-              if (!e.clipboardData.files.length) return;
-              e.preventDefault();
-              void attachFiles(Array.from(e.clipboardData.files));
-            }}
             rows={2}
             value={input}
+            disabled={hasPendingApproval}
             onChange={(e) => {
               const val = e.target.value;
               setInput(val);
               if (val.endsWith('@')) {
                 setMentionOpen(true);
                 setSlashOpen(false);
+                setSettingsOpen(false);
+                setAttachOpen(false);
               } else if (val === '/') {
                 setSlashOpen(true);
                 setMentionOpen(false);
+                setSettingsOpen(false);
+                setAttachOpen(false);
+              }
+            }}
+            onPaste={(e) => {
+              if (hasPendingApproval) return;
+              const pasted = extractClipboardFiles(e.clipboardData);
+              if (pasted.length > 0) {
+                e.preventDefault();
+                void handleFilesUpload(pasted);
               }
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                if (input.trim()) {
+                if ((input.trim() || attachments.length > 0) && !hasPendingApproval && !uploadingFiles) {
                   void handleSendText(input);
                 }
               }
             }}
             placeholder={
-              isZh
-                ? '输入 @ 引用节点/人物/模型，/ 快捷指令，发送给导演 Agent...'
-                : 'Type @ for nodes/characters/models, / for commands...'
+              hasPendingApproval
+                ? isZh
+                  ? '等待确认上方步骤…'
+                  : 'Waiting for step confirmation above…'
+                : isZh
+                  ? '描述你的需求，支持拖放或粘贴文件…'
+                  : 'Message Agent, or drop / paste files…'
             }
           />
 
-          <div className="otv-agent-composer-toolbar">
+          <div className="otv-agent-composer-toolbar" data-testid="agent-composer-toolbar">
             <div className="otv-agent-composer-left">
-              <Button variant="plain"
-                type="button"
-                className="otv-icon-action"
+              <IconButton
+                variant="plain"
+                className={`otv-icon-action ${attachOpen ? 'is-open' : ''}`}
+                disabled={hasPendingApproval || uploadingFiles}
+                data-testid="agent-attach-btn"
+                onClick={() => {
+                  setAttachOpen((v) => !v);
+                  setMentionOpen(false);
+                  setSlashOpen(false);
+                  setSettingsOpen(false);
+                }}
+                title={isZh ? '附加文件或文件夹' : 'Attach files or folders'}
+                aria-label={isZh ? '附加文件或文件夹' : 'Attach files or folders'}
+                aria-expanded={attachOpen}
+                icon={
+                  uploadingFiles ? (
+                    <Loader2 size={14} className="otv-spin" />
+                  ) : (
+                    <Paperclip size={14} strokeWidth={1.75} />
+                  )
+                }
+              />
+              <IconButton
+                variant="plain"
+                className={`otv-icon-action ${mentionOpen ? 'is-open' : ''}`}
+                disabled={hasPendingApproval}
+                data-testid="agent-context-btn"
                 onClick={() => {
                   setMentionOpen((v) => !v);
+                  setAttachOpen(false);
                   setSlashOpen(false);
+                  setSettingsOpen(false);
                 }}
-                title={isZh ? '引用 @节点 / @人物 / @模型' : 'Mention @'}
-              >
-                <AtSign size={13} />
-              </Button>
-              <Button variant="plain"
-                type="button"
-                className="otv-icon-action"
+                title={isZh ? '引用画布节点、角色或模型' : 'Reference nodes, characters, or models'}
+                aria-label={isZh ? '引用画布节点、角色或模型' : 'Reference nodes, characters, or models'}
+                aria-expanded={mentionOpen}
+                icon={<Workflow size={14} strokeWidth={1.75} />}
+              />
+              <IconButton
+                variant="plain"
+                className={`otv-icon-action ${slashOpen ? 'is-open' : ''}`}
+                disabled={hasPendingApproval}
+                data-testid="agent-commands-btn"
                 onClick={() => {
                   setSlashOpen((v) => !v);
+                  setAttachOpen(false);
                   setMentionOpen(false);
+                  setSettingsOpen(false);
                 }}
-                title={isZh ? '快捷指令 /' : 'Slash commands'}
-              >
-                <Slash size={13} />
-              </Button>
+                title={isZh ? '快捷指令' : 'Quick commands'}
+                aria-label={isZh ? '快捷指令' : 'Quick commands'}
+                aria-expanded={slashOpen}
+                icon={<Zap size={14} strokeWidth={1.75} />}
+              />
               <AgentModelPicker
                 agentId={currentAgentId}
-                modelId={previewModelId ?? currentModelId}
-                emptyLabel={needsSelection ? feedback.chooseModel : undefined}
+                modelId={currentModelId || previewModelId || ''}
                 reasoning={currentReasoning}
-                align="end"
+                align="start"
                 compact
                 isZh={isZh}
+                testId="agent-composer-model-picker"
                 disabled={sending || updating}
                 onSelect={handleModelPickerSelect}
               />
             </div>
 
             <div className="otv-agent-composer-right">
-              <select
-                className="otv-composer-ctrl-select"
-                data-testid="agent-composer-mode"
-                disabled={updating || sending}
-                value={currentMode}
-                onChange={(e) => {
-                  const nextMode = e.target.value as AgentExecutionMode;
-                  trackUiClick('agent_panel', 'switch_agent_mode', {
-                    option_value: nextMode,
-                    ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                    ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
-                  });
-                  void changeSession({ mode: nextMode });
-                }}
-                title={isZh ? '执行策略' : 'Execution Mode'}
-              >
-                <option value="auto">{isZh ? '自动' : 'Auto'}</option>
-                <option value="plan">{isZh ? '规划' : 'Plan'}</option>
-                <option value="canvas-only">{isZh ? '画布' : 'Canvas'}</option>
-              </select>
-
-              <Button variant="plain"
+              <Button
+                variant="plain"
                 type="button"
-                disabled={sending || updating || (!activeSession && savingPermission)}
-                className={`otv-perm-toggle ${currentPermissionMode === 'on-request' ? 'is-ask' : ''}`}
+                className={`otv-composer-settings-btn ${settingsOpen ? 'is-open' : ''}`}
+                data-has-badge={hasNonDefaultSettings || undefined}
                 onClick={() => {
-                  const nextPerm = currentPermissionMode === 'on-request' ? 'auto' : 'on-request';
-                  trackUiClick('agent_panel', 'toggle_permission', {
-                    option_value: nextPerm,
-                    ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                    ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
-                  });
-                  void changeSession({ permissionMode: nextPerm });
+                  setSettingsOpen((v) => !v);
+                  setAttachOpen(false);
+                  setMentionOpen(false);
+                  setSlashOpen(false);
                 }}
-                title={
-                  currentPermissionMode === 'on-request'
-                    ? feedback.ask
-                    : feedback.auto
-                }
+                title={isZh ? '确认策略与工作模式' : 'Confirmation & workflow settings'}
+                aria-label={isZh ? '确认策略与工作模式' : 'Confirmation & workflow settings'}
+                aria-expanded={settingsOpen}
               >
-                <ShieldCheck size={11} />
-                <span>
-                  {currentPermissionMode === 'on-request'
-                    ? isZh ? '确认' : 'Ask'
-                    : isZh ? '直行' : 'Auto'}
-                </span>
+                <SlidersHorizontal size={13} strokeWidth={1.6} />
               </Button>
 
-              {isRunning && !input.trim() ? (
+              {isRunning && !input.trim() && attachments.length === 0 ? (
                 <Button
                   variant="secondary"
                   size="xs"
                   type="button"
-                  className="otv-turn-action"
+                  className="otv-agent-composer-send-btn otv-composer-stop-btn"
+                  data-testid="agent-composer-send-btn"
                   onClick={() => {
                     if (!activeSession) return;
                     trackUiClick('agent_panel', 'stop_turn', {
@@ -1136,18 +2127,26 @@ export const AgentPanel: React.FC = () => {
                     void stopAgentSession(activeProjectId, activeSession.id);
                   }}
                   title={isZh ? '停止当前执行' : 'Stop'}
+                  aria-label={isZh ? '停止当前执行' : 'Stop'}
                 >
-                  <Square size={12} />
-                  <span>{isZh ? '停止' : 'Stop'}</span>
+                  <Square size={10} fill="currentColor" />
                 </Button>
               ) : (
                 <Button
                   variant="primary"
                   size="xs"
                   type="button"
-                  className="otv-btn-primary otv-turn-action"
+                  className="otv-agent-composer-send-btn otv-turn-action"
                   data-testid="agent-composer-send-btn"
-                  disabled={!input.trim() || !currentModelId || sending || updating || !canvas}
+                  disabled={
+                    (!input.trim() && attachments.length === 0) ||
+                    hasPendingApproval ||
+                    sending ||
+                    updating ||
+                    uploadingFiles ||
+                    !currentModelId ||
+                    !canvas
+                  }
                   onClick={() => {
                     trackUiClick('agent_panel', 'send_message', {
                       option_value: currentMode,
@@ -1156,9 +2155,10 @@ export const AgentPanel: React.FC = () => {
                     });
                     void handleSendText(input);
                   }}
+                  title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'}
+                  aria-label={isZh ? '发送消息' : 'Send'}
                 >
-                  <Send size={12} />
-                  <span>{isZh ? '发送' : 'Send'}</span>
+                  <ArrowUp size={14} strokeWidth={2} />
                 </Button>
               )}
             </div>

@@ -11,6 +11,7 @@ import type {
 } from '@shared/agent-models';
 import { api, ApiError, type AgentModel } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { AgentAvatar, ProviderAvatar } from '../common/BrandIcons';
 
 function canRestore(agent: AgentStatus) {
   return agent.state === 'switched' || agent.state === 'drifted';
@@ -160,7 +161,10 @@ export function AgentModelsPanel({ status, setStatus }: {
         {feedback}
         {saved.map(agent => (
           <div className="otv-sc-row" key={agent.id} data-agent={agent.id}>
-            <strong className="otv-sc-row-label">{agent.displayName}</strong>
+            <div className="otv-sc-detail-title-row">
+              <AgentAvatar agentId={agent.id} size="sm" />
+              <strong className="otv-sc-row-label">{agent.displayName}</strong>
+            </div>
             <Button variant="secondary" disabled={writing} onClick={() => void restore(agent.id)}>
               {zh ? '恢复原配置' : 'Restore original'}
             </Button>
@@ -174,12 +178,15 @@ export function AgentModelsPanel({ status, setStatus }: {
   const refreshLabel = zh ? '刷新状态' : 'Refresh status';
   return (
     <>
-      <div className="otv-sc-page-header">
-        <h1 className="otv-sc-page-title">OpenDesign GO</h1>
-        <p className="otv-sc-page-desc">
-          {zh ? '为本机 Agent 切换默认模型。终端中也会生效，可随时恢复原配置。'
-            : 'Change default models on this computer, including in the terminal. Restore your original settings anytime.'}
-        </p>
+      <div className="otv-sc-page-header otv-sc-page-header--with-icon">
+        <ProviderAvatar providerId="opendesign" size="lg" />
+        <div>
+          <h1 className="otv-sc-page-title">OpenDesign GO</h1>
+          <p className="otv-sc-page-desc">
+            {zh ? '为本机 Agent 切换默认模型。终端中也会生效，可随时恢复原配置。'
+              : 'Change default models on this computer, including in the terminal. Restore your original settings anytime.'}
+          </p>
+        </div>
       </div>
       {status && authError && (
         <div className="otv-sc-section-bar otv-go-notice">
@@ -211,6 +218,7 @@ export function AgentModelsPanel({ status, setStatus }: {
           <div key={agent.id} className="otv-sc-row" data-agent={agent.id}>
             <div className="otv-sc-row-info">
               <div className="otv-sc-detail-title-row">
+                <AgentAvatar agentId={agent.id} size="sm" />
                 <strong className="otv-sc-row-label">{agent.displayName}</strong>
                 {agent.installed ? (
                   <span className="otv-sc-pill otv-sc-pill--success">{zh ? '已安装' : 'Installed'}</span>

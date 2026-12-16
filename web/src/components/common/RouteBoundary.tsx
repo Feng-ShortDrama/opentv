@@ -1,6 +1,5 @@
-import { animateSpinner } from '@/utils/animateSpinner';
 import React, { Component, Fragment, Suspense, type ErrorInfo, type ReactNode } from 'react';
-import { AlertTriangle, Home, Loader2, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Home, RefreshCw, X } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { PortalContainer } from '../../productRoot';
@@ -13,46 +12,89 @@ import {
   resetFailedLazyModuleForError,
   resetFailedLazyModules,
 } from '../../utils/lazyWithRetry';
+import { OpenTvBrandLoader } from './LoadingStates';
 
-export type BoundaryVariant = 'page' | 'panel' | 'modal';
+export type BoundaryVariant =
+  | 'page'
+  | 'content'
+  | 'workspace'
+  | 'canvas'
+  | 'storyboard'
+  | 'panel'
+  | 'floating-panel'
+  | 'modal';
 
 export interface RouteLoadingFallbackProps {
   variant?: BoundaryVariant;
+  stageMode?: 'canvas' | 'storyboard';
   label?: string;
+  testId?: string;
 }
 
-export function RouteLoadingFallback({ variant = 'page', label }: RouteLoadingFallbackProps) {
+export function RouteLoadingFallback({
+  variant = 'page',
+  label,
+  testId,
+}: RouteLoadingFallbackProps) {
   const locale = useAppStore((s) => s.locale);
   const text = label ?? (locale === 'zh-CN' ? '正在加载模块…' : 'Loading module…');
 
   if (variant === 'modal') {
     return (
-      <div className="otv-modal-backdrop" role="status" aria-busy="true" data-testid="modal-loading">
-        <div className="otv-route-loading-pill">
-          <Loader2 ref={animateSpinner} size={16} className="otv-spin" />
-          <span>{text}</span>
+      <div
+        className="otv-modal-backdrop"
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'modal-loading'}
+      >
+        <div className="otv-route-modal-card">
+          <OpenTvBrandLoader size="sm" compact label={text} />
         </div>
       </div>
     );
   }
 
-  if (variant === 'panel') {
+  if (variant === 'panel' || variant === 'floating-panel') {
     return (
-      <aside className="otv-route-panel-loading" role="status" aria-busy="true" data-testid="panel-loading">
-        <Loader2 ref={animateSpinner} size={16} className="otv-spin" />
-        <span className="otv-muted" style={{ fontSize: 12 }}>
-          {text}
-        </span>
+      <aside
+        className={
+          variant === 'floating-panel'
+            ? 'otv-route-panel-skeleton otv-route-panel-skeleton--floating otv-route-brand-loading'
+            : 'otv-route-panel-skeleton otv-route-brand-loading'
+        }
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'panel-loading'}
+      >
+        <span className="otv-sr-only">{text}</span>
+        <OpenTvBrandLoader size="md" minimal />
       </aside>
     );
   }
 
+  if (variant === 'workspace' || variant === 'canvas' || variant === 'storyboard' || variant === 'page') {
+    return (
+      <div
+        className="otv-route-brand-loading"
+        role="status"
+        aria-busy="true"
+        data-testid={testId ?? 'route-loading'}
+      >
+        <span className="otv-sr-only">{text}</span>
+        <OpenTvBrandLoader size="lg" minimal />
+      </div>
+    );
+  }
+
   return (
-    <div className="otv-route-loading" role="status" aria-busy="true" data-testid="route-loading">
-      <Loader2 ref={animateSpinner} size={18} className="otv-spin" />
-      <span className="otv-muted" style={{ fontSize: 13 }}>
-        {text}
-      </span>
+    <div
+      className="otv-route-brand-loading"
+      role="status"
+      aria-busy="true"
+      data-testid={testId ?? 'route-loading'}
+    >
+      <span className="otv-sr-only">{text}</span>
+      <OpenTvBrandLoader size="lg" minimal />
     </div>
   );
 }
@@ -125,7 +167,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
   };
 
   private handleReload = () => {
-    if (!this.context) window.location.reload();
+    window.location.reload();
   };
 
   private handleClose = () => {
@@ -165,7 +207,6 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
     const { variant = 'page', onClose } = this.props;
     const isZh = useAppStore.getState().locale === 'zh-CN';
     const chunkError = isChunkLoadError(error);
-
     const chunkHint = onClose
       ? (isZh ? '请关闭此窗口，稍后再试。' : 'Close this window and try again later.')
       : (isZh ? '请返回首页，稍后再试。' : 'Go back to Home and try again later.');
@@ -176,9 +217,9 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
         onClick={(e) => e.stopPropagation()}
       >
         <div className="otv-form-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
             <AlertTriangle size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
-            <strong style={{ fontSize: 15 }}>
+            <strong style={{ fontSize: 'var(--od-text-body)' }}>
               {chunkError
                 ? isZh
                   ? '页面模块加载失败'
@@ -199,14 +240,14 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             />
           )}
         </div>
-        <p className="otv-muted" style={{ margin: 0, fontSize: 12.5 }}>
+        <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-md)' }}>
           {chunkError
             ? this.context ? chunkHint : isZh
               ? '可能是前端资源已更新或网络连接中断，可先点击重试，或刷新页面获取最新资源。'
               : 'A lazy-loaded bundle could not be fetched. Try retrying or reload the page to fetch the latest assets.'
             : error.message || (isZh ? '发生了未预期的界面错误。' : 'An unexpected rendering error occurred.')}
         </p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
           <Button
             type="button"
             variant="primary"
@@ -266,15 +307,19 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
 export function LazyBoundary({
   children,
   variant = 'page',
+  stageMode,
   resetKey,
   label,
+  testId,
   onGoHome,
   onClose,
 }: {
   children: ReactNode;
   variant?: BoundaryVariant;
+  stageMode?: 'canvas' | 'storyboard';
   resetKey?: string;
   label?: string;
+  testId?: string;
   onGoHome?: () => void;
   onClose?: () => void;
 }) {
@@ -285,7 +330,7 @@ export function LazyBoundary({
       onGoHome={onGoHome}
       onClose={onClose}
     >
-      <Suspense fallback={<RouteLoadingFallback variant={variant} label={label} />}>
+      <Suspense fallback={<RouteLoadingFallback variant={variant} stageMode={stageMode} label={label} testId={testId} />}>
         {children}
       </Suspense>
     </RouteErrorBoundary>

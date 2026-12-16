@@ -119,7 +119,7 @@ test('the built product mounts twice below the supplied basename and releases it
   shell.emit('billing@1', 'summaryChanged', { available: true, plan: 'studio', balance: '42 credits' });
   await waitFor(() => el.querySelector('[data-testid="sidebar-user-btn"]')?.textContent.includes('Test member'));
   assert.match(el.querySelector('[data-testid="account-usage"]').textContent, /42 credits/);
-  assert.match(el.querySelector('[data-testid="sidebar-pricing-btn"]').textContent, /studio/);
+  assert.match(el.querySelector('[data-testid="sidebar-user-btn"]').textContent, /studio/i);
   assert.ok(calls('getSummary') > summaries);
   assert.ok(calls('listModels') > catalogs);
   const refreshed = calls('listModels');
@@ -178,8 +178,8 @@ test('Stage3D styling ships in the emitted product CSS', async () => {
   const entry = await readFile(new URL('App.js', dist), 'utf8');
   assert.ok(entry.includes(`import "./${styles[0]}"`));
   const css = await readFile(new URL(styles[0], dist), 'utf8');
-  assert.match(css, /\.otv-stage3d-wrap/);
-  assert.match(css, /\.otv-stage3d-tabs/);
+  assert.match(css, /\.otv-stage3d-section/);
+  assert.match(css, /\.otv-stage3d-chip/);
 });
 
 test('home previews use the product API and ship no media files', async (t) => {
@@ -209,14 +209,9 @@ test('home previews use the product API and ship no media files', async (t) => {
     host.state.billing = { available: true, plan: 'pro', balance: '$17' };
     host.emit('billing@1', 'summaryChanged', host.state.billing);
     await waitFor(() => el.querySelector('[data-testid="account-usage"]')?.textContent.includes('$17'));
-    el.querySelector('[data-testid="sidebar-pricing-btn"]').click();
-    await waitFor(() => host.state.billingFlows.some(call => call.method === 'openCheckout'));
+    assert.match(el.querySelector('[data-testid="sidebar-user-btn"]').textContent, /pro/i);
     host.emit('billing@1', 'summaryChanged', { available: false });
-    const disabled = await waitFor(() => el.querySelector('[data-testid="sidebar-pricing-btn"]:disabled'));
-    assert.ok(disabled.title);
-    const banner = el.querySelector('.otv-announcement-content button');
-    assert.equal(banner.disabled, true);
-    assert.equal(banner.title, disabled.title);
+    await waitFor(() => !el.querySelector('[data-testid="account-usage"]')?.textContent.includes('$17'));
     // The home module constructs the URLs at runtime. Check what the player receives.
     for (const [card, id] of [
       ['case-neon-rain', 'short-drama-neon-rain'],

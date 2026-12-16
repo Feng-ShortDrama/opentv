@@ -5,13 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { AgentRuntime } from '../server/agents/runtime.ts';
-import { OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
+import { callOpenTvMcpTool, OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, MissingProviderCredentialsError, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { getAllowedAspectRatios, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
+import { makeValidPng } from './fixtures/media.ts';
 
 const providerId = 'volcengine-ark';
 const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -406,9 +407,61 @@ test('Ark catalog keeps Seedance in video, Seedream in image and Doubao Seed in 
   assert.equal((await service.listModels({ providerId }))[0].modality, 'text');
 });
 
-test('canvas passes Seedream output once as first frame, polls one Ark task and persists the video', async context => {
+test('OPEND-7174 MCP normalizes frame handles before saving and keeps references separate', async context => {
   const { service, root, calls } = await setup(context, [
-    Response.json({ data: [{ b64_json: 'cG5n' }] }), Response.json({ id: 'cgt-1' }),
+    Response.json({ data: [{ b64_json: makeValidPng(70, 80, 90).toString('base64') }] }), Response.json({ id: 'cgt-1' }),
+    Response.json(success), new Response(mp4, { headers: { 'content-type': 'video/mp4' } }),
+  ]);
+  const projectStore = new ProjectStore(root);
+  const { project, canvas } = await projectStore.createProject({ name: 'Frames' });
+  const executor = new WorkflowExecutor(projectStore, createWorkflowProviderAdapter(service));
+  const call = (name: string, args: Record<string, unknown>) => callOpenTvMcpTool(name,
+    { projectId: project.id, ...args }, { projectStore, providers: service, executor });
+  const video = { type: 'video', ...request, mode: 'image-to-video' };
+  const edge = { source: 'im', target: 'vid' };
+  const batch = await call('opentv_batch_build_workflow', {
+    nodes: [{ id: 'im', type: 'image', ...request, model: image }, { id: 'vid', ...video }, { id: 'ref', ...video }],
+    edges: [
+      { ...edge, targetHandle: 'first-frame' },
+      { ...edge, targetHandle: 'start_frame' },
+      { ...edge, target: 'ref', targetHandle: 'ref_image' },
+    ],
+  });
+  assert.ok(!batch.isError, batch.content[0].text);
+  await executor.runNode(project.id, canvas.id, 'im');
+  const read = () => projectStore.getCanvas(project.id, canvas.id);
+  const saved = await read();
+  await executor.runNode(project.id, canvas.id, 'vid');
+  assert.equal(calls[1].url, tasks);
+  assert.deepEqual((calls[1].body as { content: { role?: string }[] }).content.map(c => c.role), [undefined, 'first_frame']);
+  await assert.rejects(executor.runNode(project.id, canvas.id, 'ref'), { code: 'video_i2v_missing_first_frame' });
+  assert.deepEqual(saved.edges.map(e => e.targetHandle), ['first_frame', 'ref_image']);
+
+  for (const targetHandle of ['first-frame', 'first_frame']) {
+    const result = await call('opentv_connect_nodes', { ...edge, target: 'ref', targetHandle });
+    assert.ok(!result.isError, result.content[0].text);
+  }
+  const connected = await read();
+  assert.deepEqual(connected.edges.map(e => e.targetHandle), ['first_frame', 'ref_image', 'first_frame']);
+  assert.equal(validateCanvasNodeInputs(connected, connected.nodes.find(n => n.id === 'ref')!), null);
+
+  const invalid = { ...edge, targetHandle: 'first_farme' };
+  for (const result of [
+    await call('opentv_connect_nodes', invalid),
+    await call('opentv_batch_build_workflow', { nodes: [{ type: 'text' }], edges: [invalid] }),
+  ]) {
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /targetHandle/);
+    assert.match(result.content[0].text, /first_frame/);
+    assert.equal((await read()).revision, connected.revision);
+  }
+  assert.equal(calls.length, 4);
+});
+
+test('canvas passes Seedream output once as first frame, polls one Ark task and persists the video', async context => {
+  const samplePngB64 = makeValidPng(12, 34, 56).toString('base64');
+  const { service, root, calls } = await setup(context, [
+    Response.json({ data: [{ b64_json: samplePngB64 }] }), Response.json({ id: 'cgt-1' }),
     Response.json({ status: 'running' }), Response.json(success), new Response(mp4, { headers: { 'content-type': 'video/mp4' } }),
   ]);
   const store = new ProjectStore(root);
@@ -430,7 +483,7 @@ test('canvas passes Seedream output once as first frame, polls one Ark task and 
   assert.deepEqual(calls[1].body, {
     model, duration: 4, ratio: 'adaptive', resolution: '480p', generate_audio: false, seed: 0,
     content: [{ type: 'text', text: 'roll' },
-      { type: 'image_url', image_url: { url: 'data:image/png;base64,cG5n' }, role: 'first_frame' }],
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${samplePngB64}` }, role: 'first_frame' }],
   });
   const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(node => node.id === target.node.id)!;
   assert.equal(saved.data.status, 'completed');
@@ -520,7 +573,7 @@ test('a rendered 3D stage supplies an actual first frame to a legacy Seedance no
   ]);
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'Stage' });
-  const frame = await store.saveAssetBuffer(project.id, { filename: 'stage.png', buffer: Buffer.from('png') });
+  const frame = await store.saveAssetBuffer(project.id, { filename: 'stage.png', buffer: makeValidPng(99, 100, 101) });
   const source = await store.addNode(project.id, canvas.id, {
     type: 'stage3d', data: { stage3d: { actors: [], activeCameraId: 'camera', cameras: [
       { id: 'other', label: 'Other', position: [1, 0, 0], target: [0, 0, 0] },

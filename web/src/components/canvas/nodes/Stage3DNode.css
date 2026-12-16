@@ -1,6 +1,3 @@
-.otv-stage3d-wrap > .otv-node.wide {
-  width: 424px;
-}
 .otv-stage3d-section {
   display: flex;
   flex-direction: column;
@@ -172,4 +169,131 @@
 .otv-stage3d-action-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+.otv-stage3d-ai-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-5);
+  min-width: 0;
+}
+.otv-stage3d-ai-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--otv-stage-input-padding);
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-inset);
+  color: var(--otv-text-1);
+  font-size: var(--otv-stage-input-size);
+  outline: none;
+  transition: border-color 120ms ease;
+}
+.otv-stage3d-ai-input::placeholder {
+  color: var(--otv-text-3);
+}
+.otv-stage3d-ai-input:focus {
+  border-color: var(--otv-accent);
+}
+
+.otv-stage3d-card-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--otv-radius-md);
+  overflow: hidden;
+  background: var(--otv-inset);
+  cursor: pointer;
+}
+.otv-stage3d-card-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.otv-stage3d-iso-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--od-space-8);
+  background: var(--otv-inset);
+  color: var(--otv-text-2);
+}
+.otv-stage3d-iso-svg {
+  width: 72px;
+  height: 54px;
+  color: var(--otv-cyan);
+}
+.otv-stage3d-iso-caption {
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-text-2);
+}
+.otv-stage3d-hud-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-5);
+  padding: var(--od-space-2) var(--od-space-8);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-media-scrim);
+  color: var(--otv-preview-dark-ink);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  max-width: calc(100% - var(--od-space-16));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.otv-stage3d-preset-badge {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  padding: var(--od-space-2) var(--od-space-8);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-media-scrim);
+  color: var(--otv-preview-dark-ink);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  max-width: calc(100% - var(--od-space-16));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.otv-stage3d-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-2);
+}
+.otv-stage3d-stats-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.otv-stage3d-primary-row {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+}
+.otv-stage3d-open-btn {
+  flex: 1 1 auto;
+}
+.otv-stage3d-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--od-space-6);
 }

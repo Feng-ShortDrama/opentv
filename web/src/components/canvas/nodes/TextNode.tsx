@@ -15,7 +15,7 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const showOutput = Boolean(outputTrim && outputTrim !== promptTrim && !promptTrim.includes(outputTrim));
 
   return (
-    <NodeFrame id={id} nodeType="text" data={nodeData} selected={selected} widthOverride={292}>
+    <NodeFrame id={id} nodeType="text" data={nodeData} selected={selected} widthOverride={380}>
       <textarea
         className="otv-node-clean-textarea nodrag nowheel"
         rows={5}

@@ -82,6 +82,7 @@ const ASSET_SUBDIRS = [
   'audio',
   'scripts',
   '3d',
+  'files',
 ] as const;
 
 const MIME_MAP: Record<string, string> = {
@@ -92,11 +93,13 @@ const MIME_MAP: Record<string, string> = {
   '.gif': 'image/gif',
   '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
   '.m4v': 'video/x-m4v',
   '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
@@ -106,9 +109,38 @@ const MIME_MAP: Record<string, string> = {
   '.flac': 'audio/flac',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
+  '.markdown': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.fountain': 'text/plain; charset=utf-8',
   '.srt': 'application/x-subrip; charset=utf-8',
   '.vtt': 'text/vtt; charset=utf-8',
+  '.lrc': 'text/plain; charset=utf-8',
+  '.ass': 'text/plain; charset=utf-8',
+  '.ssa': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.yaml': 'application/yaml; charset=utf-8',
+  '.yml': 'application/yaml; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.toml': 'text/plain; charset=utf-8',
+  '.ts': 'text/typescript; charset=utf-8',
+  '.tsx': 'text/typescript; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.jsx': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.cjs': 'text/javascript; charset=utf-8',
+  '.py': 'text/x-python; charset=utf-8',
+  '.sh': 'text/x-shellscript; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.scss': 'text/css; charset=utf-8',
+  '.sql': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
   '.obj': 'text/plain; charset=utf-8',
@@ -125,16 +157,46 @@ export function mimeTypeFromFilename(filename: string): string {
 
 export function inferAssetKindFromFilename(filename: string): AssetKind {
   const ext = path.extname(filename).toLowerCase();
-  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg'].includes(ext)) {
+  if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg', '.bmp'].includes(ext)) {
     return 'image';
   }
-  if (['.mp4', '.mov', '.webm', '.m4v', '.mkv'].includes(ext)) {
+  if (['.mp4', '.mov', '.webm', '.m4v', '.mkv', '.avi'].includes(ext)) {
     return 'video';
   }
   if (['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac'].includes(ext)) {
     return 'audio';
   }
-  if (['.txt', '.md', '.srt', '.vtt', '.json'].includes(ext)) {
+  if (
+    [
+      '.txt',
+      '.md',
+      '.markdown',
+      '.csv',
+      '.fountain',
+      '.srt',
+      '.vtt',
+      '.lrc',
+      '.ass',
+      '.ssa',
+      '.json',
+      '.yaml',
+      '.yml',
+      '.xml',
+      '.toml',
+      '.ts',
+      '.tsx',
+      '.js',
+      '.jsx',
+      '.mjs',
+      '.cjs',
+      '.py',
+      '.sh',
+      '.html',
+      '.css',
+      '.scss',
+      '.sql',
+    ].includes(ext)
+  ) {
     return 'script';
   }
   if (['.glb', '.gltf', '.obj', '.stl', '.3mf'].includes(ext)) {
@@ -153,7 +215,7 @@ export function defaultSubdirForAsset(
   if (kind === 'video') return 'videos';
   if (kind === 'audio') return 'audio';
   if (kind === 'script') return 'scripts';
-  return 'images';
+  return 'files';
 }
 
 export async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
@@ -521,7 +583,7 @@ export class ProjectStore {
       kind: input.kind ?? 'short-drama',
       rootDir,
       linkedExternal: false,
-      aspectRatio: input.aspectRatio ?? '9:16',
+      aspectRatio: input.aspectRatio ?? '16:9',
       activeCanvasId: canvasId,
       canvases: [
         {
@@ -712,7 +774,7 @@ export class ProjectStore {
         kind: opts.kind ?? 'short-drama',
         rootDir: resolvedDir,
         linkedExternal: true,
-        aspectRatio: opts.aspectRatio ?? '9:16',
+        aspectRatio: opts.aspectRatio ?? '16:9',
         activeCanvasId: canvasId,
         canvases: [
           {
@@ -1080,6 +1142,7 @@ export class ProjectStore {
   ): Promise<CanvasDocument> {
     return this.withProjectLock(projectId, async () => {
       const canvas = await this.getCanvas(projectId, canvasId);
+      if (!canvas.nodes.some(node => node.id === nodeId)) throw new Error(`Node not found: ${nodeId}`);
       return this.updateCanvasUnlocked(
         projectId,
         canvas.id,
@@ -1168,6 +1231,7 @@ export class ProjectStore {
         }
         return true;
       });
+      if (nextEdges.length === canvas.edges.length) throw new Error('Edge not found on canvas ' + canvas.id);
       return this.updateCanvasUnlocked(projectId, canvas.id, { edges: nextEdges }, options);
     });
   }
@@ -1283,6 +1347,73 @@ export class ProjectStore {
     return items;
   }
 
+  async listProjectFiles(projectId: string): Promise<
+    Array<{
+      relativePath: string;
+      name: string;
+      kind: AssetKind;
+      mimeType: string;
+      sizeBytes?: number;
+      url?: string;
+    }>
+  > {
+    const project = await this.getProject(projectId);
+    const results: Array<{
+      relativePath: string;
+      name: string;
+      kind: AssetKind;
+      mimeType: string;
+      sizeBytes?: number;
+      url?: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    const projectJsonPath = path.join(project.rootDir, 'project.json');
+    if (existsSync(projectJsonPath)) {
+      const info = await stat(projectJsonPath).catch(() => null);
+      seen.add('project.json');
+      results.push({
+        relativePath: 'project.json',
+        name: 'project.json',
+        kind: 'script',
+        mimeType: 'application/json; charset=utf-8',
+        sizeBytes: info?.size,
+      });
+    }
+
+    for (const c of project.canvases ?? []) {
+      const rel = c.file;
+      if (!rel || seen.has(rel)) continue;
+      const abs = path.join(project.rootDir, rel);
+      const info = await stat(abs).catch(() => null);
+      if (!info?.isFile()) continue;
+      seen.add(rel);
+      results.push({
+        relativePath: rel,
+        name: c.name ? `${c.name} (${path.basename(rel)})` : path.basename(rel),
+        kind: 'script',
+        mimeType: 'application/json; charset=utf-8',
+        sizeBytes: info.size,
+      });
+    }
+
+    const assets = await this.listProjectAssets(projectId);
+    for (const asset of assets) {
+      if (seen.has(asset.relativePath)) continue;
+      seen.add(asset.relativePath);
+      results.push({
+        relativePath: asset.relativePath,
+        name: asset.name,
+        kind: asset.kind,
+        mimeType: asset.mimeType ?? mimeTypeFromFilename(asset.relativePath),
+        sizeBytes: asset.sizeBytes,
+        url: asset.url,
+      });
+    }
+
+    return results;
+  }
+
   async listAssets(
     projectId?: string,
     filter: { kind?: AssetKind; category?: AssetCategory } = {},
@@ -1357,7 +1488,9 @@ export class ProjectStore {
                 ? 'audio'
                 : kind === 'script'
                   ? 'script'
-                  : 'other'),
+                  : kind === 'model3d'
+                    ? 'model3d'
+                    : 'other'),
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,
@@ -1482,7 +1615,9 @@ export class ProjectStore {
                 ? 'audio'
                 : kind === 'script'
                   ? 'script'
-                  : 'other'),
+                  : kind === 'model3d'
+                    ? 'model3d'
+                    : 'other'),
       role: opts.role,
       mimeType: opts.mimeType ?? mimeTypeFromFilename(cleanName),
       name: cleanName,

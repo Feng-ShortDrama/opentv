@@ -278,12 +278,12 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
 
         <div className="otv-grid-2">
           {TEMPLATES.map((tpl) => (
-            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 12 }}>
+            <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-12)' }}>
               <div className="otv-form-row">
                 <strong>{locale === 'zh-CN' ? tpl.titleZh : tpl.titleEn}</strong>
                 <span className="otv-badge otv-badge-gold">{tpl.estCost}</span>
               </div>
-              <div className="otv-muted" style={{ fontSize: 12 }}>
+              <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
                 {locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn}
               </div>
               <Button
@@ -331,9 +331,9 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         <h1 className="otv-page-title">{t.community.academyTitle}</h1>
         <div className="otv-grid-3">
           {lessons.map((l) => (
-            <div key={l.title} className="otv-card otv-card-pad" style={{ gap: 8 }}>
+            <div key={l.title} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-8)' }}>
               <strong>{l.title}</strong>
-              <p className="otv-muted" style={{ margin: 0, fontSize: 12 }}>{l.body}</p>
+              <p className="otv-muted" style={{ margin: 0, fontSize: 'var(--od-text-sm)' }}>{l.body}</p>
             </div>
           ))}
         </div>

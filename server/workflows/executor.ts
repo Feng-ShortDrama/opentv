@@ -47,6 +47,7 @@ import {
   ffmpegMedia,
 } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
+import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
 import {
   type AudioModelSource,
   prepareAudioModelUpdate,
@@ -756,31 +757,57 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
-  ): Promise<{ promptSnippets: string[]; refImagePaths: string[]; missingRef?: boolean }> {
+  ): Promise<{
+    promptSnippets: string[];
+    refImagePaths: string[];
+    pathMeta: Map<string, { label: string; relativePath: string }>;
+    missingRef?: boolean;
+    missingMediaItems: MediaInputCheckItem[];
+  }> {
     const lock = canvas.consistencyLock;
+    const pathMeta = new Map<string, { label: string; relativePath: string }>();
     if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
-      return { promptSnippets: [], refImagePaths: [] };
+      return { promptSnippets: [], refImagePaths: [], pathMeta, missingMediaItems: [] };
     }
 
     const promptSnippets: string[] = [];
     const refImagePaths: string[] = [];
+    const missingMediaItems: MediaInputCheckItem[] = [];
     let missingRef = false;
     const seenPaths = new Set<string>();
 
-    const pushAssetPath = async (relativePath?: string) => {
+    const pushAssetPath = async (relativePath?: string, label?: string) => {
       if (!relativePath) return;
+      const displayLabel = label?.trim() || path.basename(relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           project.id,
           relativePath,
         );
-        if (!existsSync(abs)) missingRef = true;
+        if (!existsSync(abs)) {
+          missingRef = true;
+          missingMediaItems.push({
+            absPath: abs,
+            kind: 'image',
+            label: displayLabel,
+            relativePath,
+            forcedReason: 'missing',
+          });
+        }
         if (!seenPaths.has(abs)) {
           seenPaths.add(abs);
           refImagePaths.push(abs);
+          pathMeta.set(abs, { label: displayLabel, relativePath });
         }
       } catch {
         missingRef = true;
+        missingMediaItems.push({
+          absPath: relativePath,
+          kind: 'image',
+          label: displayLabel,
+          relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     };
 
@@ -810,7 +837,7 @@ export class WorkflowExecutor {
         if (entity.visualPrompt?.trim()) {
           promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
         }
-        await pushAssetPath(entity.refAssetPath);
+        await pushAssetPath(entity.refAssetPath, entity.name);
         if (entity.refNodeId) {
           const refNode = canvasNodesById.get(entity.refNodeId);
           if (refNode?.type === 'image' && plannedUpstreamNodeIds?.has(refNode.id)) {
@@ -819,7 +846,7 @@ export class WorkflowExecutor {
           }
           for (const out of refNode?.data.outputAssets ?? []) {
             if (out.kind === 'image') {
-              await pushAssetPath(out.relativePath);
+              await pushAssetPath(out.relativePath, out.name);
             }
           }
         }
@@ -832,7 +859,7 @@ export class WorkflowExecutor {
       }
     }
 
-    return { promptSnippets, refImagePaths, missingRef };
+    return { promptSnippets, refImagePaths, pathMeta, missingRef, missingMediaItems };
   }
 
   private async collectUpstreamInputs(
@@ -849,12 +876,18 @@ export class WorkflowExecutor {
     directLastFramePath?: string;
     referenceImagePaths: string[];
     videoClipPaths: Array<{ path: string; durationSec?: number }>;
+    visualClips: Array<{ path: string; durationSec?: number }>;
     audioTracks: Array<{
       path: string;
       role?: 'voiceover' | 'bgm' | 'sfx';
       startSec?: number;
       volume?: number;
     }>;
+    pathMeta: Map<string, { label: string; relativePath: string }>;
+    missingDirectImages: MediaInputCheckItem[];
+    missingConsistencyImages: MediaInputCheckItem[];
+    missingVideos: MediaInputCheckItem[];
+    missingAudios: MediaInputCheckItem[];
   }> {
     const projectId = project.id;
     const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
@@ -873,15 +906,15 @@ export class WorkflowExecutor {
 
     const promptParts = upstreamTextParts(incomingEntries, plannedUpstreamNodeIds);
     const shots: ScriptShot[] = [];
-    const imageEntries: Array<{ ref: AssetRef; targetHandle?: string }> = [];
+    const imageEntries: Array<{ ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
     let missingImageInput = false;
-    const videoAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
+    const videoAssets: Array<{ ref: AssetRef; node: CanvasNode; orderIdx: number }> = [];
     const audioAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const seenTextNodeIds = new Set<string>();
     const seenVideoKeys = new Set<string>();
     const seenAudioKeys = new Set<string>();
-    const plannedImageEntries: Array<{ path: string; ref: AssetRef; targetHandle?: string }> = [];
-    const plannedVideoPaths: Array<{ path: string; durationSec?: number }> = [];
+    const plannedImageEntries: Array<{ path: string; ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
+    const plannedVideoPaths: Array<{ path: string; durationSec?: number; orderIdx: number }> = [];
     const plannedAudioTracks: Array<{
       path: string;
       role?: 'voiceover' | 'bgm' | 'sfx';
@@ -889,7 +922,8 @@ export class WorkflowExecutor {
       volume?: number;
     }> = [];
 
-    for (const { edge, source: up } of incomingEntries) {
+    for (let entryIdx = 0; entryIdx < incomingEntries.length; entryIdx++) {
+      const { edge, source: up } = incomingEntries[entryIdx];
       const targetHandle = edge.targetHandle?.trim() || undefined;
       const willRunUpstream = Boolean(plannedUpstreamNodeIds?.has(up.id));
 
@@ -917,11 +951,12 @@ export class WorkflowExecutor {
               createdAt: '',
             },
             targetHandle,
+            orderIdx: entryIdx,
           });
         } else {
           for (const ref of imageAssets) {
             if (ref.kind === 'image') {
-              imageEntries.push({ ref, targetHandle });
+              imageEntries.push({ ref, targetHandle, orderIdx: entryIdx });
             }
           }
         }
@@ -934,6 +969,7 @@ export class WorkflowExecutor {
             plannedVideoPaths.push({
               path: key,
               durationSec: up.data.durationSec,
+              orderIdx: entryIdx,
             });
           }
         } else {
@@ -945,7 +981,7 @@ export class WorkflowExecutor {
               const key = `${up.id}:${r.id}:${r.relativePath}`;
               if (!seenVideoKeys.has(key)) {
                 seenVideoKeys.add(key);
-                videoAssets.push({ ref: r, node: up });
+                videoAssets.push({ ref: r, node: up, orderIdx: entryIdx });
               }
             }
           }
@@ -978,27 +1014,57 @@ export class WorkflowExecutor {
       }
     }
 
+    const ownOrderBase = incomingEntries.length;
     for (const ownRef of node.data.inputAssets ?? []) {
-      if (ownRef.kind === 'image') imageEntries.push({ ref: ownRef });
-      if (ownRef.kind === 'video') videoAssets.push({ ref: ownRef, node });
+      if (ownRef.kind === 'image') imageEntries.push({ ref: ownRef, orderIdx: ownOrderBase });
+      if (ownRef.kind === 'video') videoAssets.push({ ref: ownRef, node, orderIdx: ownOrderBase });
       if (ownRef.kind === 'audio') audioAssets.push({ ref: ownRef, node });
     }
 
-    const resolvedImages: Array<{ path: string; ref: AssetRef; targetHandle?: string }> = [];
+    const pathMeta = new Map<string, { label: string; relativePath: string }>();
+    const rememberMeta = (abs: string, ref: AssetRef) => {
+      if (!pathMeta.has(abs)) {
+        pathMeta.set(abs, {
+          label: ref.name?.trim() || path.basename(ref.relativePath || abs),
+          relativePath: ref.relativePath || path.basename(abs),
+        });
+      }
+    };
+
+    const resolvedImages: Array<{ path: string; ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
+    const missingDirectImages: MediaInputCheckItem[] = [];
     for (const entry of imageEntries) {
+      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
-        if (!existsSync(abs)) continue;
+        if (!existsSync(abs)) {
+          missingDirectImages.push({
+            absPath: abs,
+            kind: 'image',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
+          continue;
+        }
+        rememberMeta(abs, entry.ref);
         resolvedImages.push({
           path: abs,
           ref: entry.ref,
           targetHandle: entry.targetHandle,
+          orderIdx: entry.orderIdx,
         });
       } catch {
-        // Skip invalid asset path
+        missingDirectImages.push({
+          absPath: entry.ref.relativePath,
+          kind: 'image',
+          label: displayLabel,
+          relativePath: entry.ref.relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     }
 
@@ -1013,32 +1079,77 @@ export class WorkflowExecutor {
       })),
     );
 
+    const orderedVisualEntries: Array<{ orderIdx: number; path: string; durationSec?: number }> =
+      resolvedImages.map((img) => ({
+        orderIdx: img.orderIdx,
+        path: img.path,
+        durationSec: 3,
+      }));
+
     const videoClipPaths: Array<{ path: string; durationSec?: number }> = [];
+    const missingVideos: MediaInputCheckItem[] = [];
     const videoNodeIdToClipIndex = new Map<string, number>();
     for (const entry of videoAssets) {
+      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
-        if (!existsSync(abs)) continue;
+        if (!existsSync(abs)) {
+          missingVideos.push({
+            absPath: abs,
+            kind: 'video',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
+          continue;
+        }
+        rememberMeta(abs, entry.ref);
         if (!videoNodeIdToClipIndex.has(entry.node.id)) {
           videoNodeIdToClipIndex.set(entry.node.id, videoClipPaths.length);
         }
+        const clipDuration = entry.ref.durationSec ?? entry.node.data.durationSec;
         videoClipPaths.push({
           path: abs,
-          durationSec: entry.ref.durationSec ?? entry.node.data.durationSec,
+          durationSec: clipDuration,
+        });
+        orderedVisualEntries.push({
+          orderIdx: entry.orderIdx,
+          path: abs,
+          durationSec: clipDuration,
         });
       } catch {
-        // Skip missing video path
+        missingVideos.push({
+          absPath: entry.ref.relativePath,
+          kind: 'video',
+          label: displayLabel,
+          relativePath: entry.ref.relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     }
-    videoClipPaths.push(...plannedVideoPaths);
+    for (const plannedVid of plannedVideoPaths) {
+      videoClipPaths.push({
+        path: plannedVid.path,
+        durationSec: plannedVid.durationSec,
+      });
+      orderedVisualEntries.push(plannedVid);
+    }
+
+    orderedVisualEntries.sort((a, b) => a.orderIdx - b.orderIdx);
+    const visualClips = orderedVisualEntries.map(({ path: clipPath, durationSec }) => ({
+      path: clipPath,
+      durationSec,
+    }));
 
     const clipsForTiming =
-      videoClipPaths.length > 0
-        ? videoClipPaths
-        : resolvedImages.map((i) => ({ path: i.path, durationSec: 3 }));
+      visualClips.length > 0
+        ? visualClips
+        : videoClipPaths.length > 0
+          ? videoClipPaths
+          : resolvedImages.map((i) => ({ path: i.path, durationSec: 3 }));
 
     const allCanvasShots =
       shots.length > 0 ? shots : canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
@@ -1060,13 +1171,25 @@ export class WorkflowExecutor {
       clipIndex?: number;
       volume?: number;
     }> = [];
+    const missingAudios: MediaInputCheckItem[] = [];
     for (const entry of audioAssets) {
+      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
         const abs = await this.store.resolveAssetAbsolutePath(
           projectId,
           entry.ref.relativePath,
         );
-        if (!existsSync(abs)) continue;
+        if (!existsSync(abs)) {
+          missingAudios.push({
+            absPath: abs,
+            kind: 'audio',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
+          continue;
+        }
+        rememberMeta(abs, entry.ref);
         const audioMode = normalizeAudioMode(
           entry.node.data.mode,
           entry.node.data.audioTrackKind,
@@ -1087,7 +1210,13 @@ export class WorkflowExecutor {
           volume: role === 'bgm' ? 0.25 : 1.0,
         });
       } catch {
-        // Skip missing audio path
+        missingAudios.push({
+          absPath: entry.ref.relativePath,
+          kind: 'audio',
+          label: displayLabel,
+          relativePath: entry.ref.relativePath,
+          forcedReason: 'unreadable',
+        });
       }
     }
 
@@ -1106,6 +1235,9 @@ export class WorkflowExecutor {
       node,
       plannedUpstreamNodeIds,
     );
+    for (const [abs, meta] of consistency.pathMeta) {
+      if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
+    }
     const directImagePaths = allDirectImages.map(img => img.path);
     const mergedRefPaths = new Set(node.type === 'image'
       ? [...directImagePaths, ...consistency.refImagePaths]
@@ -1121,7 +1253,13 @@ export class WorkflowExecutor {
       directLastFramePath: lastFrame?.path,
       referenceImagePaths: [...mergedRefPaths],
       videoClipPaths,
+      visualClips,
       audioTracks,
+      pathMeta,
+      missingDirectImages,
+      missingConsistencyImages: consistency.missingMediaItems,
+      missingVideos,
+      missingAudios,
     };
   }
 
@@ -1177,11 +1315,85 @@ export class WorkflowExecutor {
     return { mode: node.data.mode };
   }
 
+  private collectConsumedMediaItemsForValidation(
+    node: CanvasNode,
+    upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
+    videoMode?: string,
+    firstFramePath?: string,
+    lastFramePath?: string,
+  ): MediaInputCheckItem[] {
+    const items: MediaInputCheckItem[] = [];
+    const push = (kind: MediaInputCheckItem['kind'], filePath?: string) => {
+      if (!filePath || filePath.startsWith('__planned_') || /^(?:https?:|data:)/i.test(filePath)) {
+        return;
+      }
+      const meta = upstream.pathMeta.get(filePath);
+      items.push({
+        absPath: filePath,
+        kind,
+        label: meta?.label || path.basename(filePath),
+        relativePath: meta?.relativePath || path.basename(filePath),
+      });
+    };
+
+    if (node.type === 'image') {
+      const imageMode = normalizeImageMode(node.data.mode, node.data.model);
+      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : upstream.referenceImagePaths;
+      for (const p of imagePaths) push('image', p);
+      items.push(...upstream.missingDirectImages);
+      if (imageMode !== 'upscale') {
+        items.push(...upstream.missingConsistencyImages);
+      }
+      return items;
+    }
+
+    if (node.type === 'video') {
+      if (videoMode === 'text-to-video') return items;
+      const isLipsync = videoMode === 'lipsync';
+      const isUpscale = videoMode === 'upscale';
+      const isExtend = videoMode === 'video-extend';
+      const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
+      if (usesVideoInput) {
+        push('video', upstream.videoClipPaths[0]?.path);
+        items.push(...upstream.missingVideos);
+      }
+      if (isLipsync) {
+        push('audio', upstream.audioTracks[0]?.path);
+        items.push(...upstream.missingAudios);
+        return items;
+      }
+      if (isUpscale || isExtend) {
+        return items;
+      }
+      push('image', firstFramePath);
+      push('image', lastFramePath);
+      for (const p of upstream.referenceImagePaths) push('image', p);
+      items.push(...upstream.missingDirectImages, ...upstream.missingConsistencyImages);
+      return items;
+    }
+
+    if (node.type === 'editor') {
+      if (upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0) {
+        for (const clip of upstream.videoClipPaths) push('video', clip.path);
+        items.push(...upstream.missingVideos);
+      } else {
+        for (const imgPath of upstream.directImagePaths) push('image', imgPath);
+        items.push(...upstream.missingDirectImages);
+      }
+      for (const track of upstream.audioTracks) push('audio', track.path);
+      items.push(...upstream.missingAudios);
+      return items;
+    }
+
+    return items;
+  }
+
   private async prepareAndValidateNodeInputs(
     project: ProjectMetadata,
     canvas: CanvasDocument,
     effectiveNode: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
+    signal?: AbortSignal,
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
@@ -1195,12 +1407,22 @@ export class WorkflowExecutor {
       effectiveNode,
       upstream.promptParts,
     );
+    const hasDirectOrMissingImage =
+      upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const videoMode = effectiveNode.type === 'video'
-      ? resolveCanvasVideoMode(canvas, effectiveNode, upstream.directImagePaths.length > 0)
+      ? resolveCanvasVideoMode(canvas, effectiveNode, hasDirectOrMissingImage)
       : undefined;
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
       ? upstream.directFirstFramePath : undefined;
     const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
+    const mediaItems = this.collectConsumedMediaItemsForValidation(
+      effectiveNode,
+      upstream,
+      videoMode,
+      firstFramePath,
+      lastFramePath,
+    );
+    await assertValidMediaInputs(mediaItems, { signal });
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       videoMode,
@@ -1266,6 +1488,8 @@ export class WorkflowExecutor {
       project,
       canvas,
       effectiveNode,
+      undefined,
+      options.signal,
     );
     const validationContext = this.buildModelValidationContext(
       effectiveNode,
@@ -1442,6 +1666,30 @@ export class WorkflowExecutor {
           costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         }
       } else if (effectiveNode.type === 'director') {
+        const nodesById = new Map(canvas.nodes.map((n) => [n.id, n]));
+        const upstreamRefNodes = Array.from(
+          new Map(
+            canvas.edges
+              .filter((e) => e.target === effectiveNode.id)
+              .map((e) => nodesById.get(e.source))
+              .filter(
+                (n): n is CanvasNode =>
+                  Boolean(n) &&
+                  (n!.type === 'image' || n!.type === 'stage3d') &&
+                  Boolean(
+                    n!.data.outputAssets?.some((a) => a.kind === 'image') ||
+                      n!.data.inputAssets?.some((a) => a.kind === 'image'),
+                  ),
+              )
+              .map((n) => [n.id, n]),
+          ).values(),
+        );
+        const upstreamRefImageNodeIds = upstreamRefNodes.map((n) => n.id);
+        const refNote =
+          upstreamRefNodes.length > 0
+            ? `\n\n已接入 ${upstreamRefNodes.length} 张视觉参考图（${upstreamRefNodes.map((n) => n.data.label).join('、')}），请在 visualPrompt 中保持画面风格、角色或主体设定与参考图一致。`
+            : '';
+
         const model = effectiveNode.data.model?.trim() || undefined;
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateText({
@@ -1449,7 +1697,7 @@ export class WorkflowExecutor {
           model,
           conversationKey: options.conversationKey,
           providerId: effectiveNode.data.providerId,
-          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
+          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
             '你是 OpenTV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
           responseFormatJson: true,
@@ -1472,6 +1720,7 @@ export class WorkflowExecutor {
             canvas.id,
             effectiveNode,
             parsed.shots,
+            upstreamRefImageNodeIds,
             revision,
           );
           updatePatch.scriptShots = parsed.shots;
@@ -1726,9 +1975,11 @@ export class WorkflowExecutor {
         costUsd = res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel) : 0);
       } else if (effectiveNode.type === 'editor') {
         const clips =
-          upstream.videoClipPaths.length > 0
-            ? upstream.videoClipPaths
-            : upstream.directImagePaths.map((p) => ({ path: p, durationSec: 3 }));
+          upstream.visualClips.length > 0
+            ? upstream.visualClips
+            : upstream.videoClipPaths.length > 0
+              ? upstream.videoClipPaths
+              : upstream.directImagePaths.map((p) => ({ path: p, durationSec: 3 }));
         if (clips.length === 0) {
           throw new NodeValidationError(
             '剪辑器节点缺少上游视频或图片片段。',
@@ -2111,6 +2362,7 @@ export class WorkflowExecutor {
     canvasId: string,
     directorNode: CanvasNode,
     shots: ScriptShot[],
+    upstreamRefImageNodeIds: string[],
     revision: ExecutionRevision,
   ): Promise<CanvasDocument> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
@@ -2182,6 +2434,16 @@ export class WorkflowExecutor {
         source: directorNode.id,
         target: imgId,
       });
+
+      for (const refNodeId of upstreamRefImageNodeIds) {
+        newEdges.push({
+          id: `edge-${refNodeId}-${imgId}-ref`,
+          source: refNodeId,
+          target: imgId,
+          sourceHandle: 'out_image',
+          targetHandle: 'ref_image',
+        });
+      }
 
       newNodes.push({
         id: vidId,
@@ -2373,6 +2635,7 @@ export class WorkflowExecutor {
               initialCanvas,
               node,
               planned,
+              options.signal,
             );
             validatedNodes.push(node);
             const context = this.buildModelValidationContext(node, upstream, project, videoMode, firstFramePath, lastFramePath);

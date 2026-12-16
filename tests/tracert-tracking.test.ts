@@ -439,22 +439,6 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
     }
 
-    for (const hookId of ['agent_topup', 'agent_upgrade'] as const) {
-      for (const telemetryEnabled of [true, false]) {
-        const target = hookId === 'agent_topup' ? 'billing_recharge' : 'billing_plan';
-        const link = buildOpenDesignOutboundUrl({
-          target, hookId, telemetryEnabled,
-          billingUrl: 'https://billing.open-design.ai/top-up?billing=1&od_entry_id=old&utm_source=old&hook_id=old',
-        });
-        const dest = new URL(link.url);
-        assert.equal(link.cleanUrl, 'https://billing.open-design.ai/top-up?billing=1');
-        assert.equal(dest.searchParams.get('hook_id'), telemetryEnabled ? hookId : null);
-        assert.equal(dest.searchParams.get('od_entry_id'), telemetryEnabled ? link.entryId : null);
-        assert.equal(dest.searchParams.get('utm_source'), telemetryEnabled ? 'opentv' : null);
-        assert.equal(link.attributed, telemetryEnabled);
-      }
-    }
-
     const optOutBilling = buildOpenDesignOutboundUrl({
       target: 'billing_recharge',
       hookId: 'pricing_modal_recharge',
@@ -1672,17 +1656,19 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         assert.equal(unconfStorage.lensFallbackSession, null, 'Unconfigured mode must not write Lens fallback session');
         assert.equal(unconfStorage.lensFallbackAnon, null, 'Unconfigured mode must not write Lens fallback anonymous');
 
-        await unconfPage.click('[data-testid="sidebar-pricing-btn"]');
-        await unconfPage.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+        await unconfPage.click('[data-testid="sidebar-user-btn"]');
+        await unconfPage.waitForSelector('[data-testid="sidebar-settings-btn"]', { timeout: 10_000 });
+        await unconfPage.click('[data-testid="sidebar-settings-btn"]');
+        await unconfPage.waitForSelector('[data-testid="settings-nav-account"]', { timeout: 10_000 });
+        await unconfPage.click('[data-testid="settings-nav-account"]');
+        await unconfPage.waitForSelector('[data-testid="settings-opendesign-go-link"]', { timeout: 10_000 });
         const unconfLinkState = await unconfPage.evaluate(() => {
-          const el = document.querySelector<HTMLAnchorElement>(
-            '[data-testid="pricing-modal-plans-link"], [data-testid="pricing-modal-upgrade-link"]',
-          );
+          const el = document.querySelector<HTMLAnchorElement>('[data-testid="settings-opendesign-go-link"]');
           return el
             ? { href: el.href, attributed: el.getAttribute('data-attributed') }
             : null;
         });
-        assert.ok(unconfLinkState, 'Expected outbound pricing link in PricingModal');
+        assert.ok(unconfLinkState, 'Expected outbound link in Settings Account');
         assert.equal(unconfLinkState.attributed, 'false');
         assert.equal(new URL(unconfLinkState.href).searchParams.get('od_entry_id'), null);
         assert.equal(new URL(unconfLinkState.href).searchParams.get('utm_source'), null);
@@ -1756,19 +1742,21 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       await waitForCondition(() => requests.some(asset => asset.includes('vendor-tracking')));
       assert.ok(!requests.some(asset => asset.includes('SettingsCenter')));
-      await page.click('[data-testid="sidebar-pricing-btn"]');
-      await page.waitForSelector('[data-testid="pricing-modal"]');
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-membership-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-membership-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
       await page.keyboard.press('Escape');
-      const pricingClicks = () => collector.events.filter(event =>
+      const modalClicks = () => collector.events.filter(event =>
         event.event === 'element_clicked' &&
         event.properties?.area === 'sidebar' &&
         event.properties?.element === 'open_pricing' &&
         event.properties?.hook_id === 'sidebar_pricing',
       );
-      assert.equal(pricingClicks().length, 0);
+      assert.equal(modalClicks().length, 0);
       releaseSdk();
-      await waitForCondition(() => pricingClicks().length > 0, 10_000);
-      assert.equal(pricingClicks()[0].properties?.page, 'home');
+      await waitForCondition(() => modalClicks().length > 0, 10_000);
+      assert.equal(modalClicks()[0].properties?.page, 'home');
 
       await waitForCondition(
         () =>
@@ -1802,7 +1790,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(storedAfterFirst.sessionUtm?.utm_source, 'xcom');
 
       // 2. Second visit with a new session UTM keeps first_touch immutable and updates session_utm
-      assert.equal(pricingClicks().length, 1, 'Replay a queued click exactly once');
+      assert.equal(modalClicks().length, 1, 'Replay a queued click exactly once');
       collector.reset();
       await page.goto(`${url}/?utm_source=reddit&utm_medium=post`, {
         waitUntil: 'domcontentloaded',
@@ -1873,18 +1861,20 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(browserPageView.properties?.first_utm_campaign, 'launch_20261216');
       assert.equal(browserPageView.properties?.session_utm_source, 'reddit');
 
-      // 3. Outbound Pricing CTA shares exact entry_id between clicked URL and element_clicked, then rotates
-      await page.click('[data-testid="sidebar-pricing-btn"]');
-      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+      // 3. Outbound Settings Account CTA shares exact entry_id between clicked URL and element_clicked, then rotates
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-settings-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-settings-btn"]');
+      await page.waitForSelector('[data-testid="settings-nav-account"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-nav-account"]');
+      await page.waitForSelector('[data-testid="settings-opendesign-go-link"]', { timeout: 10_000 });
       const clickedOutbound = await page.evaluate(() => {
-        const selector =
-          '[data-testid="pricing-modal-plans-link"], [data-testid="pricing-modal-upgrade-link"]';
+        const selector = '[data-testid="settings-opendesign-go-link"]';
         const anchor = document.querySelector<HTMLAnchorElement>(selector);
         if (!anchor) return null;
         const preventExternal = (ev: MouseEvent) => {
           ev.preventDefault();
         };
-        // Attach on the anchor itself because .otv-modal stops click propagation before window;
         // preventDefault() preserves propagation so React's onClick still runs and updates href.
         anchor.addEventListener('click', preventExternal, false);
         try {
@@ -1898,11 +1888,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           attributed: anchor.getAttribute('data-attributed'),
         };
       });
-      assert.ok(clickedOutbound, 'Expected attributed pricing CTA inside PricingModal');
+      assert.ok(clickedOutbound, 'Expected attributed OpenDesign CTA inside Settings Account');
       assert.equal(clickedOutbound.attributed, 'true');
       const clickedUrl = new URL(clickedOutbound.href);
       const clickedEntryId = clickedUrl.searchParams.get('od_entry_id');
-      assert.ok(clickedEntryId, 'Expected od_entry_id on clicked pricing URL');
+      assert.ok(clickedEntryId, 'Expected od_entry_id on clicked OpenDesign URL');
       assert.equal(clickedUrl.searchParams.get('od_origin'), 'opentv');
       assert.equal(
         clickedUrl.searchParams.get('od_entry_source'),
@@ -1910,7 +1900,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(clickedUrl.searchParams.get('hook_id'), clickedOutbound.hookId);
       assert.equal(clickedUrl.searchParams.get('utm_source'), 'opentv');
-      assert.equal(clickedUrl.searchParams.get('utm_medium'), 'pricing_modal');
+      assert.equal(clickedUrl.searchParams.get('utm_medium'), 'settings_account');
       assert.equal(clickedUrl.searchParams.get('utm_content'), clickedOutbound.hookId);
 
       await waitForCondition(
@@ -1918,7 +1908,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           collector.events.some(
             (e) =>
               e.event === 'element_clicked' &&
-              e.properties?.area === 'pricing_modal' &&
+              e.properties?.area === 'settings_account' &&
               e.properties?.entry_id === clickedEntryId,
           ),
         10_000,
@@ -1926,7 +1916,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       const outboundClickEvt = collector.events.find(
         (e) =>
           e.event === 'element_clicked' &&
-          e.properties?.area === 'pricing_modal' &&
+          e.properties?.area === 'settings_account' &&
           e.properties?.entry_id === clickedEntryId,
       );
       assert.ok(outboundClickEvt);
@@ -1934,30 +1924,43 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       assert.equal(outboundClickEvt.properties?.outbound_utm_source, 'opentv');
       assert.equal(outboundClickEvt.properties?.utm_source, 'reddit');
       assert.equal(outboundClickEvt.properties?.first_utm_source, 'xcom');
-      assert.equal(outboundClickEvt.properties?.page, 'plugins');
-
-      // PricingModal exposure shares exact entry_id with the outbound CTA click and URL
-      const pricingViewed = collector.events.filter(
-        (e) =>
-          e.event === 'element_viewed' &&
-          e.properties?.area === 'pricing_modal' &&
-          e.properties?.element === 'modal' &&
-          e.properties?.entry_id === clickedEntryId,
-      );
-      assert.equal(pricingViewed.length, 1, 'Expected single element_viewed matching PricingModal CTA entry_id');
-      assert.equal(pricingViewed[0].properties?.page, 'plugins');
+      assert.equal(outboundClickEvt.properties?.page, 'settings');
 
       await new Promise((resolve) => setTimeout(resolve, 60));
       const rotatedEntryId = await page.evaluate(() => {
-        const anchor = document.querySelector<HTMLAnchorElement>(
-          '[data-testid="pricing-modal-plans-link"], [data-testid="pricing-modal-upgrade-link"]',
-        );
+        const anchor = document.querySelector<HTMLAnchorElement>('[data-testid="settings-opendesign-go-link"]');
         return anchor ? new URL(anchor.href).searchParams.get('od_entry_id') : null;
       });
       assert.ok(rotatedEntryId);
       assert.notEqual(rotatedEntryId, clickedEntryId, 'Expected fresh od_entry_id after click');
 
-      // 4. Close PricingModal via Escape (emits dismiss) and create a project in the same SPA session
+      // 3b. Open PricingModal from user menu -> element_viewed.entry_id matches outbound CTA & Escape emits dismiss
+      await page.click('[data-testid="settings-go-back"]');
+      await page.waitForSelector('[data-testid="sidebar-user-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-user-btn"]');
+      await page.waitForSelector('[data-testid="sidebar-membership-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="sidebar-membership-btn"]');
+      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+      const pricingHref = await page.evaluate(() => {
+        const anchor = document.querySelector<HTMLAnchorElement>(
+          '[data-testid="pricing-modal-plans-link"], [data-testid="pricing-modal-upgrade-link"]',
+        );
+        return anchor?.href ?? null;
+      });
+      assert.ok(pricingHref);
+      const pricingEntryId = new URL(pricingHref).searchParams.get('od_entry_id');
+      assert.ok(pricingEntryId);
+      await waitForCondition(
+        () =>
+          collector.events.some(
+            (e) =>
+              e.event === 'element_viewed' &&
+              e.properties?.area === 'pricing_modal' &&
+              e.properties?.element === 'modal' &&
+              e.properties?.entry_id === pricingEntryId,
+          ),
+        10_000,
+      );
       await page.keyboard.press('Escape');
       await waitForCondition(
         () =>
@@ -1969,6 +1972,9 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
           ),
         10_000,
       );
+
+      // 4. Create a project in the same SPA session
+      await page.waitForSelector('[data-testid="nav-projects"]', { timeout: 10_000 });
       await page.click('[data-testid="nav-projects"]');
       await page.waitForSelector('[data-testid="projects-new-btn"]:enabled', { timeout: 10_000 });
       await page.click('[data-testid="projects-new-btn"]');
@@ -2083,8 +2089,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       collector.reset();
 
       // Navigate after opt-out -> 0 browser events should be sent
-      await page.goto(`${url}/usage`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-      await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
+      await page.goto(`${url}/featured`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="featured-view"]', { timeout: 10_000 });
       await new Promise((resolve) => setTimeout(resolve, 400));
       assert.equal(collector.events.length, 0, 'Expected 0 events after user opt-out');
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);

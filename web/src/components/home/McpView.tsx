@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Copy,
   Download,
   ExternalLink,
@@ -33,7 +32,9 @@ import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { normalizeTrackingHostId } from '@shared/tracking-config';
 import { trackUiClick } from '../../tracking/tracert';
-import './mcp-hub.css';
+import { McpClientAvatar } from '../common/BrandIcons';
+import { LazyStyle } from '../common/LazyStyle';
+import mcpHubCss from './mcp-hub.css?inline';
 
 type ToolFilterCategory = 'all' | McpToolCategory;
 
@@ -749,6 +750,7 @@ export function McpView() {
 
   return (
     <div className="otv-mcp-page" data-testid="mcp-hub-view">
+      <LazyStyle id="mcp-hub" css={mcpHubCss} />
       {/* Minimal Header */}
       <div className="otv-mcp-header">
         <h1 className="otv-page-title">
@@ -830,8 +832,11 @@ export function McpView() {
                       setActiveClientId(client.id);
                     }}
                   >
-                    <span className="otv-mcp-host-name" title={client.name}>
-                      {client.name}
+                    <span className="otv-mcp-host-ident">
+                      <McpClientAvatar clientId={client.id} hostId={client.hostId} size="sm" />
+                      <span className="otv-mcp-host-name" title={client.name}>
+                        {client.name}
+                      </span>
                     </span>
                     {st === 'outdated' && (
                       <span className="otv-mcp-host-tag otv-mcp-host-tag--warning">
@@ -877,6 +882,7 @@ export function McpView() {
 
               <div className="otv-mcp-detail-head">
                 <div className="otv-mcp-detail-title-wrap">
+                  <McpClientAvatar clientId={activeClient.id} hostId={activeClient.hostId} size="lg" />
                   <h2 className="otv-mcp-detail-title">{activeClient.name}</h2>
                   {activeConnStatus === 'connected' && (
                     <span className="otv-badge otv-badge-success">
@@ -935,6 +941,7 @@ export function McpView() {
                       type="button"
                       variant="primary"
                       size="xs"
+                      className="otv-mcp-copy-config-btn"
                       icon={copiedId === 'dsh-plugin-start' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                       onClick={() => void copyText('dsh-plugin-start', activeClient.nativePlugin!.startCommand)}
                     >
@@ -950,6 +957,7 @@ export function McpView() {
                         type="button"
                         variant="secondary"
                         size="xs"
+                        className="otv-mcp-copy-config-btn"
                         icon={copiedId === 'dsh-plugin-cfg' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                         onClick={() => void copyText('dsh-plugin-cfg', activeClient.nativePlugin!.configText)}
                       >
@@ -1043,6 +1051,7 @@ export function McpView() {
                           type="button"
                           variant="primary"
                           size="sm"
+                          className="otv-mcp-copy-config-btn"
                           icon={copiedId === activeClient.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                           onClick={() => void copyText(activeClient.id, activeConfigText)}
                         >
@@ -1102,6 +1111,7 @@ export function McpView() {
                         type="button"
                         variant="secondary"
                         size="sm"
+                        className="otv-mcp-copy-config-btn"
                         icon={copiedId === activeClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                         onClick={() => void copyText(activeClient.id, activeConfigText)}
                       >
@@ -1167,6 +1177,7 @@ export function McpView() {
                         type="button"
                         variant="outline"
                         size="xs"
+                        className="otv-mcp-copy-btn"
                         icon={copiedId === 'starter-prompt' ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
                         onClick={() => void copyText('starter-prompt', starterPrompt)}
                         data-testid="mcp-starter-prompt-copy"
@@ -1188,15 +1199,17 @@ export function McpView() {
                     variant="ghost"
                     size="sm"
                     icon={<SlidersHorizontal size={13} aria-hidden="true" />}
+                    aria-expanded={advancedOpen}
                     onClick={() => setAdvancedOpen((v) => !v)}
                     data-testid="mcp-advanced-toggle"
                   >
                     <span>{isZh ? '高级与手动配置' : 'Advanced & manual setup'}</span>
-                    {advancedOpen ? (
-                      <ChevronUp size={13} aria-hidden="true" />
-                    ) : (
-                      <ChevronDown size={13} aria-hidden="true" />
-                    )}
+                    <ChevronDown
+                      size={13}
+                      aria-hidden="true"
+                      className="otv-mcp-toggle-chevron"
+                      data-open={advancedOpen ? 'true' : undefined}
+                    />
                   </Button>
                 </div>
 
@@ -1262,6 +1275,7 @@ export function McpView() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="otv-mcp-copy-btn"
                             icon={copiedId === `plugin-${activeClient.id}` ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() =>
                               void copyText(`plugin-${activeClient.id}`, activeClient.pluginInstallCommand!)
@@ -1282,6 +1296,7 @@ export function McpView() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="otv-mcp-copy-btn"
                             icon={copiedId === `cmd-${activeClient.id}` ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() => void copyText(`cmd-${activeClient.id}`, activeSetupCommand)}
                           >
@@ -1309,6 +1324,7 @@ export function McpView() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="otv-mcp-copy-btn"
                             icon={copiedId === 'endpoint' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() => void copyText('endpoint', endpointUrl)}
                           >
@@ -1324,6 +1340,7 @@ export function McpView() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="otv-mcp-copy-btn"
                             icon={copiedId === 'stdio' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                             onClick={() => void copyText('stdio', stdioCmd)}
                           >
@@ -1455,23 +1472,26 @@ export function McpView() {
             type="button"
             variant="ghost"
             size="sm"
+            className="otv-mcp-catalog-toggle"
+            aria-expanded={catalogOpen}
             onClick={() => setCatalogOpen((v) => !v)}
             data-testid="mcp-catalog-toggle"
           >
             <span>
               {catalogOpen
                 ? isZh
-                  ? '收起'
-                  : 'Hide'
+                  ? '收起目录'
+                  : 'Collapse'
                 : isZh
                   ? '展开查看'
                   : 'Explore'}
             </span>
-            {catalogOpen ? (
-              <ChevronUp size={13} aria-hidden="true" />
-            ) : (
-              <ChevronDown size={13} aria-hidden="true" />
-            )}
+            <ChevronDown
+              size={13}
+              aria-hidden="true"
+              className="otv-mcp-toggle-chevron"
+              data-open={catalogOpen ? 'true' : undefined}
+            />
           </Button>
         </div>
 

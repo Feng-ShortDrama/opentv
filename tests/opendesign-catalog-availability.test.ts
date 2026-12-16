@@ -7,14 +7,15 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import puppeteer from 'puppeteer-core';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -66,12 +67,13 @@ interface MockLinkRow {
 
 async function createCatalogFixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-od-catalog-'));
+  const runtime = manageOpenDesignFixture(t, home);
   const amr = path.join(home, '.amr');
   await mkdir(amr, { recursive: true });
   loadLocalEnvOnce(home);
 
   const originalEnv = process.env;
-  process.env = {
+  runtime.setEnvironment({
     HOME: home,
     USERPROFILE: home,
     AMR_HOME: amr,
@@ -85,7 +87,7 @@ async function createCatalogFixture(t: TestContext) {
     NO_PROXY: '127.0.0.1,localhost',
     SystemRoot: originalEnv.SystemRoot,
     NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
-  };
+  });
   clearOpenDesignCaches();
 
   const controlKey = randomUUID();
@@ -187,9 +189,9 @@ async function createCatalogFixture(t: TestContext) {
       return json({ asset_id: assetId, upload_url: `${apiUrl}/storage/${assetId}` });
     }
     if (req.method === 'PUT' && req.url?.startsWith('/storage/')) {
-      let content = '';
-      for await (const chunk of req) content += chunk;
-      state.uploads.set(req.url.slice('/storage/'.length), content);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      state.uploads.set(req.url.slice('/storage/'.length), Buffer.concat(chunks).toString('base64'));
       return json({});
     }
     if (req.url?.endsWith('/commit')) return json({});
@@ -244,6 +246,7 @@ async function createCatalogFixture(t: TestContext) {
 
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
+  runtime.trackUpstream(upstream);
   const address = upstream.address();
   assert.ok(address && typeof address === 'object');
   const apiUrl = `http://127.0.0.1:${address.port}`;
@@ -275,15 +278,7 @@ async function createCatalogFixture(t: TestContext) {
     apiKey: '',
   });
 
-  t.after(async () => {
-    process.env = originalEnv;
-    clearOpenDesignCaches();
-    upstream.close();
-    upstream.closeAllConnections();
-    await rm(home, { recursive: true, force: true });
-  });
-
-  return { home, apiUrl, state, providers, signIn, signOut, audio };
+  return { home, runtime, apiUrl, state, providers, signIn, signOut, audio };
 }
 
 const speechRows = [
@@ -463,14 +458,14 @@ test('OPEND-7130: editing either voice field via MCP replaces the previous picke
 });
 
 test('OPEND-7130: registered native canvas tools create and replace a speech voice', async t => {
-  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels = [{ model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: { default_voice: 'el2' } }];
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Agent voice' });
   const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
   const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
@@ -486,7 +481,7 @@ test('OPEND-7130: registered native canvas tools create and replace a speech voi
 });
 
 test('OPEND-7130: native and MCP model updates reconcile speech voices across models and providers', async t => {
-  const { home, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn, apiUrl } = await createCatalogFixture(t);
   state.mediaModels = [
     ...speechRows,
     { model: 'elevenlabs-music-v2', kind: 'audio_music' },
@@ -504,7 +499,7 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Voice switch' });
   const session = await studio.agentRuntime.createSession(project.id, { canvasId: canvas.id, mode: 'auto' });
   const run = (name: string, args: Record<string, unknown>) => studio.agentRuntime.executeNativeTool(session, name, args);
@@ -626,18 +621,15 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
-async function startCatalogCanvas(t: TestContext, home: string, providers: ProviderService, executablePath: string) {
+async function startCatalogCanvas(runtime: ReturnType<typeof manageOpenDesignFixture>, home: string, providers: ProviderService, executablePath: string) {
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Catalog models' });
   const { url } = await studio.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
-  });
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   await page.setRequestInterception(true);
   page.on('request', request => new URL(request.url()).pathname === '/api/agents'
@@ -659,7 +651,7 @@ async function startCatalogCanvas(t: TestContext, home: string, providers: Provi
 test('OPEND-7130: quick-connect persists a speech voice only for the voiceover input', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime } = await createCatalogFixture(t);
   state.mediaModels = [
     { model: 'elevenlabs-music-v2', kind: 'audio_music' },
     { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects' },
@@ -667,11 +659,15 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
   ];
   await signIn();
   await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await studio.store.addNode(project.id, canvas.id, { type: 'editor', data: { label: 'Editor' } });
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   const checkTrack = async (label: string, role: string, model?: string, voice?: string) => {
-    await page.click('.otv-handle-left.otv-port-ch-audio');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.otv-handle-left.otv-port-ch-audio');
+    await page.$eval('.otv-handle-left.otv-port-ch-audio', (el) => {
+      (el as HTMLElement).click();
+    });
     await Promise.all([
       page.waitForResponse(response => response.request().method() === 'PUT' &&
         response.request().postData()?.includes(`"audioTrackKind":"${role}"`) === true),
@@ -695,7 +691,7 @@ test('OPEND-7130: quick-connect persists a speech voice only for the voiceover i
 test('OPEND-7130: voiceover templates ignore a music default and the dock switches model voices', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home, apiUrl } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime, apiUrl } = await createCatalogFixture(t);
   state.mediaModels = [...speechRows, { model: 'elevenlabs-music-v2', kind: 'audio_music' }];
   await signIn();
   await providers.upsertProvider({
@@ -706,11 +702,11 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
     }],
   });
   await providers.updateUserSettings({ defaultModels: { audio: 'opendesign:elevenlabs-music-v2' } });
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await choose('.otv-menu-node-item', 'Lip-Sync');
-  await choose('.otv-rail-btn', '全部功能');
+  await page.keyboard.press('Escape');
   await page.waitForNetworkIdle();
   await choose('.react-flow__node', '角色对白配音');
   assert.match(await page.locator('[data-testid="dock-params-btn"]').map(button => button.textContent).wait(), /el1/);
@@ -792,7 +788,7 @@ const extensionModel = {
 async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime } = await createCatalogFixture(t);
   state.mediaModels = [extensionModel];
   await signIn();
   await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
@@ -801,7 +797,7 @@ async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const now = Date.now;
   t.mock.method(Date, 'now', () => now() + 16 * 60_000);
   state.mediaStatus = mediaStatus;
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
   await Promise.all([
@@ -829,10 +825,10 @@ test('OPEND-7190: the Extend tool and MCP cannot switch to Atlas during a catalo
 test('OPEND-7190: picking HappyWan preserves extension, its source edge and the saved ratio for other modes', async t => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires npm run build and local Chrome');
-  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  const { state, signIn, providers, home, runtime } = await createCatalogFixture(t);
   state.mediaModels = [extensionModel, { ...extensionModel, model: 'regular-only', input_schema: undefined }];
   await signIn();
-  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(t, home, providers, executablePath);
+  const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await studio.store.updateCanvas(project.id, canvas.id, {
     nodes: [
       { id: 'source', type: 'video', position: { x: 0, y: 0 }, data: { nodeType: 'video', label: 'Source', status: 'idle' } },
@@ -911,7 +907,7 @@ test('OPEND-7190: unsupported or unavailable catalogs block extension before upl
   const { state, signIn, providers } = await createCatalogFixture(t);
   state.mediaModels = [{ ...extensionModel, input_schema: undefined }];
   await signIn();
-  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: VALID_MP4_BUFFER };
   await assert.rejects(() => generateOpenDesignVideo(request), /video-extend/);
   for (const model of [request.model, 'alibaba/happywan/video-extend', undefined]) {
     await assert.rejects(() => providers.generateVideo({ ...request, model }), ModelUnavailableError);
@@ -928,7 +924,7 @@ test('OPEND-7190: an expired catalog cannot authorize extension when refresh fai
   const { state, signIn, providers } = await createCatalogFixture(t);
   state.mediaModels = [extensionModel];
   await signIn();
-  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: VALID_MP4_BUFFER };
   const resolve = (mode: string) => providers.resolveModel(request.model, 'video', undefined, undefined, { mode });
   await resolve(request.mode);
   const now = Date.now;
@@ -943,7 +939,7 @@ test('OPEND-7190: an expired catalog cannot authorize extension when refresh fai
 });
 
 test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
-  const { home, providers, state, signIn } = await createCatalogFixture(context);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(context);
   state.mediaModels = [extensionModel];
   await signIn();
   await assert.rejects(() => generateOpenDesignVideo({
@@ -955,10 +951,10 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  context.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { project, canvas } = await studio.store.createProject({ name: 'Video extension' });
   const source = await studio.store.saveAssetBuffer(project.id, {
-    buffer: Buffer.from('source'), filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
+    buffer: VALID_MP4_BUFFER, filename: 'train.mp4', kind: 'video', category: 'video', role: 'clip',
   });
   const upstream: CanvasNode = {
     id: 'source', type: 'video', position: { x: 0, y: 0 },
@@ -985,7 +981,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
       edges: [{ id: 'clip', source: upstream.id, target: 'video', targetHandle: 'video' }],
     });
     await studio.executor.runNode(project.id, canvas.id, 'video');
-    assert.deepEqual([...state.uploads.values()], ['source']);
+    assert.deepEqual([...state.uploads.values()], [VALID_MP4_BUFFER.toString('base64')]);
     const [assetId] = state.uploads.keys();
     assert.deepEqual(state.videoTasks, [{
       model: 'happywan', prompt: 'train', videos: [{ asset_id: assetId, role: 'reference' }],
@@ -996,7 +992,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
 });
 
 test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {
-  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels.push({ model: 'happywan', kind: 'video', capabilities: { max_input_images: 50 } });
   state.mediaModels.push({ model: 'single', kind: 'video', capabilities: { max_input_images: 1 } });
   await signIn();
@@ -1007,11 +1003,19 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { store, executor } = studio;
   const { project, canvas } = await store.createProject({ name: 'Video image roles' });
-  const saveImage = (name: string) => store.saveAssetBuffer(project.id, {
-    buffer: Buffer.from(name), filename: `${name}.png`, kind: 'image', category: 'image',
+  const sampleImages = {
+    person: makeValidPng(200, 10, 10),
+    bridge: makeValidPng(10, 200, 10),
+    scene: makeValidPng(10, 10, 200),
+    actor: makeValidPng(200, 200, 10),
+    one: makeValidPng(10, 200, 200),
+    two: makeValidPng(200, 10, 200),
+  };
+  const saveImage = (name: 'person' | 'bridge') => store.saveAssetBuffer(project.id, {
+    buffer: sampleImages[name], filename: `${name}.png`, kind: 'image', category: 'image',
   });
   const first = await saveImage('person');
   const second = await saveImage('bridge');
@@ -1039,8 +1043,8 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
   await t.test('direct provider rejects distinct references even without a cached catalog', async () => {
     state.requests.length = 0;
     await assert.rejects(() => generateOpenDesignVideo({
-      model: 'opendesign:happywan', prompt: 'walk', image: Buffer.from('frame'),
-      referenceImages: [Buffer.from('frame'), Buffer.from('bridge')],
+      model: 'opendesign:happywan', prompt: 'walk', image: sampleImages.person,
+      referenceImages: [sampleImages.person, sampleImages.bridge],
     }), /HappyWan.*首帧.*参考图/);
     assert.deepEqual(state.requests, []);
   });
@@ -1054,11 +1058,11 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
         bodies.push(JSON.parse(String(options.body)));
         return new Response('{}', { status: 400 });
       });
-      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('scene')] };
+      const request = { mode: 'reference-to-video', prompt: 'walk', referenceImages: [sampleImages.scene] };
       await assert.rejects(() => providers.generateVideo(request), /400/);
-      assert.match(bodies[0][field], /c2NlbmU=/);
+      assert.ok(bodies[0][field].includes(sampleImages.scene.toString('base64')));
       await assert.rejects(() => providers.generateVideo({
-        ...request, referenceImages: [...request.referenceImages, Buffer.from('actor')],
+        ...request, referenceImages: [...request.referenceImages, sampleImages.actor],
         beforeDispatch: async () => assert.fail('invalid references must not mark the job as submitted'),
       }), /一张参考图/);
       assert.equal(bodies.length, 1);
@@ -1069,7 +1073,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       context.mock.method(providers, 'resolveModel', async () => ({ provider, model: { id: 'local/minimax-h3-ref2va' } }));
       context.mock.method(globalThis, 'fetch', () => assert.fail('must reject before uploading'));
       await assert.rejects(() => providers.generateVideo({
-        mode: 'reference-to-video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+        mode: 'reference-to-video', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
       }), /一张参考图/);
       context.mock.restoreAll();
     }
@@ -1088,7 +1092,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
         ? { properties: { start_image_url: {}, end_image_url: {}, reference_images: {} } } : { data: [] });
     });
     await assert.rejects(() => providers.generateVideo({
-      mode: 'reference_to_video', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+      mode: 'reference_to_video', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
     }), /400/);
     assert.equal(bodies[0].reference_images.length, 2);
     assert.equal(bodies[0].start_image_url, undefined);
@@ -1114,11 +1118,11 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
     await providers.listModels({ providerId: 'opendesign-account', refresh: true });
     state.requests.length = 0;
     await assert.rejects(() => generateOpenDesignVideo({
-      model: 'opendesign:single', prompt: 'walk', image: Buffer.from('frame'),
-      referenceImages: [Buffer.from('extra')],
+      model: 'opendesign:single', prompt: 'walk', image: sampleImages.person,
+      referenceImages: [sampleImages.actor],
     }), /single.*首帧.*参考图/);
     await assert.rejects(() => generateOpenDesignVideo({
-      model: 'opendesign:single', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
+      model: 'opendesign:single', prompt: 'walk', referenceImages: [sampleImages.one, sampleImages.two],
     }), /最多支持 1 张/);
     assert.deepEqual(state.requests, []);
   });
@@ -1149,7 +1153,10 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       assert.equal(state.uploads.size, expected.length);
       const images = state.videoTasks[0].images ?? [];
       assert.deepEqual(images.map((image) => image.role), expected);
-      assert.deepEqual(images.map((image) => state.uploads.get(image.asset_id)), ['person', 'bridge'].slice(0, expected.length));
+      assert.deepEqual(
+        images.map((image) => state.uploads.get(image.asset_id)),
+        [sampleImages.person.toString('base64'), sampleImages.bridge.toString('base64')].slice(0, expected.length),
+      );
     });
   }
 });
@@ -1163,10 +1170,10 @@ test('OpenDesign rechecks consent after reference uploads and before each media 
     beforeDispatch: async () => { throw new Error('stale revision'); },
   };
   await assert.rejects(providers.generateImage({
-    ...guard, model: 'opendesign:picture', referenceImages: [Buffer.from('scene')],
+    ...guard, model: 'opendesign:picture', referenceImages: [makeValidPng(10, 10, 200)],
   }), /stale revision/);
   await assert.rejects(providers.generateVideo({
-    ...guard, model: 'opendesign:magi-2', image: Buffer.from('first'),
+    ...guard, model: 'opendesign:magi-2', image: makeValidPng(200, 10, 10),
   }), /stale revision/);
   await assert.rejects(providers.generateAudio({ ...guard, model: 'opendesign:voice' }), /stale revision/);
   assert.equal(state.uploads.size, 2);
@@ -1470,7 +1477,7 @@ test('missing runtimeKey and Link failures emit safe warnings while preserving m
 });
 
 test('Settings API rejects disabled default models and persists valid OpenDesign defaults', async (t) => {
-  const { home, providers, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, signIn } = await createCatalogFixture(t);
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1479,7 +1486,7 @@ test('Settings API rejects disabled default models and persists valid OpenDesign
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
 
   // Persisted stale disabled image default must NOT deadlock updating the text default.
@@ -1521,7 +1528,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     return t.skip('Requires npm run build and local Chrome');
   }
 
-  const { home, providers, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, signIn } = await createCatalogFixture(t);
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1530,13 +1537,10 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  const browser = await puppeteer.launch({
+  runtime.trackStudio(studio);
+  const browser = await runtime.launchBrowser({
     executablePath,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-  });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');
@@ -1667,7 +1671,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
 });
 
 test('OPEND-7130: REST take switch restores the audio provider and reconciles both voices on disk', async t => {
-  const { home, providers, state, signIn } = await createCatalogFixture(t);
+  const { home, runtime, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels = [...speechRows, { model: 'minimax-music', kind: 'audio_music' }];
   await signIn();
   const studio = await createStudio({
@@ -1677,7 +1681,7 @@ test('OPEND-7130: REST take switch restores the audio provider and reconciles bo
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
   const { project, canvas } = await studio.store.createProject({ name: 'REST take switch' });
 

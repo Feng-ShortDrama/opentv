@@ -4,8 +4,8 @@ import {
   FolderOpen,
   HelpCircle,
   Keyboard,
+  Layers,
   LayoutGrid,
-  ListTree,
   Palette,
   PlusSquare,
   Settings,
@@ -21,6 +21,8 @@ import { AssetLibraryDrawer } from './AssetLibraryDrawer';
 import { MaterialSquareDrawer } from './MaterialSquareDrawer';
 import { NodeListDrawer } from './NodeListDrawer';
 import '../canvas/workspace-panels.css';
+import { LazyStyle } from '../common/LazyStyle';
+import floatingDrawersCss from './floating-drawers.css?inline';
 
 export { NodeListDrawer, MaterialSquareDrawer, AssetLibraryDrawer, AddNodeDrawer, AllToolsDrawer };
 
@@ -59,31 +61,40 @@ export const LeftToolRail: React.FC = () => {
   };
 
   const topItems: Array<{ id: Exclude<DrawerKind, null>; label: string; icon: React.ReactNode }> = [
-    { id: 'nodes', label: isZh ? '节点列表' : 'Nodes', icon: <ListTree size={16} strokeWidth={1.6} /> },
-    { id: 'materials', label: isZh ? '素材广场' : 'Materials', icon: <Palette size={16} strokeWidth={1.6} /> },
-    { id: 'assets', label: isZh ? '资产库' : 'Assets', icon: <FolderOpen size={16} strokeWidth={1.6} /> },
-    { id: 'add', label: isZh ? '添加节点' : 'Add', icon: <PlusSquare size={16} strokeWidth={1.6} /> },
-    { id: 'tools', label: isZh ? '全部功能' : 'Tools', icon: <LayoutGrid size={16} strokeWidth={1.6} /> },
+    { id: 'nodes', label: isZh ? '节点列表' : 'Nodes', icon: <Layers size={16} strokeWidth={1.5} aria-hidden="true" /> },
+    { id: 'materials', label: isZh ? '素材广场' : 'Materials', icon: <Palette size={16} strokeWidth={1.5} aria-hidden="true" /> },
+    { id: 'assets', label: isZh ? '资产库' : 'Assets', icon: <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" /> },
+    { id: 'add', label: isZh ? '添加节点' : 'Add', icon: <PlusSquare size={16} strokeWidth={1.5} aria-hidden="true" /> },
+    { id: 'tools', label: isZh ? '全部功能' : 'Tools', icon: <LayoutGrid size={16} strokeWidth={1.5} aria-hidden="true" /> },
   ];
 
   return (
     <>
+      <LazyStyle id="floating-drawers" css={floatingDrawersCss} />
       <nav className="otv-rail" aria-label={isZh ? '画布工具栏' : 'Canvas Tools'}>
         <div className="otv-rail-group">
-          {topItems.map((item) => (
-            <Button
-              key={item.id}
-              type="button"
-              variant="plain"
-              className={cn('otv-rail-btn', activeDrawer === item.id && 'active')}
-              onClick={() => toggleDrawer(item.id)}
-              title={item.label}
-              aria-label={item.label}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </Button>
-          ))}
+          {topItems.map((item) => {
+            const active = activeDrawer === item.id;
+            return (
+              <React.Fragment key={item.id}>
+                {item.id === 'add' && (
+                  <div className="otv-rail-sep" role="separator" aria-orientation="horizontal" />
+                )}
+                <Button
+                  type="button"
+                  variant="plain"
+                  className={cn('otv-rail-btn', active && 'active')}
+                  onClick={() => toggleDrawer(item.id)}
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-pressed={active}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </Button>
+              </React.Fragment>
+            );
+          })}
           <Button
             type="button"
             variant="plain"
@@ -102,33 +113,33 @@ export const LeftToolRail: React.FC = () => {
           </Button>
         </div>
 
-        <div className="otv-rail-group">
+        <div className="otv-rail-group otv-rail-group-bottom">
           <IconButton
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             title={isZh ? '设置' : 'Settings'}
             aria-label={isZh ? '设置' : 'Settings'}
-            icon={<Settings size={16} strokeWidth={1.6} aria-hidden="true" />}
+            icon={<Settings size={15} strokeWidth={1.5} aria-hidden="true" />}
             onClick={() => openModal('settings', 'general')}
             data-testid="rail-settings-btn"
           />
           <IconButton
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             title={isZh ? '快捷键' : 'Shortcuts'}
             aria-label={isZh ? '快捷键' : 'Shortcuts'}
-            icon={<Keyboard size={16} strokeWidth={1.6} aria-hidden="true" />}
+            icon={<Keyboard size={15} strokeWidth={1.5} aria-hidden="true" />}
             onClick={() => openModal('shortcuts')}
           />
           <IconButton
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             title={isZh ? '帮助' : 'Help'}
             aria-label={isZh ? '帮助' : 'Help'}
-            icon={<HelpCircle size={16} strokeWidth={1.6} aria-hidden="true" />}
+            icon={<HelpCircle size={15} strokeWidth={1.5} aria-hidden="true" />}
             onClick={() => openModal('help')}
           />
         </div>

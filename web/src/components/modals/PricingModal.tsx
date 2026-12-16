@@ -72,7 +72,7 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
     <div className="otv-modal-backdrop" onClick={handleDismiss} data-testid="pricing-modal">
       <div className="otv-modal otv-modal-membership" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <Gem size={16} style={{ color: 'var(--otv-member-ink)' }} />
             <h2 className="otv-modal-title">{t.modals.pricingTitle}</h2>
           </div>
@@ -86,7 +86,7 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
           </Button>
         </div>
 
-        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }}>
           {/* Black-Card Membership Hero Pass */}
           <section className="otv-member-pass">
             <div className="otv-member-pass-top">

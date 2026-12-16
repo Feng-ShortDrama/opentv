@@ -15,11 +15,12 @@ import { Divider } from 'open-design-ui/divider';
 import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
 import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
+import { OpenTvMark } from '../common/OpenTvMark';
 import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.
@@ -123,7 +124,15 @@ export function ProjectTabBar() {
           style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
         >
           {homeTab ? (
-            <span className="otv-wordmark">OpenTV</span>
+            <Link
+              to="/"
+              className="otv-brand-lockup"
+              aria-label="OpenTV"
+              data-testid="sidebar-brand-link"
+            >
+              <OpenTvMark size={20} className="otv-brand-lockup-mark" />
+              <span className="otv-wordmark">OpenTV</span>
+            </Link>
           ) : (
             <IconButton
               type="button"

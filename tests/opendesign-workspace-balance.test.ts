@@ -7,8 +7,9 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { discoverLocalAgents } from '../server/agents/discovery.ts';
 import { createServer as createStudio } from '../server/index.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
 import {
   clearOpenDesignCaches,
@@ -50,12 +51,13 @@ interface WorkspaceMockRecord {
 
 async function createWorkspaceFixture(t: TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-od-ws-'));
+  const runtime = manageOpenDesignFixture(t, home);
   const amr = path.join(home, '.amr');
   await mkdir(amr, { recursive: true });
   loadLocalEnvOnce(home);
 
   const originalEnv = process.env;
-  process.env = {
+  runtime.setEnvironment({
     HOME: home,
     USERPROFILE: home,
     AMR_HOME: amr,
@@ -69,7 +71,7 @@ async function createWorkspaceFixture(t: TestContext) {
     NO_PROXY: '127.0.0.1,localhost',
     SystemRoot: originalEnv.SystemRoot,
     NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
-  };
+  });
   clearOpenDesignCaches();
 
   const controlKey = randomUUID();
@@ -407,6 +409,7 @@ async function createWorkspaceFixture(t: TestContext) {
 
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
+  runtime.trackUpstream(upstream);
   const address = upstream.address();
   assert.ok(address && typeof address === 'object');
   const apiUrl = `http://127.0.0.1:${address.port}`;
@@ -454,15 +457,7 @@ async function createWorkspaceFixture(t: TestContext) {
     apiKey: '',
   });
 
-  t.after(async () => {
-    process.env = originalEnv;
-    clearOpenDesignCaches();
-    upstream.close();
-    upstream.closeAllConnections();
-    await rm(home, { recursive: true, force: true });
-  });
-
-  return { home, amr, apiUrl, state, providers, signInAs, signOut };
+  return { home, amr, runtime, apiUrl, state, providers, signInAs, signOut };
 }
 
 test('parsers normalize workspaces, billing snapshots/summaries, pricing descriptions, and cost estimates', () => {
@@ -800,7 +795,7 @@ test('getAgentLinkProfile reconciles persisted revoked workspace on cold cache a
 });
 
 test('POST /api/account/workspace rejects with 400 when the profile has no user identity to persist', async (t) => {
-  const { home, amr, providers, signInAs } = await createWorkspaceFixture(t);
+  const { home, runtime, amr, providers, signInAs } = await createWorkspaceFixture(t);
   await signInAs('amy');
   const amrConfigPath = path.join(amr, 'config.json');
   const amrConfig = JSON.parse(await readFile(amrConfigPath, 'utf8')) as {
@@ -817,7 +812,7 @@ test('POST /api/account/workspace rejects with 400 when the profile has no user 
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
 
   const res = await fetch(`${url}/api/account/workspace`, {
@@ -904,7 +899,7 @@ test('OPEND-7130: speech catalog and schema fallback both use the selected works
 });
 
 test('account status syncs workspaces and balances, switches to team workspace, propagates x-vela-workspace-id, and computes non-zero OpenDesign costs', async (t) => {
-  const { home, providers, state, signInAs, signOut } = await createWorkspaceFixture(t);
+  const { home, runtime, providers, state, signInAs, signOut } = await createWorkspaceFixture(t);
   await signInAs('amy');
 
   const studio = await createStudio({
@@ -914,7 +909,7 @@ test('account status syncs workspaces and balances, switches to team workspace, 
     enableWatcher: false,
     writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
 
   // 1. Default personal Go account status includes workspace list + real personal balance ($0.4345).
@@ -1224,12 +1219,12 @@ printf '%s' "$TEST_SUMMARY"
 });
 
 test('OPEND-7175: account scope guards return account_changed when credentials rotate during status refresh', async (t) => {
-  const { home, providers, state, signInAs } = await createWorkspaceFixture(t);
+  const { home, runtime, providers, state, signInAs } = await createWorkspaceFixture(t);
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
-  t.after(() => studio.close());
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
 
   for (const action of ['run', 'nodes/stale/run']) {
@@ -1260,40 +1255,84 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
   }
 });
 
+test('OPEND-7247: fixture waits for CLI discovery and its children before removing HOME', { skip: process.platform === 'win32' }, async t => {
+  const originalHome = process.env.HOME;
+  const evidence = await mkdtemp(path.join(os.tmpdir(), 'opentv-discovery-'));
+  t.after(() => rm(evidence, { recursive: true, force: true }));
+  const marker = path.join(evidence, 'finished');
+  let fixtureHome = '';
+  await t.test('start discovery', async context => {
+    const { home } = await createWorkspaceFixture(context);
+    fixtureHome = home;
+    assert.equal(os.homedir(), home);
+    const bin = path.join(home, 'agy');
+    await writeFile(bin, `#!${process.execPath}
+const fs = require('node:fs');
+const childPid = ${JSON.stringify(path.join(evidence, 'child'))};
+if (process.argv[2] === '--version' && !fs.existsSync(childPid)) {
+  process.on('SIGTERM', () => {});
+  const child = require('node:child_process').spawn(process.execPath,
+    ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000)'], { stdio: 'inherit' });
+  fs.writeFileSync(childPid, String(child.pid));
+}
+if (process.argv[2] === '--help') {
+  setTimeout(() => {
+    fs.mkdirSync(process.env.HOME + '/.gemini/antigravity-cli', { recursive: true });
+    fs.writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
+  }, 100);
+}
+`, { mode: 0o700 });
+    process.env.AGY_BIN = bin;
+    await discoverLocalAgents();
+  });
+  assert.equal(process.env.HOME, originalHome);
+  assert.equal(await readFile(marker, 'utf8'), fixtureHome);
+  const childPid = Number(await readFile(path.join(evidence, 'child'), 'utf8'));
+  assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' });
+  assert.equal(existsSync(fixtureHome), false);
+});
+
 test('OPEND-7175: returning to home synchronizes the account, plan and balance without reloading', async (t) => {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and Chrome');
-  const { home, providers, signInAs, signOut } = await createWorkspaceFixture(t);
+  const captureDir = process.env.OPENTV_CAPTURE_DIR;
+  const { home, runtime, providers, signInAs, signOut } = await createWorkspaceFixture(t);
   await signInAs('amy');
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
   });
+  runtime.trackStudio(studio);
   const { url } = await studio.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(async () => { await browser.close(); await studio.close(); });
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(6_000);
+  if (captureDir) await mkdir(captureDir, { recursive: true });
+  const capture = (name: string) => captureDir && page.screenshot({ path: path.join(captureDir, `home-${name}.png`) });
   const expectSidebar = (...values: string[]) => page.waitForFunction((expected) => {
     const text = document.querySelector('.otv-sidebar-footer')?.textContent;
     return expected.every(value => text?.includes(value));
   }, {}, values);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  await capture('01-amy');
   const other = await browser.newPage();
   await other.bringToFront();
   await signInAs('bob');
   await page.bringToFront();
   await expectSidebar('Bob', 'PRO', '$9.50');
+  await capture('02-bob');
   await other.bringToFront();
   await signOut();
   await page.bringToFront();
   await page.waitForSelector('[data-testid="sidebar-quick-signin-btn"]');
   assert.doesNotMatch(await page.$eval('[data-testid="account-usage"]', el => el.textContent ?? ''), /\$/);
+  await capture('03-signed-out');
   await other.bringToFront();
   await signInAs('amy');
   await page.bringToFront();
   await expectSidebar('Amy Shang', 'GO', '$0.4345');
+  await capture('04-amy');
 });
 
 test('headless browser verifies Account workspace switch, Usage cloud balance separation, and Canvas header billing popover', async (t) => {
@@ -1304,7 +1343,7 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     return t.skip('Requires npm run build and local Chrome');
   }
 
-  const { home, providers, signInAs, state } = await createWorkspaceFixture(t);
+  const { home, runtime, providers, signInAs, state } = await createWorkspaceFixture(t);
   await signInAs('amy');
 
   const studio = await createStudio({
@@ -1314,6 +1353,7 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     enableWatcher: false,
     writeRuntimeState: false,
   });
+  runtime.trackStudio(studio);
 
   // Seed a project with realistic OpenDesign estimated cost so Canvas & Usage show distinct cloud vs local numbers.
   const created = await studio.store.createProject({
@@ -1353,13 +1393,9 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     });
   }
 
-  const browser = await puppeteer.launch({
+  const browser = await runtime.launchBrowser({
     executablePath,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-  });
-  t.after(async () => {
-    await browser.close();
-    await studio.close();
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');
@@ -1407,38 +1443,20 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   assert.ok(teamBadgeText?.includes('nexu'));
   await capture('after-01-settings-account-nexu');
 
-  // 2. Settings -> Subscription & Usage: shows OpenDesign cloud workspace `nexu` ($42.8000) separated from local est. spend ($0.2250).
-  await page.click('[data-testid="settings-nav-usage"]');
-  await page.waitForSelector('[data-testid="usage-cloud-balance"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="usage-cloud-balance"]')?.textContent?.trim() === '$42.8000',
-  );
-  const usagePlanLabel = await page.$eval(
-    '[data-testid="settings-usage-plan-label"]',
-    (el) => el.textContent?.trim(),
-  );
-  assert.ok(usagePlanLabel?.includes('nexu'));
-  const localSpendText = await page.$eval(
-    '[data-testid="usage-local-spend"]',
-    (el) => el.textContent?.trim(),
-  );
-  assert.equal(localSpendText, '$0.2250');
-
-  // Simulate cloud balance deduction after a run and verify live Refresh button updates balance without reload.
+  // 2. Simulate cloud balance deduction after a run and verify live Refresh in Account settings updates balance without reload.
   const nexuRecord = Object.values(state.workspacesByToken)[0].find(
     (w) => w.workspaceId === 'ws_nexu_team',
   )!;
   nexuRecord.balanceUsd = '42.5750';
   nexuRecord.rechargeCreditsUsd = '12.5750';
-  // Dismiss any earlier switch toast so the Usage page screenshot is completely clear.
   await page.evaluate(() => {
     document.querySelectorAll<HTMLButtonElement>('.otv-toast button').forEach((b) => b.click());
   });
-  await page.click('[data-testid="usage-refresh-cloud-btn"]');
+  await page.click('[data-testid="account-refresh-btn"]');
   await page.waitForFunction(
-    () => document.querySelector('[data-testid="usage-cloud-balance"]')?.textContent?.trim() === '$42.5750',
+    () => document.querySelector('[data-testid="account-cloud-balance"]')?.textContent?.trim() === '$42.5750',
   );
-  await capture('after-02-settings-usage-nexu');
+  await capture('after-02-settings-account-nexu-updated');
 
   // 3. Canvas Header: topbar shows `nexu` + `$42.58` (NOT unlabeled `$0.0000`) and Popover shows both cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
@@ -1482,4 +1500,51 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
     return text.includes('$0.4345');
   });
+});
+
+test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (process.platform === 'win32' || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires POSIX, build and Chrome');
+  }
+  const { home, runtime, providers, signInAs } = await createWorkspaceFixture(t);
+  const bin = path.join(home, 'vela');
+  await writeFile(bin, `#!/bin/sh
+[ "$1" = login ] || exit 1
+echo 'Open this URL to continue: https://open-design.ai/mock'
+while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
+`, { mode: 0o700 });
+  process.env.OPENTV_VELA_BIN = bin;
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  const login = '[data-testid="opendesign-login"]';
+  await page.waitForSelector(login);
+  const started = page.waitForResponse(r => r.url().endsWith('/api/account/login'));
+  await page.click(login);
+  assert.equal((await (await started).json()).account.signedIn, false);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => /Checking sign-in status|正在同步登录状态/.test(document.body.innerText));
+
+  // The first check on return must still see a signed-out account.
+  const other = await browser.newPage();
+  await other.bringToFront();
+  const returned = page.waitForResponse(r => r.url().endsWith('/api/account/status?refresh=true'));
+  await page.bringToFront();
+  assert.equal((await (await returned).json()).account.signedIn, false);
+  await new Promise(resolve => setTimeout(resolve, 1750));
+  await signInAs('amy');
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  assert.equal(await page.$(login), null);
+  const text = await page.evaluate(() => document.body.innerText);
+  assert.match(text, /Connected|已连接/);
+  assert.match(text, /Sign out|退出登录/);
+  assert.match(text, /Amy Shang/);
 });

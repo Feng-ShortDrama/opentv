@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
@@ -131,6 +132,10 @@ let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
 
 let loadCatalog = createLinkCatalog();
+
+export function getOpenDesignCacheEpoch(): number {
+  return cacheEpoch;
+}
 
 export function clearOpenDesignCaches(): void {
   appliedStatusRequest = ++statusRequest;
@@ -916,6 +921,7 @@ export async function getAccountStatus(
     ...(remoteState.billing ? { billing: remoteState.billing } : {}),
     ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
     connectorInstalled,
+    ...(!signedIn && pendingLogin ? { loginPending: true } : {}),
     ...(connectorVersion ? { connectorVersion } : {}),
     ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
     ...(pendingLogin?.error ? { error: pendingLogin.error } : {}),
@@ -1994,6 +2000,16 @@ async function uploadOpenDesignReference(
     mimeType = mimeTypeFromPath(input);
   }
 
+  const label = typeof input === 'string' && !/^(?:https?:|data:)/i.test(input)
+    ? path.basename(input)
+    : slot;
+  const mediaKind = slot.startsWith('video')
+    ? 'video'
+    : slot.startsWith('audio')
+      ? 'audio'
+      : 'image';
+  await validateProviderMediaInput(bytes, mediaKind, { signal, label });
+
   const { initKey, commitKey } = deriveOpenDesignUploadKeys(taskKey?.trim() || randomUUID(), slot);
   const baseHeaders = {
     Authorization: `Bearer ${token}`,
@@ -2678,6 +2694,7 @@ export async function generateOpenDesignText(
   try {
     const res = await generateCompatibleText({
       ...opts,
+      onReasoningDelta: undefined,
       baseUrl: linkRoot(linkBaseUrl) + '/v1',
       apiKey: runtimeKey,
       headers: {
@@ -2689,7 +2706,8 @@ export async function generateOpenDesignText(
       httpError: (status, body) => new LinkError(status, body),
     });
     invalidateOpenDesignStatusCache();
-    return res;
+    const { reasoning: _ignoredReasoning, ...safeRes } = res;
+    return safeRes;
   } catch (error) {
     if (opts.signal?.aborted || error instanceof LinkError) throw error;
     throw new LinkError();

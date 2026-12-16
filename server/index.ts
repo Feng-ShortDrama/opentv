@@ -15,6 +15,7 @@ import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
+import { optimizeNodePrompt } from './prompt-optimizer.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AgentPermissionMode,
@@ -25,9 +26,11 @@ import type {
   AssetRef,
   AssetRole,
   CanvasDocument,
+  EditorTimelineState,
   LocalAgentInfo,
   MaterialCategory,
   ModelModality,
+  NodeType,
   ProjectMetadata,
   ProviderConfig,
   UserSettingsConfig,
@@ -65,8 +68,12 @@ import {
   buildSrtFromShots,
   ffmpegMedia,
   getMediaToolStatus,
+  type StitchAudioInput,
+  type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
+import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
 import {
   buildScultaAsset,
   getScultaStatus,
@@ -250,6 +257,27 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
     case 'auto':
     default:
       return { width: 1080, height: 1920 };
+  }
+}
+
+function dimensionsForTimeline(
+  aspectRatio: AspectRatio | undefined,
+  resolution: '720p' | '1080p' | undefined,
+): { width: number; height: number } {
+  const is1080 = resolution === '1080p';
+  switch (aspectRatio) {
+    case '16:9':
+      return is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+    case '1:1':
+      return is1080 ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
+    case '4:3':
+      return is1080 ? { width: 1440, height: 1080 } : { width: 960, height: 720 };
+    case '3:4':
+      return is1080 ? { width: 1080, height: 1440 } : { width: 720, height: 960 };
+    case '9:16':
+    case 'auto':
+    default:
+      return is1080 ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
   }
 }
 
@@ -673,6 +701,49 @@ export async function createServer(
   api.patch('/projects/:id', handleProjectUpdate);
   api.put('/projects/:id', handleProjectUpdate);
 
+  api.post('/prompt/optimize', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      prompt?: string;
+      nodeType?: NodeType;
+      mode?: string;
+      aspectRatio?: AspectRatio;
+      locale?: string;
+      styleHints?: string[];
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return c.json({ error: 'Prompt is required' }, 400);
+    }
+    const validNodeTypes: NodeType[] = [
+      'text',
+      'script',
+      'image',
+      'video',
+      'director',
+      'editor',
+      'audio',
+      'stage3d',
+    ];
+    const nodeType: NodeType = validNodeTypes.includes(body.nodeType as NodeType)
+      ? (body.nodeType as NodeType)
+      : 'text';
+    const result = await optimizeNodePrompt(
+      createWorkflowProviderAdapter(providers),
+      {
+        prompt,
+        nodeType,
+        mode: typeof body.mode === 'string' ? body.mode : undefined,
+        aspectRatio: body.aspectRatio,
+        locale: typeof body.locale === 'string' ? body.locale : undefined,
+        styleHints: Array.isArray(body.styleHints)
+          ? body.styleHints.filter((h): h is string => typeof h === 'string' && h.trim().length > 0).slice(0, 6)
+          : undefined,
+      },
+      c.req.raw.signal,
+    );
+    return c.json(result);
+  });
+
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -816,6 +887,52 @@ export async function createServer(
     const canvas = await executor.reconcileCanvasExecutionState(rawCanvas);
     await normalizeCanvasMedia(providers, canvas.nodes);
     return c.json({ canvas });
+  });
+
+  api.on(['GET', 'POST'], '/projects/:id/canvases/:cid/media-health', async (c) => {
+    const projectId = c.req.param('id');
+    const canvasId = c.req.param('cid');
+    const project = await store.getProject(projectId);
+    let canvas = await store.getCanvas(projectId, canvasId);
+    let assets: ConsumedMediaRef[] | undefined;
+    if (c.req.method === 'POST') {
+      // fail-open: request body is optional; fall back to scanning canvas assets when omitted or non-JSON
+      const body = (await c.req.json().catch(() => ({}))) as {
+        canvas?: CanvasDocument;
+        assets?: Array<{ kind?: unknown; relativePath?: unknown; label?: unknown }>;
+      };
+      if (body.canvas && typeof body.canvas === 'object' && Array.isArray(body.canvas.nodes)) {
+        canvas = body.canvas;
+      }
+      if (Array.isArray(body.assets) && body.assets.length <= 1000) {
+        const validKinds = new Set<MediaInputKind>(['image', 'video', 'audio']);
+        assets = [];
+        for (const item of body.assets) {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof item.kind !== 'string' ||
+            !validKinds.has(item.kind as MediaInputKind) ||
+            typeof item.relativePath !== 'string' ||
+            !item.relativePath.trim()
+          ) {
+            continue;
+          }
+          assets.push({
+            kind: item.kind as MediaInputKind,
+            relativePath: item.relativePath.trim(),
+            label: typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim()
+              : path.basename(item.relativePath.trim()),
+          });
+        }
+      }
+    }
+    const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
+      signal: c.req.raw.signal,
+      assets,
+    });
+    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
   });
 
   api.put('/projects/:id/canvases/:cid', async (c) => {
@@ -1030,8 +1147,15 @@ export async function createServer(
       buffer = Buffer.from(await c.req.arrayBuffer());
     }
 
+    if (!buffer.length) {
+      return c.json({ error: 'Uploaded file cannot be empty' }, 400);
+    }
+    if (buffer.length > 50 * 1024 * 1024) {
+      return c.json({ error: 'Uploaded file exceeds 50 MB limit' }, 413);
+    }
+
     return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async () => {
-      const asset = await store.saveAssetBuffer(projectId, {
+      let asset = await store.saveAssetBuffer(projectId, {
         buffer,
         filename,
         kind: kind ?? inferAssetKindFromFilename(filename),
@@ -1042,6 +1166,24 @@ export async function createServer(
         nodeId,
         source: 'uploaded',
       });
+
+      const isSvg = filename.toLowerCase().endsWith('.svg') || mimeType?.toLowerCase().includes('svg');
+      if ((asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'image') && !isSvg) {
+        try {
+          const absPath = await store.resolveAssetAbsolutePath(projectId, asset.relativePath);
+          const probe = await ffmpegMedia.probeMedia(absPath);
+          if (probe.width > 0 || probe.height > 0 || probe.durationSec > 0) {
+            asset = await store.registerExistingAsset(projectId, asset.relativePath, {
+              ...asset,
+              width: probe.width || asset.width,
+              height: probe.height || asset.height,
+              durationSec: probe.durationSec || asset.durationSec,
+            });
+          }
+        } catch {
+          // Optional media probe — never fail upload if ffprobe is unavailable or unsupported
+        }
+      }
 
       emitEvent({
         type: 'assets:updated',
@@ -1150,6 +1292,55 @@ export async function createServer(
     });
   });
 
+  app.get('/api/projects/:id/media/probe', async (c) => {
+    const projectId = c.req.param('id');
+    const relPath = c.req.query('path')?.trim() || '';
+    if (!relPath) {
+      return c.json({ error: 'Query param "path" is required' }, 400);
+    }
+
+    let absPath: string;
+    try {
+      absPath = await store.resolveAssetAbsolutePath(projectId, relPath);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Forbidden path' },
+        403,
+      );
+    }
+
+    if (!existsSync(absPath)) {
+      return c.json({ error: 'Asset file not found' }, 404);
+    }
+
+    try {
+      const probe = await ffmpegMedia.probeMedia(absPath);
+      return c.json({
+        durationSec: probe.durationSec,
+        width: probe.width,
+        height: probe.height,
+        hasAudio: probe.hasAudio,
+        hasVideo: probe.hasVideo,
+        ...(probe.fps !== undefined ? { fps: probe.fps } : {}),
+      });
+    } catch {
+      const ext = path.extname(absPath).toLowerCase();
+      const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.svg'].includes(ext);
+      const isAudio = ['.mp3', '.wav', '.aac', '.m4a', '.ogg', '.flac'].includes(ext);
+      const indexed = await store
+        .listProjectAssets(projectId)
+        .then((items) => items.find((item) => item.relativePath === relPath))
+        .catch(() => undefined);
+      return c.json({
+        durationSec: indexed?.durationSec ?? 0,
+        width: indexed?.width ?? 0,
+        height: indexed?.height ?? 0,
+        hasAudio: isAudio,
+        hasVideo: isImage || indexed?.kind === 'video' || indexed?.kind === 'image',
+      });
+    }
+  });
+
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
   api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
@@ -1191,8 +1382,8 @@ export async function createServer(
         jobId,
         idempotencyKey,
         expectedRevision,
-        ...(jobId ? {} : { signal }),
         overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+        signal,
         tracking: {
           ctx,
           caller: 'ui',
@@ -1255,7 +1446,7 @@ export async function createServer(
         expectedRevision: body.expectedRevision,
         concurrency: body.concurrency,
         stopOnError: body.stopOnError,
-        ...(jobId ? {} : { signal }),
+        signal,
         tracking: {
           ctx,
           caller: 'ui',
@@ -1277,6 +1468,10 @@ export async function createServer(
       subtitles?: SubtitleCue[];
       generateSrt?: boolean;
       burnSubtitles?: boolean;
+      timeline?: EditorTimelineState;
+      keepClipAudio?: boolean;
+      resolution?: '720p' | '1080p';
+      fps?: number;
     };
 
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
@@ -1284,86 +1479,178 @@ export async function createServer(
       const project = await store.getProject(projectId);
       let canvas = await store.getCanvas(projectId, canvasId);
 
-      const clipRelPaths: string[] = body.clipPaths?.length
-        ? body.clipPaths
-        : [...canvas.nodes]
-            .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
-            .sort((a, b) =>
-              Math.abs(a.position.y - b.position.y) > 20
-                ? a.position.y - b.position.y
-                : a.position.x - b.position.x,
-            )
-            .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
+      const timeline = body.timeline;
+      const absClips: StitchClipInput[] = [];
+      let absAudios: StitchAudioInput[] = [];
+      let resolvedSrt = body.subtitlesSrt;
+      let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
-      if (clipRelPaths.length === 0) {
-        // Fall back to generated image frames if no video clips exist yet
-        for (const n of [...canvas.nodes].sort((a, b) =>
-          Math.abs(a.position.y - b.position.y) > 20
-            ? a.position.y - b.position.y
-            : a.position.x - b.position.x,
-        )) {
-          if (n.type === 'image' && n.data.outputAssets?.length) {
-            clipRelPaths.push(n.data.outputAssets[0].relativePath);
-          }
+      if (timeline) {
+        const videoTimelineClips = [...timeline.clips]
+          .filter((cl) => cl.track === 'video')
+          .sort((a, b) => a.startSec - b.startSec);
+
+        if (videoTimelineClips.length === 0) {
+          const error = '没有可合并的视频或画面片段，请先添加片段到时间线。';
+          if (submittedId) throw new Error(error);
+          return Response.json({ error }, { status: 400 });
         }
-      }
 
-      if (clipRelPaths.length === 0) {
-        const error = '没有可合并的视频或画面片段，请先生成镜头。';
-        if (submittedId) throw new Error(error);
-        return Response.json({ error }, { status: 400 });
-      }
+        for (const cl of videoTimelineClips) {
+          const abs = path.isAbsolute(cl.assetPath)
+            ? cl.assetPath
+            : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+          absClips.push({
+            path: abs,
+            trimStartSec: cl.trimStartSec,
+            trimEndSec: cl.trimEndSec,
+            durationSec: cl.durationSec,
+            speed: cl.speed,
+            volume: cl.volume,
+            muted: cl.muted,
+            brightness: cl.brightness,
+            contrast: cl.contrast,
+            saturation: cl.saturation,
+            filterPreset: cl.filterPreset,
+            transitionIn: cl.transitionIn,
+            transitionDurationSec: cl.transitionDurationSec,
+          });
+        }
 
-      const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
-        body.audioPaths?.length
-          ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+        for (const cl of timeline.clips) {
+          if (cl.track === 'video' || cl.muted) continue;
+          const abs = path.isAbsolute(cl.assetPath)
+            ? cl.assetPath
+            : await store.resolveAssetAbsolutePath(projectId, cl.assetPath);
+          const role: 'voiceover' | 'bgm' | 'sfx' =
+            cl.track === 'audio-bgm' ? 'bgm' : cl.track === 'audio-sfx' ? 'sfx' : 'voiceover';
+          absAudios.push({
+            path: abs,
+            role,
+            startSec: cl.startSec,
+            trimStartSec: cl.trimStartSec,
+            durationSec: cl.durationSec,
+            volume: cl.volume ?? (role === 'bgm' ? 0.25 : 1.0),
+          });
+        }
+
+        if (timeline.subtitles?.length) {
+          subtitleCues = timeline.subtitles.map((s) => ({
+            startSec: s.startSec,
+            endSec: s.endSec,
+            text: s.text,
+          }));
+          resolvedSrt = buildSrtFromCues(subtitleCues);
+        }
+      } else {
+        const clipRelPaths: string[] = body.clipPaths?.length
+          ? body.clipPaths
           : [...canvas.nodes]
-              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+              .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
               .sort((a, b) =>
                 Math.abs(a.position.y - b.position.y) > 20
                   ? a.position.y - b.position.y
                   : a.position.x - b.position.x,
               )
-              .flatMap((n) =>
-                n.data.outputAssets!.map((a) => ({
-                  path: a.relativePath,
-                  role:
-                    n.data.audioTrackKind ??
-                    (a.role === 'bgm'
-                      ? ('bgm' as const)
-                      : a.role === 'sfx'
-                        ? ('sfx' as const)
-                        : ('voiceover' as const)),
-                })),
-              );
+              .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
 
-      const absClips: Array<{ path: string }> = [];
-      for (const rel of clipRelPaths) {
-        const abs = path.isAbsolute(rel)
-          ? rel
-          : await store.resolveAssetAbsolutePath(projectId, rel);
-        absClips.push({ path: abs });
+        if (clipRelPaths.length === 0) {
+          // Fall back to generated image frames if no video clips exist yet
+          for (const n of [...canvas.nodes].sort((a, b) =>
+            Math.abs(a.position.y - b.position.y) > 20
+              ? a.position.y - b.position.y
+              : a.position.x - b.position.x,
+          )) {
+            if (n.type === 'image' && n.data.outputAssets?.length) {
+              clipRelPaths.push(n.data.outputAssets[0].relativePath);
+            }
+          }
+        }
+
+        if (clipRelPaths.length === 0) {
+          const error = '没有可合并的视频或画面片段，请先生成镜头。';
+          if (submittedId) throw new Error(error);
+          return Response.json({ error }, { status: 400 });
+        }
+
+        const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
+          body.audioPaths?.length
+            ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
+            : [...canvas.nodes]
+                .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+                .sort((a, b) =>
+                  Math.abs(a.position.y - b.position.y) > 20
+                    ? a.position.y - b.position.y
+                    : a.position.x - b.position.x,
+                )
+                .flatMap((n) =>
+                  n.data.outputAssets!.map((a) => ({
+                    path: a.relativePath,
+                    role:
+                      n.data.audioTrackKind ??
+                      (a.role === 'bgm'
+                        ? ('bgm' as const)
+                        : a.role === 'sfx'
+                          ? ('sfx' as const)
+                          : ('voiceover' as const)),
+                  })),
+                );
+
+        for (const rel of clipRelPaths) {
+          const abs = path.isAbsolute(rel)
+            ? rel
+            : await store.resolveAssetAbsolutePath(projectId, rel);
+          absClips.push({ path: abs });
+        }
+
+        const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
+        for (const entry of audioRelPaths) {
+          const abs = path.isAbsolute(entry.path)
+            ? entry.path
+            : await store.resolveAssetAbsolutePath(projectId, entry.path);
+          rawAudios.push({
+            path: abs,
+            role: entry.role,
+            volume: entry.role === 'bgm' ? 0.25 : 1.0,
+          });
+        }
+        signal?.throwIfAborted();
+        absAudios = await ffmpegMedia.alignSequentialAudioTracks(
+          absClips,
+          rawAudios,
+          signal,
+        );
       }
 
-      const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
-      for (const entry of audioRelPaths) {
-        const abs = path.isAbsolute(entry.path)
-          ? entry.path
-          : await store.resolveAssetAbsolutePath(projectId, entry.path);
-        rawAudios.push({
-          path: abs,
-          role: entry.role,
-          volume: entry.role === 'bgm' ? 0.25 : 1.0,
-        });
-      }
       signal?.throwIfAborted();
-      const absAudios = await ffmpegMedia.alignSequentialAudioTracks(
-        absClips,
-        rawAudios,
-        signal,
+      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif']);
+      await assertValidMediaInputs(
+        [
+          ...absClips.map((clip) => ({
+            absPath: clip.path,
+            kind: (imageExts.has(path.extname(clip.path).toLowerCase()) ? 'image' : 'video') as MediaInputKind,
+            label: path.basename(clip.path),
+            relativePath: path.relative(project.rootDir, clip.path) || path.basename(clip.path),
+          })),
+          ...absAudios.map((track) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(track.path),
+            relativePath: path.relative(project.rootDir, track.path) || path.basename(track.path),
+          })),
+        ],
+        { signal },
       );
 
-      const dims = dimensionsForAspectRatio(body.aspectRatio ?? project.aspectRatio);
+      const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
+      const effectiveResolution = timeline?.resolution ?? body.resolution;
+      const dims =
+        timeline || effectiveResolution
+          ? dimensionsForTimeline(effectiveAspectRatio, effectiveResolution ?? '720p')
+          : dimensionsForAspectRatio(effectiveAspectRatio);
+      const effectiveFps = timeline?.fps ?? body.fps ?? 24;
+      const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
+
       const outName = body.outputName?.trim()
         ? body.outputName.trim().endsWith('.mp4')
           ? body.outputName.trim()
@@ -1377,11 +1664,10 @@ export async function createServer(
       const newVideo = inVideoDir && !existsSync(absOutputPath);
       const newSidecar = inVideoDir && !existsSync(sidecarPath);
 
-      let resolvedSrt = body.subtitlesSrt;
-      if (!resolvedSrt && body.subtitles?.length) {
-        resolvedSrt = buildSrtFromCues(body.subtitles);
+      if (!resolvedSrt && subtitleCues?.length) {
+        resolvedSrt = buildSrtFromCues(subtitleCues);
       }
-      if (!resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
+      if (!resolvedSrt && (body.generateSrt || body.burnSubtitles || timeline?.burnSubtitles)) {
         const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
         if (shots.length > 0) {
           resolvedSrt = buildSrtFromShots(shots);
@@ -1411,9 +1697,10 @@ export async function createServer(
           outputPath: absOutputPath,
           width: dims.width,
           height: dims.height,
-          fps: 24,
+          fps: effectiveFps,
+          keepClipAudio: effectiveKeepClipAudio,
           subtitlesSrt: resolvedSrt,
-          subtitles: body.subtitles,
+          subtitles: subtitleCues,
         });
         if (signal.aborted) {
           if (newVideo && stitched.outputPath === absOutputPath) await rm(absOutputPath, { force: true });
@@ -2085,6 +2372,12 @@ export async function createServer(
     return c.json({ tasks });
   });
 
+  api.get('/projects/:id/files', async (c) => {
+    const projectId = c.req.param('id');
+    const files = await store.listProjectFiles(projectId);
+    return c.json({ files });
+  });
+
   api.get('/projects/:id/files/content', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path')?.trim() || '';
@@ -2209,12 +2502,14 @@ export async function createServer(
     const body = (await c.req.json()) as {
       approvalId: string;
       decision: 'approve' | 'deny' | 'session';
+      alwaysAllow?: boolean;
     };
     const session = await agentRuntime.approveAction(
       c.req.param('id'),
       c.req.param('sid'),
       body.approvalId,
       body.decision,
+      Boolean(body.alwaysAllow),
     );
     if (!session) return c.json({ error: 'Session not found' }, 404);
     return c.json({ session });

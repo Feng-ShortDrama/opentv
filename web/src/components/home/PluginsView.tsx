@@ -18,7 +18,8 @@ import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
-import './plugins-view.css';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import pluginsViewCss from './plugins-view.css?inline';
 
 interface BuiltInSkillItem {
   id: string;
@@ -162,6 +163,7 @@ export function PluginsView() {
 
   return (
     <div className="otv-plugins-page" data-testid="plugins-view">
+      <LazyStyle id="otv-plugins-view" css={pluginsViewCss} />
       {/* Minimal Header */}
       <div className="otv-plugins-header">
         <h1 className="otv-page-title">{t.plugins.title}</h1>

@@ -48,6 +48,8 @@ import {
   formatWorkspaceScope,
 } from '../../utils/accountBilling';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
+import { AgentModelPicker } from '../agent/AgentModelPicker';
+import { McpClientAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
@@ -163,8 +165,10 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const loginPolling = useAppStore((s) => s.loginPolling);
   const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
   const accountAction = useAppStore(showAccountAction);
+  const pricing = useAppStore(showPricing);
   const summary = useAppStore((s) => s.billing);
   const standalone = useAppStore((s) => s.standalone);
   const defaults = useAppStore((s) => s.modelDefaults);
@@ -188,7 +192,6 @@ export function SettingsCenter() {
   const setDefaultModel = useAppStore((s) => s.setDefaultModel);
   const setDefaultAgent = useAppStore((s) => s.setDefaultAgent);
   const openModal = useAppStore((s) => s.openModal);
-  const pricing = useAppStore(showPricing);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [navSearch, setNavSearch] = useState('');
@@ -258,15 +261,18 @@ export function SettingsCenter() {
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner">
-            <div className="otv-sc-page-header">
-              <h1 className="otv-sc-page-title">
-                {isZh ? '本地视频 · MiniMax H3' : 'Local Video · MiniMax H3'}
-              </h1>
-              <p className="otv-sc-page-desc">
-                {isZh
-                  ? '零 API 费用在本机 GPU / Apple Silicon 上运行 MiniMax H3（FreeVideo / ComfyUI / SGLang / h3.c），支持硬件自动体检与一键脚本启动。'
-                  : 'Run MiniMax H3 locally at $0/s on NVIDIA GPU or Apple Silicon via FreeVideo, ComfyUI, SGLang, or h3.c with automatic hardware checks and one-click scripts.'}
-              </p>
+            <div className="otv-sc-page-header otv-sc-page-header--with-icon">
+              <ProviderAvatar providerId="minimax" size="lg" />
+              <div>
+                <h1 className="otv-sc-page-title">
+                  {isZh ? '本地视频 · MiniMax H3' : 'Local Video · MiniMax H3'}
+                </h1>
+                <p className="otv-sc-page-desc">
+                  {isZh
+                    ? '零 API 费用在本机 GPU / Apple Silicon 上运行 MiniMax H3（FreeVideo / ComfyUI / SGLang / h3.c），支持硬件自动体检与一键脚本启动。'
+                    : 'Run MiniMax H3 locally at $0/s on NVIDIA GPU or Apple Silicon via FreeVideo, ComfyUI, SGLang, or h3.c with automatic hardware checks and one-click scripts.'}
+                </p>
+              </div>
             </div>
             <LocalH3Card />
           </div>
@@ -305,20 +311,24 @@ export function SettingsCenter() {
             <div className="otv-sc-card">
               <div className="otv-sc-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-12)', minWidth: 0, flex: '1 1 auto' }}>
-                  <Avatar
-                    size="md"
-                    variant={accountStatus?.signedIn ? 'accent' : 'neutral'}
-                    fallback={accountAvatarInitial}
-                    alt={accountStatus?.displayName || accountStatus?.email || 'OpenTV'}
-                  />
+                  {accountStatus?.signedIn ? (
+                    <Avatar
+                      size="md"
+                      variant="accent"
+                      fallback={accountAvatarInitial}
+                      alt={accountStatus.displayName || accountStatus.email || 'OpenTV'}
+                    />
+                  ) : (
+                    <ProviderAvatar providerId="opendesign" size="lg" />
+                  )}
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-detail-title-row">
                       <span className="otv-sc-row-label">
                         {accountStatus?.signedIn
                           ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
-                          : isZh
-                            ? '未登录 OpenDesign'
-                            : 'Not signed in'}
+                          : loginPolling
+                            ? (isZh ? '正在同步登录状态…' : 'Checking sign-in status…')
+                            : (isZh ? '未登录 OpenDesign' : 'Not signed in')}
                       </span>
                       <span
                         className={
@@ -797,40 +807,31 @@ export function SettingsCenter() {
               </div>
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '当前默认 Agent' : 'Active default Agent'}</div>
+                  <div className="otv-sc-row-label">{isZh ? '当前默认 Agent 与模型' : 'Active default Agent & model'}</div>
                   <div className="otv-sc-row-desc">
                     {isZh
-                      ? '支持内置导演 Agent 以及本机已安装的 Antigravity / Codex / Claude Code 等'
-                      : 'Choose the built-in Director or any installed local CLI Agent.'}
+                      ? '支持内置导演 Agent 以及本机已安装的 Antigravity / Codex / Claude Code 等，可同时预设默认模型与思考强度'
+                      : 'Choose the built-in Director or any installed local CLI Agent, along with its default model and thinking effort.'}
                   </div>
                 </div>
-                <SelectDropdown
-                  size="sm"
-                  placement="bottom-end"
-                  style={{ minWidth: 200, maxWidth: 260 }}
-                  value={
+                <AgentModelPicker
+                  agentId={
                     !userSettings.defaultAgent?.agentId ||
                     userSettings.defaultAgent.agentId === 'builtin' ||
                     userSettings.defaultAgent.agentId === 'native'
                       ? 'opentv-native'
                       : userSettings.defaultAgent.agentId
                   }
-                  ariaLabel={isZh ? '当前默认 Agent' : 'Active default Agent'}
-                  onValueChange={async (val) => {
-                    await setDefaultAgent(val);
-                    pushToast(isZh ? '已更新默认 Agent' : 'Default Agent updated', 'success');
+                  modelId={userSettings.defaultAgent?.modelId || 'default'}
+                  reasoning={userSettings.defaultAgent?.reasoning}
+                  side="bottom"
+                  align="end"
+                  isZh={isZh}
+                  testId="settings-default-agent-picker"
+                  onSelect={async (next) => {
+                    await setDefaultAgent(next.agentId, next.modelId, next.reasoning);
+                    pushToast(isZh ? '已更新默认 Agent 与模型' : 'Default Agent & model updated', 'success');
                   }}
-                  options={[
-                    {
-                      value: 'opentv-native',
-                      label: isZh ? 'OpenTV 内置导演 Agent' : 'OpenTV Built-in Director',
-                    },
-                    ...localAgents.map((a) => ({
-                      value: a.id,
-                      disabled: !a.installed,
-                      label: `${a.label} ${a.installed ? (isZh ? '（已安装）' : '(Installed)') : isZh ? '（未安装）' : '(Not installed)'}`,
-                    })),
-                  ]}
                 />
               </div>
             </div>
@@ -911,6 +912,7 @@ export function SettingsCenter() {
                               return {
                                 value: modelKey(m),
                                 disabled: !available,
+                                icon: <ModelAvatar modelId={m.id} providerId={m.providerId} size="xs" />,
                                 label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,
                               };
                             })
@@ -984,11 +986,14 @@ export function SettingsCenter() {
             {clients.length > 0 && (
               <div className="otv-sc-card">
                 <div className="otv-sc-card-head">
-                  <div>
-                    <h2 className="otv-sc-card-title">{isZh ? '客户端配置片段' : 'Client configuration'}</h2>
-                    <p className="otv-sc-card-sub">
-                      {selectedClient?.pathHint || (isZh ? '粘贴到对应 Agent 的 MCP 配置文件中' : 'Paste into your Agent MCP config file.')}
-                    </p>
+                  <div className="otv-sc-detail-ident">
+                    <McpClientAvatar clientId={selectedClient?.id} hostId={selectedClient?.hostId} size="md" />
+                    <div>
+                      <h2 className="otv-sc-card-title">{isZh ? '客户端配置片段' : 'Client configuration'}</h2>
+                      <p className="otv-sc-card-sub">
+                        {selectedClient?.pathHint || (isZh ? '粘贴到对应 Agent 的 MCP 配置文件中' : 'Paste into your Agent MCP config file.')}
+                      </p>
+                    </div>
                   </div>
                   {selectedClient && (
                     <Button
@@ -1014,7 +1019,8 @@ export function SettingsCenter() {
                     <TabsList aria-label={isZh ? 'MCP 客户端' : 'MCP clients'}>
                       {clients.map((c) => (
                         <TabsTrigger key={c.id} value={c.id}>
-                          {c.name}
+                          <McpClientAvatar clientId={c.id} hostId={c.hostId} size="xs" />
+                          <span>{c.name}</span>
                         </TabsTrigger>
                       ))}
                     </TabsList>

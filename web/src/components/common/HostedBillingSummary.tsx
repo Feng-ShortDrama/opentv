@@ -13,7 +13,7 @@ export function HostedBillingSummary({ balanceTestId }: { balanceTestId: string 
   return (
     <div className="otv-kpi-strip">
       <div className="otv-kpi-cell">
-        <span className="otv-kpi-label">{workspace || t.app.memberCenter}</span>
+        <span className="otv-kpi-label">{workspace || (isZh ? '套餐方案' : 'Plan')}</span>
         <div className="otv-kpi-value">{formatPlanTierLabel(plan, isZh) ?? '—'}</div>
       </div>
       <div className="otv-kpi-cell">

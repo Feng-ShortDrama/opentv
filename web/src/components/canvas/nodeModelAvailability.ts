@@ -2,12 +2,15 @@ import {
   accountModality,
   accountVideoMode,
   missingAccountRequirement,
+  requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
 import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
 import {
   compatibleMediaFallback,
+  isArkMediaModel,
   isArkProvider,
   KEY_REQUIRED_PRESETS,
+  requiresCompatibleKey,
 } from '../../../../shared/compatible-provider.ts';
 import {
   isModelAvailable,
@@ -15,7 +18,7 @@ import {
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
 } from '../../../../shared/model-capabilities.ts';
-import { resolveModelAlias } from '../../../../shared/model-presets.ts';
+import { findCuratedModel, resolveModelAlias } from '../../../../shared/model-presets.ts';
 import {
   normalizeAudioMode,
   normalizeImageMode,
@@ -170,7 +173,7 @@ function providerSatisfiesNodeWithoutAccount(
   if (provider.kind === 'opendesign-account') return false;
   if (provider.kind === 'openai-compatible') {
     if (!provider.baseUrl?.trim()) return false;
-    if (KEY_REQUIRED_PRESETS.has(provider.id) && !provider.hasApiKey && !provider.apiKey?.trim()) return false;
+    if (requiresCompatibleKey(provider.id, provider.baseUrl) && !provider.hasApiKey && !provider.apiKey?.trim()) return false;
     return true;
   }
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
@@ -249,9 +252,226 @@ function pickAvailableByokModel(
 function hasConfiguredCompatibleTextProvider(providers: readonly ProviderConfig[]): boolean {
   return providers.some((p) => {
     if (p.kind !== 'openai-compatible' || !p.enabled || !p.baseUrl?.trim()) return false;
-    if (KEY_REQUIRED_PRESETS.has(p.id) && !p.hasApiKey && !p.apiKey?.trim()) return false;
+    if (requiresCompatibleKey(p.id, p.baseUrl) && !p.hasApiKey && !p.apiKey?.trim()) return false;
     return true;
   });
+}
+
+function isByokProviderConfigured(provider: ProviderConfig | undefined): boolean {
+  if (!provider || !provider.enabled || provider.kind === 'opendesign-account') return false;
+  if (provider.kind === 'local-video') return true;
+  if (provider.kind === 'openai-compatible') {
+    if (!provider.baseUrl?.trim()) return false;
+    if (requiresCompatibleKey(provider.id, provider.baseUrl) && !provider.hasApiKey && !provider.apiKey?.trim()) {
+      return false;
+    }
+    return true;
+  }
+  return Boolean(provider.hasApiKey || provider.apiKey?.trim());
+}
+
+function resolveProviderDisplayName(
+  providerId: string,
+  provider: ProviderConfig | undefined,
+  isZh: boolean,
+): string {
+  const rawName = provider?.name?.trim();
+  if (isArkProvider(providerId, provider?.baseUrl ?? '')) {
+    if (!rawName || rawName === 'Volcengine Ark') {
+      return isZh ? '火山方舟（Volcengine Ark）' : 'Volcengine Ark';
+    }
+    return rawName;
+  }
+  if (rawName) return rawName;
+  if (providerId === 'atlascloud') return 'AtlasCloud';
+  if (providerId === 'fal') return 'fal.ai';
+  if (providerId === 'wavespeed') return 'WaveSpeedAI';
+  if (providerId === 'openai') return 'OpenAI';
+  if (providerId === 'openrouter') return 'OpenRouter';
+  if (providerId === 'gemini') return 'Gemini';
+  if (providerId === 'deepseek') return 'DeepSeek';
+  if (providerId === 'new-api') return 'New API';
+  return providerId;
+}
+
+interface ExplicitByokTarget {
+  providerId: string;
+  provider?: ProviderConfig;
+  kind: 'atlascloud' | 'fal' | 'wavespeed' | 'ark' | 'openai-compatible' | 'unknown';
+  strictProvider: boolean;
+}
+
+function resolveExplicitByokTarget(params: {
+  node: CanvasNode;
+  nodeModality: ModelModality;
+  modelId?: string;
+  providers: readonly ProviderConfig[];
+  currentModelUsesConfiguredByok?: boolean;
+}): ExplicitByokTarget | undefined {
+  const { node, nodeModality, modelId, providers, currentModelUsesConfiguredByok } = params;
+  const rawProviderId = node.data.providerId?.trim() || '';
+  const explicitModel = node.data.model?.trim() || '';
+  const effectiveModel = explicitModel || (rawProviderId ? '' : (modelId?.trim() ?? ''));
+
+  if (explicitModel.startsWith('opendesign:') || (!rawProviderId && effectiveModel.startsWith('opendesign:'))) {
+    return undefined;
+  }
+  if (effectiveModel && isLocalVideoModelId(effectiveModel)) return undefined;
+  if (rawProviderId === 'opendesign-account') return undefined;
+
+  if (/^fal:/i.test(effectiveModel)) {
+    const provider = providers.find((p) => p.id === 'fal' || p.kind === 'fal');
+    return { providerId: provider?.id ?? 'fal', provider, kind: 'fal', strictProvider: true };
+  }
+  if (/^wavespeed:/i.test(effectiveModel)) {
+    const provider = providers.find((p) => p.id === 'wavespeed' || p.kind === 'wavespeed');
+    return { providerId: provider?.id ?? 'wavespeed', provider, kind: 'wavespeed', strictProvider: true };
+  }
+  // If an unpinned model already resolved to a configured BYOK relay (e.g. OPEND-7178 full relay ID), preserve it.
+  if (!rawProviderId && currentModelUsesConfiguredByok) {
+    return undefined;
+  }
+  if (!rawProviderId && nodeModality !== 'text' && effectiveModel.includes('/')) {
+    const prefix = effectiveModel.slice(0, effectiveModel.indexOf('/'));
+    if (isArkProvider(prefix, '')) {
+      const provider = providers.find((p) => p.id === prefix);
+      return { providerId: prefix, provider, kind: 'ark', strictProvider: true };
+    }
+  }
+
+  if (rawProviderId) {
+    const provider = providers.find((p) => p.id === rawProviderId);
+    if (provider?.kind === 'opendesign-account' || provider?.kind === 'local-video') {
+      return undefined;
+    }
+    if (provider?.kind === 'atlascloud' || rawProviderId === 'atlascloud') {
+      return { providerId: rawProviderId, provider, kind: 'atlascloud', strictProvider: false };
+    }
+    if (provider?.kind === 'fal' || rawProviderId === 'fal') {
+      return { providerId: rawProviderId, provider, kind: 'fal', strictProvider: true };
+    }
+    if (provider?.kind === 'wavespeed' || rawProviderId === 'wavespeed') {
+      return { providerId: rawProviderId, provider, kind: 'wavespeed', strictProvider: true };
+    }
+    if (isArkProvider(rawProviderId, provider?.baseUrl ?? '')) {
+      return { providerId: rawProviderId, provider, kind: 'ark', strictProvider: true };
+    }
+    if (provider?.kind === 'openai-compatible' || KEY_REQUIRED_PRESETS.has(rawProviderId)) {
+      return { providerId: rawProviderId, provider, kind: 'openai-compatible', strictProvider: true };
+    }
+    return { providerId: rawProviderId, provider, kind: 'unknown', strictProvider: true };
+  }
+
+  if (effectiveModel && isArkMediaModel(node.type, effectiveModel)) {
+    const arkProviders = providers.filter(
+      (p) => p.kind === 'openai-compatible' && isArkProvider(p.id, p.baseUrl ?? ''),
+    );
+    const configuredArk = arkProviders.find((p) => isByokProviderConfigured(p));
+    const arkProvider = configuredArk ?? arkProviders[0];
+    return {
+      providerId: arkProvider?.id ?? 'volcengine-ark',
+      provider: arkProvider,
+      kind: 'ark',
+      strictProvider: false,
+    };
+  }
+
+  return undefined;
+}
+
+function formatExplicitByokReason(params: {
+  target: ExplicitByokTarget;
+  nodeModality: ModelModality;
+  modelLabel?: string;
+  hasOtherWorkspaceModels?: boolean;
+  isZh: boolean;
+}): string {
+  const { target, nodeModality, modelLabel, hasOtherWorkspaceModels, isZh } = params;
+  const { provider } = target;
+  const providerName = resolveProviderDisplayName(target.providerId, provider, isZh);
+
+  if (target.kind === 'unknown') {
+    return isZh
+      ? `当前节点指定的供应商「${providerName}」未配置或已移除，请在设置中配置该供应商或换一个可用模型。`
+      : `Provider "${providerName}" specified by this node is not configured. Configure it in Settings or switch to an available model.`;
+  }
+
+  const needsKey =
+    target.kind === 'atlascloud' ||
+    target.kind === 'fal' ||
+    target.kind === 'wavespeed' ||
+    target.kind === 'ark' ||
+    requiresCompatibleKey(target.providerId, provider?.baseUrl ?? '');
+  const hasKey = Boolean(provider && (provider.hasApiKey || provider.apiKey?.trim()));
+  const isDisabledWithKey = Boolean(provider && !provider.enabled && (!needsKey || hasKey));
+
+  if (!target.strictProvider) {
+    if (modelLabel) {
+      if (isDisabledWithKey) {
+        return isZh
+          ? `当前模型「${modelLabel}」不在当前 OpenDesign 工作区目录中，且 ${providerName} 渠道已停用。请在设置中启用 ${providerName} 或切换其他可用模型。`
+          : `Model "${modelLabel}" is not available in your current OpenDesign workspace catalog and ${providerName} is disabled. Re-enable ${providerName} in Settings or switch to an available model.`;
+      }
+      return isZh
+        ? `当前模型「${modelLabel}」不在当前 OpenDesign 工作区目录中，且尚未配置 ${providerName} API Key。`
+        : `Model "${modelLabel}" is not available in your current OpenDesign workspace catalog and ${providerName} has no API key configured.`;
+    }
+    if (hasOtherWorkspaceModels) {
+      if (isDisabledWithKey) {
+        return isZh
+          ? `当前节点指定的 ${providerName} 渠道已停用，且当前 OpenDesign 工作区没有与此模式匹配的模型。请在设置中启用 ${providerName} 或切换其他可用模型。`
+          : `This node is bound to ${providerName}, which is disabled, and no OpenDesign model in this workspace matches this mode. Re-enable ${providerName} in Settings or switch models.`;
+      }
+      return isZh
+        ? `当前节点指定的 ${providerName} 尚未配置 API Key，且当前 OpenDesign 工作区没有与此模式匹配的模型。`
+        : `This node is bound to ${providerName}, which has no API key configured, and no OpenDesign model in this workspace matches this mode.`;
+    }
+    if (isDisabledWithKey) {
+      return isZh
+        ? `当前节点指定的 ${providerName} 渠道已停用，且当前 OpenDesign 工作区没有可用的${MODALITY_ZH[nodeModality]}模型。请在设置中启用 ${providerName}。`
+        : `This node is bound to ${providerName}, which is disabled, and your current OpenDesign workspace has no available ${nodeModality} models. Re-enable ${providerName} in Settings.`;
+    }
+    return isZh
+      ? `当前节点指定的 ${providerName} 尚未配置 API Key，且当前 OpenDesign 工作区没有可用的${MODALITY_ZH[nodeModality]}模型。`
+      : `This node is bound to ${providerName}, which has no API key configured, and your current OpenDesign workspace has no available ${nodeModality} models.`;
+  }
+
+  if (needsKey && !hasKey) {
+    if (modelLabel) {
+      return isZh
+        ? `当前模型「${modelLabel}」尚未配置 ${providerName} API Key，请配置自带 Key 或换一个可用模型。`
+        : `Model "${modelLabel}" requires a ${providerName} API key. Configure your own API key in Settings or switch to an available model.`;
+    }
+    return isZh
+      ? `当前节点指定的 ${providerName} 尚未配置 API Key，请配置自带 Key 或换一个可用模型。`
+      : `This node requires a ${providerName} API key. Configure your own API key in Settings or switch to an available model.`;
+  }
+
+  if (provider && !provider.enabled) {
+    if (modelLabel) {
+      return isZh
+        ? `当前模型「${modelLabel}」所属的 ${providerName} 渠道已停用，请在设置中启用 ${providerName} 或换一个可用模型。`
+        : `${providerName} is disabled for model "${modelLabel}". Re-enable ${providerName} in Settings or switch to an available model.`;
+    }
+    return isZh
+      ? `当前节点指定的 ${providerName} 渠道已停用，请在设置中启用 ${providerName} 或换一个可用模型。`
+      : `${providerName} is disabled for this node. Re-enable ${providerName} in Settings or switch to an available model.`;
+  }
+
+  if (provider?.kind === 'openai-compatible' && !provider.baseUrl?.trim()) {
+    if (modelLabel) {
+      return isZh
+        ? `当前模型「${modelLabel}」所属的 ${providerName} 尚未配置接口地址（Base URL），请在设置中补全配置或换一个可用模型。`
+        : `${providerName} is missing a base URL for model "${modelLabel}". Configure it in Settings or switch to an available model.`;
+    }
+    return isZh
+      ? `当前节点指定的 ${providerName} 尚未配置接口地址（Base URL），请在设置中补全配置或换一个可用模型。`
+      : `${providerName} is missing a base URL for this node. Configure it in Settings or switch to an available model.`;
+  }
+
+  return isZh
+    ? `当前节点指定的 ${providerName} 尚未配置 API Key，请配置自带 Key 或换一个可用模型。`
+    : `This node requires a ${providerName} API key. Configure your own API key in Settings or switch to an available model.`;
 }
 
 export function resolveMappedOpenDesignModel(params: {
@@ -341,7 +561,7 @@ export function evaluateNodeModelAvailability(
   }
 
   const channel = providers.find((item) => item.id === node.data.providerId);
-  if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible') {
+  if (node.type === 'image' && currentModel?.providerKind === 'openai-compatible' && isModelAvailable(currentModel)) {
     const baseUrl = providers.find(item => item.id === currentModel.providerId)?.baseUrl ?? '';
     const { error } = compatibleImageSpec(currentModel.providerId, baseUrl, currentModel, node.data);
     if (error) return { ready: false, catalogState, kind: 'model_disabled', reason: error };
@@ -422,9 +642,16 @@ export function evaluateNodeModelAvailability(
   );
   const hasConfiguredCompatibleText =
     acctModality === 'text' && hasConfiguredCompatibleTextProvider(providers);
+  const explicitByok = resolveExplicitByokTarget({
+    node,
+    nodeModality,
+    modelId,
+    providers,
+    currentModelUsesConfiguredByok,
+  });
   const skipOpenDesignModalityForByok =
     !node.data.model?.startsWith('opendesign:') &&
-    (currentModelUsesConfiguredByok || hasConfiguredCompatibleText);
+    (currentModelUsesConfiguredByok || hasConfiguredCompatibleText || Boolean(explicitByok));
   if (
     odEnabled &&
     catalogState === 'ready' &&
@@ -458,12 +685,15 @@ export function evaluateNodeModelAvailability(
     }
   }
 
-  if (!modelId || isLocalVideoModelId(modelId)) {
+  if (modelId && isLocalVideoModelId(modelId)) {
+    return { ready: true, catalogState };
+  }
+  if (!modelId && !explicitByok) {
     return { ready: true, catalogState };
   }
 
   // 2. Explicit `opendesign:*` pinned models across audio, image, video, and text.
-  if (modelId.startsWith('opendesign:')) {
+  if (!explicitByok && modelId?.startsWith('opendesign:')) {
     const modelLabel = currentModel?.displayName ?? modelId;
     if (!signedIn) {
       // Never falsely lock during cold-start bootstrap or transient account probe errors.
@@ -555,13 +785,16 @@ export function evaluateNodeModelAvailability(
   }
 
   // 3. Non-credential-gated model marked unavailable.
+  const currentModelDisabledReason = currentModel?.disabledReason ?? '';
   const isCredentialGatedByokModel = Boolean(
     currentModel &&
       currentModel.providerKind !== 'opendesign-account' &&
+      currentModel.providerKind !== 'local-video' &&
       (['atlascloud', 'fal', 'wavespeed'].includes(currentModel.providerKind) ||
-        (!signedIn &&
-          currentModel.providerKind === 'openai-compatible' &&
-          KEY_REQUIRED_PRESETS.has(currentModel.providerId))),
+        (currentModel.providerKind === 'openai-compatible' &&
+          (!currentModelDisabledReason || /API key/i.test(currentModelDisabledReason)) &&
+          (!isByokProviderConfigured(currentModelProvider) ||
+            /API key is missing/i.test(currentModelDisabledReason)))),
   );
   if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
     return {
@@ -575,51 +808,92 @@ export function evaluateNodeModelAvailability(
     };
   }
 
-  // 4. Credential-gated BYOK models (AtlasCloud / Fal / Wavespeed).
-  const providerId = node.data.providerId || currentModel?.providerId || 'atlascloud';
-  const provider = providers.find((p) => p.id === providerId);
-  if (!provider || provider.kind === 'local-video' || provider.kind === 'openai-compatible') {
+  // 4. Credential-gated / explicitly bound BYOK models (AtlasCloud / Fal / WaveSpeed / Ark / OpenAI-compatible).
+  const target: ExplicitByokTarget | undefined =
+    explicitByok ??
+    (() => {
+      const fallbackProviderId = currentModel?.providerId || 'atlascloud';
+      const fallbackProvider = providers.find((p) => p.id === fallbackProviderId);
+      if (!fallbackProvider || fallbackProvider.kind === 'local-video' || fallbackProvider.kind === 'opendesign-account') {
+        return undefined;
+      }
+      if (fallbackProvider.kind === 'atlascloud') {
+        return { providerId: fallbackProvider.id, provider: fallbackProvider, kind: 'atlascloud', strictProvider: false };
+      }
+      if (fallbackProvider.kind === 'fal' || fallbackProvider.kind === 'wavespeed') {
+        return { providerId: fallbackProvider.id, provider: fallbackProvider, kind: fallbackProvider.kind, strictProvider: true };
+      }
+      if (fallbackProvider.kind === 'openai-compatible') {
+        return {
+          providerId: fallbackProvider.id,
+          provider: fallbackProvider,
+          kind: isArkProvider(fallbackProvider.id, fallbackProvider.baseUrl ?? '') ? 'ark' : 'openai-compatible',
+          strictProvider: true,
+        };
+      }
+      return undefined;
+    })();
+
+  if (!target || isByokProviderConfigured(target.provider)) {
     return { ready: true, catalogState };
   }
-  const missingKey =
-    ['atlascloud', 'fal', 'wavespeed'].includes(provider.kind) &&
-    (!provider.enabled || !provider.hasApiKey);
-  if (!missingKey) {
-    return { ready: true, catalogState };
-  }
+
   if (odEnabled) {
-    const modelLabel = currentModel?.displayName ?? modelId;
-    // Fal / Wavespeed models never fall back to OpenDesign; require their API key or switching model.
-    if (provider.kind === 'fal' || provider.kind === 'wavespeed') {
+    const explicitModel = node.data.model?.trim() || '';
+    const displayModelId = explicitModel || (!node.data.providerId ? modelId : undefined);
+    const modelLabel =
+      currentModel?.displayName ??
+      (displayModelId ? (findCuratedModel(displayModelId)?.displayName ?? displayModelId) : undefined);
+
+    // Explicit non-AtlasCloud BYOK providers never fall back to OpenDesign; require their key/config or switching model.
+    if (target.strictProvider) {
       return {
         ready: false,
         catalogState,
         kind: 'byok_model_unavailable',
         suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
-        canSwitchWorkspace,
-        reason: isZh
-          ? `当前模型「${modelLabel}」尚未配置 ${provider.name} API Key，请配置自带 Key 或换一个可用模型。`
-          : `Model "${modelLabel}" requires a ${provider.name} API key. Configure your own API key in Settings or switch to an available model.`,
+        canSwitchWorkspace: false,
+        reason: formatExplicitByokReason({
+          target,
+          nodeModality,
+          modelLabel,
+          isZh,
+        }),
       };
     }
-    // Do not falsely lock normal preset AtlasCloud nodes while workspace catalog is loading or failed.
+
+    // Do not falsely lock normal preset AtlasCloud or bare Ark nodes while workspace catalog is loading or failed.
     if (catalogState !== 'ready') {
       return { ready: true, catalogState };
     }
-    if (
-      !odModelsForModality.length &&
-      compatibleMediaFallback(providers, nodeModality, modelId, node.data.providerId)
-    ) {
-      return { ready: true, catalogState: 'ready' };
-    }
-    if (
-      nodeModality === 'text' &&
-      (odModelsForModality.length > 0 || hasConfiguredCompatibleTextProvider(providers))
-    ) {
-      return { ready: true, catalogState: 'ready' };
-    }
     if (mappedOpenDesignModel) {
       return { ready: true, catalogState: 'ready' };
+    }
+    if (target.kind === 'atlascloud') {
+      if (
+        !odModelsForModality.length &&
+        compatibleMediaFallback(providers, nodeModality, explicitModel || undefined, node.data.providerId)
+      ) {
+        return { ready: true, catalogState: 'ready' };
+      }
+      if (
+        nodeModality === 'text' &&
+        (odModelsForModality.length > 0 || hasConfiguredCompatibleTextProvider(providers))
+      ) {
+        return { ready: true, catalogState: 'ready' };
+      }
+      if (!explicitModel && odModelsForModality.length > 0 && !requiresSpecializedModel(node.data)) {
+        const hasModeConstraint = Boolean(node.data.mode || node.data.audioTrackKind);
+        const odSupported = hasModeConstraint
+          ? pickPreferredOpenDesignModel(nodeModality, odModelsForModality, {
+              mode: node.data.mode,
+              audioTrackKind: node.data.audioTrackKind,
+            })
+          : odModelsForModality[0];
+        if (odSupported) {
+          return { ready: true, catalogState: 'ready' };
+        }
+      }
     }
     return {
       ready: false,
@@ -627,9 +901,13 @@ export function evaluateNodeModelAvailability(
       kind: 'byok_model_unavailable',
       suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
       canSwitchWorkspace,
-      reason: isZh
-        ? `当前模型「${modelLabel}」不在当前 OpenDesign 工作区目录中，且尚未配置 ${provider.name} API Key。`
-        : `Model "${modelLabel}" is not available in your current OpenDesign workspace catalog and ${provider.name} has no API key configured.`,
+      reason: formatExplicitByokReason({
+        target,
+        nodeModality,
+        modelLabel,
+        hasOtherWorkspaceModels: odModelsForModality.length > 0,
+        isZh,
+      }),
     };
   }
   return { ready: true, catalogState };

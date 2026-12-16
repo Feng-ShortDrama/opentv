@@ -30,6 +30,7 @@ import {
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type {
   AccountStatus,
   AspectRatio,
@@ -60,6 +61,7 @@ import {
 } from './atlascloud.ts';
 import {
   arkImageInput,
+  clearCompatibleModelsCache,
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
@@ -88,6 +90,7 @@ import {
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
+  getOpenDesignCacheEpoch,
   listOpenDesignModelsWithWarnings,
   listOpenDesignTextModels,
   logoutOpenDesign,
@@ -128,6 +131,7 @@ export interface TextGenerationRequest {
   stream?: boolean;
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
+  onReasoningDelta?: (delta: string) => void | Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -366,11 +370,19 @@ function modalityForNodeType(nodeType: NodeType): ModelModality | null {
 
 export class NoAccountModelError extends Error {
   readonly modality: ModelModality;
+  readonly providerId?: string;
+  readonly providerName?: string;
+  readonly providerDisabled?: boolean;
 
-  constructor(modality: ModelModality) {
-    super(`${missingAccountModelMessage(modality, false)} ${missingAccountModelMessage(modality, true)}`);
+  constructor(modality: ModelModality, missingProvider?: { id: string; name: string; disabled?: boolean }) {
+    super(
+      `${missingAccountModelMessage(modality, false, missingProvider)} ${missingAccountModelMessage(modality, true, missingProvider)}`,
+    );
     this.name = 'NoAccountModelError';
     this.modality = modality;
+    this.providerId = missingProvider?.id;
+    this.providerName = missingProvider?.name;
+    this.providerDisabled = missingProvider?.disabled;
   }
 }
 
@@ -655,6 +667,8 @@ function normalizeDefaultAgent(agent: UserSettingsConfig['defaultAgent']) {
   return agentId === normalizeAgentId(agent?.agentId) ? { ...agent, agentId } : { agentId };
 }
 
+const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
+
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
 function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
@@ -687,10 +701,28 @@ export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
+  private readonly modelCatalogCache = new Map<
+    string,
+    { fetchedAt: number; result: { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] } }
+  >();
+  private readonly modelCatalogInFlight = new Map<
+    string,
+    Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }>
+  >();
+  private modelCatalogEpoch = 0;
+  private lastAccountCacheKey: string | null = null;
+  private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
   constructor(configPath?: string) {
     loadLocalEnvOnce();
     this.configPath = configPath || getOpenTvConfigPath();
+  }
+
+  clearModelCatalogCache(): void {
+    this.modelCatalogEpoch += 1;
+    this.modelCatalogCache.clear();
+    this.modelCatalogInFlight.clear();
+    clearCompatibleModelsCache();
   }
 
   private async readConfigFileState(): Promise<{ config: OpenTvConfigFile; unreadable: boolean }> {
@@ -725,6 +757,7 @@ export class ProviderService {
       try {
         await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
         await renameWithRetry(tmp, this.configPath);
+        this.clearModelCatalogCache();
       } catch (error) {
         await rm(tmp, { force: true }).catch(() => undefined);
         throw error;
@@ -861,7 +894,7 @@ export class ProviderService {
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
       telemetryEnabled,
-      defaultAspectRatio: s.defaultAspectRatio ?? '9:16',
+      defaultAspectRatio: s.defaultAspectRatio ?? '16:9',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
     };
@@ -905,7 +938,7 @@ export class ProviderService {
             : (prev.autoGenerateMultimodal ?? true),
         telemetryEnabled:
           patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : fallbackTelemetryEnabled,
-        defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '9:16',
+        defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '16:9',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:
           patch.customAgentModels !== undefined
@@ -992,9 +1025,15 @@ export class ProviderService {
     const status = await getOpenDesignAccountStatus(refresh, scope);
     const providers = await this.loadInternalProviders();
     const hasByokKey = providers.some(isByokProviderReady);
+    const mode = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
+    const nextKey = `${status.signedIn ? 1 : 0}|${status.userId ?? ''}|${status.workspaceId ?? ''}|${mode}`;
+    if (refresh || (this.lastAccountCacheKey !== null && this.lastAccountCacheKey !== nextKey)) {
+      this.clearModelCatalogCache();
+    }
+    this.lastAccountCacheKey = nextKey;
     return {
       ...status,
-      mode: status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok',
+      mode,
     };
   }
 
@@ -1047,6 +1086,7 @@ export class ProviderService {
   }
 
   async startAccountLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+    this.clearModelCatalogCache();
     const scope = await this.getOpenDesignScopeOptions();
     const status = await startOpenDesignLogin({ ...options, accountScope: scope });
     const providers = await this.loadInternalProviders();
@@ -1058,6 +1098,7 @@ export class ProviderService {
   }
 
   async logoutAccount(): Promise<AccountStatus> {
+    this.clearModelCatalogCache();
     return logoutOpenDesign();
   }
 
@@ -1139,10 +1180,45 @@ export class ProviderService {
     refresh?: boolean;
     signal?: AbortSignal;
   } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
-    const providers = await this.loadInternalProviders();
-    const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
+    const odEpoch = getOpenDesignCacheEpoch();
+    if (this.lastOpenDesignCacheEpoch !== odEpoch) {
+      this.clearModelCatalogCache();
+      this.lastOpenDesignCacheEpoch = odEpoch;
+    }
+    const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
+    const now = Date.now();
+    if (!opts.refresh && !opts.signal) {
+      const cached = this.modelCatalogCache.get(cacheKey);
+      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
+        return { models: cached.result.models, warnings: cached.result.warnings };
+      }
+      const inFlight = this.modelCatalogInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
 
-    return this.collectModelsWithWarnings(enabledProviders, opts);
+    const epoch = this.modelCatalogEpoch;
+    const promise = (async () => {
+      const providers = await this.loadInternalProviders();
+      const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
+      const result = await this.collectModelsWithWarnings(enabledProviders, opts);
+      if (this.modelCatalogEpoch === epoch) {
+        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
+      }
+      return result;
+    })();
+
+    if (!opts.refresh) {
+      this.modelCatalogInFlight.set(cacheKey, promise);
+    }
+    try {
+      return await promise;
+    } finally {
+      if (this.modelCatalogInFlight.get(cacheKey) === promise) {
+        this.modelCatalogInFlight.delete(cacheKey);
+      }
+    }
   }
 
   async listModels(opts: Parameters<ProviderService['listModelsWithWarnings']>[0] = {}): Promise<ModelDescriptor[]> {
@@ -1150,6 +1226,40 @@ export class ProviderService {
     const { models } = await this.listModelsWithWarnings(opts);
     opts.signal?.throwIfAborted();
     return models;
+  }
+
+  /**
+   * Non-blocking catalog lookup for latency-sensitive paths (e.g. system prompt construction).
+   * Returns cached catalog immediately (refreshing in background if stale) and caps cold
+   * remote fetches so slow/unreachable providers never stall Agent turn startup.
+   */
+  async listModelsFast(timeoutMs = 250): Promise<ModelDescriptor[]> {
+    const odEpoch = getOpenDesignCacheEpoch();
+    if (this.lastOpenDesignCacheEpoch !== odEpoch) {
+      this.clearModelCatalogCache();
+      this.lastOpenDesignCacheEpoch = odEpoch;
+    }
+    const cacheKey = '||';
+    const cached = this.modelCatalogCache.get(cacheKey);
+    if (cached) {
+      if (Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+        void this.listModelsWithWarnings({}).catch(() => {});
+      }
+      return cached.result.models;
+    }
+    const fetchPromise = this.listModels({}).catch(() => CURATED_MODELS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        fetchPromise,
+        new Promise<ModelDescriptor[]>((resolve) => {
+          timer = setTimeout(() => resolve(CURATED_MODELS), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async collectModelsWithWarnings(
@@ -1185,6 +1295,7 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             customModels: p.customModels,
+            forceRefresh: opts.refresh,
             signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
           });
           return annotateProviderModels(p, models);
@@ -1392,21 +1503,34 @@ export class ProviderService {
         }
       }
     }
-    if (!text && explicitProviderId && !pinned && explicitProviderId !== 'atlascloud') {
-      throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
-    }
-    if (fallbackModality === 'audio' && pinned && pinned.kind !== 'atlascloud' && providerNeedsApiKey(pinned)) {
-      throw new MissingProviderCredentialsError(`${pinned.name} API key is missing.`);
+    if (!localOnly && explicitProviderId && !requestedOpenDesign && explicitProviderId !== 'atlascloud') {
+      if (!pinned) {
+        if (storedPinned && isArkProvider(storedPinned.id, storedPinned.baseUrl ?? '')) {
+          if (storedPinned.apiKey?.trim()) {
+            throw new MissingArkCredentialsError(`Provider "${storedPinned.id}" is disabled. 请启用火山方舟（Volcengine Ark）。`);
+          }
+          throw new MissingArkCredentialsError();
+        }
+        if (isArkProvider(explicitProviderId, '')) {
+          throw new MissingArkCredentialsError();
+        }
+        throw new MissingProviderCredentialsError(`Provider "${explicitProviderId}" is missing or disabled.`);
+      }
+      if (providerNeedsApiKey(pinned)) {
+        if (isArkProvider(pinned.id, pinned.baseUrl ?? '')) {
+          throw new MissingArkCredentialsError();
+        }
+        throw new MissingProviderCredentialsError(
+          `${pinned.name} API key is missing. 请在模型供应商设置中配置 ${pinned.name} API Key。`,
+        );
+      }
     }
     if (text && rawId && pinned?.kind === 'opendesign-account' && !resolvedId.startsWith('opendesign:')) {
       throw new Error('OpenDesign text model IDs must start with "opendesign:". 请选择 OpenDesign 账户文本模型。');
     }
     if (
-      explicitProviderId &&
-      ((pinned && providerNeedsApiKey(pinned)) ||
-        (!pinned &&
-          (localOnly || (storedPinned && storedPinned.kind !== 'opendesign-account') ||
-            explicitProviderId === 'atlascloud')))
+      (localOnly && explicitProviderId && !pinned) ||
+      (explicitProviderId === 'atlascloud' && ((pinned && providerNeedsApiKey(pinned)) || !pinned))
     ) {
       explicitProviderId = undefined;
     }
@@ -1419,10 +1543,17 @@ export class ProviderService {
       ? []
       : await this.collectModels(candidates, { modality: fallbackModality });
 
+    const matchesExplicitScope = (m: ModelDescriptor): boolean => {
+      if (explicitProviderId) return m.providerId === explicitProviderId;
+      if (!localOnly && originalExplicitProviderId === 'atlascloud') {
+        return m.providerId === 'atlascloud' || m.providerKind === 'opendesign-account';
+      }
+      return true;
+    };
     const exact =
-      allModels.find((m) => m.id === resolvedId && (!explicitProviderId || m.providerId === explicitProviderId)) ??
-      allModels.find((m) => m.id === rawId && (!explicitProviderId || m.providerId === explicitProviderId)) ??
-      allModels.find((m) => m.aliases?.some((a) => a.toLowerCase() === rawId.toLowerCase()));
+      allModels.find((m) => m.id === resolvedId && matchesExplicitScope(m)) ??
+      allModels.find((m) => m.id === rawId && matchesExplicitScope(m)) ??
+      allModels.find((m) => matchesExplicitScope(m) && m.aliases?.some((a) => a.toLowerCase() === rawId.toLowerCase()));
 
     if (exact) {
       if (!isModelAvailable(exact)) {
@@ -1846,13 +1977,38 @@ export class ProviderService {
             throw buildUnavailableModelError(originalDisabled);
           }
         }
-        compat = compatibleMediaFallback(enabled, fallbackModality, resolvedId, explicitProviderId);
-        if (!compat) throw new NoAccountModelError(fallbackModality);
+        compat = text
+          ? (!originalExplicitProviderId || originalExplicitProviderId === 'atlascloud')
+            ? enabled.find((p) => p.kind === 'openai-compatible' && Boolean(p.baseUrl?.trim()) && !providerNeedsApiKey(p))
+            : undefined
+          : compatibleMediaFallback(
+              enabled,
+              fallbackModality,
+              rawId || undefined,
+              originalExplicitProviderId,
+            );
+        if (!compat) {
+          const missingProvider =
+            originalExplicitProviderId &&
+            storedPinned &&
+            storedPinned.kind !== 'opendesign-account' &&
+            (!storedPinned.enabled || providerNeedsApiKey(storedPinned))
+              ? {
+                  id: storedPinned.id,
+                  name: storedPinned.name,
+                  disabled: !storedPinned.enabled && !providerNeedsApiKey(storedPinned),
+                }
+              : undefined;
+          throw new NoAccountModelError(fallbackModality, missingProvider);
+        }
       }
     }
 
+    const allowCompatFallback =
+      !originalExplicitProviderId ||
+      (originalExplicitProviderId === 'atlascloud' && (!rawId || text));
     compat ??=
-      fallbackModality !== 'video'
+      allowCompatFallback && fallbackModality !== 'video'
         ? enabled.find((p) => {
             if (p.kind !== 'openai-compatible' || !p.baseUrl?.trim() || providerNeedsApiKey(p)) {
               return false;
@@ -1895,6 +2051,14 @@ export class ProviderService {
         },
         provider: compat,
       };
+    }
+
+    if (originalExplicitProviderId === 'atlascloud' && storedPinned && !storedPinned.enabled) {
+      throw new MissingProviderCredentialsError(
+        storedPinned.apiKey?.trim()
+          ? 'AtlasCloud is disabled. 请在「设置 → 模型供应商」启用 AtlasCloud。'
+          : 'AtlasCloud is disabled and API key is missing. 请在「设置 → 模型供应商」启用 AtlasCloud 并配置 API Key。',
+      );
     }
 
     if (atlas && (!originalExplicitProviderId || originalExplicitProviderId === atlas.id)) {
@@ -2239,6 +2403,7 @@ export class ProviderService {
         stream: req.stream,
         responseFormat: req.responseFormat,
         onDelta: req.onDelta,
+        onReasoningDelta: req.onReasoningDelta,
         signal: req.signal,
       });
       return {
@@ -2263,6 +2428,7 @@ export class ProviderService {
         stream: req.stream,
         responseFormat: req.responseFormat,
         onDelta: req.onDelta,
+        onReasoningDelta: req.onReasoningDelta,
         signal: req.signal,
       });
       return {
@@ -2299,6 +2465,12 @@ export class ProviderService {
     checkProviderSupport(provider, 'image');
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
+
+    if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
+      for (const ref of req.referenceImages) {
+        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      }
+    }
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
@@ -2465,6 +2637,17 @@ export class ProviderService {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
+
+    if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
+    if (req.lastImage) await validateProviderMediaInput(req.lastImage, 'image', { signal: req.signal });
+    if (req.referenceImages?.length) {
+      for (const ref of req.referenceImages) {
+        await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      }
+    }
+    if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
+    if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
+
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       const result = await generateArkVideo({ ...req, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }, this.arkTasks);

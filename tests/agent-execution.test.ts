@@ -7,6 +7,7 @@ import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/st
 import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
+import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 async function setup(t: TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-execution-'));
@@ -259,7 +260,7 @@ test('unsupported local and compatible routes fail before dispatch without locki
   t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('unexpected request'); });
   const local = 'local-minimax-h3';
   const frame = await store.saveAssetBuffer(ids[0], {
-    buffer: Buffer.from('frame'), filename: 'first.png', kind: 'image', role: 'first_frame',
+    buffer: VALID_PNG_BUFFER, filename: 'first.png', kind: 'image', role: 'first_frame',
   });
   providers.generateAudio = providers.generateVideo = async () => {
     calls.push('test');

@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -621,6 +621,10 @@ export function adoptAgentProcess<T extends ChildProcess>(
   spawnOptions: AgentInvocation['spawnOptions'],
 ): T {
   if (!spawnOptions?.windowsVerbatimArguments || process.platform !== 'win32') return child;
+  return adoptWindowsProcessTree(child);
+}
+
+function adoptWindowsProcessTree<T extends ChildProcess>(child: T): T {
   const kill = child.kill.bind(child);
   child.kill = ((signal?: NodeJS.Signals | number) => {
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
@@ -710,6 +714,32 @@ async function resolveCompanionBin(primaryBin: string, companionName: string): P
 
 // ==================== Probe Parsers & Protocol Probers ====================
 
+function spawnProbe(command: AgentInvocation, cwd?: string) {
+  const child = spawn(command.bin, command.args, {
+    env: process.env,
+    ...command.spawnOptions,
+    cwd,
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  });
+  if (!child.pid) {
+    child.once('error', () => {});
+    throw new Error('Could not start Agent model discovery');
+  }
+  return process.platform === 'win32' ? adoptWindowsProcessTree(child) : child;
+}
+
+function stopProbe(child: ChildProcess, signal: NodeJS.Signals) {
+  if (!child.pid) return;
+  if (signal === 'SIGKILL') for (const stream of child.stdio) stream?.destroy();
+  if (process.platform === 'win32') return child.kill(signal);
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  }
+}
+
 async function safeExec(
   bin: string,
   args: string[],
@@ -718,20 +748,31 @@ async function safeExec(
   try {
     const command = await agentInvocation(bin, args, { allowShell: true });
     return await new Promise((resolve) => {
-      const child = execFile(
-        command.bin,
-        command.args,
-        {
-          ...command.spawnOptions,
-          timeout: timeoutMs,
-          maxBuffer: 8 * 1024 * 1024,
-          windowsHide: true,
-        },
-        (error, stdout, stderr) => {
-          resolve({ ok: !error, text: `${stdout ?? ''}\n${stderr ?? ''}`.trim() });
-        },
-      );
-      adoptAgentProcess(child, command.spawnOptions);
+      const child = spawnProbe(command);
+      let failed = false;
+      const terminate = () => {
+        if (failed) return;
+        failed = true;
+        stopProbe(child, 'SIGKILL');
+      };
+      const timer = setTimeout(terminate, timeoutMs);
+      const collect = (stream: NodeJS.ReadableStream) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        stream.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 8 * 1024 * 1024) return terminate();
+          chunks.push(chunk);
+        });
+        return () => Buffer.concat(chunks).toString();
+      };
+      const stdout = collect(child.stdout);
+      const stderr = collect(child.stderr);
+      child.once('error', terminate);
+      child.once('close', code => {
+        clearTimeout(timer);
+        resolve({ ok: !failed && code === 0, text: `${stdout()}\n${stderr()}`.trim() });
+      });
     });
   } catch {
     return { ok: false, text: '' };
@@ -749,7 +790,7 @@ const cleanTerminalLines = (raw: string) =>
     .map((line) => (line.includes('\r') ? line.split('\r').pop()! : line).trim());
 
 function parseVersion(text: string): string | undefined {
-  return stripAnsi(text).match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?\b/)?.[0];
+  return stripAnsi(text).match(/\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)\b/i)?.[1];
 }
 
 export const validModelId = (value: unknown): value is string =>
@@ -1055,15 +1096,7 @@ async function runNdjsonProbe<T>(
     const resolvedArgs = typeof args === 'function' ? await args(directory) : args;
     const command = await agentInvocation(bin, resolvedArgs, { allowShell: true });
     return await new Promise<T>((resolve, reject) => {
-      const child = adoptAgentProcess(
-        spawn(command.bin, command.args, {
-          ...command.spawnOptions,
-          cwd: directory,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        }),
-        command.spawnOptions,
-      );
+      const child = spawnProbe(command, directory);
       let finished = false;
       let buffer = '';
       let bytes = 0;
@@ -1072,26 +1105,15 @@ async function runNdjsonProbe<T>(
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
-        const force = setTimeout(() => {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-        }, 500);
+        stopProbe(child, 'SIGTERM');
+        const force = setTimeout(() => stopProbe(child, 'SIGKILL'), 500);
         force.unref();
         const settle = () => {
           clearTimeout(force);
           if (error) reject(error);
           else resolve(value!);
         };
-        if (child.exitCode !== null || child.signalCode !== null || !child.pid) settle();
-        else child.once('close', settle);
+        child.once('close', settle);
       };
 
       const send = (payload: unknown) => {
@@ -1556,6 +1578,20 @@ let cachedAgents: {
 let inFlightFast: Promise<LocalAgentInfo[]> | null = null;
 let inFlightDeep: Promise<void> | null = null;
 const pendingInspect = new Map<string, Promise<LocalAgentInfo>>();
+const pendingDiscovery = new Set<Promise<unknown>>();
+
+function trackDiscovery<T>(run: Promise<T>): Promise<T> {
+  pendingDiscovery.add(run);
+  const remove = () => pendingDiscovery.delete(run);
+  void run.then(remove, remove);
+  return run;
+}
+
+export async function waitForAgentDiscoveryIdle(): Promise<void> {
+  while (pendingDiscovery.size || pendingInspect.size) {
+    await Promise.allSettled([...pendingDiscovery, ...pendingInspect.values()]);
+  }
+}
 
 function getDiscoveryCachePath(): string {
   return path.join(path.dirname(getOpenTvConfigPath()), 'agent-discovery-cache.json');
@@ -1962,8 +1998,8 @@ async function buildAgentSnapshot(probeModels: boolean): Promise<LocalAgentInfo[
     readDiskCache(),
   ]);
   const [builtinResults, customResults] = await Promise.all([
-    Promise.all(BUILTIN_LOCAL_AGENTS.map((def) => probeBuiltinAgent(def, probeModels, diskCache[def.id]))),
-    Promise.all(customDefs.filter((c) => c && c.id && c.bin).map(probeCustomAgent)),
+    Promise.all(BUILTIN_LOCAL_AGENTS.map((def) => trackDiscovery(probeBuiltinAgent(def, probeModels, diskCache[def.id])))),
+    Promise.all(customDefs.filter((c) => c && c.id && c.bin).map(custom => trackDiscovery(probeCustomAgent(custom)))),
   ]);
 
   const customModelsByAgent =
@@ -1996,12 +2032,12 @@ function enrichAgentModelsInBackground(): void {
         inFlightDeep = null;
       }
     });
-  inFlightDeep = run;
+  inFlightDeep = trackDiscovery(run);
 }
 
 export async function discoverLocalAgents(options: { refresh?: boolean } = {}): Promise<LocalAgentInfo[]> {
   if (options.refresh === true) {
-    return buildAgentSnapshot(true);
+    return trackDiscovery(buildAgentSnapshot(true));
   }
 
   if (cachedAgents) {
@@ -2019,7 +2055,7 @@ export async function discoverLocalAgents(options: { refresh?: boolean } = {}): 
       }
       enrichAgentModelsInBackground();
     });
-    inFlightFast = fastRun;
+    inFlightFast = trackDiscovery(fastRun);
   }
 
   return inFlightFast;
@@ -2070,6 +2106,19 @@ export async function inspectLocalAgent(agentId: string): Promise<LocalAgentInfo
 
 export async function resolveDiscoveredAgentBinary(agentId: string): Promise<string | null> {
   const resolvedId = resolveAgentIdAlias(agentId);
+  const cachedHit = cachedAgents?.binMap.get(resolvedId);
+  if (cachedHit && cachedAgents && Date.now() - cachedAgents.fetchedAt < MEMORY_CACHE_TTL_MS) {
+    return cachedHit;
+  }
+  // Fast-path builtin CLI resolution (~1ms) instead of blocking the turn on a full 29-CLI scan.
+  const builtinDef = getBuiltinAgentDef(resolvedId);
+  if (builtinDef) {
+    const direct = await resolveCliBinary(builtinDef.bin).catch(() => null);
+    if (direct) {
+      if (cachedAgents) cachedAgents.binMap.set(resolvedId, direct);
+      return direct;
+    }
+  }
   if (!cachedAgents || Date.now() - cachedAgents.fetchedAt >= MEMORY_CACHE_TTL_MS) {
     await discoverLocalAgents({ refresh: false });
   }

@@ -52,6 +52,8 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
         }
       : undefined,
   );
+  if (error.code === 'dsh_missing_provider') return <div role="alert">{copy.dshMissingProvider}</div>;
+  if (error.code === 'dsh_config_error') return <div role="alert">{copy.dshConfigError}</div>;
   if (error.code === 'aborted') {
     return <div className="otv-muted">{copy.stopped}</div>;
   }

@@ -104,15 +104,16 @@ describe('OPEND-7072 Quick-Connect positioning, clamping & provider-safe model r
     const upStage = computeQuickSpawnPosition([anchor], anchor, 'upstream', 'stage3d', measured);
     assert.deepEqual(upStage, { x: 400 - 424 - 110, y: 240 });
 
-    const upObstacle = makeNode('up-1', 'text', 400 - 280 - 110, 240);
+    const textW = getDefaultNodeDimensions('text').width;
+    const upObstacle = makeNode('up-1', 'text', 400 - textW - 110, 240);
     const upText = computeQuickSpawnPosition(
       [anchor, upObstacle],
       anchor,
       'upstream',
       'text',
-      { ...measured, 'up-1': { width: 280, height: 160 } },
+      { ...measured, 'up-1': { width: textW, height: 160 } },
     );
-    assert.equal(upText.x, 400 - 280 - 110);
+    assert.equal(upText.x, 400 - textW - 110);
     assert.equal(upText.y, 240 + 160 + 48);
 
     // 6. Tall 9:16 target media node (~468px tall) above an existing lower node at y=620 avoids overlap

@@ -382,7 +382,8 @@ export function RootLayout() {
         )}
 
         <LazyBoundary
-          variant="page"
+          variant={location.pathname.startsWith('/projects/') ? 'workspace' : 'page'}
+          stageMode={location.pathname.includes('/storyboard') ? 'storyboard' : 'canvas'}
           resetKey={location.pathname}
           onGoHome={() => void navigate('/')}
         >

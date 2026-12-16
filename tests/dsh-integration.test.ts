@@ -90,6 +90,14 @@ describe('DSH Recovery Helper (server/agents/dsh-recovery.ts)', () => {
     assert.equal(recoverDshToolArguments('{broken: [json'), null);
   });
 
+  it('preserves bare JSON spelling and keeps protocol events and bare errors separate', () => {
+    const body = '{"canvasId": "canvas-2-2474", "nodeIds":["image","video","editor"]}';
+    assert.deepEqual(parseDshOutputLine(body), { kind: 'delta', text: body + '\n', snapshot: true });
+    assert.equal(parseDshOutputLine('{"event":"heartbeat"}').kind, 'ignore');
+    assert.equal(parseDshOutputLine('{"type":"unknown","text":"internal"}').kind, 'ignore');
+    assert.deepEqual(parseDshOutputLine('{"error":{"message":"failed"}}'), { kind: 'error', text: 'failed' });
+  });
+
   it('parses plain text deltas, JSON delta/tool/error events, and ignores noise', () => {
     assert.deepEqual(parseDshOutputLine('   '), { kind: 'ignore' });
     assert.deepEqual(parseDshOutputLine('[dsh] boot profile web ready'), { kind: 'ignore' });

@@ -35,6 +35,20 @@ const ProviderSetupModal = lazyWithRetry(
   () => import('./ProviderSetupModal').then((m) => ({ default: m.ProviderSetupModal })),
   { name: 'ProviderSetupModal' },
 );
+const Director3DWorkbench = lazyWithRetry(
+  () =>
+    import('@/components/workbenches/director3d/Director3DWorkbench').then((m) => ({
+      default: m.Director3DWorkbench,
+    })),
+  { name: 'Director3DWorkbench' },
+);
+const VideoEditorWorkbench = lazyWithRetry(
+  () =>
+    import('@/components/workbenches/videoeditor/VideoEditorWorkbench').then((m) => ({
+      default: m.VideoEditorWorkbench,
+    })),
+  { name: 'VideoEditorWorkbench' },
+);
 
 export function LazyModalHost() {
   const navigate = useNavigate();
@@ -42,10 +56,12 @@ export function LazyModalHost() {
   const closeModal = useAppStore((s) => s.closeModal);
   if (!modal) return null;
 
+  const resetKey = 'nodeId' in modal ? `${modal.kind}:${modal.nodeId}` : modal.kind;
+
   return (
     <LazyBoundary
       variant="modal"
-      resetKey={modal.kind}
+      resetKey={resetKey}
       onClose={closeModal}
       onGoHome={() => {
         closeModal();
@@ -64,6 +80,8 @@ export function LazyModalHost() {
       {modal.kind === 'provider-setup' && (
         <ProviderSetupModal pendingAction={modal.pendingAction} />
       )}
+      {modal.kind === 'director-3d' && <Director3DWorkbench nodeId={modal.nodeId} />}
+      {modal.kind === 'video-editor' && <VideoEditorWorkbench nodeId={modal.nodeId} />}
     </LazyBoundary>
   );
 }

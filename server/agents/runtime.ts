@@ -1,7 +1,9 @@
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
+import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -283,6 +285,72 @@ interface ResolvedMentions {
   contextLines: string[];
   textModelOverride?: string;
   preferredMediaModels: string[];
+  localImagePaths: string[];
+}
+
+const ATTACHMENT_EXCERPT_MAX_BYTES = 16 * 1024;
+const MAX_TURN_IMAGES = 8;
+const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+function isExcerptTextFile(mimeType?: string, filename?: string): boolean {
+  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (mime.startsWith('text/')) return true;
+  if (
+    /^application\/(?:json|javascript|typescript|xml|yaml|x-yaml|x-subrip|x-shellscript|x-python)$/i.test(
+      mime,
+    )
+  ) {
+    return true;
+  }
+  const ext = path.extname(filename || '').toLowerCase();
+  return [
+    '.txt',
+    '.md',
+    '.markdown',
+    '.csv',
+    '.fountain',
+    '.srt',
+    '.vtt',
+    '.lrc',
+    '.ass',
+    '.ssa',
+    '.json',
+    '.yaml',
+    '.yml',
+    '.xml',
+    '.toml',
+    '.ts',
+    '.tsx',
+    '.js',
+    '.jsx',
+    '.mjs',
+    '.cjs',
+    '.py',
+    '.sh',
+    '.html',
+    '.css',
+    '.scss',
+    '.sql',
+    '.svg',
+  ].includes(ext);
+}
+
+function isCodexLocalImageFile(mimeType?: string, filename?: string): boolean {
+  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/gif') {
+    return true;
+  }
+  const ext = path.extname(filename || '').toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
+}
+
+function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
+  if (buf.length <= maxBytes) return buf;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end > 0 ? end : maxBytes);
 }
 
 interface PreparedTurn {
@@ -436,6 +504,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
         type: 'object',
         required: ['nodeId'],
         properties: {
+          canvasId: { type: 'string' },
           nodeId: { type: 'string' },
         },
       },
@@ -484,6 +553,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          canvasId: { type: 'string' },
           edgeId: { type: 'string' },
           source: { type: 'string' },
           target: { type: 'string' },
@@ -811,6 +881,57 @@ function safeParseJsonObject(raw: string): Record<string, unknown> | undefined {
   }
 }
 
+export function resolveNativeTurnMaxTokens(modelId: string): number {
+  const id = (modelId || '').trim().toLowerCase();
+  const isModernClaude =
+    /(?:claude|sonnet|opus|haiku)/.test(id) &&
+    !/claude-(?:2|instant|3-opus|3-sonnet|3-haiku)/.test(id);
+  const isModernOpenAi = /(?:gpt-4\.1|gpt-5|gpt-6|\bo[134](?:[-.]|$))/.test(id);
+  const isModernGemini = /gemini-[2-9]/.test(id);
+  const isHighCapDeepSeek = /deepseek-(?:r1|reasoner|v[4-9])/.test(id);
+  const isModernQwen = /qwen[-.]?3/.test(id);
+
+  if (isModernClaude || isModernOpenAi || isModernGemini || isHighCapDeepSeek || isModernQwen) {
+    return 16384;
+  }
+  return 8192;
+}
+
+export function isLengthTruncatedFinishReason(finishReason?: string): boolean {
+  const norm = (finishReason || '').trim().toLowerCase();
+  return norm === 'length' || norm === 'max_tokens' || norm === 'max_output_tokens';
+}
+
+export function parseToolArgumentsJson(
+  raw: string,
+): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (!raw || !raw.trim()) {
+    return { ok: true, args: {} };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Tool arguments must be a JSON object' };
+    }
+    return { ok: true, args: parsed as Record<string, unknown> };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function looksLikePendingUserQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const lastLine =
+    trimmed
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .at(-1) ?? '';
+  const cleaned = lastLine.replace(/[*_`~)"'」】\]]+$/g, '').trim();
+  return cleaned.endsWith('?') || cleaned.endsWith('？');
+}
+
 function voiceFields(args: Record<string, unknown>): Partial<CanvasNode['data']> {
   const voice = args.voiceId ?? args.speakerVoice;
   return typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {};
@@ -882,9 +1003,16 @@ export async function readSwitchedAgentModel(
   return model;
 }
 
-async function writeDshModelPatch(args: string[], projectDir: string, patch: string, modelId: string) {
-  const [provider, ...rest] = modelId.split('/');
-  const config = rest.length ? { provider, model: rest.join('/') } : { model: modelId };
+function missingDshProvider() {
+  return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
+}
+
+async function writeDshModelPatch(
+  args: string[], projectDir: string, patch: string, modelId: string,
+  bin: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+) {
+  const [prefix, ...rest] = modelId.split('/');
+  const id = 'agent-default-model';
   const flag = args.indexOf('--patch');
   try {
     // A configured Cordis overlay can also contain plugin registrations.
@@ -894,14 +1022,30 @@ async function writeDshModelPatch(args: string[], projectDir: string, patch: str
     if (document.errors.length) throw new Error();
     const entries: unknown = document.toJS();
     if (!Array.isArray(entries)) throw new Error();
-    const id = 'agent-default-model';
     const existing = entries.findLast(entry => entry?.id === id);
+    let provider: unknown = rest.length ? prefix : existing?.config?.provider;
+    if (!rest.length && provider == null) {
+      // Cordis replaces the whole config. Ask DSH to compose bundle, profile
+      // and home layers without booting the agent or passing the user prompt.
+      const { stdout } = await promisify(execFile)(bin, ['--profile', args[1], '--dump-config'], {
+        cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
+      });
+      const profile = parseDocument(stdout, { logLevel: 'silent' });
+      if (profile.errors.length) throw new Error();
+      const rows = profile.toJS();
+      if (!Array.isArray(rows)) throw new Error();
+      provider = rows.findLast(row => row?.id === id)?.config?.provider;
+    }
+    if (typeof provider !== 'string' || !provider.trim()) throw missingDshProvider();
+    const config = { provider, model: rest.length ? rest.join('/') : modelId };
     if (existing) existing.config = { ...existing.config, ...config };
     else entries.push({ id, config });
     await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
-  } catch {
-    // YAML diagnostics can include configuration values and absolute paths.
-    throw new Error('无法生成 DSH 模型配置，请检查 OPENTV_DSH_PATCH 和临时目录。');
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof AgentTurnError) throw error;
+    // A config dump or YAML diagnostic may contain private settings.
+    throw new AgentTurnError('dsh_config_error', 'Check the DSH installation, profile, OPENTV_DSH_PATCH and temporary directory.');
   }
   if (flag < 0) args.splice(-1, 0, '--patch', patch);
   else args[flag + 1] = patch;
@@ -1155,6 +1299,8 @@ export class AgentRuntime {
   private readonly starting = new Map<string, Promise<void>>();
   private readonly deleting = new Set<string>();
   private closing = false;
+  // Direct tool chains can follow a template without moving the persisted conversation.
+  private readonly templateTargets = new WeakMap<AgentSession, string>();
   private readonly removed = new Map<string, DeletedNode[]>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
@@ -1162,6 +1308,8 @@ export class AgentRuntime {
   private readonly sessionLocks = new Map<string, Promise<void>>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
+  private readonly pendingEmitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingEmitSessions = new Map<string, AgentSession>();
   private readonly activeTurns = new Map<string, TurnGuard>();
   private readonly preparing = new Map<string, Promise<void>>();
 
@@ -1210,13 +1358,16 @@ export class AgentRuntime {
     };
   }
 
-  private emitSessionSnapshot(session: AgentSession, immediate = true): void {
-    const now = Date.now();
-    const prev = this.lastEmitAt.get(runKey(session.projectId, session.id)) ?? 0;
-    if (!immediate && now - prev < 80) {
-      return;
+  private clearPendingEmit(sessionId: string): void {
+    const timer = this.pendingEmitTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingEmitTimers.delete(sessionId);
     }
-    this.lastEmitAt.set(runKey(session.projectId, session.id), now);
+    this.pendingEmitSessions.delete(sessionId);
+  }
+
+  private dispatchSessionSnapshot(session: AgentSession): void {
     emitEvent({
       type: 'agent:session',
       projectId: session.projectId,
@@ -1232,6 +1383,41 @@ export class AgentRuntime {
           // ignore listener errors
         }
       }
+    }
+  }
+
+  private emitSessionSnapshot(session: AgentSession, immediate = true): void {
+    const STREAM_EMIT_INTERVAL_MS = 60;
+    const now = Date.now();
+    if (immediate) {
+      this.clearPendingEmit(session.id);
+      this.lastEmitAt.set(session.id, now);
+      this.dispatchSessionSnapshot(session);
+      return;
+    }
+
+    const prev = this.lastEmitAt.get(session.id) ?? 0;
+    const elapsed = now - prev;
+    if (elapsed >= STREAM_EMIT_INTERVAL_MS && !this.pendingEmitTimers.has(session.id)) {
+      this.lastEmitAt.set(session.id, now);
+      this.dispatchSessionSnapshot(session);
+      return;
+    }
+
+    // Coalesce rapid streaming updates and guarantee trailing-edge delivery.
+    this.pendingEmitSessions.set(session.id, session);
+    if (!this.pendingEmitTimers.has(session.id)) {
+      const waitMs = Math.max(10, STREAM_EMIT_INTERVAL_MS - elapsed);
+      const timer = setTimeout(() => {
+        this.pendingEmitTimers.delete(session.id);
+        const latest = this.pendingEmitSessions.get(session.id);
+        this.pendingEmitSessions.delete(session.id);
+        if (!latest) return;
+        this.lastEmitAt.set(session.id, Date.now());
+        this.dispatchSessionSnapshot(latest);
+      }, waitMs);
+      timer.unref?.();
+      this.pendingEmitTimers.set(session.id, timer);
     }
   }
 
@@ -1267,27 +1453,39 @@ export class AgentRuntime {
       session.billing = session.state === 'failed' ? storedLinkBilling.safeParse(session.billing).data : undefined;
     }
 
-    // Recover orphaned `running` / `waiting` sessions across server restarts
+    // Recover orphaned `running` / `waiting` sessions across server restarts.
+    // A session waiting on a stateless ChoiceCard (without active tool approvals) simply returns to idle.
     if ((session.state === 'running' || session.state === 'waiting') && !this.activeRuns.has(runKey(session.projectId, session.id))) {
-      session.state = 'cancelled';
-      session.turnActivity = undefined;
-      session.approvals = undefined;
-      session.messages = session.messages.map((m) => {
-        if (m.status === 'streaming' || m.streaming) {
-          return { ...m, status: 'completed', streaming: false };
-        }
-        if (m.toolEvent && m.toolEvent.status === 'running') {
-          return {
-            ...m,
-            toolEvent: { ...m.toolEvent, status: 'failed', finishedAt: Date.now() },
-          };
-        }
-        return m;
-      });
-      session.error = '服务重启或连接断开，上次执行已安全中断，可继续发送消息。';
-      session.errorCode = 'PROCESS_EXITED';
-      session.updatedAt = new Date().toISOString();
-      dirty = true;
+      const lastAssistant = [...session.messages].reverse().find((m) => m.role === 'assistant');
+      const isChoiceCardWaitOnly =
+        session.state === 'waiting' &&
+        !(session.approvals?.length) &&
+        Boolean(lastAssistant?.choiceCard && !lastAssistant.choiceCard.submitted && !lastAssistant.streaming);
+      if (isChoiceCardWaitOnly) {
+        session.state = 'idle';
+        session.turnActivity = undefined;
+        dirty = true;
+      } else {
+        session.state = 'cancelled';
+        session.turnActivity = undefined;
+        session.approvals = undefined;
+        session.messages = session.messages.map((m) => {
+          if (m.status === 'streaming' || m.streaming) {
+            return { ...m, status: 'completed', streaming: false };
+          }
+          if (m.toolEvent && m.toolEvent.status === 'running') {
+            return {
+              ...m,
+              toolEvent: { ...m.toolEvent, status: 'failed', finishedAt: Date.now() },
+            };
+          }
+          return m;
+        });
+        session.error = '服务重启或连接断开，上次执行已安全中断，可继续发送消息。';
+        session.errorCode = 'PROCESS_EXITED';
+        session.updatedAt = new Date().toISOString();
+        dirty = true;
+      }
     }
 
     if (dirty && file) {
@@ -1485,6 +1683,7 @@ export class AgentRuntime {
   }
 
   async deleteSession(projectId: string, sessionId: string): Promise<boolean> {
+    this.clearPendingEmit(sessionId);
     const key = runKey(projectId, sessionId);
     this.deleting.add(key);
     try {
@@ -1531,18 +1730,109 @@ export class AgentRuntime {
     attachments: AssetRef[] = [],
     skipCatalog = false,
   ): Promise<ResolvedMentions> {
-    const project = await this.projectStore.getProject(projectId).catch(() => null);
+    const hasInlineModel = /@model:[^\s,;]+/i.test(content);
+    const hasInlineNode = /@node:[^\s,;]+/i.test(content);
+    const hasInlineEntity = /@entity:[^\s,;]+/i.test(content);
+    if (
+      !mentions.length &&
+      !selectedNodeIds.length &&
+      !attachments.length &&
+      !hasInlineModel &&
+      !hasInlineNode &&
+      !hasInlineEntity
+    ) {
+      return { contextLines: [], preferredMediaModels: [], localImagePaths: [] };
+    }
+
+    const needsModelCatalog = hasInlineModel || mentions.some((m) => m.kind === 'model');
+    const needsCanvas = hasInlineNode || selectedNodeIds.length > 0 || mentions.some((m) => m.kind === 'node');
+    const needsProject = needsCanvas || hasInlineEntity || mentions.some((m) => m.kind === 'entity');
+    const needsFiles =
+      attachments.length > 0 || mentions.some((m) => m.kind === 'file' || m.kind === 'asset');
+
+    const [project, allModels, projectDirRaw] = await Promise.all([
+      needsProject ? this.projectStore.getProject(projectId).catch(() => null) : Promise.resolve(null),
+      needsModelCatalog && !skipCatalog ? this.promptModels() : Promise.resolve([]),
+      needsFiles ? this.resolveProjectDir(projectId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const projectRoot = projectDirRaw ? path.resolve(projectDirRaw) : null;
     const targetCanvasId = canvasId || project?.activeCanvasId;
-    const canvas = snapshot ?? (targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null);
-    const allModels = skipCatalog ? [] : await this.promptModels();
+    const canvas =
+      snapshot ??
+      (targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null);
 
     const contextLines: string[] = [];
     const preferredMediaModels: string[] = [];
+    const localImagePaths: string[] = [];
     let textModelOverride: string | undefined;
 
     const seenNodeIds = new Set<string>();
     const seenModels = new Set<string>();
     const seenEntities = new Set<string>();
+    const seenFiles = new Set<string>();
+    const seenImages = new Set<string>();
+
+    const appendFileContext = async (
+      relPath: string,
+      meta: {
+        label?: string;
+        kind?: string;
+        mimeType?: string;
+        sizeBytes?: number;
+        width?: number;
+        height?: number;
+        durationSec?: number;
+      },
+      prefix: string,
+    ) => {
+      const cleanRel = relPath.trim();
+      if (!cleanRel || !projectRoot) return;
+      const resolved = path.resolve(projectRoot, cleanRel);
+      if (resolved !== projectRoot && !resolved.startsWith(`${projectRoot}${path.sep}`)) {
+        return;
+      }
+      if (seenFiles.has(resolved)) return;
+      seenFiles.add(resolved);
+
+      const info = await stat(resolved).catch(() => null);
+      const sizeBytes = meta.sizeBytes ?? (info?.isFile() ? info.size : undefined);
+      const details: string[] = [];
+      if (meta.kind) details.push(`kind=${meta.kind}`);
+      details.push(`relativePath=${path.relative(projectRoot, resolved).replace(/\\/g, '/')}`);
+      details.push(`path=${resolved}`);
+      if (meta.mimeType) details.push(`mime=${meta.mimeType}`);
+      if (typeof sizeBytes === 'number') details.push(`size=${sizeBytes}B`);
+      if (meta.width && meta.height) details.push(`${meta.width}x${meta.height}`);
+      if (meta.durationSec) details.push(`${meta.durationSec.toFixed(1)}s`);
+
+      contextLines.push(`- ${prefix} "${meta.label || path.basename(resolved)}" (${details.join(', ')})`);
+
+      if (info?.isFile()) {
+        if (
+          isCodexLocalImageFile(meta.mimeType, resolved) &&
+          info.size > 0 &&
+          info.size <= MAX_CODEX_IMAGE_BYTES &&
+          !seenImages.has(resolved) &&
+          localImagePaths.length < MAX_TURN_IMAGES
+        ) {
+          seenImages.add(resolved);
+          localImagePaths.push(resolved);
+        }
+
+        if (isExcerptTextFile(meta.mimeType, resolved) && info.size > 0 && info.size <= 5 * 1024 * 1024) {
+          const buf = await readFile(resolved).catch(() => null);
+          if (buf && !buf.subarray(0, 1024).includes(0)) {
+            const sliced = sliceUtf8Bytes(buf, ATTACHMENT_EXCERPT_MAX_BYTES);
+            const excerpt = sliced.toString('utf8');
+            const truncNote =
+              buf.length > sliced.length
+                ? `\n[内容已截断：显示 ${sliced.length}/${buf.length} 字节，请直接读取 ${resolved} 获取完整内容]`
+                : '';
+            contextLines.push(`\`\`\`\n${excerpt}${truncNote}\n\`\`\``);
+          }
+        }
+      }
+    };
 
     const recordModelMention = (modelRef: string, label?: string, modalityHint?: string) => {
       const clean = modelRef.trim();
@@ -1598,9 +1888,39 @@ export class AgentRuntime {
       } else if (m.kind === 'entity') {
         recordEntityMention(m.id || m.value, m.label);
       } else if (m.kind === 'asset') {
-        contextLines.push(`- 提及媒体素材 @asset:${m.label} (${m.value})`);
+        const rel = m.relativePath || m.value;
+        if (rel && projectRoot) {
+          await appendFileContext(rel, { label: m.label, kind: 'asset' }, '提及媒体素材');
+        } else {
+          contextLines.push(`- 提及媒体素材 @asset:${m.label} (${m.value})`);
+        }
       } else if (m.kind === 'file') {
-        contextLines.push(`- 提及项目文件 @file:${m.relativePath || m.value}`);
+        const rel = m.relativePath || m.value;
+        if (rel && projectRoot) {
+          await appendFileContext(rel, { label: m.label, kind: 'file' }, '提及项目文件');
+        } else {
+          contextLines.push(`- 提及项目文件 @file:${m.relativePath || m.value}`);
+        }
+      }
+    }
+
+    for (const att of attachments) {
+      if (att.relativePath && projectRoot) {
+        await appendFileContext(
+          att.relativePath,
+          {
+            label: att.name,
+            kind: att.kind,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+            width: att.width,
+            height: att.height,
+            durationSec: att.durationSec,
+          },
+          '用户附件',
+        );
+      } else {
+        contextLines.push(`- 用户附件 "${att.name}" (kind=${att.kind}, path=${att.relativePath})`);
       }
     }
 
@@ -1635,34 +1955,35 @@ export class AgentRuntime {
     }
 
     for (const match of content.matchAll(/@(asset|file):([^\s,，。；;]+)/gi)) {
-      if (!mentions.some(m => m.kind === match[1] && m.id === match[2])) {
+      if (!mentions.some((m) => m.kind === match[1] && m.id === match[2])) {
         contextLines.push(`- @${match[1]}:${match[2]}`);
       }
     }
-    for (const att of attachments) {
-      contextLines.push(`[Attachment] name="${att.name}", kind=${att.kind}, mime=${att.mimeType ?? ''}, relativePath="${att.relativePath}"`);
-    }
-    return { contextLines, textModelOverride, preferredMediaModels };
+    return { contextLines, textModelOverride, preferredMediaModels, localImagePaths };
   }
 
-  private async buildCanvasSystemPrompt(mode: AgentExecutionMode, toolMode: 'native' | 'mcp', skipCatalog = false): Promise<string> {
+  private async buildCanvasSystemPrompt(
+    mode: AgentExecutionMode,
+    toolMode: 'native' | 'mcp',
+    skipCatalog = false,
+  ): Promise<string> {
     const channelModelGuidance = skipCatalog
       ? 'Call opentv_list_models before choosing a model or voice. Omit model to use the active provider.'
       : await this.buildChannelModelGuidance(toolMode, false);
     const modeHint =
       mode === 'plan'
-        ? '当前为【方案规划模式】：请优先调用 `update_plan` 制定清晰的分步骤制作计划并先用文字/选择卡确认方案，暂不自动批量生成高费用视频。'
+        ? '当前为【方案规划模式】：请先调用 `update_plan` 制定清晰的分步骤制作计划，再用简洁的 Markdown 和一个结构化 `opentv-choice-card` 选择卡逐步引导用户确认方向，暂不直接修改画布或生成高费用媒体。'
         : mode === 'canvas-only'
-          ? '当前为【仅搭建画布模式】：创建并连接节点、写入提示词和人物设定即可，不要触发耗费积分的云端视频/图片生成执行。'
-          : '当前为【全自动执行模式】：你可以分析剧本、创建或修改节点、建立连接，并调用 `run_node` / `run_workflow` / `stitch_video_clips` 端到端产出成片。';
+          ? '当前为【仅搭建画布模式】：先调用 `update_plan` 拆解步骤，再创建并连接节点、写入提示词和人物设定，不要触发耗费积分的云端视频/图片生成执行。'
+          : '当前为【全自动执行模式】：对于多步骤创作任务，请先调用 `update_plan` 拆解清晰步骤并在每阶段更新进度，然后按步骤分析剧本、创建或修改节点、建立连接，并调用 `run_node` / `run_workflow` / `stitch_video_clips` 端到端产出成片。';
 
-    const choiceHint = `如果需要向用户确认制作方向（画风/比例/模型/分镜数量/配音方案），可以在回复末尾输出一个交互式选择卡：
+    const choiceHint = `如果需要向用户确认制作方向（画风/比例/模型/分镜数量/配音方案），请先用 1 句简短引语说明，并在回复末尾输出**唯一一个**交互式选择卡（建议 1–3 组、每组 2–4 个选项、每组预选 1 个推荐默认项，UI 会按步骤引导用户逐项确认）：
 \`\`\`opentv-choice-card
 {
-  "title": "简短决策标题",
-  "subtitle": "可选补充说明",
+  "title": "确认短片创作方向",
+  "subtitle": "可按步骤微调，或直接按推荐方案开始",
   "defaultActionLabel": "按推荐默认开始",
-  "confirmActionLabel": "确认选择",
+  "confirmActionLabel": "确认并开始",
   "groups": [
     {
       "id": "style",
@@ -1686,10 +2007,13 @@ ${modeHint}
 模型渠道路由规范:
 ${channelModelGuidance}
 
-可用 MCP / 原生工作流建议:
+执行与排版规范:
 - 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
 - 配音只能使用指定渠道可用的 TEXT-TO-SPEECH 模型。若没有，保留 providerId 和台词，留空 model 并告诉用户缺少 TTS 能力，不要自行改用其他渠道。
-- 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
+- 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
+- 搭建多节点工作流时，请在同一轮直接调用 \`batch_build_workflow\`（节点超过 6 个或单条提示词较长时，优先按阶段拆成 2 次精简调用）或 \`create_canvas_node\` + \`connect_nodes\`，不要仅输出“现在开始搭建工作流”之类的过渡文字就结束回复。
+- 执行多步任务时，先调用 \`update_plan\` 拆解清晰步骤并在推进时更新状态（\`pending\` → \`in_progress\` → \`completed\`），让用户实时看到每一步进展；关键阶段之间可用 1–2 句简短进度说明衔接。
+- 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌或裸露内部实现细节。
 - 若使用代码或剧本文件存储，可用 \`write_canvas_file\` 写入 \`assets/scripts/...\` 并在回答中使用 Markdown 链接引用，UI 会显示文件变更与 Diff。
 ${choiceHint}
 
@@ -1710,23 +2034,32 @@ ${choiceHint}
     kind: AgentApproval['kind'],
     title: string,
     detail: string,
-    toolName?: string,
+    meta?: string | { target?: string; summary?: string; tool?: string; stepIndex?: number; stepTotal?: number },
   ): Promise<boolean> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped || active.abortController.signal.aborted) return false;
     active.hadApproval = true;
 
-    const approvalId = `apr-${randomUUID()}`;
     const session = active.session;
+    const approvalMeta = typeof meta === 'string' ? { target: meta, tool: meta } : meta;
+    const toolName = typeof meta === 'string' ? meta : meta?.target ?? meta?.tool;
+    // If the user switched to Auto / Always allow mid-turn, immediately accept without pausing again.
+    if (session.permissionMode === 'auto' && !approvalMeta?.target) {
+      return true;
+    }
 
+    const approvalId = `apr-${randomUUID()}`;
     const now = Date.now();
     const approval: AgentApproval = {
       id: approvalId,
       kind,
       title,
       detail,
-      summary: detail.slice(0, 120),
-      target: toolName,
+      summary: approvalMeta?.summary || detail.slice(0, 120),
+      ...(approvalMeta?.target ? { target: approvalMeta.target } : {}),
+      ...(approvalMeta?.tool ? { tool: approvalMeta.tool } : {}),
+      ...(approvalMeta?.stepIndex !== undefined ? { stepIndex: approvalMeta.stepIndex } : {}),
+      ...(approvalMeta?.stepTotal !== undefined ? { stepTotal: approvalMeta.stepTotal } : {}),
     };
     session.state = 'waiting';
     session.approvals = [...(session.approvals ?? []), approval];
@@ -1764,21 +2097,48 @@ ${choiceHint}
   }
 
   async approveAction(
-    projectId: string, sessionId: string, approvalId: string,
+    projectId: string,
+    sessionId: string,
+    approvalId: string,
     decision: 'approve' | 'deny' | 'session',
+    alwaysAllow = false,
   ): Promise<AgentSession | null> {
     const key = runKey(projectId, sessionId);
     const active = this.activeRuns.get(key);
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
-    active.pendingApprovals.delete(approvalId);
+
     const session = active.session;
-    const tool = session.approvals?.find(a => a.id === approvalId)?.target;
+    const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
-    session.approvals = session.approvals?.filter(a => a.id !== approvalId);
+    const resolversToRun: Array<{ resolve: (approved: boolean) => void; value: boolean }> = [];
+
+    if (approved && alwaysAllow) {
+      session.permissionMode = 'auto';
+      for (const [id, fn] of active.pendingApprovals.entries()) {
+        active.pendingApprovals.delete(id);
+        resolversToRun.push({ resolve: fn, value: true });
+      }
+      session.approvals = [];
+    } else {
+      active.pendingApprovals.delete(approvalId);
+      resolversToRun.push({ resolve: resolver, value: approved });
+      session.approvals = session.approvals?.filter((a) => a.id !== approvalId);
+    }
+
     if (!session.approvals?.length) {
       session.state = 'running';
-      if (session.turnActivity) session.turnActivity.phase = 'thinking';
+      const now = Date.now();
+      session.turnActivity = {
+        ...(session.turnActivity ?? { startedAt: now, updatedAt: now, phase: 'thinking' }),
+        phase: 'thinking',
+        updatedAt: now,
+        label: approved
+          ? alwaysAllow
+            ? '已设为自动执行，继续推进'
+            : '已确认，正在执行该步骤'
+          : '已跳过此步骤，继续调整',
+      };
     }
     session.updatedAt = new Date().toISOString();
     try {
@@ -1788,11 +2148,16 @@ ${choiceHint}
         grants.add(tool);
         this.grants.set(key, grants);
       }
-      this.emitSessionSnapshot(session);
-      resolver(approved);
-      return session;
+      this.emitSessionSnapshot(session, true);
+      const snapshot = structuredClone(session);
+      for (const item of resolversToRun) {
+        item.resolve(item.value);
+      }
+      return snapshot;
     } catch (error) {
-      resolver(false);
+      for (const item of resolversToRun) {
+        item.resolve(false);
+      }
       throw error;
     }
   }
@@ -1872,7 +2237,8 @@ ${choiceHint}
     const options = guard ? { expectedRevision: guard.binding.revision } : undefined;
     const projectId = session.projectId;
     const project = await this.projectStore.getProject(projectId);
-    const defaultCanvasId = String(args.canvasId || session.canvasId || project.activeCanvasId || 'canvas-1');
+    const target = guard ? guard.binding.canvasId : this.templateTargets.get(session);
+    const defaultCanvasId = String(args.canvasId || target || session.canvasId || project.activeCanvasId || 'canvas-1');
 
     if (
       session.mode === 'plan' &&
@@ -2101,7 +2467,7 @@ ${choiceHint}
         );
         if (name === 'update_node') {
           emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
-          return { result: { updatedNode: summarizeNode(node), canvasRevision: updatedCanvas.revision }, nodeId: node.id };
+          return { result: { updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
         }
         emitEvent({
           type: 'canvas:updated',
@@ -2111,7 +2477,7 @@ ${choiceHint}
           payload: { reason: 'agent-update-node', node },
         });
         return {
-          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasRevision: updatedCanvas.revision },
+          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
           nodeId: node.id,
         };
       }
@@ -2228,6 +2594,23 @@ ${choiceHint}
           item.path = path.join(root, rel);
         }
         await checkProjectPath(root, 'assets/videos');
+        const stitchValidationItems = [
+          ...clips.map((clip) => ({
+            absPath: clip.path,
+            kind: /\.(?:png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif)$/i.test(clip.path) ? 'image' as const : 'video' as const,
+            label: path.basename(clip.path),
+            relativePath: path.relative(root, clip.path).split(path.sep).join('/'),
+          })),
+          ...(audioTracks ?? []).map((track) => ({
+            absPath: track.path,
+            kind: 'audio' as const,
+            label: path.basename(track.path),
+            relativePath: path.relative(root, track.path).split(path.sep).join('/'),
+          })),
+        ];
+        await assertValidMediaInputs(stitchValidationItems, {
+          signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
+        });
         const filename = `final-${randomUUID()}.mp4`;
         const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
@@ -2459,6 +2842,9 @@ ${choiceHint}
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
         const routing = await loadGraphModels(this.providers, nodesInput);
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
+        if (nodesInput.length === 0 && edgesInput.length === 0 && args.replaceExisting !== true) {
+          throw new Error('batch_build_workflow requires at least one node in "nodes" or edge in "edges".');
+        }
 
         // Validate node types and resolve channel-aware model bindings before the sync canvas mutation.
         const aliasTypeMap = new Map<string, NodeType>();
@@ -2595,8 +2981,8 @@ ${choiceHint}
 
             const createdEdges: string[] = [];
             for (const edge of edgesInput) {
-              const rawSrc = edge.source ?? edge.sourceKey;
-              const rawTgt = edge.target ?? edge.targetKey;
+              const rawSrc = edge.source ?? edge.sourceKey ?? edge.sourceNodeId;
+              const rawTgt = edge.target ?? edge.targetKey ?? edge.targetNodeId;
               if (typeof rawSrc !== 'string' || !rawSrc.trim() || typeof rawTgt !== 'string' || !rawTgt.trim()) {
                 throw new Error('Each edge requires source/sourceKey and target/targetKey');
               }
@@ -2670,6 +3056,23 @@ ${choiceHint}
         const { canonicalProjectRoot, checkProjectPath } = await import('./pi-tools.ts');
         const root = await canonicalProjectRoot(projectDir);
         await checkProjectPath(root, 'assets/videos');
+        await assertValidMediaInputs(
+          [
+            ...resolvedClips.map((clip, i) => ({
+              absPath: clip.path,
+              kind: /\.(?:png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif)$/i.test(clip.path) ? 'image' as const : 'video' as const,
+              label: path.basename(clipPaths[i] ?? clip.path),
+              relativePath: clipPaths[i] ?? path.basename(clip.path),
+            })),
+            ...resolvedAudio.map((track, i) => ({
+              absPath: track.path,
+              kind: 'audio' as const,
+              label: path.basename(audioPaths[i] ?? track.path),
+              relativePath: audioPaths[i] ?? path.basename(track.path),
+            })),
+          ],
+          { signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal },
+        );
         const outName = `final-${randomUUID()}.mp4`;
         const outAbs = path.join(root, 'assets', 'videos', outName);
         const stitchStartedAt = Date.now();
@@ -2803,6 +3206,7 @@ ${choiceHint}
           templateId,
           { providers: this.providers, name: typeof args.name === 'string' ? args.name : undefined },
         );
+        if (!guard) this.templateTargets.set(session, res.canvas.id);
         emitEvent({
           type: 'canvas:updated',
           projectId: res.canvas.projectId,
@@ -2994,34 +3398,102 @@ ${choiceHint}
     history.push({ role: 'user', content: turn });
     const tools = [...NATIVE_AGENT_TOOLS, READ_TOOL_RESULT];
     let continuation: ChatMessage[] = [];
-    let finalAssistantText: string | undefined;
-    let msgId = `msg-native-${randomUUID().slice(0, 8)}`;
+    let finalAssistantText = '';
+    let finalMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
 
-    for (let step = 0; step < maxRounds; step++) {
+    const GATED_NATIVE_TOOLS = new Set([
+      'batch_build_workflow',
+      'create_canvas_node',
+      'add_node',
+      'delete_node',
+      'write_canvas_file',
+      'instantiate_template',
+      'run_node',
+      'run_workflow',
+      'stitch_video',
+      'stitch_video_clips',
+    ]);
+
+    const MAX_NATIVE_AGENT_STEPS = maxRounds;
+    const MAX_TRUNCATION_RETRIES = 2;
+    const MAX_INCOMPLETE_PLAN_RETRIES = 1;
+    const CANVAS_MUTATING_NATIVE_TOOLS = new Set([
+      'batch_build_workflow',
+      'create_canvas_node',
+      'add_node',
+      'connect_nodes',
+      'instantiate_template',
+    ]);
+
+    let latestPlan: AgentPlanEntry[] = [];
+    let canvasMutated = false;
+    let lengthTruncationRetries = 0;
+    let incompletePlanRetries = 0;
+    let completedNormally = false;
+
+    for (let step = 0; step < MAX_NATIVE_AGENT_STEPS; step++) {
       abortSignal.throwIfAborted();
-      await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
+      await callbacks.onStatus('thinking', step === 0 ? '正在思考规划…' : `正在分析并推进第 ${step + 1} 轮…`);
+
+      const stepMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
+      const stepReasoningId = `reasoning-native-${randomUUID().slice(0, 8)}`;
+      let reasoningStartedAt: number | null = null;
+      let streamedReasoning = '';
+      let reasoningFinalized = false;
+      let streamedContent = '';
+
+      const finalizeReasoningIfNeeded = async () => {
+        if (!reasoningFinalized && streamedReasoning.trim()) {
+          reasoningFinalized = true;
+          const dur = reasoningStartedAt ? Math.max(0, Date.now() - reasoningStartedAt) : undefined;
+          await callbacks.onReasoningComplete(stepReasoningId, streamedReasoning.trim(), dur);
+        }
+      };
 
       const request = agentModelRequest(modelId);
       const response = await this.providers.generateText({
         conversationKey: conversationKey(session),
-        stream: true,
-        onDelta: (delta) => {
-          emitEvent({
-            type: 'agent:delta', projectId: session.projectId, canvasId: session.canvasId,
-            sessionId: session.id, payload: { messageId: msgId, delta },
-          });
-          void callbacks.onMessageDelta(msgId, delta);
-        },
         ...request,
         messages: [...history, ...continuation],
         tools,
         temperature: 0.4,
-        maxTokens: 2800,
+        maxTokens: resolveNativeTurnMaxTokens(modelId),
+        stream: true,
+        onReasoningDelta: async (delta) => {
+          if (!delta) return;
+          if (reasoningStartedAt === null) {
+            reasoningStartedAt = Date.now();
+            await callbacks.onStatus('thinking', '正在深入思考…');
+          }
+          streamedReasoning += delta;
+          await callbacks.onReasoningDelta(stepReasoningId, delta);
+        },
+        onDelta: async (delta) => {
+          if (!delta) return;
+          await finalizeReasoningIfNeeded();
+          if (!streamedContent) {
+            await callbacks.onStatus('streaming', '正在撰写回复…');
+          }
+          streamedContent += delta;
+          emitEvent({
+            type: 'agent:delta',
+            projectId: session.projectId,
+            canvasId: session.canvasId,
+            sessionId: session.id,
+            payload: { messageId: stepMsgId, delta },
+          });
+          await callbacks.onMessageDelta(stepMsgId, delta, 'partial_answer');
+        },
         signal: abortSignal,
       });
 
       modelId = request.providerId ? agentProviderModelId(request.providerId, response.modelId) : response.modelId;
       await callbacks.onModelResolved?.(modelId);
+      session.modelId = modelId;
+      if (!streamedReasoning && response.reasoning?.trim()) {
+        streamedReasoning = response.reasoning.trim();
+      }
+      await finalizeReasoningIfNeeded();
       if (response.usage) {
         await callbacks.onUsageUpdate({
           inputTokens: response.usage.promptTokens,
@@ -3030,35 +3502,51 @@ ${choiceHint}
         });
       }
 
+      const fullStepContent = (response.content || streamedContent || '').trim();
+
       if (response.toolCalls && response.toolCalls.length > 0) {
-        if (response.content?.trim()) {
-          await callbacks.onMessageComplete(msgId, response.content.trim(), 'commentary');
-          msgId = `msg-native-${randomUUID().slice(0, 8)}`;
+        if (fullStepContent) {
+          await callbacks.onMessageComplete(stepMsgId, fullStepContent, 'commentary');
         }
 
+        const gatedIndices: number[] = [];
+        response.toolCalls.forEach((tc, idx) => {
+          const rawName = (tc.function?.name || '').trim();
+          const norm = rawName ? normalizeOpenTvToolName(rawName) : '';
+          if (norm && GATED_NATIVE_TOOLS.has(norm)) gatedIndices.push(idx);
+        });
+        let gatedCursor = 0;
+        let executedValidTool = false;
         const results: unknown[] = [];
+
         for (const tc of response.toolCalls) {
           abortSignal.throwIfAborted();
-          const validArgs = safeParseJsonObject(tc.function.arguments);
-          const parsedArgs = validArgs ?? {};
-          const normName = normalizeOpenTvToolName(tc.function.name);
-          const classified = classifyAgentTool(normName, parsedArgs);
+          const rawName = (tc.function?.name || '').trim();
+          const normName = rawName ? normalizeOpenTvToolName(rawName) : '';
+          const parsed = parseToolArgumentsJson(tc.function?.arguments ?? '');
+          const parsedArgs = parsed.ok ? parsed.args : {};
+          const displayTool = normName || 'unknown_tool';
+          const classified = classifyAgentTool(displayTool, parsedArgs);
           const startedAt = Date.now();
           const toolEv: AgentToolEvent = {
             callId: tc.id,
-            tool: normName,
+            tool: displayTool,
             label: classified.label,
             status: 'running',
             category: classified.category,
+            readOnly: classified.readOnly,
+            healKey: classified.healKey,
             ...(classified.fileOp ? { fileOp: classified.fileOp } : {}),
             ...(classified.files ? { files: classified.files } : {}),
             ...(classified.nodeId ? { nodeId: classified.nodeId } : {}),
             ...(classified.summary ? { summary: classified.summary } : {}),
-            inputPreview: JSON.stringify(parsedArgs, null, 2).slice(0, 1800),
+            inputPreview: parsed.ok
+              ? JSON.stringify(parsedArgs, null, 2).slice(0, 1800)
+              : String(tc.function?.arguments || '').slice(0, 1800),
             startedAt,
           };
 
-          await callbacks.onStatus('tool', toolEv.label, normName);
+          await callbacks.onStatus('tool', toolEv.label, displayTool);
           await callbacks.onToolStarted(toolEv);
 
           let toolResult: unknown;
@@ -3067,27 +3555,84 @@ ${choiceHint}
           let finishedNodeId = classified.nodeId;
 
           try {
-            if (!validArgs) throw new Error('Invalid tool arguments. Expected a JSON object.');
+            if (!normName) {
+              throw new Error('Tool call was missing a function name (likely truncated by max_tokens). Retry with a complete tool call.');
+            }
+            if (!parsed.ok) {
+              throw new Error(
+                isLengthTruncatedFinishReason(response.finishReason)
+                  ? `Tool "${normName}" arguments JSON was truncated by max_tokens (finishReason=${response.finishReason}). Split large workflows into smaller batch_build_workflow or create_canvas_node calls with concise prompts and retry.`
+                  : `Invalid tool "${normName}" arguments: must be a valid JSON object (${parsed.error}). Retry with valid JSON.`,
+              );
+            }
+
             const name = 'opentv_' + normName;
-            if ((requiresConfirmation(name, parsedArgs) || (session.permissionMode === 'on-request' && ['stitch_video_clips', 'stitch_video'].includes(normName))) &&
-                !this.grants.get(runKey(session.projectId, session.id))?.has(name) &&
-                (session.permissionMode === 'on-request' || !authorize(name, parsedArgs))) {
-              const allowed = await this.requestApproval(session.id, session.projectId, 'tool',
-                '确认执行「' + classified.label + '」？', classified.summary || normName, name);
-              if (!allowed) throw new Error('用户取消了该操作');
+            const needsPolicyApproval =
+              (requiresConfirmation(name, parsedArgs) ||
+                (session.permissionMode === 'on-request' &&
+                  (GATED_NATIVE_TOOLS.has(normName) || normName === 'stitch_video_clips'))) &&
+              !this.grants.get(runKey(session.projectId, session.id))?.has(name) &&
+              (session.permissionMode === 'on-request' || !authorize(name, parsedArgs));
+            if (needsPolicyApproval) {
+              gatedCursor += 1;
+              const approvalKind: AgentApproval['kind'] =
+                normName === 'write_canvas_file'
+                  ? 'file'
+                  : normName === 'run_node' ||
+                      normName === 'run_workflow' ||
+                      normName === 'stitch_video' ||
+                      normName === 'stitch_video_clips'
+                    ? 'generation'
+                    : normName === 'batch_build_workflow' ||
+                        normName === 'create_canvas_node' ||
+                        normName === 'add_node' ||
+                        normName === 'delete_node' ||
+                        normName === 'instantiate_template'
+                      ? 'canvas'
+                      : 'tool';
+              await callbacks.onToolUpdated({ ...toolEv, waitingApproval: true });
+              const allowed = await callbacks.onApprovalRequest(
+                approvalKind,
+                classified.label,
+                JSON.stringify(parsedArgs, null, 2).slice(0, 1200),
+                {
+                  tool: normName,
+                  target: name,
+                  summary: classified.summary,
+                  stepIndex: gatedCursor,
+                  stepTotal: gatedIndices.length,
+                },
+              );
+              await callbacks.onToolUpdated({ ...toolEv, waitingApproval: false });
+              if (!allowed) {
+                throw new Error('用户取消了该操作');
+              }
             }
             abortSignal.throwIfAborted();
             let details: NativeToolOutput | undefined;
-            toolResult = normName === READ_TOOL_RESULT.function.name
-              ? guard.progress.readPage(parsedArgs)
-              : await this.executeNativeTool(session, normName, parsedArgs, guard, out => { details = out; });
+            toolResult =
+              normName === READ_TOOL_RESULT.function.name
+                ? guard.progress.readPage(parsedArgs)
+                : await this.executeNativeTool(session, normName, parsedArgs, guard, (out) => {
+                    details = out;
+                  });
+            executedValidTool = true;
             if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && toolResult.error) {
               ok = false;
               toolResult = { ...toolResult, error: redactSecrets(String(toolResult.error)) };
             }
             if (details?.fileOps?.length) finishedFileOps = details.fileOps;
             if (details?.nodeId) finishedNodeId = details.nodeId;
-            if (details?.plan) await callbacks.onPlanUpdate(details.plan);
+            if (details?.plan) {
+              latestPlan = details.plan;
+              await callbacks.onPlanUpdate(details.plan);
+            }
+            if (
+              CANVAS_MUTATING_NATIVE_TOOLS.has(normName) ||
+              (normName === 'extract_entities' && parsedArgs.createCharacterNodes === true)
+            ) {
+              canvasMutated = true;
+            }
           } catch (err) {
             ok = false;
             toolResult = { error: redactSecrets(err instanceof Error ? err.message : String(err)) };
@@ -3108,6 +3653,7 @@ ${choiceHint}
           await callbacks.onToolFinished(
             {
               ...toolEv,
+              waitingApproval: false,
               status: ok ? 'completed' : 'failed',
               ...(finishedFileOps ? { files: finishedFileOps, fileOp: finishedFileOps[0] } : {}),
               ...(finishedNodeId ? { nodeId: finishedNodeId } : {}),
@@ -3120,25 +3666,77 @@ ${choiceHint}
             parsedArgs,
           );
           if (this.activeRuns.get(runKey(session.projectId, session.id))?.declined) {
-            await callbacks.onMessageComplete(msgId, '', 'final_answer');
+            await callbacks.onMessageComplete(finalMsgId, '', 'final_answer');
             return;
           }
 
           results.push(toolResult);
         }
+        if (executedValidTool) {
+          lengthTruncationRetries = 0;
+        }
         continuation = guard.progress.appendNativeBatch(response.content || null, response.toolCalls, results);
         continue;
       }
 
-      finalAssistantText = response.content ?? '';
+      if (isLengthTruncatedFinishReason(response.finishReason)) {
+        if (lengthTruncationRetries < MAX_TRUNCATION_RETRIES) {
+          lengthTruncationRetries += 1;
+          if (fullStepContent) {
+            await callbacks.onMessageComplete(stepMsgId, fullStepContent, 'commentary');
+            continuation.push({ role: 'assistant', content: fullStepContent });
+          }
+          continuation.push({
+            role: 'user',
+            content:
+              '上一步输出达到长度上限被截断，导致后续工具调用未发出。请不要重复前文，直接调用工具继续完成当前步骤（如果工作流节点较多，请拆分为两次较精简的 batch_build_workflow 或使用 create_canvas_node + connect_nodes）。',
+          });
+          continue;
+        }
+        finalMsgId = stepMsgId;
+        finalAssistantText = fullStepContent
+          ? `${fullStepContent}\n\n（注：输出达到模型单次长度上限被截断，请回复「继续」以接着完成剩余工作流搭建。）`
+          : '输出达到模型单次长度上限被截断，请回复「继续」以接着完成工作流搭建。';
+        completedNormally = true;
+        break;
+      }
+
+      const hasUnfinishedPlan =
+        latestPlan.some((e) => e.status === 'in_progress') &&
+        latestPlan.some((e) => e.status === 'pending');
+      if (
+        session.mode !== 'plan' &&
+        incompletePlanRetries < MAX_INCOMPLETE_PLAN_RETRIES &&
+        !canvasMutated &&
+        hasUnfinishedPlan &&
+        !extractChoiceCardFromText(fullStepContent).choiceCard &&
+        !looksLikePendingUserQuestion(fullStepContent)
+      ) {
+        incompletePlanRetries += 1;
+        if (fullStepContent) {
+          await callbacks.onMessageComplete(stepMsgId, fullStepContent, 'commentary');
+          continuation.push({ role: 'assistant', content: fullStepContent });
+        }
+        continuation.push({
+          role: 'user',
+          content:
+            '当前计划仍有未完成步骤且画布尚未生成工作流节点。请直接调用工具（优先 batch_build_workflow 或 create_canvas_node + connect_nodes）把画布工作流搭建完成并继续执行；若需要用户确认方向，请直接提问或输出 opentv-choice-card。',
+        });
+        continue;
+      }
+
+      finalMsgId = stepMsgId;
+      finalAssistantText = fullStepContent;
+      completedNormally = true;
       break;
     }
 
     abortSignal.throwIfAborted();
-    await callbacks.onStatus('streaming');
-    const text = finalAssistantText?.trim() ? finalAssistantText
-      : await progress.fallback(projectDir, finalAssistantText === undefined ? maxRounds : undefined);
-    await callbacks.onMessageComplete(msgId, text, 'final_answer');
+    await callbacks.onStatus('streaming', '正在整理回复…');
+    const text = finalAssistantText.trim()
+      ? finalAssistantText
+      : await progress.fallback(projectDir, !completedNormally ? MAX_NATIVE_AGENT_STEPS : undefined);
+    await callbacks.onMessageComplete(finalMsgId, text || '已完成当前任务。', 'final_answer');
   }
 
   private buildMcpServersForAcp(mcpUrl: string): AcpMcpServerEntry[] {
@@ -3169,6 +3767,7 @@ ${choiceHint}
     switchedModel: string | undefined,
     abortSignal: AbortSignal,
     callbacks: ProviderAdapterCallbacks,
+    localImagePaths: string[] = [],
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
     const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
@@ -3200,6 +3799,7 @@ ${choiceHint}
         mode: session.mode,
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
+        localImagePaths,
         signal: abortSignal,
         callbacks,
       });
@@ -3218,6 +3818,7 @@ ${choiceHint}
         mode: session.mode,
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
+        localImagePaths,
         signal: abortSignal,
         callbacks: modelId ? { ...callbacks, onModelResolved: undefined } : callbacks,
       });
@@ -3252,13 +3853,16 @@ ${choiceHint}
         if (canonicalAgentId === 'dsh' && effectiveNonDefaultModel) {
           patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
           const patch = path.join(patchDir, 'model.patch.yml');
-          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel);
+          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal);
         }
         abortSignal.throwIfAborted();
         const msgId = randomUUID();
         let fullText = '';
         await new Promise<void>((resolve, reject) => {
-          const failure = (diagnostic: string) => new Error(cliFailureSummary(canonicalAgentId, diagnostic));
+          const failure = (diagnostic: string) =>
+            canonicalAgentId === 'dsh' && diagnostic.includes('$.provider missing required value')
+              ? missingDshProvider()
+              : new Error(cliFailureSummary(canonicalAgentId, diagnostic));
           let child;
           try {
             child = spawn(bin, args, {
@@ -3304,6 +3908,8 @@ ${choiceHint}
             }
             const parsed = parseDshOutputLine(line);
             if (parsed.kind === 'delta' && parsed.text) {
+              // A final snapshot can repeat the answer already streamed as deltas.
+              if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
               fullText += parsed.text;
               void callbacks.onStatus('streaming');
               void callbacks.onMessageDelta(msgId, parsed.text);
@@ -3774,8 +4380,13 @@ ${choiceHint}
     if (session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
       input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
     }
+    const effectiveContent =
+      input.content.trim() ||
+      (input.attachments?.length
+        ? `请查看并处理我附带的文件（${input.attachments.map((a) => a.name).join('、')}）。`
+        : '');
     const userMsg: AgentMessage = {
-      id: `msg-${randomUUID().slice(0, 8)}`, role: 'user', content: input.content,
+      id: `msg-${randomUUID().slice(0, 8)}`, role: 'user', content: effectiveContent,
       createdAt: new Date().toISOString(), status: 'completed',
       agentId: session.agentId, canvasId: canvas.id, expectedRevision: canvas.revision,
       explicitSettings: input.explicitSettings, selectedNodeIds: input.selectedNodeIds,
@@ -3876,7 +4487,7 @@ ${choiceHint}
     session.messages.push(userMsg);
 
     if (!session.titleCustomized && (session.title === '新导演对话' || session.title === 'New Session')) {
-      session.title = input.content.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
+      session.title = effectiveContent.replace(/\s+/g, ' ').trim().slice(0, 42) || session.title;
     }
 
     const turnStartedAt = Date.now();
@@ -3951,6 +4562,8 @@ ${choiceHint}
     const declined = () => native && this.activeRuns.get(runKey(projectId, sessionId))?.declined;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
+    const rawMessageTexts = new Map<string, string>();
+    const rawReasoningTexts = new Map<string, string>();
     let lastAssistantMessage: AgentMessage | undefined;
     let turnUsage: AgentUsage | undefined;
 
@@ -3990,25 +4603,39 @@ ${choiceHint}
         if (entry) entry.liveHandle = handle;
       },
       onStatus: async (phase, label, activeToolName) => {
-        const curPlan = session.turnActivity?.plan;
+        const prev = session.turnActivity;
+        const nextLabel = label || undefined;
+        const nextTool = activeToolName || undefined;
+        if (
+          prev &&
+          prev.phase === phase &&
+          (prev.label ?? undefined) === nextLabel &&
+          (prev.activeToolName ?? undefined) === nextTool
+        ) {
+          return;
+        }
+        const curPlan = prev?.plan;
         session.turnActivity = {
           startedAt: turnStartedAt,
           updatedAt: Date.now(),
           phase,
-          ...(label ? { label } : {}),
-          ...(activeToolName ? { activeToolName } : {}),
+          ...(nextLabel ? { label: nextLabel } : {}),
+          ...(nextTool ? { activeToolName: nextTool } : {}),
           ...(curPlan?.length ? { plan: curPlan } : {}),
           ...(turnUsage ? { usage: turnUsage } : {}),
         };
-        this.emitSessionSnapshot(session, phase !== 'streaming');
+        const isStateTransition = prev?.phase !== phase || prev?.activeToolName !== nextTool;
+        this.emitSessionSnapshot(session, isStateTransition);
       },
       onReasoningDelta: async (id, delta) => {
         const existing = session.messages.find((m) => m.id === id);
+        const nextRaw = `${rawReasoningTexts.get(id) ?? existing?.content ?? ''}${delta}`;
+        rawReasoningTexts.set(id, nextRaw);
         await upsertMessage(
           {
             id,
             role: 'reasoning',
-            content: `${existing?.content ?? ''}${delta}`,
+            content: nextRaw,
             createdAt: existing?.createdAt ?? new Date().toISOString(),
             status: 'streaming',
             streaming: true,
@@ -4017,6 +4644,7 @@ ${choiceHint}
         );
       },
       onReasoningComplete: async (id, text, durationMs) => {
+        rawReasoningTexts.delete(id);
         if (!text.trim()) return;
         const existing = session.messages.find((m) => m.id === id);
         await upsertMessage(
@@ -4035,9 +4663,10 @@ ${choiceHint}
       onMessageDelta: async (id, delta, phase) => {
         if (declined()) return;
         const existing = session.messages.find((m) => m.id === id);
-        const rawText = `${existing?.content ?? ''}${delta}`;
+        const rawText = `${rawMessageTexts.get(id) ?? existing?.content ?? ''}${delta}`;
+        rawMessageTexts.set(id, rawText);
         const streamingChoice = hasStreamingChoiceCardFence(rawText);
-        const cleanText = streamingChoice ? stripStreamingChoiceCardFence(rawText) : rawText;
+        const cleanText = stripStreamingChoiceCardFence(rawText);
         await upsertMessage(
           {
             id,
@@ -4056,15 +4685,18 @@ ${choiceHint}
       },
       onMessageComplete: async (id, text, phase) => {
         if (native) abortController.signal.throwIfAborted();
+        const fallbackRaw = rawMessageTexts.get(id);
+        rawMessageTexts.delete(id);
+        const finalRaw = text || fallbackRaw || '';
         const existing = session.messages.find((m) => m.id === id);
         const approvalDeclined = declined();
-        if (approvalDeclined) text = 'The action was not approved and did not run.';
-        const extracted = extractChoiceCardFromText(text);
+        const effectiveRaw = approvalDeclined ? 'The action was not approved and did not run.' : finalRaw;
+        const extracted = extractChoiceCardFromText(effectiveRaw);
         const msg: AgentMessage = {
           ...(approvalDeclined ? { approvalDeclined } : {}),
           id,
           role: 'assistant',
-          content: extracted ? extracted.text : text,
+          content: extracted ? extracted.text : effectiveRaw,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
           agentId: turn.agentId,
           modelId: turn.modelId,
@@ -4078,7 +4710,9 @@ ${choiceHint}
           session.messages.splice(session.messages.indexOf(existing), 1);
         }
         await upsertMessage(msg, true);
-        lastAssistantMessage = session.messages.find(m => m.id === msg.id);
+        if (msg.phase !== 'commentary') {
+          lastAssistantMessage = session.messages.find((m) => m.id === msg.id);
+        }
       },
       onToolStarted: async (ev) => {
         await upsertMessage(
@@ -4144,8 +4778,8 @@ ${choiceHint}
       onUsageUpdate: async (usage) => {
         turnUsage = usage;
       },
-      onApprovalRequest: async (kind, title, detail) => {
-        return this.requestApproval(sessionId, projectId, kind, title, detail);
+      onApprovalRequest: async (kind, title, detail, meta) => {
+        return this.requestApproval(sessionId, projectId, kind, title, detail, meta);
       },
     };
 
@@ -4292,7 +4926,7 @@ ${choiceHint}
       if (turnUsage) session.lastTurnUsage = turnUsage;
       session.turnActivity = undefined;
       session.approvals = undefined;
-      session.state = lastAssistantMessage.choiceCard ? 'waiting' : 'idle';
+      session.state = 'idle';
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
@@ -4309,7 +4943,7 @@ ${choiceHint}
       const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
       session.error = aborted ? '已手动停止当前生成' : message;
       session.errorCode = code;
-      if (native) session.turnError = {
+      if (native || (agentId === 'dsh' && error instanceof AgentTurnError)) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
         details: error instanceof AgentTurnError ? error.details : billing,
       };
