@@ -62,6 +62,21 @@ test('OPEND-7409: paused editor paints the current frame on entry and across pro
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 800 });
   await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  const stitches: string[] = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname.endsWith('/stitch')) stitches.push(req.url());
+  });
+  const checked: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'HEAD') checked.push(req.url());
+  });
+  await page.locator('.otv-editor-card-actions button:last-child').click();
+  await page.waitForFunction(() => {
+    const toast = document.querySelector('.otv-toast-stack')?.textContent;
+    return toast?.includes('Shot 2') && toast.includes('00:10.00');
+  }, { timeout: 5000 });
+  assert.ok(checked.some(url => url.includes(`/projects/${source.id}/assets/file?path=assets%2Flocal.mp4`)));
+  assert.deepEqual(stitches, []);
   await page.locator('.otv-editor-card-actions button').click();
   await page.waitForSelector('.otv-ve-ruler-lane', { visible: true });
 
@@ -112,10 +127,6 @@ test('OPEND-7409: paused editor paints the current frame on entry and across pro
   const titles = await page.$$eval(missing, clips => clips.map(c => c.getAttribute('title')));
   assert.equal(titles.length, 1);
   assert.match(titles[0]!, /Shot 2.*local\.mp4/);
-  const stitches: string[] = [];
-  page.on('request', req => {
-    if (new URL(req.url()).pathname.endsWith('/stitch')) stitches.push(req.url());
-  });
   await page.click('[data-testid="render-export-btn"]');
   await page.waitForSelector(missing + '.is-selected');
   await page.waitForFunction(() => document.querySelector('.otv-ve-timecode-now')?.textContent === '00:10.00');
