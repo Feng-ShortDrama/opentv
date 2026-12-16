@@ -1256,6 +1256,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const doc = {
       projectId: 'project-guard',
       id: canvasId,
+      revision: 'r1',
       nodes: [blockedNode, plainTextNode],
       edges: [],
       updatedAt: '1',
@@ -1297,7 +1298,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
       return toasts.some((toast: { kind?: string; message?: string }) => toast.kind === 'warning' && /OpenDesign/.test(toast.message ?? ''));
     };
 
-    await useAppStore.getState().runWorkflow();
+    await useAppStore.getState().runWorkflow({ all: true });
     assert.equal(calls.length, 0, 'runWorkflow must not call API when any target node is unavailable');
     assert.equal(lastToastWarning(), true);
     assert.equal(
@@ -1317,7 +1318,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     assert.equal(lastToastWarning(), true);
 
     // Sanity check: an available local-only target still runs.
-    await useAppStore.getState().runWorkflow([plainTextNode.id]);
+    await useAppStore.getState().runWorkflow({ nodeIds: [plainTextNode.id] });
     assert.deepEqual(calls, ['runWorkflow']);
 
     // Multi-select "Run Selected" reflects the unavailable reason with disabled + tooltip.

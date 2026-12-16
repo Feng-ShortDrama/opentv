@@ -104,12 +104,30 @@ test('OPEND-7193/7194 workflow checks explicit and default routes and files befo
     const svg = await store.saveAssetBuffer(project.id, { buffer: Buffer.from('<svg/>'), kind: 'image', filename: 'bad.svg' });
     await store.addNode(project.id, canvas.id, { type: 'image', data: request });
     const { node } = await store.addNode(project.id, canvas.id, { type: 'image', data: { ...route, resolution: '4K' } });
-    const run = () => executor.runWorkflow(project.id, canvas.id, { concurrency: 1 });
+    const run = () => executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1 });
     await assert.rejects(run(), /4K/);
     await store.updateNode(project.id, canvas.id, node.id, { data: { resolution: '2K', inputAssets: [svg] } });
     await assert.rejects(run(), /Invalid|已损坏|无法解码/);
   }
   assert.deepEqual(calls, []);
+});
+
+test('workflow preflight and dispatch both honor an Ark lock over a stale provider hint', async context => {
+  const { store, executor, calls } = await setup(context);
+  const { project, canvas } = await store.createProject({ name: 'Locked workflow' });
+  const ids = [project.id, canvas.id] as const;
+  await store.addNode(...ids, { type: 'image', data: request });
+  const { node } = await store.addNode(...ids, {
+    type: 'image', data: { ...request, providerId: 'opendesign-account', resolution: '4K' },
+  });
+  const options = { requiredProviderIds: { image: providerId } };
+  await assert.rejects(executor.runWorkflow(...ids, { ...options, all: true, concurrency: 1 }), /4K/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(executor.listJobs(), []);
+  await store.updateNode(...ids, node.id, { data: { resolution: '2K' } });
+  const result = await executor.runNode(...ids, node.id, options);
+  assert.equal(result.node.data.takeHistory?.at(-1)?.providerId, providerId);
+  assert.equal(calls.length, 1);
 });
 
 test('OPEND-7194 MCP validates Ark overrides and preserves project framing through aliases', async context => {

@@ -5,7 +5,7 @@ import { ConfigIssue, detectCli, reason } from './opencode.ts';
 
 const provider = 'opentv-go';
 
-async function location(ctx: AgentContext) {
+export async function location(ctx: AgentContext) {
   const path = ctx.platform === 'win32' ? win32 : posix;
   const local = ctx.env.LOCALAPPDATA?.trim() || path.join(ctx.home, 'AppData', 'Local');
   // Match hermes_constants._platform_default_hermes_home. The sticky

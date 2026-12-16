@@ -97,12 +97,12 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
   browser = await puppeteer.launch({
     executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'], env: { ...isolated.env, PATH: previous.PATH },
   });
-  for (const scenario of ['native-8', 'native-7', 'pi-8', 'pi-empty']) {
+  for (const scenario of ['native-10', 'native-9', 'pi-8', 'pi-empty']) {
     await context.test(scenario, async () => {
       const native = scenario.startsWith('native');
       if (native) isolated.env.OPENTV_PI_AGENT = '0';
       else delete isolated.env.OPENTV_PI_AGENT;
-      rounds = scenario === 'native-7' ? 7 : 8;
+      rounds = scenario === 'native-9' ? 9 : native ? 10 : 8;
       empty = scenario === 'pi-empty';
       requests.length = 0;
       const page = await browser!.newPage();
@@ -133,7 +133,7 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
         }
         assert.equal(session.state, 'idle');
         assert.equal(last.phase, 'final_answer');
-        assert.equal(requests.length, native ? 8 : 9);
+        assert.equal(requests.length, native ? 10 : 9);
         assert.ok(requests.every(entry => entry.model === planner && entry.stream));
         assert.equal(requests[rounds - 1].tool, (native ? '' : 'opentv_') + 'batch_build_workflow');
         if (native) assert.match(result.outputPreview, /blockedNodes.*vo_street.*TTS/s);
@@ -142,10 +142,10 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
         assert.ok(canvas.nodes.every(node => node.data.status === 'idle' && node.data.providerId === providerId));
         assert.equal(canvas.nodes.find(node => node.id === 'vo_street')?.data.model, undefined);
         const visible = await page.$eval('.otv-assistant-turn', element => element.textContent);
-        if (scenario === 'native-8') assert.match(visible, /工具调用上限.*8/);
+        if (scenario === 'native-10') assert.match(visible, /工具调用上限.*10/);
         else if (!empty) assert.equal(last.content, answer);
         else assert.doesNotMatch(visible, /上限|正在建图/);
-        if (scenario === 'native-8' || empty) assert.match(visible, /创建 5 个节点、3 条连线/);
+        if (scenario === 'native-10' || empty) assert.match(visible, /创建 5 个节点、3 条连线/);
         assert.match(visible, /vo_street/);
         assert.match(visible, /TTS/);
         await page.reload({ waitUntil: 'domcontentloaded' });

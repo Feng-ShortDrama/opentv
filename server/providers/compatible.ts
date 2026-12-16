@@ -528,6 +528,8 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
   };
   const key = opts.idempotencyKey && createHash('sha256')
     .update(JSON.stringify([opts.baseUrl, opts.apiKey, opts.idempotencyKey, payload])).digest('hex');
+  signal.throwIfAborted();
+  await opts.beforeDispatch?.();
   if (key && !accepted.has(key)) rememberArkTask(accepted, key, submit());
   const id = await (key ? accepted.get(key)! : submit());
   for (;;) {

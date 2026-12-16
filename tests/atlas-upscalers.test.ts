@@ -117,7 +117,7 @@ test('OPEND-7200/7201 implicit models and restricted schemas block the entire wo
       type, data: { providerId: 'atlascloud', mode: 'upscale', resolution: type === 'image' ? '2K' : '720p' },
     });
     await store.connectNodes(project.id, canvas.id, { source: source.node.id, target: target.node.id });
-    const run = () => executor.runWorkflow(project.id, canvas.id);
+    const run = () => executor.runWorkflow(project.id, canvas.id, { all: true });
     await assert.rejects(run(), /重新选择/);
     const data = type === 'image' ? { model: image, outscale: 4, resolution: undefined } : { model: video, resolution: '1080p' };
     const updated = await store.updateNode(project.id, canvas.id, target.node.id, { data });

@@ -302,13 +302,13 @@ test('resuming a guest home launch clears the mounted draft only after turn acce
     },
   });
   const fetch = window.fetch;
-  const canvas = { id: 'canvas-1', projectId: 'test', nodes: [], edges: [] };
+  const canvas = { id: 'canvas-1', projectId: 'test', revision: 'rev-guest', nodes: [], edges: [] };
   const project = { id: 'test', name: 'Guest draft', activeCanvasId: canvas.id, canvases: [canvas] };
   const session = {
     id: 's1', projectId: project.id, canvasId: canvas.id, messages: [],
     agentId: 'opentv-native', modelId: 'opendesign:director',
   };
-  let turns = 0;
+  const turns = [];
   let attempts = 0;
   globalThis.fetch = window.fetch = async (url, init) => {
     if (url === prefix + '/providers') return Response.json([{ kind: 'opendesign-account', enabled: true }]);
@@ -318,7 +318,9 @@ test('resuming a guest home launch clears the mounted draft only after turn acce
     }
     if (url.endsWith('/agent/sessions') && init.method === 'POST') return Response.json({ session });
     if (url.endsWith('/turn')) {
-      if (++turns === 1) return Response.json({ error: 'busy' }, { status: 409 });
+      const { content, canvasId, expectedRevision } = JSON.parse(init.body);
+      turns.push({ content, canvasId, expectedRevision });
+      if (turns.length === 1) return Response.json({ error: 'busy' }, { status: 409 });
       return Response.json({ session, queued: false });
     }
     return fetch(url, init);
@@ -342,13 +344,14 @@ test('resuming a guest home launch clears the mounted draft only after turn acce
     const retry = await button('provider-setup-continue-btn');
     assert.equal(host.state.storage.session.get(key), 'Guest draft');
     retry.click();
-    await waitFor(() => turns === 1);
+    await waitFor(() => turns.length === 1);
     const retryTurn = await button('provider-setup-continue-btn');
     assert.equal(host.state.storage.session.get(key), 'Guest draft');
     retryTurn.click();
     await waitFor(() => window.location.pathname.includes('/projects/test/canvas/'));
     assert.equal(attempts, 2);
-    assert.equal(turns, 2);
+    const expected = { content: 'Guest draft', canvasId: canvas.id, expectedRevision: canvas.revision };
+    assert.deepEqual(turns, [expected, expected]);
     assert.equal(host.state.storage.session.has(key), false);
   } finally {
     await handle.unmount();

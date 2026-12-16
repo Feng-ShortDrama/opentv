@@ -18,8 +18,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
 
   const projectId = 'project-test';
   const sessionId = 'session-test';
-  const canvas = { id: 'canvas-test', projectId, name: 'Test', nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
-  const second = { ...canvas, id: 'canvas-two', name: 'Second' };
+  const canvas = { id: 'canvas-test', projectId, revision: 'r1', name: 'Test', nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+  const second = { ...canvas, id: 'canvas-two', revision: 'r2', name: 'Second' };
   const project = { id: projectId, name: 'Test', activeCanvasId: canvas.id, canvases: [canvas], aspectRatio: '9:16' };
   const models = ['First', 'Second'].map((name) => ({
     name, id: 'opendesign:' + name, displayName: name, modality: 'text', isDefault: name === 'Second',
@@ -35,7 +35,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   };
   const otherSession = { ...session, id: 'other', title: 'Other session', messages: [] };
   const secondSession = { ...otherSession, id: 'stage-two', canvasId: second.id, modelId: 'byok:Mini-A:gpt-4o' };
-  const stagePosts: { session: string; canvasId: string; modelId: string }[] = [];
+  const stagePosts: { session: string; canvasId: string; modelId: string; selectedNodeIds: string[]; expectedRevision: string }[] = [];
   let stageMode = false;
   let holdSelection: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const sessions = '/api/projects/' + projectId + '/agent/sessions';
@@ -106,7 +106,10 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
             case sessions + '/' + sessionId + '/messages':
             case sessions + '/' + secondSession.id + '/messages': {
               const selected = url.endsWith('/' + secondSession.id + '/messages') ? secondSession : session;
-              stagePosts.push({ session: selected.id, canvasId: body.canvasId, modelId: body.modelId });
+              stagePosts.push({
+                session: selected.id, canvasId: body.canvasId, modelId: body.modelId,
+                selectedNodeIds: body.selectedNodeIds, expectedRevision: body.expectedRevision,
+              });
               const job = { id: selected.id, projectId, kind: 'agent-message', status: 'queued', progress: 0 };
               return json({ jobId: job.id, job }, 202);
             }
@@ -387,13 +390,19 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     }
     await page.waitForSelector(input + ':enabled');
     if (fail) await visible('Selection failed');
-    assert.deepEqual(stagePosts.slice(before), fail ? [] : [{ session: sessionId, canvasId: canvas.id, modelId: target }]);
+    assert.deepEqual(stagePosts.slice(before), fail ? [] : [{
+      session: sessionId, canvasId: canvas.id, modelId: target,
+      selectedNodeIds: ['stage-' + canvas.id], expectedRevision: canvas.revision,
+    }]);
     assert.equal(await page.$eval(input, el => (el as HTMLInputElement).value), fail ? 'Build a stage' : '');
   }
   await openStage(second.id);
   await page.type(input, 'Different stage');
   await page.keyboard.press('Enter');
   await until(() => stagePosts.length === 3);
-  assert.deepEqual(stagePosts.at(-1), { session: secondSession.id, canvasId: second.id, modelId: secondSession.modelId });
+  assert.deepEqual(stagePosts.at(-1), {
+    session: secondSession.id, canvasId: second.id, modelId: secondSession.modelId,
+    selectedNodeIds: ['stage-' + second.id], expectedRevision: second.revision,
+  });
   assert.deepEqual(errors, []);
 });

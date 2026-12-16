@@ -1,0 +1,127 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { CanvasDocument } from '../../shared/types.ts';
+import { CanvasRevisionConflictError } from '../projects/store.ts';
+
+export interface ExecutionOptions {
+  expectedRevision?: string;
+  authorizedNodeIds?: string[];
+  requiredProviderId?: string;
+  requiredProviderIds?: Partial<Record<'image' | 'video' | 'audio', string>>;
+  /** Agent-initiated run. A user can still explicitly regenerate a node from the GUI. */
+  guarded?: boolean;
+}
+
+export function isGuarded(options: ExecutionOptions): boolean {
+  return options.guarded === true || options.authorizedNodeIds !== undefined ||
+    options.requiredProviderId !== undefined || options.requiredProviderIds !== undefined;
+}
+
+// Only serialize the revision checks and writes. Parallel provider calls stay parallel.
+// Each successful write advances the revision accepted by siblings of this workflow.
+export class ExecutionRevision {
+  private expected?: string;
+  private queue = Promise.resolve();
+
+  constructor(expected?: string) {
+    this.expected = expected;
+  }
+
+  private enqueue<T>(fn: (revision?: string) => Promise<T>): Promise<T> {
+    if (this.expected === undefined) return fn();
+    const task = this.queue.then(() => fn(this.expected));
+    this.queue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  check(read: () => Promise<CanvasDocument>): Promise<void> {
+    return this.enqueue(async revision => {
+      if (revision === undefined) return;
+      const current = await read();
+      if (current.revision !== revision) throw new CanvasRevisionConflictError(revision, current.revision ?? '');
+    });
+  }
+
+  write<T extends { canvas: CanvasDocument }>(mutate: (revision?: string) => Promise<T>): Promise<T> {
+    return this.enqueue(async revision => {
+      const result = await mutate(revision);
+      if (revision !== undefined) this.expected = result.canvas.revision;
+      return result;
+    });
+  }
+}
+
+function fingerprint(...parts: string[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+async function readJob(file: string) {
+  try {
+    const job = await readFile(file, 'utf8');
+    return /^job-[a-z0-9-]+$/i.test(job) ? job : 'unknown';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+// One exclusive marker per node covers a lost response, cancellation or process crash.
+// Successful requests move to a receipt keyed by the caller's stable logical operation.
+// Store only job IDs, never prompts, credentials or raw idempotency keys.
+export class ExecutionReceipt {
+  private pending: string;
+  private completed?: string;
+
+  constructor(root: string, canvasId: string, nodeId: string, key?: string) {
+    const dir = path.join(root, '.opentv', 'executions');
+    this.pending = path.join(dir, fingerprint(canvasId, nodeId) + '.pending');
+    if (key) this.completed = path.join(dir, fingerprint(canvasId, nodeId, key) + '.done');
+  }
+
+  pendingJob() {
+    return readJob(this.pending);
+  }
+
+  async clearAfterManualRun(prior: string) {
+    if (await this.pendingJob() === prior) await this.release();
+  }
+
+  async check() {
+    const pending = await this.pendingJob();
+    if (pending) {
+      throw new Error(`Job ${pending} is running or its result is unknown. Check job and provider status. Do not retry automatically. After verification, regenerate manually in Studio.`);
+    }
+    await this.checkCompleted();
+  }
+
+  private async checkCompleted() {
+    const done = this.completed && await readJob(this.completed);
+    if (done) throw new Error(`Job ${done} already completed. Inspect the node output instead of repeating the request.`);
+  }
+
+  async claim(jobId: string) {
+    await mkdir(path.dirname(this.pending), { recursive: true });
+    try {
+      await writeFile(this.pending, jobId, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') await this.check();
+      throw error;
+    }
+    try {
+      await this.checkCompleted();
+    } catch (error) {
+      await this.release();
+      throw error;
+    }
+  }
+
+  async finish() {
+    if (this.completed) await rename(this.pending, this.completed);
+    else await this.release();
+  }
+
+  async release() {
+    await rm(this.pending, { force: true });
+  }
+}

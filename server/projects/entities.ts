@@ -9,7 +9,7 @@ import type {
 import { LinkError } from '../providers/link.ts';
 import { emitEvent } from '../events.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
-import type { ProjectStore } from './store.ts';
+import { CanvasRevisionConflictError, type ProjectStore } from './store.ts';
 
 const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 
@@ -18,6 +18,7 @@ export interface ExtractEntitiesOptions {
   onPersist?: () => void;
   text?: string;
   canvasId?: string;
+  expectedRevision?: string;
   conversationKey?: string;
   createCharacterNodes?: boolean;
   createMaterialPresets?: boolean;
@@ -162,6 +163,16 @@ export async function extractProjectEntities(
   const targetCanvasId = opts.canvasId ?? project.activeCanvasId;
   let canvas = await store.getCanvas(project.id, targetCanvasId).catch(() => undefined);
 
+  if (opts.expectedRevision && canvas?.revision !== opts.expectedRevision) {
+    throw new CanvasRevisionConflictError(opts.expectedRevision, canvas?.revision ?? '');
+  }
+  const checkRevision = async () => {
+    if (!opts.expectedRevision) return;
+    const fresh = await store.getCanvas(project.id, targetCanvasId);
+    if (fresh.revision !== opts.expectedRevision) {
+      throw new CanvasRevisionConflictError(opts.expectedRevision, fresh.revision ?? '');
+    }
+  };
   let sourceText = (opts.text ?? '').trim();
   if (!sourceText && canvas) {
     const parts: string[] = [];
@@ -190,6 +201,7 @@ export async function extractProjectEntities(
     const model = opts.model ? resolveModelAlias(opts.model) : undefined;
     opts.signal?.throwIfAborted();
     const llmRes = await providers.generateText({
+      beforeDispatch: checkRevision,
       signal: opts.signal,
       model,
       conversationKey: opts.conversationKey,
@@ -205,7 +217,7 @@ ${sourceText}
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
   } catch (error) {
     opts.signal?.throwIfAborted();
-    if (error instanceof LinkError) throw error;
+    if (error instanceof LinkError || error instanceof CanvasRevisionConflictError) throw error;
     extracted = deterministicFallbackEntities(sourceText);
   }
 
@@ -216,6 +228,7 @@ ${sourceText}
     extracted = deterministicFallbackEntities(sourceText);
   }
 
+  await checkRevision();
   // Merge with existing entities by name (preserving existing refAssetPath / refNodeId if present)
   const merged = [...(project.entities ?? [])];
   for (const ent of extracted) {
@@ -276,7 +289,7 @@ ${sourceText}
       opts.signal?.throwIfAborted();
       canvas = await store.updateCanvas(project.id, canvas.id, {
         nodes: [...canvas.nodes, ...newNodes],
-      });
+      }, { expectedRevision: opts.expectedRevision });
       emitEvent({
         type: 'canvas:updated',
         projectId: project.id,

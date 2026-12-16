@@ -85,6 +85,10 @@ export function HomeView() {
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    const explicitSettings = agentChoice || modelChoices[selectedAgentId] ? {
+      agentId: agentChoice === selectedAgentId ? selectedAgentId : undefined,
+      modelId: modelChoices[selectedAgentId] === selectedKey ? selectedModelId : undefined,
+    } : undefined;
     const { userSettings } = useAppStore.getState();
     const options = {
       permissionMode: userSettings.permissionMode ?? 'auto',
@@ -96,7 +100,7 @@ export function HomeView() {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
-            draft: { content: finalPrompt, mode: 'auto', ...options },
+            draft: { content: finalPrompt, mode: 'auto', ...options, explicitSettings },
             agentId: selectedAgentId,
             onAccepted: () => setPrompt(''),
           },
@@ -119,6 +123,7 @@ export function HomeView() {
         ...options,
         agentId: selectedAgentId,
         modelId: selectedModelId,
+        explicitSettings,
       });
       setPrompt('');
       const cid = useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
