@@ -1,3 +1,4 @@
+import { mediaLimitMessage } from '@shared/media-limit';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
@@ -114,6 +115,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         }
       : undefined,
   );
+  const errorMessage = mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
@@ -341,24 +343,16 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       </div>
 
       {isError && (
-        <div role="alert" className="otv-node-error-strip nodrag" title={data.errorMessage}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <AlertCircle size={12} className="otv-node-error-icon" />
               <span>
-                {data.errorCode === 'insufficient_balance'
+                {data.errorCode === 'auth_expired'
                   ? isZh
-                    ? 'OpenDesign 额度不足，本次未扣费'
-                    : 'OpenDesign credits exhausted (not charged)'
-                  : data.errorCode === 'tier_limit_exceeded'
-                    ? isZh
-                      ? '当前套餐不含该多模态权益（Go Plus 起解锁图/视/音）'
-                      : 'Current plan does not include this multimodal tier (Go Plus+)'
-                    : data.errorCode === 'auth_expired'
-                      ? isZh
-                        ? 'OpenDesign 登录已过期，提示词已保留'
-                        : 'OpenDesign session expired (prompt preserved)'
-                      : data.errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
+                    ? 'OpenDesign 登录已过期，提示词已保留'
+                    : 'OpenDesign session expired (prompt preserved)'
+                  : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.')}
               </span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||

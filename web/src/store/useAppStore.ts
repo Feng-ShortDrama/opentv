@@ -3349,6 +3349,9 @@ function createAppStore(
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {
+      const errorCode = classifyNodeError(err);
+      const limit = errorCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
@@ -3380,7 +3383,7 @@ function createAppStore(
             locale === 'zh-CN',
             detail?.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
           )
-        : err instanceof Error ? err.message : 'Node execution failed';
+        : limit ?? (err instanceof Error ? err.message : 'Node execution failed');
       if (detail?.code === 'account_changed') void get().refreshAccount(true);
       const isValidationError =
         detail?.code === 'node_validation_error' ||
@@ -3405,7 +3408,6 @@ function createAppStore(
         get().pushToast(msg, 'warning');
         return;
       }
-      const errorCode = classifyNodeError(err);
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
@@ -3524,7 +3526,10 @@ function createAppStore(
       void get().refreshProjects();
     } catch (err) {
       if (err instanceof JobCancelledError) return;
-      const msg = err instanceof Error ? err.message : 'Workflow failed';
+      const errorCode = classifyNodeError(err);
+      const limit = errorCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
+      const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
           ? (err.body as {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Building2, ChevronRight, Crown, Gem, RefreshCw, Wallet } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import type { UsageAnalyticsSummary, UsageCostSources } from '@shared/types';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
 import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
@@ -11,6 +12,7 @@ import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { SelectDropdown } from '../common/SelectDropdown';
 import {
   formatPlanTierLabel,
+  pendingPlanLabel,
   formatUsd,
   formatWorkspaceOptionLabel,
   formatWorkspaceScope,
@@ -22,6 +24,29 @@ const MODALITY_VIZ_COLORS = [
   'var(--otv-viz-3)',
   'var(--otv-viz-4)',
 ];
+
+const localUsd = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6,
+});
+
+function localCost(cost: number, sources: UsageCostSources) {
+  if (!cost && sources.unknownCostCount && sources.settledCostUsd === undefined) return '—';
+  return localUsd.format(cost);
+}
+
+function costDetails(sources: UsageCostSources, total: number, isZh: boolean) {
+  const { settledCostUsd, unknownCostCount } = sources;
+  const parts: string[] = [];
+  if (settledCostUsd !== undefined) {
+    parts.push(`${isZh ? '已结算' : 'Settled'} ${localUsd.format(settledCostUsd)}`);
+    const estimate = Number((total - settledCostUsd).toFixed(6));
+    if (estimate > 0) parts.push(`${isZh ? '预估' : 'Estimated'} ${localUsd.format(estimate)}`);
+  }
+  if (unknownCostCount) {
+    parts.push(isZh ? `${unknownCostCount} 次费用未知` : `Unknown cost for ${unknownCostCount} ${unknownCostCount === 1 ? 'run' : 'runs'}`);
+  }
+  return parts.join(' · ');
+}
 
 function formatModalityLabel(mod: string, isZh: boolean): string {
   switch (mod.toLowerCase()) {
@@ -90,7 +115,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
     return map;
   }, [models]);
 
-  const summary = usageAnalytics ?? {
+  const summary: UsageAnalyticsSummary = usageAnalytics ?? {
     totalCostUsd: projects.reduce((acc, p) => acc + (p.totalCostUsd ?? 0), 0),
     totalGenerations: 0,
     estimatedSeedanceBaselineUsd: 0,
@@ -130,11 +155,15 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
   const plan = useAppStore(selectPlan);
   const standalone = useAppStore(s => s.standalone);
-  const tierLabel = !standalone ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter : accountStatus?.signedIn
-    ? `${planLabel ? `OpenDesign ${planLabel}` : 'OpenDesign Cloud'} · ${scope.shortBadge}`
-    : isZh
-      ? '开源本地版'
-      : 'Local Studio';
+  const tierLabel = !standalone
+    ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter
+    : !accountStatus
+      ? pendingPlanLabel(isZh)
+      : accountStatus.signedIn
+        ? `${planLabel ? `OpenDesign ${planLabel}` : pendingPlanLabel(isZh)} · ${scope.shortBadge}`
+        : isZh
+          ? '开源本地版'
+          : 'Local Studio';
 
   const handleRefreshAll = async () => {
     setCloudBusy(true);
@@ -311,7 +340,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                 {isZh ? '套餐与积分构成' : 'Plan & Credit Breakdown'}
               </span>
               <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
-                {planLabel ?? (isZh ? '按量计费' : 'Pay-as-you-go')}
+                {planLabel ?? pendingPlanLabel(isZh)}
               </div>
               <span className="otv-kpi-sub">
                 {billing &&
@@ -339,10 +368,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <div className="otv-kpi-cell">
             <span className="otv-kpi-label">{t.usage.totalSpend}</span>
             <div className="otv-kpi-value" data-testid="usage-local-spend">
-              ${summary.totalCostUsd.toFixed(4)}
+              {localCost(summary.totalCostUsd, summary)}
             </div>
             <span className="otv-kpi-sub">
-              {isZh ? '本地画布估算累计（非云端余额）' : 'Estimated local spend (not cloud balance)'}
+              {usageAnalytics && (costDetails(summary, summary.totalCostUsd, isZh) || (isZh ? '暂无结算回执' : 'No settlement receipts'))}
             </span>
           </div>
 
@@ -357,7 +386,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <div className="otv-kpi-cell">
             <span className="otv-kpi-label">{t.usage.seedanceBaseline}</span>
             <div className="otv-kpi-value">
-              ${summary.estimatedSeedanceBaselineUsd.toFixed(4)}
+              {localUsd.format(summary.estimatedSeedanceBaselineUsd)}
             </div>
             <span className="otv-kpi-sub">
               {isZh ? '旗舰基准同等用量' : 'Equivalent flagship cost'}
@@ -372,19 +401,13 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
               <span>{t.usage.totalSavings}</span>
             </span>
             <span className="otv-savings-pass-pct">
-              {summary.savingsPercent > 0
-                ? isZh
-                  ? `已省 ${summary.savingsPercent.toFixed(1)}%`
-                  : `${summary.savingsPercent.toFixed(1)}% saved`
-                : isZh
-                  ? '1/10 成本路由'
-                  : '1/10-Cost Routing'}
+              {summary.savingsPercent.toFixed(1)}%
             </span>
           </div>
 
           <div className="otv-savings-pass-value-row">
             <span className="otv-savings-pass-value">
-              ${summary.totalSavingsUsd.toFixed(4)}
+              {localUsd.format(summary.totalSavingsUsd)}
             </span>
           </div>
 
@@ -443,6 +466,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
             <div className="otv-modality-legend">
               {modalityEntries.map(([mod, stats], idx) => {
+                const details = costDetails(stats, stats.costUsd, isZh);
                 const pct =
                   modalityTotalCost > 0
                     ? ((stats.costUsd / modalityTotalCost) * 100).toFixed(1)
@@ -459,11 +483,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                       <span>{formatModalityLabel(mod, isZh)}</span>
                     </div>
                     <div className="otv-modality-item-val">
-                      ${stats.costUsd.toFixed(4)}
+                      {localCost(stats.costUsd, stats)}
                     </div>
                     <div className="otv-modality-item-meta">
                       {isZh ? `${stats.count} 次 · ${pct}%` : `${stats.count} runs · ${pct}%`}
                     </div>
+                    {details && <div className="otv-modality-item-meta">{details}</div>}
                   </div>
                 );
               })}
@@ -487,6 +512,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           ) : (
             <div className="otv-ledger-list">
               {sortedProjects.map((row) => {
+                const details = costDetails(row, row.costUsd, isZh);
                 const ratio = maxProjectCost > 0 ? (row.costUsd / maxProjectCost) * 100 : 0;
                 return (
                   <Button variant="plain"
@@ -519,9 +545,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                           </span>
                         )}
                       </div>
+                      {details && <span className="otv-kpi-sub">{details}</span>}
                     </div>
                     <div className="otv-ledger-right">
-                      <span className="otv-ledger-cost">${row.costUsd.toFixed(4)}</span>
+                      <span className="otv-ledger-cost">{localCost(row.costUsd, row)}</span>
                       <ChevronRight size={14} className="otv-ledger-chevron" />
                     </div>
                   </Button>
@@ -535,7 +562,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <div className="otv-section-head">
             <h2 className="otv-section-title">{t.usage.byModel}</h2>
             <span className="otv-section-meta">
-              {isZh ? `按花费排序` : 'Ranked by spend'}
+              {isZh ? '按预估成本排序' : 'Ranked by estimated cost'}
             </span>
           </div>
 
@@ -544,6 +571,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           ) : (
             <div className="otv-ledger-list">
               {topModels.map((m) => {
+                const details = costDetails(m, m.costUsd, isZh);
                 const ratio = maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0;
                 const friendlyName = formatFriendlyModelName(m.modelId, modelNameLookup);
                 const hint = formatModelCategoryHint(m.modelId, isZh);
@@ -562,12 +590,13 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                           </span>
                         )}
                       </div>
+                      {details && <span className="otv-kpi-sub">{details}</span>}
                     </div>
                     <div className="otv-ledger-right">
                       <span className="otv-ledger-count">
                         {isZh ? `${m.count} 次` : `${m.count}x`}
                       </span>
-                      <span className="otv-ledger-cost">${m.costUsd.toFixed(4)}</span>
+                      <span className="otv-ledger-cost">{localCost(m.costUsd, m)}</span>
                     </div>
                   </div>
                 );

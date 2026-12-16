@@ -9,6 +9,7 @@ import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
+import { mediaLimitMessage, type MediaLimit } from '../../shared/media-limit.ts';
 import type { LinkBilling } from '../../shared/link-billing.ts';
 import {
   parseOpenTvHookId,
@@ -533,6 +534,7 @@ async function fetchWorkspaceAndBillingState(params: {
     if (snapshot) {
       billing = {
         ...snapshot,
+        ...(summary?.planTier && !snapshot.planTier ? { planTier: summary.planTier } : {}),
         ...(summary?.subscriptionCreditsUsd !== undefined && snapshot.subscriptionCreditsUsd === undefined
           ? { subscriptionCreditsUsd: summary.subscriptionCreditsUsd }
           : {}),
@@ -658,6 +660,14 @@ async function resolveActiveCredentials(): Promise<{
   }
 
   return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile ?? sharedProfile };
+}
+
+// Workspace changes within an account are handled by charge confirmation.
+// A different login must never inherit an in-flight agent conversation.
+export async function agentLoginIdentity() {
+  const { profile } = await resolveActiveCredentials();
+  if (!profile || profile.pendingLogin || !nonEmptyString(profile.controlKey)) return undefined;
+  return hashToken(JSON.stringify([profile.user?.id, profile.controlKey, profile.runtimeKey, profile.linkBaseUrl, profile.linkUrl]));
 }
 
 // Read the active profile again on enable so rotation invalidates old previews.
@@ -2092,14 +2102,28 @@ async function uploadOpenDesignReference(
   return created.asset_id;
 }
 
+function mediaLimitCode(body: string): MediaLimit {
+  try {
+    const data = JSON.parse(body);
+    const code = data?.error?.code ?? data?.code ?? data?.error;
+    if (code === 'video_concurrency_limit_exceeded' || code === 'tier_limit_exceeded') {
+      return code;
+    }
+  } catch { /* A proxy may send HTML instead. */ }
+  return 'rate_limited';
+}
+
 export class OpenDesignMediaError extends Error {
+  readonly limitCode?: MediaLimit;
   readonly status: number;
   readonly billing?: LinkBilling;
   readonly authExpired?: boolean;
 
   constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string) {
-    const summary = errText.slice(0, 300);
-    super(`OpenDesign ${modality} submit HTTP ${status}: ${summary}`);
+    const limit = status === 429 ? mediaLimitCode(errText) : undefined;
+    const code = status === 402 ? 'insufficient_balance' : status === 403 ? 'tier_limit_exceeded' : limit;
+    super(mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    this.limitCode = limit;
     this.status = status;
     if (status === 402) {
       this.billing = {
@@ -2377,7 +2401,11 @@ export function buildOpenDesignVideoPayload(
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  // Keep the Director's cinema frame on the node. For restyle models without
+  // that exact ratio, follow the source video instead of forcing a 16:9 default.
+  const followsCinemaSource = trimmedAspect === '2.39:1' && videos.length > 0 &&
+    canonicalizeVideoMode(opts.mode) === 'video-to-video' && !caps?.aspectRatios?.includes(trimmedAspect);
+  if (isExtension || followsFrame || followsCinemaSource || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
@@ -2449,10 +2477,17 @@ function videoCost(task: Record<string, unknown>) {
 }
 
 async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal) {
-  const res = await fetch(`${taskUrl}/content`, {
+  const download = () => fetch(`${taskUrl}/content`, {
     headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
     signal: signal ?? AbortSignal.timeout(120_000),
   });
+  // The task has already settled. Only retry its content GET.
+  let res = await download();
+  if (res.status >= 500) {
+    await res.body?.cancel();
+    await delay(500, undefined, { signal });
+    res = await download();
+  }
   if (!res.ok) throw new Error(`OpenDesign video download HTTP ${res.status}`);
   const buffer = Buffer.from(await res.arrayBuffer());
   if (!buffer.length) throw new Error('OpenDesign video download empty');
@@ -2617,19 +2652,25 @@ export async function generateOpenDesignVideo(opts: {
     modelDesc,
   );
 
+  // Without a task ID the gateway cannot be queried here. Keep the guarded
+  // receipt pending and never replace this POST with a fresh order.
+  const unknownSubmission = (): never => {
+    opts.signal?.throwIfAborted();
+    throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+  };
   await opts.beforeDispatch?.({ workspaceId: auth.workspaceId });
   const submitRes = await fetch(`${auth.apiUrl}/api/v1/media/videos/tasks`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
-  });
+  }).catch(unknownSubmission);
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
     throw new OpenDesignMediaError('video', submitRes.status, errText);
   }
-  const submitted = (await submitRes.json()) as { task_id?: string };
-  if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
+  const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
+  if (!submitted?.task_id) return unknownSubmission();
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
   const receipt = {

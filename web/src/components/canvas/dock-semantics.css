@@ -273,12 +273,79 @@
 /* Presets Popover Width & Rich Visual Items */
 .otv-popover.otv-dock-popover.otv-dock-popover-presets:not([data-odui-component]) {
   width: min(348px, calc(100vw - var(--od-space-24)));
+  padding: var(--od-space-10);
 }
 
 .otv-dock-popover-preset-chip.otv-dock-popover-preset-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--od-space-4);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.otv-dock-popover-preset-chip.otv-dock-popover-preset-chip[data-has-selection="true"]:not(.active) {
+  color: var(--otv-text-1);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--otv-accent) 20%, transparent);
+}
+
+.otv-dock-preset-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 var(--od-space-4);
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-accent);
+  color: var(--otv-text-on-accent);
+  font-size: var(--od-text-xs);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.otv-dock-preset-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--otv-radius-pill);
+  background: var(--otv-accent);
+  flex-shrink: 0;
+}
+
+.otv-dock-presets-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  margin-top: var(--od-space-8);
+  padding-top: var(--od-space-8);
+  border-top: 1px solid var(--otv-border-subtle);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+}
+
+.otv-dock-presets-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  flex-shrink: 0;
+}
+
+.otv-dock-presets-clear-btn.otv-dock-presets-clear-btn {
+  height: 22px;
+  padding: 0 var(--od-space-6);
+  border-radius: var(--otv-radius-sm);
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+  color: var(--otv-text-2);
+  white-space: nowrap;
+}
+
+.otv-dock-presets-clear-btn.otv-dock-presets-clear-btn:hover {
+  background: var(--otv-surface-2);
+  color: var(--otv-text-1);
 }
 
 .otv-dock-preset-item-body {

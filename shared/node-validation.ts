@@ -1,4 +1,5 @@
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
+import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, modelMatchesMediaMode } from './model-capabilities.ts';
 import { isSeedanceModel } from './compatible-provider.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
@@ -881,16 +882,7 @@ export function validateResolvedNodeInputs(
 }
 
 function hasAnyVisualPreset(node: CanvasNode): boolean {
-  const presets = node.data.presets;
-  if (!presets) return false;
-  return Boolean(
-    presets.styleId ||
-      presets.paletteId ||
-      presets.compositionId ||
-      presets.rhythmId ||
-      presets.cameraId ||
-      (presets.characterIds && presets.characterIds.length > 0),
-  );
+  return hasAnySelectedPreset(node.data.presets);
 }
 
 function hasConsistencyPrompt(
