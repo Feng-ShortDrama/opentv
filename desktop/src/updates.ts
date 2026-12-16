@@ -52,6 +52,7 @@ export function createShutdown(stop: () => Promise<void>, quit: () => void, show
 
   return {
     get active() { return state !== 'running'; },
+    quit: () => shutdown(),
     beforeQuit(event: { preventDefault(): void }) {
       if (state === 'stopped') return;
       event.preventDefault();

@@ -880,6 +880,7 @@ export interface AgentMessage {
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
   mentions?: MentionItem[];
+  skillIds?: string[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
   approvalDeclined?: boolean;
@@ -913,6 +914,7 @@ export interface AgentQueuedMessage {
   reasoning?: string;
   mode?: AgentExecutionMode;
   permissionMode?: AgentPermissionMode;
+  skillIds?: string[];
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   selectedNodeIds?: string[];
@@ -995,7 +997,7 @@ export interface WorkflowJob {
 }
 
 export interface MentionItem {
-  kind: 'model' | 'node' | 'asset' | 'file' | 'entity';
+  kind: 'model' | 'node' | 'asset' | 'file' | 'entity' | 'skill';
   id: string;
   label: string;
   sublabel?: string;
@@ -1034,6 +1036,7 @@ export interface MaterialPreset {
 
 export type AppEventType =
   | 'connected'
+  | 'account:updated'
   | 'project:updated'
   | 'canvas:updated'
   | 'assets:updated'

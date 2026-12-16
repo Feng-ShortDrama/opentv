@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+declare const __OPENTV_TEST_BUILD__: boolean;
+
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux';
 
 export type DesktopMenuAction =
@@ -26,6 +28,7 @@ export interface OpenTVDesktopBridge {
   readonly insetLeft: number;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
+  switchApiEnvironment?: (environment: 'prod' | 'test') => Promise<void>;
   setTheme: (theme: 'light' | 'dark') => Promise<void>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openPath: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
@@ -41,6 +44,9 @@ const platform: DesktopPlatform =
 
 const bridge: OpenTVDesktopBridge = {
   isDesktop: true,
+  ...(__OPENTV_TEST_BUILD__ ? {
+    switchApiEnvironment: (environment: 'prod' | 'test') => ipcRenderer.invoke('opentv:switch-api-environment', environment),
+  } : {}),
   platform,
   insetLeft: platform === 'darwin' ? 76 : 0,
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),

@@ -34,7 +34,7 @@ import {
 } from '../shared/model-presets.ts';
 import { audioGenerationPrompt } from '../shared/node-validation.ts';
 import type { CanvasDocument, CanvasNode } from '../shared/types.ts';
-import { checkBrowserLoginOnce } from '../web/src/store/login-poll.ts';
+import { checkBrowserLoginOnce, pollBrowserLogin } from '../web/src/store/login-poll.ts';
 
 interface WorkspaceMockRecord {
   workspaceId: string;
@@ -904,6 +904,27 @@ test('POST /api/account/workspace rejects with 400 when the profile has no user 
   assert.equal(persisted.openDesignWorkspaceByUser, undefined);
 });
 
+test('OPEND-7348: a completion notice during a focus check queues one verified account read', async () => {
+  const win = Object.assign(new EventTarget(), { setTimeout: () => 1, clearTimeout: () => {} });
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const refreshes: boolean[] = [];
+  const stop = pollBrowserLogin(async refresh => {
+    refreshes.push(refresh);
+    return !refresh;
+  }, win as unknown as Window & typeof globalThis, doc as unknown as Document);
+
+  win.dispatchEvent(new Event('focus'));
+  stop.onAccountUpdated();
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(refreshes, [true]);
+  await Promise.resolve();
+  assert.deepEqual(refreshes, [true, false]);
+  await Promise.resolve();
+  assert.equal(stop.isActive(), false);
+  stop.onAccountUpdated();
+  assert.deepEqual(refreshes, [true, false]);
+});
+
 test('browser login poll keeps polling when a concurrent account refresh supersedes a stale status response', async () => {
   let loginAttempt = 1;
   let accountRequest = 5;
@@ -1577,11 +1598,15 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',
   });
+  // The global account can load before the active project and its local spend.
+  await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
   await page.waitForSelector('[data-testid="canvas-cost-pill"]');
   await page.waitForFunction(() => {
     const text = document.querySelector('[data-testid="canvas-cost-pill"]')?.textContent ?? '';
     return text.includes('$42.58');
   });
+  // The account balance can render before the active project and its spend load.
+  await page.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
   await capture('after-03-canvas-header-nexu');
 
   // Open Billing & Spend popover and verify clear distinction between cloud balance ($42.5750) and local project spend ($0.2250).
@@ -1816,6 +1841,31 @@ test('OPEND-7139: signed-in usage shows a pending plan with a billing link, then
   assert.equal(account.plan, 'plus');
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.match(await label(), /OpenDesign Plus/);
+});
+
+test('OPEND-7348: browser authorization updates the account without focus or a timer refresh', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url, signInAs, finish } = fixture;
+  const connected = page.waitForResponse(response => response.url().endsWith('/api/events'));
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  await connected;
+  const login = '[data-testid="opendesign-login"]';
+  await page.waitForSelector(login);
+  await page.click(login);
+  await page.waitForFunction(() => /Checking sign-in status|正在同步登录状态/.test(document.body.innerText));
+
+  // Stay in the same window. The timer forces a refresh, while the completion
+  // event can read the account that the connector has just verified.
+  const nextStatus = page.waitForRequest(r => new URL(r.url()).pathname === '/api/account/status');
+  await signInAs('bob', false);
+  const start = performance.now();
+  await finish(0);
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  t.diagnostic(`Mock authorization to signed-in UI: ${Math.round(performance.now() - start)} ms`);
+  assert.equal((await nextStatus).url(), `${url}/api/account/status`);
+  assert.equal(await page.$(login), null);
+  assert.match(await page.evaluate(() => document.body.innerText), /Bob/);
 });
 
 test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {

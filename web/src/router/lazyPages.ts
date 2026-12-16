@@ -21,6 +21,9 @@ export const UsagePage = lazyWithRetry(() => import('../pages/UsagePage'), { nam
 export const CommunityPage = lazyWithRetry(() => import('../pages/CommunityPage'), {
   name: 'CommunityPage',
 });
+export const SkillsPage = lazyWithRetry(() => import('../pages/SkillsPage'), {
+  name: 'SkillsPage',
+});
 export const SettingsPage = lazyWithRetry(() => import('../pages/SettingsPage'), {
   name: 'SettingsPage',
 });
@@ -49,6 +52,7 @@ const HOME_TAB_PRELOADERS: Record<HomeTab, () => Promise<void>> = {
   academy: CommunityPage.preload,
   featured: CommunityPage.preload,
   challenge: CommunityPage.preload,
+  skills: SkillsPage.preload,
 };
 
 export function preloadHomeTab(tab: HomeTab): Promise<void> {

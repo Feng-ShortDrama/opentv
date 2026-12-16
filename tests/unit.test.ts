@@ -401,7 +401,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     const previousHome = process.env.HOME;
     const previousProfile = process.env.USERPROFILE;
     process.env.HOME = process.env.USERPROFILE = home;
-    const { buffer } = await exportProjectZip(store, project.id).finally(() => {
+    const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions').finally(() => {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       if (previousProfile === undefined) delete process.env.USERPROFILE;
@@ -463,7 +463,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       arguments: { cwd: '/custom/dir', src: '/custom/file.jpg', target: 'node-1' },
     }));
 
-    const { buffer } = await exportProjectZip(store, project.id);
+    const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions');
     const zip = await JSZip.loadAsync(buffer);
     const session = JSON.parse(await zip.file('paths/sessions/paths.json')!.async('string'));
     assert.deepEqual(session.messages, [
@@ -483,7 +483,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     for (const file of ['sessions/broken.json', 'assets-index.json']) {
       await writeFile(path.join(project.rootDir, file), '{"path":"/home/someone/file"');
     }
-    const zip = await JSZip.loadAsync((await exportProjectZip(store, project.id)).buffer);
+    const zip = await JSZip.loadAsync((await exportProjectZip(store, project.id, 'backup-with-sessions')).buffer);
     assert.ok(zip.file('corrupt/project.json'));
     assert.equal(zip.file('corrupt/sessions/broken.json'), null);
     assert.equal(zip.file('corrupt/assets-index.json'), null);

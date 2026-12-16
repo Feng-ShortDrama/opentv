@@ -16,6 +16,44 @@ const external = ['http://example.org/a', 'https://example.org/b', 'blob:example
 const relativePath = 'assets/images/片段 + 100%.png';
 const legacyUrl = `/api/projects/old/assets/file?path=${encodeURIComponent(relativePath)}`;
 
+test('OPEND-7326: unindexed siblings retain distinct, stable identities across filtered reads', async context => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-asset-ids-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project } = await store.createProject({ name: 'Siblings' });
+  const names = ['final-01.srt', 'final-02.srt', 'final-01.mp4'];
+  for (const name of names) await writeFile(path.join(project.rootDir, 'assets/videos', name), name);
+  const assets = await store.listProjectAssets(project.id);
+  assert.equal(new Set(assets.map(asset => asset.id)).size, names.length);
+  const scripts = await new ProjectStore(root).listAssets(undefined, { kind: 'script' });
+  assert.equal(scripts.length, 2);
+  for (const script of scripts) {
+    assert.equal(script.id, assets.find(asset => asset.relativePath === script.relativePath)?.id);
+  }
+});
+
+test('OPEND-7326: final video sidecars belong to scripts even with a stale index', async context => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-sidecars-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project } = await store.createProject({ name: 'Subtitles' });
+  for (const name of ['final-01.mp4', 'final-01.srt', 'final-02.SRT', 'final-03.vtt']) {
+    await writeFile(path.join(project.rootDir, 'assets/videos', name), name);
+  }
+  const indexed = await store.registerExistingAsset(project.id, 'assets/videos/final-02.SRT', {
+    kind: 'image', category: 'final', role: 'final', mimeType: 'image/png', width: 1, height: 1,
+  });
+  const finals = await store.listProjectAssets(project.id, { category: 'final' });
+  assert.deepEqual(finals.map(asset => asset.name), ['final-01.mp4']);
+  const scripts = await store.listProjectAssets(project.id, { kind: 'script', category: 'script' });
+  assert.deepEqual(scripts.map(asset => asset.name).sort(), ['final-01.srt', 'final-02.SRT', 'final-03.vtt']);
+  const corrected = scripts.find(asset => asset.id === indexed.id);
+  assert.ok(corrected);
+  assert.equal(corrected.role, undefined);
+  assert.match(corrected.mimeType ?? '', /subrip/);
+  assert.deepEqual(await store.listProjectAssets(project.id, { kind: 'image' }), []);
+});
+
 test('asset URLs use the current project and API base exactly once', () => {
   const expected = `/api/opentv/projects/new%20id/assets/file?path=${encodeURIComponent(relativePath)}`;
   for (const asset of [
@@ -259,7 +297,7 @@ test('session attachments, camera captures and templates store paths through leg
   const missing = JSON.stringify({ id: 'missing', projectId: project.id, billing: savedSession.billing });
   await writeFile(path.join(project.rootDir, 'sessions/missing.json'), missing);
   await writeFile(path.join(project.rootDir, 'sessions/invalid.json'), '[]');
-  const { buffer } = await exportProjectZip(store, project.id);
+  const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions');
   const zip = await JSZip.loadAsync(buffer);
   assert.equal(zip.file('example/sessions/invalid.json'), null);
   assert.equal(JSON.parse(await zip.file('example/sessions/missing.json')!.async('string')).billing, undefined);
