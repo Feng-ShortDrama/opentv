@@ -775,6 +775,7 @@ export interface AccountStatus {
   personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
+  billingWorkspaceUnresolved?: boolean;
   accountScope?: string;
   billingSyncWarning?: string;
   connectorInstalled: boolean;

@@ -3,6 +3,7 @@ import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
+import { canUsePersonalSummary } from '@shared/workspace-billing';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
@@ -305,7 +306,7 @@ function unwrap<T>(data: unknown, key: string): T {
 async function readAccount(data: unknown, recheck = true): Promise<AccountStatus> {
   const account = unwrap<AccountStatus>(data, 'account');
   if (!account.signedIn || account.billing || !account.connectorInstalled || !account.accountScope) return account;
-  if (account.workspaceId && account.workspaceType !== 'personal') return account;
+  if (!canUsePersonalSummary(account)) return account;
   const balance = await request<{ availableUsd: number | null }>('/account/balance', {
     headers: { 'X-OpenTV-Account-Scope': account.accountScope },
   }).catch(() => null);
