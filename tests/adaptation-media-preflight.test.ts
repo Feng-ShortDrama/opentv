@@ -1,3 +1,4 @@
+import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -141,3 +142,26 @@ test('an unavailable image service pauses a batch without submitting the remaini
   const after = await store.getCanvas(project.id, canvas.id);
   assert.equal(after.nodes.filter(n => n.data.status === 'idle').length, 5);
 });
+for (const [status, code] of [[403, 'tier_model_not_entitled'], [429, 'tier_limit_exceeded']] as const) {
+  test('entitlement rejection ' + status + ' stops later dispatches without silently changing model', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'otv-batch-stop-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new ProjectStore(root);
+    const stills = Array.from({ length: 8 }, (_, i) => media('adapt-char-' + i, 'opendesign:unhealthy'));
+    const { project, canvas } = await store.createProject({
+      name: 'batch', tags: ['adaptation'], initialNodes: stills,
+    });
+    let attempts = 0;
+    const executor = new WorkflowExecutor(store, {
+      async generateImage(input: { model: string }) {
+        assert.equal(input.model, 'opendesign:unhealthy');
+        attempts++;
+        throw new OpenDesignMediaError('image', status, JSON.stringify({ code }));
+      },
+    } as unknown as ProviderGatewayLike);
+    await assert.rejects(executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1, stopOnError: false }), /套餐不含此模型/);
+    assert.equal(attempts, 1);
+    const after = await store.getCanvas(project.id, canvas.id);
+    assert.equal(after.nodes.filter(n => n.data.status === 'idle').length, 7);
+  });
+}

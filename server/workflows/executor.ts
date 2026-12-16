@@ -3349,6 +3349,14 @@ export class WorkflowExecutor {
             }
           }
 
+          // A fresh catalog can list a model that dispatch later denies. Don't
+          // spend on more shots or change the selected model behind the user.
+          if (isAdaptation && results.some(r => r.status === 'rejected' &&
+            r.reason instanceof OpenDesignMediaError &&
+            (r.reason.billing?.code ?? r.reason.limitCode) === 'tier_limit_exceeded')) {
+            throw new Error('当前工作区套餐不含此模型。请在「模型与声音设置」更换模型，已完成的素材会保留。');
+          }
+
           // A full preparation batch failed on the same upstream. Keep later
           // shots pending instead of submitting the same broken model repeatedly.
           if (isAdaptation && !guarded && batch.length > 1 &&

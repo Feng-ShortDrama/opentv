@@ -291,6 +291,7 @@ export interface AnalyzeReferenceInput {
 }
 
 export interface DraftAdaptScriptInput {
+  videoModelMode?: 'auto' | 'fixed';
   runId?: string;
   videoModel?: string;
   analysisId: string;
@@ -308,6 +309,7 @@ export interface RegenerateSuggestionsInput {
 }
 
 export interface BuildAdaptWorkflowInput {
+  videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;
@@ -508,7 +510,7 @@ export class AdaptService {
     this.generate = options.generate ?? callLinkLlmJson.bind(null, providers);
     this.download = options.download ?? downloadVideo;
     this.review = options.review ?? (options.generate || !providers.generateAdaptationText ? undefined :
-      (messages, models, tokens) => callLinkLlmJson(providers, messages, models, tokens, 95_000));
+      (messages, models, tokens) => callLinkLlmJson(providers, messages, models, tokens, tokens > 8192 ? 145_000 : 95_000));
   }
 
   private get adaptRoot() {
@@ -1027,6 +1029,9 @@ export class AdaptService {
     const liveAction = input.targetStyle === LIVE_ACTION_STYLE;
     const videoModels = await this.providers.listModels?.({ modality: 'video' }).catch(() => []);
     const automatic = liveAction && shotCount === 'auto';
+    if (input.videoModelMode === 'fixed' && !input.videoModel?.trim()) {
+      throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
+    }
     const recommendedVideoModel = input.videoModel ||
       (automatic ? preferredSceneModel(videoModels ?? [])?.id : undefined) ||
       (liveAction ? 'opendesign:happywan' : chosenSuggestion?.recommendedVideoModel) ||
@@ -1035,6 +1040,9 @@ export class AdaptService {
     // Planning can proceed offline. Re-check the selected model when compiling
     // the workflow, since the user can switch models after reading the draft.
     const selectedModel = videoModels?.find(m => m.id === recommendedVideoModel);
+    if (input.videoModelMode && (!selectedModel || selectedModel.available === false)) {
+      throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '视频模型当前不可用，请重新选择或使用智能推荐。');
+    }
     const timingDirection = draftTimingDirection(selectedModel);
     const availableSeconds = shootingDurations(selectedModel);
     const minimum = availableSeconds.length ? Math.min(...availableSeconds) : 1;
@@ -1237,6 +1245,7 @@ export class AdaptService {
       visualStyle: input.targetStyle?.trim() || chosenSuggestion?.visualStyle || '电影级短剧质感',
       recommendedKind: !liveAction && chosenSuggestion?.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
       recommendedVideoModel,
+      ...(input.videoModelMode && { videoModelMode: input.videoModelMode }),
       aspectRatio,
       adaptedTitle: reviewed?.status === 'revised' ? reviewed.adaptedTitle ?? adaptedTitle : adaptedTitle,
       logline,
@@ -1309,6 +1318,10 @@ export class AdaptService {
 
     const caps = await this.remake.capabilities();
     const imageModel = input.imageModel || caps.imageModel || 'opendesign:nano-banana-3';
+    if ((input.videoModelMode ?? draft.videoModelMode) === 'fixed' &&
+        !input.videoModel?.trim() && !draft.recommendedVideoModel?.trim()) {
+      throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
+    }
     const videoModel =
       input.videoModel ||
       draft.recommendedVideoModel ||
@@ -1317,6 +1330,10 @@ export class AdaptService {
         : caps.videoModel || 'opendesign:happywan');
     const audioModel = input.audioModel || caps.audioModel || 'opendesign:byteplus-tts-2';
     const video = (await this.providers.listModels?.({ modality: 'video' }))?.find(m => m.id === videoModel);
+    const videoModelMode = input.videoModelMode ?? draft.videoModelMode;
+    if (videoModelMode && (!video || video.available === false)) {
+      throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '视频模型当前不可用，请在「模型与声音设置」更换模型。');
+    }
     const native = video?.supportsAudioOutput === true && video.available !== false;
     if (input.audioSyncMode === 'native' && !native) {
       throw new RemakeError(400, 'AUDIO_UNSUPPORTED', '当前视频模型未声明支持原声，请选择独立配音或更换视频模型。');
@@ -1363,7 +1380,9 @@ export class AdaptService {
 
     const projectKind = draft.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama';
     const saved = await this.persistDraft(analysis, runId, {
-      ...draft, adaptedTitle, aspectRatio, suggestionId: draft.suggestionId ?? chosenSuggestion?.id,
+      ...draft, adaptedTitle, aspectRatio,
+      ...(videoModelMode && { videoModelMode, recommendedVideoModel: videoModel }),
+      suggestionId: draft.suggestionId ?? chosenSuggestion?.id,
     });
     const { project, canvas } = await this.store.createProject({
       adaptationMeta: { sourceAnalysisId: analysis.id, runId, sourceTitle: analysis.sourceTitle },
@@ -1529,6 +1548,18 @@ export class AdaptService {
         .map((cid) => charAssetRefMap.get(cid))
         .filter((ref): ref is AssetRef => Boolean(ref));
 
+      // A scene opening only describes blocking. Bind names to the same cast
+      // descriptions used by video, without rewriting the editable script.
+      const castNotes = shot.lines ? shot.characterIds.flatMap(id => {
+        const actor = characters.find(c => c.id === id);
+        if (!actor || charAssetRefMap.has(id) || !actor.visualPrompt?.trim()) return [];
+        return [actor.name + '：' + actor.visualPrompt.trim().slice(0, 160)];
+      }) : [];
+      const opening = castNotes.length ? [
+        '按定妆参考区分人物，除剧本明确的换装外，保留各自的发型和服装。只画开场可见的人物。',
+        ...castNotes, '开场：' + shot.visualPrompt,
+      ].join('\n') : shot.visualPrompt;
+
       scriptShots.push({
         id: `shot-${idx + 1}`,
         index: idx + 1,
@@ -1557,7 +1588,7 @@ export class AdaptService {
           status: 'idle',
           model: imageModel,
           aspectRatio,
-          prompt: shot.visualPrompt,
+          prompt: opening,
           ...(shotInputAssets.length ? { inputAssets: shotInputAssets } : {}),
         },
       });
@@ -1619,7 +1650,7 @@ export class AdaptService {
     });
 
     configureProduction({ nodes, edges }, { characters, shots, scenes }, {
-      imageModel, videoModel, audioModel, audioSyncMode, burnSubtitles: input.burnSubtitles ?? true,
+      imageModel, videoModel, ...(videoModelMode && { videoModelMode }), audioModel, audioSyncMode, burnSubtitles: input.burnSubtitles ?? true,
       autoFilmReview: input.autoFilmReview ?? true,
       autoRetake: input.autoFilmReview !== false && input.autoRetake === true,
       ...(directVideo && { directVideo }),
@@ -1642,7 +1673,7 @@ export class AdaptService {
       autoRetake: input.autoFilmReview !== false && input.autoRetake === true,
       ...(directVideo && { directVideo }),
       runId,
-      imageModel, videoModel, audioModel, audioSyncMode, burnSubtitles: input.burnSubtitles ?? true,
+      imageModel, videoModel, ...(videoModelMode && { videoModelMode }), audioModel, audioSyncMode, burnSubtitles: input.burnSubtitles ?? true,
       projectId: project.id,
       canvasId: canvas.id,
       workspacePath: `/projects/${encodeURIComponent(project.id)}/canvas/${encodeURIComponent(canvas.id)}`,

@@ -5,8 +5,8 @@ import { Button } from 'open-design-ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AdaptProductionSettings, ModelDescriptor } from '@shared/types';
-import { adaptationModels, preferredAdaptImageModel, supportsDirectVideo } from '@shared/adapt-production';
-import { durationLabel, preferredSceneModel, shootingDurations, supportsTimedTakes } from '@shared/adapt-timing';
+import { adaptationModels, preferredAdaptImageModel, recommendProductionVideo, supportsDirectVideo } from '@shared/adapt-production';
+import { durationLabel, shootingDurations, supportsTimedTakes } from '@shared/adapt-timing';
 import { useAppStore } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { reviewNotice, reviewOptions } from './film-review';
@@ -55,18 +55,25 @@ export function modelOption(m: ModelDescriptor) {
   return { value: m.id, shortLabel: m.displayName, label };
 }
 
+const AUTO = '__adapt_auto__';
+function autoOption(model?: ModelDescriptor) {
+  return { value: AUTO, label: model ? '智能推荐 · ' + model.displayName : '暂无匹配的推荐模型',
+    shortLabel: '智能推荐', disabled: !model };
+}
+
 export function ScriptVideoModel({ models, defaultId, value, busy, onChange }: {
   models: ModelDescriptor[];
   defaultId: string;
-  value: string;
+  value?: string;
   busy: boolean;
-  onChange: (id: string) => void;
+  onChange: (id?: string) => void;
 }) {
   return (
-    <SelectDropdown size="sm" placement="top-start" searchableModel={{ defaultId, historyKey: 'adapt-videoModel' }}
-      ariaLabel="视频模型" testId="adapt-source-video-model" value={value}
+    <SelectDropdown size="sm" placement="top-start" searchableModel={{ defaultId: AUTO, historyKey: 'adapt-videoModel' }}
+      ariaLabel="视频模型" testId="adapt-source-video-model" value={value ?? AUTO}
       disabled={busy || !models.length} placeholder={models.length ? '请重新选择模型' : '暂无可用模型'}
-      options={models.map(modelOption)} onValueChange={onChange} />
+      options={[autoOption(models.find(m => m.id === defaultId)), ...models.map(modelOption)]}
+      onValueChange={id => onChange(id === AUTO ? undefined : id)} />
   );
 }
 
@@ -75,7 +82,7 @@ export function fitsScene(model: ModelDescriptor | undefined, durations: number[
   return supportsTimedTakes(model) && durations.every(d => available.includes(d));
 }
 
-export function ProductionSettings({ list, value, onChange, locked, sourceLocked, busy, stage, sceneDurations, onOpenDraft }: {
+export function ProductionSettings({ list, value, onChange, locked, sourceLocked, busy, stage, sceneDurations, onOpenDraft, excluded }: {
   list: Catalog;
   value: AdaptProductionSettings;
   onChange: (next: AdaptProductionSettings) => void;
@@ -85,21 +92,27 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
   stage: 'draft' | 'prod';
   sceneDurations?: number[];
   onOpenDraft?: () => void;
+  excluded?: string[];
 }) {
   const portal = use(PortalContainer);
   const direct = Boolean(value.directVideo);
   const native = value.audioSyncMode === 'native';
   const video = list.videoModel.find(m => m.id === value.videoModel);
   const needsReplan = (m: ModelDescriptor) => !!sceneDurations && supportsTimedTakes(m) && !fitsScene(m, sceneDurations);
-  const defaults = productionDefaults(list, sceneDurations ? preferredSceneModel(list.videoModel)?.id : undefined);
+  const recommended = recommendProductionVideo(list.videoModel, {
+    durations: sceneDurations, direct, requireFrames: sourceLocked && !direct, requireAudio: locked && native,
+    preferredId: value.videoModelMode === 'auto' ? video?.id : undefined, excluded,
+  });
+  const defaults = productionDefaults(list);
+  const showAuto = value.videoModelMode === 'auto' && video && recommended?.id === video.id;
   const field = (key: keyof Catalog, title: string) => (
     <div className="adp-setting-line">
       <span>{title}</span>
-      <SelectDropdown size="sm" searchableModel={{ defaultId: defaults[key], historyKey: 'adapt-' + key }} ariaLabel={title}
+      <SelectDropdown size="sm" searchableModel={{ defaultId: key === 'videoModel' ? AUTO : defaults[key], historyKey: 'adapt-' + key }} ariaLabel={title}
         testId={`adapt-${stage}-${key.replace('Model', '')}-model`}
-        value={value[key]} disabled={busy || !list[key].length}
+        value={key === 'videoModel' && showAuto ? AUTO : value[key]} disabled={busy || !list[key].length}
         placeholder="暂无可用模型"
-        options={list[key].map(m => {
+        options={[...(key === 'videoModel' ? [autoOption(recommended)] : []), ...list[key].map(m => {
           const option = modelOption(m);
           if (key !== 'videoModel') return option;
           const replan = needsReplan(m);
@@ -110,11 +123,14 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
               (sourceLocked && !direct && requiresDirect(m)) || (!!sceneDurations && !supportsTimedTakes(m)) ||
               (replan && stage === 'prod'),
           };
-        })}
+        })]}
         onValueChange={id => {
           const next = { ...value, [key]: id };
           if (key === 'videoModel') {
-            const model = list.videoModel.find(m => m.id === id);
+            const model = id === AUTO ? recommended : list.videoModel.find(m => m.id === id);
+            if (!model) return;
+            next.videoModel = model.id;
+            next.videoModelMode = id === AUTO ? 'auto' : 'fixed';
             if (!model?.supportsAudioOutput) next.audioSyncMode = 'tts';
             if (requiresDirect(model)) next.directVideo = true;
           }
@@ -128,7 +144,7 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
       <PopoverTrigger render={
         <Button type="button" size="md" variant="ghost" disabled={busy} icon={<SlidersHorizontal size={14} />}
           data-testid={`adapt-${stage}-settings-btn`} aria-label="模型与声音设置">
-          {video?.displayName || '模型设置'}{direct && ' · 文生视频'} · {native ? '原声' : '配音'}{value.burnSubtitles ? ' · 硬字幕' : ''}
+          {value.videoModelMode === 'auto' && '智能推荐 · '}{video?.displayName || '模型设置'}{direct && ' · 文生视频'} · {native ? '原声' : '配音'}{value.burnSubtitles ? ' · 硬字幕' : ''}
         </Button>
       } />
       <PopoverContent container={portal} placement={stage === 'draft' ? 'top-start' : 'bottom-end'} arrow={false}
@@ -147,6 +163,8 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
         )}
         {!direct && field('imageModel', '生图模型')}
         {field('videoModel', '视频模型')}
+        <p className="adp-note">{!video ? '原模型不可用，请重新选择。' :
+          (value.videoModelMode === 'auto' ? '智能推荐 · ' : '指定模型 · ') + video.displayName + '。已完成镜头保留，后续拍摄不自动换模型。'}</p>
         <div className="adp-setting-line">
           <span>声音</span>
           <Tabs variant="pill" size="sm" value={value.audioSyncMode}

@@ -1,4 +1,5 @@
 import { API_ENV, desktopEnvironment, endpoints, isOpenDesignWebUrl } from '../../shared/api-environment.ts';
+import { downloadVideoContent, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -2676,14 +2677,14 @@ export async function generateOpenDesignImage(opts: {
     modelDesc,
   );
 
-  await opts.beforeDispatch?.();
-  checkChargeAccount(cachedStatus?.status, auth.workspaceId);
-  const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
-  });
+  const submitRes = await submitImageWithRecovery(
+    `${auth.apiUrl}${endpoint}`, headers, JSON.stringify(payload),
+    async () => {
+      await opts.beforeDispatch?.();
+      checkChargeAccount(cachedStatus?.status, auth.workspaceId);
+    },
+    opts.signal, () => opts.onProgress?.(12, '会员权益服务暂时不可用，正在重试原图片请求…'),
+  );
   let imageTaskId: string | undefined;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
@@ -2856,22 +2857,10 @@ function videoCost(task: Record<string, unknown>) {
   return parseFiniteUsd(task.actual_cost_usd) ?? parseFiniteUsd(task.actualCostUsd) ?? extractUpstreamCostUsd(task);
 }
 
-async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal) {
-  const download = () => fetch(`${taskUrl}/content`, {
-    headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
-    signal: signal ?? AbortSignal.timeout(120_000),
-  });
-  // The task has already settled. Only retry its content GET.
-  let res = await download();
-  if (res.status >= 500) {
-    await res.body?.cancel();
-    await delay(500, undefined, { signal });
-    res = await download();
-  }
-  if (!res.ok) throw new Error(`OpenDesign video download HTTP ${res.status}`);
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (!buffer.length) throw new Error('OpenDesign video download empty');
-  return buffer;
+async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSignal, onRetry?: () => void) {
+  return downloadVideoContent(`${taskUrl}/content`, {
+    Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+  }, signal, onRetry);
 }
 
 export async function recoverOpenDesignVideo(
@@ -3112,7 +3101,12 @@ export async function generateOpenDesignVideo(opts: {
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
   opts.onProgress?.(92, '视频已生成，正在下载成片...');
-  const buf = await downloadVideo(taskUrl, auth, opts.signal);
+  const buf = await downloadVideo(taskUrl, auth, opts.signal,
+    () => opts.onProgress?.(92, '视频已生成，正在重新下载原视频，无需重拍…'),
+  ).catch(error => {
+    if (opts.signal?.aborted || !opts.onReceipt) throw error;
+    throw new Error('OpenDesign video download failed after generation', { cause: error });
+  });
   return {
     buffers: [buf],
     taskId: submittedTaskId,

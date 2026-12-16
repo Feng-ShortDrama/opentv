@@ -381,6 +381,7 @@ export interface EditorTimelineState {
 }
 
 export interface AdaptProductionSettings {
+  videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;

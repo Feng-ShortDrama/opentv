@@ -303,7 +303,7 @@ export interface AdaptAnalysis {
     selectionReason?: string;
     adaptationFocus?: string;
     coverageMode?: 'video' | 'chapters' | 'frames';
-    audioFallback?: 'unavailable' | 'failed' | 'no-track';
+    audioFallback?: 'unavailable' | 'failed' | 'no-track' | 'timeout' | 'incomplete' | 'truncated';
     sourceDurationSec: number;
     frameCount: number;
     captionCount: number;
@@ -373,6 +373,7 @@ export interface AdaptedShotSpec {
 }
 
 export interface AdaptDraft {
+  videoModelMode?: 'auto' | 'fixed';
   analysisId: string;
   runId?: string;
   revision?: number;
@@ -397,6 +398,7 @@ export interface AdaptDraft {
 }
 
 export interface AdaptWorkflowResult {
+  videoModelMode?: 'auto' | 'fixed';
   autoFilmReview?: boolean;
   autoRetake?: boolean;
   directVideo?: boolean;

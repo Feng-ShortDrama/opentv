@@ -152,6 +152,7 @@ const reviseShotSchema = z.strictObject({
   note: z.string().trim().max(300).optional(),
 });
 const draftAdaptScriptSchema = z.object({
+  videoModelMode: z.enum(['auto', 'fixed']).optional(),
   runId,
   videoModel: model,
   analysisId: label.min(4),
@@ -163,6 +164,7 @@ const draftAdaptScriptSchema = z.object({
   aspectRatio: z.enum(['9:16', '16:9', '1:1']).optional(),
 }).strict();
 const adaptDraftPayloadSchema = z.object({
+  videoModelMode: z.enum(['auto', 'fixed']).optional(),
   runId,
   revision: z.number().int().positive().optional(),
   createdAt: label.optional(),
@@ -223,6 +225,7 @@ const adaptDraftPayloadSchema = z.object({
   })).min(1).max(MAX_EPISODE_SEC),
 }).strict();
 const buildAdaptWorkflowSchema = z.object({
+  videoModelMode: z.enum(['auto', 'fixed']).optional(),
   runId,
   analysisId: label.min(4),
   suggestionId: label.optional(),
