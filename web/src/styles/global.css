@@ -270,6 +270,22 @@ select option {
   white-space: nowrap;
 }
 
+.otv-project-title {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: text;
+}
+
+.otv-project-title:focus {
+  outline: none;
+  box-shadow: 0 1px var(--otv-accent);
+}
+
 .otv-tab-close {
   display: inline-flex;
   align-items: center;

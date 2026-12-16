@@ -1572,39 +1572,23 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
-  const selectedStylePresets = useMemo(
-    () =>
-      getCategoryPresetIds(node.data.presets, 'style')
-        .map((id) => allPresets.find((p) => p.category === 'style' && p.id === id))
-        .filter((p): p is MaterialPreset => Boolean(p)),
-    [allPresets, node.data.presets],
-  );
-  const selectedStylePreset = selectedStylePresets[selectedStylePresets.length - 1];
-
-  const selectedPalettePresets = useMemo(
-    () =>
-      getCategoryPresetIds(node.data.presets, 'palette')
-        .map((id) => allPresets.find((p) => p.category === 'palette' && p.id === id))
-        .filter((p): p is MaterialPreset => Boolean(p)),
-    [allPresets, node.data.presets],
-  );
-  const selectedPalettePreset = selectedPalettePresets[selectedPalettePresets.length - 1];
-
-  const thirdPresetCategory: MaterialCategory = node.type === 'video' ? 'camera' : 'composition';
-  const selectedThirdPresets = useMemo(
-    () =>
-      getCategoryPresetIds(node.data.presets, thirdPresetCategory)
-        .map((id) => allPresets.find((p) => p.category === thirdPresetCategory && p.id === id))
-        .filter((p): p is MaterialPreset => Boolean(p)),
-    [allPresets, thirdPresetCategory, node.data.presets],
-  );
-  const selectedThirdPreset = selectedThirdPresets[selectedThirdPresets.length - 1];
-
-  const togglePresetsTab = (tab: MaterialCategory) => {
-    setOpenPop((prev) =>
-      prev?.kind === 'presets' && prev.tab === tab ? null : { kind: 'presets', tab },
-    );
-  };
+  const isVisualNode = node.type === 'image' || node.type === 'video';
+  const quickPresets = useMemo(() => {
+    const categories: [MaterialCategory, string][] = [
+      ['style', isZh ? '风格' : 'Style'],
+      ['palette', isZh ? '配色' : 'Palette'],
+      node.type === 'video' ? ['camera', isZh ? '运镜' : 'Camera'] : ['composition', isZh ? '构图' : 'Frame'],
+    ];
+    return categories.map(([category, label]) => {
+      const selected = getCategoryPresetIds(node.data.presets, category)
+        .map(id => allPresets.find(p => p.category === category && p.id === id))
+        .filter((p): p is MaterialPreset => Boolean(p));
+      const preset = selected.at(-1);
+      const name = preset && (isZh ? preset.name : preset.nameEn);
+      const extra = selected.length > 1 ? ` +${selected.length - 1}` : '';
+      return { category, label, preset, value: name ? name + extra : label };
+    });
+  }, [allPresets, isZh, node.data.presets, node.type]);
 
   const handleOptimizePrompt = async () => {
     const rawPrompt =
@@ -1878,7 +1862,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       style={anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="otv-param-dock otv-param-dock-slim" data-catalog-state={nodeModelCheck.catalogState}>
+      <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock')} data-catalog-state={nodeModelCheck.catalogState}>
         <input
           ref={uploadRef}
           type="file"
@@ -1888,101 +1872,33 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadToNode(e.target.files)}
         />
 
-        {/* Row 1 (LibTV-style spacious visual quick-picker cards at the top for Image & Video nodes) */}
-        {(node.type === 'image' || node.type === 'video') && (
+        {isVisualNode && (
           <div className="otv-dock-visual-strip" data-testid="dock-visual-quick-strip">
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'style') || categoryPresetCounts.style > 0
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('style')}
-            >
-              <MaterialVisualPreview preset={selectedStylePreset} category="style" size="dock" />
-              <span className="otv-dock-visual-card-text">
-                {selectedStylePreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '风格' : 'Style'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedStylePreset.name : selectedStylePreset.nameEn}
-                      {selectedStylePresets.length > 1 ? ` +${selectedStylePresets.length - 1}` : ''}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '风格' : 'Style'}</span>
-                )}
-              </span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === 'palette') || categoryPresetCounts.palette > 0
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab('palette')}
-            >
-              <MaterialVisualPreview preset={selectedPalettePreset} category="palette" size="dock" />
-              <span className="otv-dock-visual-card-text">
-                {selectedPalettePreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">{isZh ? '配色' : 'Palette'}</span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedPalettePreset.name : selectedPalettePreset.nameEn}
-                      {selectedPalettePresets.length > 1 ? ` +${selectedPalettePresets.length - 1}` : ''}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">{isZh ? '配色' : 'Palette'}</span>
-                )}
-              </span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-dock-visual-card"
-              data-dock-presets-trigger="true"
-              data-active={
-                (openPop?.kind === 'presets' && openPop.tab === thirdPresetCategory) ||
-                categoryPresetCounts[thirdPresetCategory] > 0
-                  ? 'true'
-                  : 'false'
-              }
-              onClick={() => togglePresetsTab(thirdPresetCategory)}
-            >
-              <MaterialVisualPreview
-                preset={selectedThirdPreset}
-                category={thirdPresetCategory}
-                size="dock"
-              />
-              <span className="otv-dock-visual-card-text">
-                {selectedThirdPreset ? (
-                  <>
-                    <span className="otv-dock-visual-card-kicker">
-                      {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
-                    </span>
-                    <span className="otv-dock-visual-card-value">
-                      {isZh ? selectedThirdPreset.name : selectedThirdPreset.nameEn}
-                      {selectedThirdPresets.length > 1 ? ` +${selectedThirdPresets.length - 1}` : ''}
-                    </span>
-                  </>
-                ) : (
-                  <span className="otv-dock-visual-card-value">
-                    {node.type === 'video' ? (isZh ? '运镜' : 'Camera') : isZh ? '构图' : 'Frame'}
-                  </span>
-                )}
-              </span>
-            </Button>
+            {quickPresets.map(({ category, label, preset, value }) => {
+              const expanded = openPop?.kind === 'presets' && openPop.tab === category;
+              const title = preset ? `${label} · ${value}` : label;
+              return (
+                <Button
+                  key={category}
+                  type="button"
+                  variant="plain"
+                  className="otv-dock-visual-card"
+                  aria-label={title}
+                  title={title}
+                  aria-expanded={expanded}
+                  data-dock-presets-trigger="true"
+                  data-active={expanded || categoryPresetCounts[category] > 0 ? 'true' : 'false'}
+                  onClick={(event) => {
+                    triggerRefs.current.presets = event.currentTarget;
+                    setOpenPop(expanded ? null : { kind: 'presets', tab: category });
+                  }}
+                >
+                  {preset && <MaterialVisualPreview preset={preset} category={category} size="dock" />}
+                  <span className="otv-dock-visual-card-value">{value}</span>
+                  <ChevronDown size={11} className="otv-subtle" aria-hidden="true" />
+                </Button>
+              );
+            })}
           </div>
         )}
 
@@ -2031,6 +1947,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         )}
 
         {/* Row 2 (LibTV-style layered composer box: action pills + spacious prompt input) */}
+        <div className="otv-dock-body">
         <div className="otv-dock-composer-box">
           <div className="otv-dock-top-strip">
           <div className="otv-dock-ref-slots">
@@ -2198,9 +2115,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   className={cn('otv-dock-ghost-pill', (activePresetCount > 0 || openPop?.kind === 'presets') && 'active')}
                   aria-expanded={openPop?.kind === 'presets'}
                   data-testid="dock-presets-btn"
-                  onClick={() =>
-                    setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }))
-                  }
+                  data-dock-presets-trigger="true"
+                  onClick={(event) => {
+                    triggerRefs.current.presets = event.currentTarget;
+                    setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }));
+                  }}
                 >
                   <Palette size={12} aria-hidden="true" />
                   <span>{isZh ? '风格预设' : 'Presets'}</span>
@@ -2478,7 +2397,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         </div>
 
         {/* Inline Mention Prompt Area inside the composer box */}
-        <div style={{ position: 'relative' }}>
+        <div className="otv-dock-prompt-area">
           <PromptMentionEditor
             ref={promptEditorRef}
             value={promptValue}
@@ -2670,7 +2589,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           </div>
         )}
 
-        {/* Row 3: LibTV-style Single-Line Compact Footer (Model | Mode | Params + Generate CTA) */}
+        </div>
         <div className="otv-dock-footer-bar">
           <div className="otv-dock-footer-controls">
             {/* Model Picker */}
@@ -2952,7 +2871,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <span className="otv-dock-sep" aria-hidden="true" />
 
             {/* Mode Picker */}
-            <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
+            <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers.modes}
                 type="button"
@@ -3002,7 +2921,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             <span className="otv-dock-sep" aria-hidden="true" />
 
             {/* Aspect / Resolution / Duration / Audio Popover */}
-            <div className="otv-popover-anchor" style={{ flexShrink: 0 }}>
+            <div className="otv-popover-anchor">
               <Button
                 ref={triggerRefHandlers.params}
                 type="button"

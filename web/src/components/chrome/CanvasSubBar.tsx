@@ -113,7 +113,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
 
-  const updateProject = useAppStore((s) => s.updateProject);
   const createCanvas = useAppStore((s) => s.createCanvas);
   const deleteCanvas = useAppStore((s) => s.deleteCanvas);
   const undo = useAppStore((s) => s.undo);
@@ -134,7 +133,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const pushToast = useAppStore((s) => s.pushToast);
   const portalContainer = use(PortalContainer);
 
-  const [titleDraft, setTitleDraft] = useState(project?.name ?? '');
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
   const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
   const [billingMenuOpen, setBillingMenuOpen] = useState(false);
@@ -153,10 +151,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const deletingRef = useRef(false);
   const switcherBtnRef = useRef<HTMLButtonElement | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    setTitleDraft(project?.name ?? '');
-  }, [project?.id, project?.name]);
 
   useEffect(() => {
     if (!pendingDelete || deletingCanvas) return;
@@ -225,15 +219,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     && !activeJobs.some(job => job.id === o.id)) ?? [];
   const totalRunningCount = activeJobs.length + activeAgentTasks.length;
 
-  const commitTitle = () => {
-    const trimmed = titleDraft.trim();
-    if (trimmed && trimmed !== project.name) {
-      void updateProject(project.id, { name: trimmed });
-    } else {
-      setTitleDraft(project.name);
-    }
-  };
-
   const isZh = locale === 'zh-CN';
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
@@ -298,7 +283,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         </div>
         )}
 
-        {hostChrome ? (
+        {hostChrome && (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
             <SelectDropdown
               size="xs"
@@ -332,18 +317,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               }}
             />
           </div>
-        ) : (
-          <input
-            className="otv-inline-title"
-            value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={commitTitle}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-            }}
-            aria-label="Project title"
-            data-testid="project-title-input"
-          />
         )}
 
         <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
