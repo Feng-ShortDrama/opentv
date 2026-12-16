@@ -532,6 +532,7 @@ async function fetchWorkspaceAndBillingState(params: {
     if (snapshot) {
       billing = {
         ...snapshot,
+        ...(summary?.planTier && !snapshot.planTier ? { planTier: summary.planTier } : {}),
         ...(summary?.subscriptionCreditsUsd !== undefined && snapshot.subscriptionCreditsUsd === undefined
           ? { subscriptionCreditsUsd: summary.subscriptionCreditsUsd }
           : {}),
