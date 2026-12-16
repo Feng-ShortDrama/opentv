@@ -51,23 +51,17 @@ function SidebarUsage({ balance }: { balance?: number }) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = amount
-    ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}`
-    : t.app.usageDetails;
+  const description = amount ? `${t.app.cloudBalance} ${amount}` : t.app.usageDetails;
 
   return (
-    <NavLink
-      to={homeTabToPath('usage')}
+    <span
       className="otv-sidebar-usage"
       data-testid="account-usage"
       title={description}
-      aria-label={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
-      onMouseEnter={() => void preloadHomeTab('usage')}
-      onFocus={() => void preloadHomeTab('usage')}
     >
       {amount ? <><span>{t.app.sidebarBalance} </span>{amount}</> : t.app.usageDetails}
-    </NavLink>
+    </span>
   );
 }
 
@@ -230,10 +224,10 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
+                    <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
                   </Button>
                 }
               />
-              <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
             </div>
 
             <PopoverContent
