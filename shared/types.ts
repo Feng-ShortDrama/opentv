@@ -785,6 +785,8 @@ export interface AgentQueuedMessage {
   requestId: string;
   content: string;
   canvasId?: string;
+  /** Legacy dock seed pending cleanup while a previous canvas write finishes. */
+  stagePrompt?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
   followUpMode?: AgentFollowUpMode;

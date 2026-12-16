@@ -225,6 +225,7 @@ export interface SendAgentMessageInput {
   choiceCardResponse?: AgentChoiceCardResponse;
   requestId?: string;
   receiptId?: string;
+  stagePrompt?: string;
   mcpUrl?: string;
   signal?: AbortSignal;
 }
@@ -341,6 +342,7 @@ interface ActiveRunEntry {
   promise: Promise<{ session: AgentSession; assistantMessage?: AgentMessage }>;
   stopped: boolean;
   guard: TurnGuard;
+  pendingStageCleanup?: Promise<void>;
   declined?: boolean;
 }
 
@@ -4132,6 +4134,9 @@ ${choiceHint}
   private async enqueueInput(
     projectId: string, sessionId: string, input: SendAgentMessageInput,
   ): Promise<AgentSession> {
+    // Keep the accepting run's guard even if inference finishes during the
+    // first queue save. Automatic dispatch waits for this session edit.
+    const active = this.activeRuns.get(runKey(projectId, sessionId));
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
@@ -4159,6 +4164,13 @@ ${choiceHint}
       createdAt: now,
       updatedAt: now,
     };
+    // A deferred write may outlive the renderer or sidecar. Keep the exact
+    // seed on the accepted item so dispatch after restart can finish cleanup.
+    const stageId = input.selectedNodeIds?.length === 1 ? input.selectedNodeIds[0] : undefined;
+    if (stageId && input.stagePrompt && input.expectedRevision === canvas.revision &&
+        canvas.nodes.some(n => n.id === stageId && n.type === 'stage3d' && n.data.prompt === input.stagePrompt)) {
+      item.stagePrompt = input.stagePrompt;
+    }
     session.queuedMessages = [...(session.queuedMessages ?? []), item];
     session.updatedAt = new Date().toISOString();
     try {
@@ -4166,6 +4178,17 @@ ${choiceHint}
     } catch (error) {
       session.queuedMessages = session.queuedMessages.filter(q => q !== item);
       throw new AgentTurnNotSavedError('Could not queue the message.', { cause: error });
+    }
+    if (item.stagePrompt && active) {
+      // Never hold the session edit or starting gate behind a long tool.
+      // When free, persist the new baseline before returning the receipt.
+      const busy = active.guard.hasPendingWrite();
+      const cleanup = this.consumeQueuedStagePrompt(canvas, item, active);
+      if (busy) {
+        active.pendingStageCleanup = Promise.all([active.pendingStageCleanup, cleanup]).then(() => {});
+      } else {
+        await cleanup;
+      }
     }
     if (input.onTurnFinished) {
       const key = JSON.stringify([session.projectId, session.id]);
@@ -4228,8 +4251,45 @@ ${choiceHint}
     });
   }
 
+  private async consumeQueuedStagePrompt(canvas: CanvasDocument, item: AgentQueuedMessage, run: ActiveRunEntry) {
+    const saved = await this.consumeStagePrompt(canvas, item, run.guard);
+    if (!saved) return;
+    // Persist the live queue, including edits made while waiting for a tool.
+    // saveSession alone cannot advance it once the run has been detached.
+    const current = run.session.queuedMessages?.find(q => q.id === item.id);
+    if (current) delete current.stagePrompt;
+    run.guard.advanceQueue(run.session);
+    try {
+      await this.saveSession(run.session);
+      this.emitSessionSnapshot(run.session, true);
+    } catch {
+      // The original enqueue was already accepted. Do not invite a replay.
+      this.reportQueueSaveFailure(run.session);
+    }
+  }
+
+  private reportQueueSaveFailure(session: AgentSession) {
+    emitEvent({ type: 'agent:error', projectId: session.projectId, sessionId: session.id, canvasId: session.canvasId,
+      payload: { error: '排队消息状态保存失败，请重新打开对话后检查队列。' } });
+  }
+
+  private async consumeStagePrompt(canvas: CanvasDocument, input: SendAgentMessageInput, guard: TurnGuard) {
+    const nodeId = input.selectedNodeIds?.[0];
+    if (!nodeId || input.selectedNodeIds?.length !== 1 || !input.stagePrompt || input.expectedRevision !== canvas.revision) return;
+    try {
+      const saved = await guard.consumeStagePrompt(this.projectStore, canvas, nodeId, input.stagePrompt);
+      if (saved) emitEvent({ type: 'canvas:updated', projectId: canvas.projectId, canvasId: canvas.id, payload: { canvas: saved } });
+      return saved;
+    } catch {
+      // A concurrent edit must not turn an already persisted message into a
+      // rejection. The dock can retry cleanup on completion.
+    }
+  }
+
   async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
-    const messageId = 'msg-' + randomUUID();
+    // The dock waits for acceptance but still allows queueing. Only explicit
+    // SSE correlation requests reserve a message ID and reject busy sessions.
+    const messageId = input.stagePrompt ? undefined : 'msg-' + randomUUID();
     const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId });
     const run = this.activeRuns.get(runKey(projectId, sessionId));
     const completion = run ? run.promise.then(result => result.session) : Promise.resolve(started.session);
@@ -4368,7 +4428,7 @@ ${choiceHint}
     const firstUser = piHistory.findIndex(m => m.role === 'user');
     const leadingReplies = firstUser < 0 ? piHistory : piHistory.slice(0, firstUser);
     const project = await this.projectStore.getProject(projectId);
-    const turn = session.textOnly ? userMsg.content : buildTurnContext({
+    const buildTurn = (canvas: CanvasDocument) => session.textOnly ? userMsg.content : buildTurnContext({
       project, canvas, mode: session.mode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
       decisions, summary, choiceCardResponse: input.choiceCardResponse,
       previousMessages: stdinHistory && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
@@ -4376,6 +4436,7 @@ ${choiceHint}
         ? summarizeConversationDigest(oneShot ? prior : leadingReplies, 4) : undefined,
       references: resolved.contextLines, query: userMsg.content,
     });
+    const turn = buildTurn(canvas);
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
@@ -4448,6 +4509,9 @@ ${choiceHint}
     };
     session.updatedAt = new Date().toISOString();
     await this.saveSession(session);
+    // Commit the seed only after the user message is durable and before
+    // inference can issue a write against this turn's canvas revision.
+    const consumed = input.stagePrompt ? await this.consumeStagePrompt(canvas, input, guard) : undefined;
     this.emitSessionSnapshot(session, true);
 
     const runEntry: ActiveRunEntry = {
@@ -4464,10 +4528,10 @@ ${choiceHint}
     const turnPromise = this.executeTurn(
       session,
       input,
-      { turn, guard,
+      { turn: consumed ? buildTurn(consumed) : turn, guard,
         authorizeText: route => this.bindTextRoute(session, route, allowFirst),
         prior: !session.textOnly && pi ? piHistory.slice(leadingReplies.length) : prior,
-        canvas, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
+        canvas: consumed ?? canvas, projectDir: project.rootDir, switchedModel, textModelOverride: resolved.textModelOverride },
       turnStartedAt,
       abortController,
       pi,
@@ -4929,12 +4993,20 @@ ${choiceHint}
       } catch {
         // A failing reporter must not reject a completed turn or prevent queue cleanup.
       }
-      if (this.activeRuns.get(runKey(projectId, sessionId))?.abortController === abortController) this.activeRuns.delete(runKey(projectId, sessionId));
+      const key = runKey(projectId, sessionId);
+      const active = this.activeRuns.get(key);
+      if (active?.abortController === abortController) {
+        // Finish deferred seed writes before dispatch, shutdown or deletion
+        // can replace this session with a snapshot read from disk.
+        while (active.pendingStageCleanup) {
+          const cleanup = active.pendingStageCleanup;
+          active.pendingStageCleanup = undefined;
+          await cleanup;
+        }
+        this.activeRuns.delete(key);
+      }
       if (session.state === 'idle' && (session.queuedMessages?.length || this.preparing.has(runKey(projectId, sessionId)))) {
-        void this.drainNextQueuedMessage(projectId, sessionId).catch(() => {
-          emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId,
-            payload: { error: '排队消息状态保存失败，请重新打开对话后检查队列。' } });
-        });
+        void this.drainNextQueuedMessage(projectId, sessionId).catch(() => this.reportQueueSaveFailure(session));
       }
     }
 

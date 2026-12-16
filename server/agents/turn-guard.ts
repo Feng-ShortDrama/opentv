@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
+import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, CanvasDocument, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import { TurnProgress } from './turn-progress.ts';
@@ -36,7 +36,7 @@ export class TurnGuard {
   readonly binding: TurnBinding;
   readonly taskId = randomUUID();
   readonly progress: TurnProgress;
-  private writing = false;
+  private writing?: { kind: 'stage' | 'tool'; done: PromiseWithResolvers<void> };
   private canvasGuidance?: string;
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
@@ -45,6 +45,41 @@ export class TurnGuard {
   constructor(binding: TurnBinding, turn: string) {
     this.binding = binding;
     this.progress = new TurnProgress(turn);
+  }
+
+  hasPendingWrite() {
+    return !!this.writing;
+  }
+
+  // A queued dock send can arrive while a tool is building an asset against
+  // a captured revision. Finish that write before consuming the seed, and
+  // hold subsequent tools until this write has advanced the same chain.
+  async consumeStagePrompt(store: ProjectStore, canvas: CanvasDocument, nodeId: string, prompt: string) {
+    const b = this.binding;
+    if (canvas.projectId !== b.projectId || canvas.id !== b.canvasId || !canvas.revision) return;
+    while (this.writing) await this.writing.done.promise;
+    this.writing = { kind: 'stage', done: Promise.withResolvers<void>() };
+    try {
+      if (canvas.revision !== b.revision) {
+        if (!this.committedFrom.has(canvas.revision)) return;
+        canvas = await store.getCanvas(b.projectId, b.canvasId);
+      }
+      const node = canvas.nodes.find(n => n.id === nodeId);
+      if (canvas.revision !== b.revision || node?.type !== 'stage3d' || node.data.prompt !== prompt) return;
+      const saved = await store.updateNode(b.projectId, b.canvasId, nodeId,
+        { data: { prompt: '' } }, { expectedRevision: b.revision });
+      this.recordCommit(saved.canvas.revision);
+      return saved.canvas;
+    } finally {
+      this.writing.done.resolve();
+      this.writing = undefined;
+    }
+  }
+
+  private recordCommit(revision?: string) {
+    if (!revision || revision === this.binding.revision) return;
+    this.committedFrom.add(this.binding.revision);
+    this.binding.revision = revision;
   }
 
   // A queued request may have observed any step in this turn's chain of
@@ -113,11 +148,12 @@ export class TurnGuard {
       throw new Error('A Studio turn is bound to one canvas. Create or switch canvases in Studio first.');
     }
     if (name === 'cancel_job') return run();
+    while (this.writing?.kind === 'stage') await this.writing.done.promise;
     if (this.canvasGuidance && args.canvasId === undefined && canvasWrites.has(name)) {
       throw new Error(this.canvasGuidance);
     }
     if (this.writing) throw new Error('A write is in progress. Check its result before continuing.');
-    this.writing = true;
+    this.writing = { kind: 'tool', done: Promise.withResolvers<void>() };
     try {
       const canvas = await store.getCanvas(b.projectId, b.canvasId);
       if (canvas.revision !== b.revision) throw new CanvasRevisionConflictError(b.revision, canvas.revision ?? '');
@@ -146,14 +182,11 @@ export class TurnGuard {
       // Advance only from the version actually returned by our own committed write.
       if (name === 'run_node' || name === 'run_workflow') this.executed = next;
       if (['create_canvas', 'open_project'].includes(name)) return result;
-      const revision = output?.canvasRevision ?? output?.canvas?.revision;
-      if (revision && revision !== b.revision) {
-        this.committedFrom.add(b.revision);
-        b.revision = revision;
-      }
+      this.recordCommit(output?.canvasRevision ?? output?.canvas?.revision);
       return result;
     } finally {
-      this.writing = false;
+      this.writing.done.resolve();
+      this.writing = undefined;
     }
   }
 }
