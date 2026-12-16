@@ -83,13 +83,6 @@ export const pricingUnavailable = {
   'ko-KR': '요금 페이지를 열 수 없습니다.',
 };
 
-export const estimatePending = {
-  'zh-CN': '估价待定',
-  'en-US': 'TBD',
-  'ja-JP': '見積もり未定',
-  'ko-KR': '견적 미정',
-};
-
 const specs: Record<string, string[]> = {
   'text reasoning': ['文本推理','テキスト推論','텍스트 추론'],
   'generation or edit': ['生成或编辑','生成または編集','생성 또는 편집'],

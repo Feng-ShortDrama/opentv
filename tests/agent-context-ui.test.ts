@@ -798,7 +798,11 @@ test('OPEND-7232: confirm once for outstanding orders in the resolved workflow s
   const retry = store.getState().modal.pendingAction;
   assert.equal(retry.kind, 'run-workflow');
   assert.equal(prompts.length, 4);
-  store.setState({ accountStatus: { signedIn: true } });
+  store.setState({
+    accountStatus: { signedIn: true }, modelsLoaded: true, modelsStatus: 'ready',
+    models: [{ id: 'opendesign:happywan', modality: 'video', providerKind: 'opendesign-account',
+      providerId: 'opendesign-account', categories: ['TEXT-TO-VIDEO'] }],
+  });
   await runWorkflow(retry.scope);
   assert.equal(prompts.length, 5);
   assert.equal(submissions, 1);
@@ -820,4 +824,17 @@ test('OPEND-7233: local stop without a task ID warns about the submitting worksp
   assert.equal(toast.kind, 'warning');
   assert.match(toast.message, /No task ID received.*ws_plus may still be charged/);
   assert.doesNotMatch(toast.message, /Check Jobs/);
+});
+
+test('OPEND-7137: canvas task previews belong to the receiving conversation and workspace', async t => {
+  const { vite } = await loadUi(t);
+  const { canvasTaskKey } = await vite.ssrLoadModule('/src/components/agent/CanvasContinuation.tsx');
+  const account = { signedIn: true, userId: 'owner', workspaceId: 'one', accountScope: 'login' };
+  const session = sessionFixture('first', 'same-canvas');
+  const key = canvasTaskKey(session, account);
+  assert.notEqual(key, canvasTaskKey({ ...session, id: 'second' }, account));
+  assert.notEqual(key, canvasTaskKey(session, { ...account, workspaceId: 'two' }));
+  assert.notEqual(key, canvasTaskKey(session, { ...account, userId: 'other' }));
+  assert.notEqual(key, canvasTaskKey(session, null));
+  assert.equal(key, canvasTaskKey(session, { ...account, accountScope: 'reauthorized' }));
 });

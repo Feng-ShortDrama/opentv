@@ -14,7 +14,9 @@ import {
 } from '@shared/canvas-ports';
 import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import type { CanvasNodeData, NodeType } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { membership } from '@/i18n/membership';
+import { isPaidMultimodalPlan } from '@/utils/monetization';
+import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { NodeGenerationOverlay } from '../../common/LoadingStates';
@@ -98,7 +100,10 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isRunning = data.status === 'running' || data.status === 'queued';
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
-  const errorMessage = mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
+  const tierFailure = data.errorCode === 'tier_limit_exceeded';
+  const currentPlan = useAppStore(s => tierFailure && s.accountStatus?.signedIn ? planLabel(s) : undefined);
+  const showTierUpgrade = currentPlan && !isPaidMultimodalPlan(currentPlan);
+  const errorMessage = tierFailure ? membership[locale].tierFailure : mediaLimitMessage(data.errorCode, isZh) ?? data.errorMessage;
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
     () => ({ id, type: nodeType, position: { x: 0, y: 0 }, data }),
@@ -344,7 +349,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               </span>
             </div>
             {(data.errorCode === 'insufficient_balance' ||
-              data.errorCode === 'tier_limit_exceeded' ||
+              showTierUpgrade ||
               data.errorCode === 'auth_expired') && (
               <div
                 style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
@@ -363,7 +368,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     <span>{isZh ? '充值 / 升级' : 'Top up / Upgrade'}</span>
                   </AttributedOutboundLink>
                 )}
-                {data.errorCode === 'tier_limit_exceeded' && (
+                {showTierUpgrade && (
                   <AttributedOutboundLink
                     targetKind="billing_plan"
                     hookId="node_403_upgrade"

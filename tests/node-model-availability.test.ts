@@ -1727,6 +1727,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         return {
           disabled: btn.disabled,
           text: btn.textContent?.trim() ?? '',
+          cost: btn.parentElement?.querySelector('.otv-dock-cost')?.textContent,
           unavailable: btn.dataset.unavailable ?? '',
           wrapTitle: btn.parentElement?.getAttribute('title') ?? '',
           catalogState: btn.closest('.otv-param-dock')?.getAttribute('data-catalog-state') ?? '',
@@ -1742,6 +1743,8 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const loadingState = await readDockRun();
     assert.equal(loadingState.catalogState, 'loading');
+    assert.equal(loadingState.text, '生成');
+    assert.equal(loadingState.cost, undefined);
     assert.equal(loadingState.disabled, false, 'loading state must not disable run button');
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     holdModelsRequest = false;
@@ -1942,7 +1945,8 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     const upstreamErrDock = await readDockRun();
     assert.equal(upstreamErrDock.catalogState, 'error');
     assert.equal(upstreamErrDock.disabled, false, 'media_catalog_failed must not lock dock run button');
-    assert.match(upstreamErrDock.text, /估价待定/);
+    assert.equal(upstreamErrDock.text, '生成');
+    assert.equal(upstreamErrDock.cost, undefined);
     assert.equal(await page.$('[data-testid="dock-model-unavailable-banner"]'), null);
     await capture('03-catalog-error-not-locked');
 
@@ -1989,13 +1993,21 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     );
     const wsRecoveredDock = await readDockRun();
     assert.equal(wsRecoveredDock.disabled, false);
-    assert.equal(wsRecoveredDock.text, '生成 ~$0.00018');
+    assert.equal(wsRecoveredDock.text, '生成');
+    assert.equal(wsRecoveredDock.cost, '~$0.00018');
     await page.$eval('.otv-dock-prompt-rich', editor => {
       editor.textContent = '列车即将进站'.repeat(200);
       editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
     await page.waitForFunction(() => document.querySelector('.otv-dock-char-count')?.textContent === '字数 1200');
-    assert.equal((await readDockRun()).text, '生成 ~$0.036');
+    const updatedDock = await readDockRun();
+    assert.equal(updatedDock.text, '生成');
+    assert.equal(updatedDock.cost, '~$0.036');
+    assert.ok(await page.$eval('[data-testid="dock-run-btn"]', button => {
+      const cost = button.previousElementSibling;
+      return cost?.id === button.getAttribute('aria-describedby') &&
+        cost.getBoundingClientRect().right < button.getBoundingClientRect().left;
+    }));
     await capture('04-workspace-recovered-enabled');
 
     // ---- 6. Switch back to Go Personal (0 audio models), configure BYOK AtlasCloud key -> auto-recovers ----

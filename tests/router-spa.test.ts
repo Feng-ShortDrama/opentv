@@ -445,6 +445,34 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       }
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
       await page.click('[data-testid="nav-home"]');
+      await page.waitForFunction(src =>
+        document.querySelector('.otv-recent-project[href*="/original/"] img')?.getAttribute('src') === src,
+      {}, generated.url);
+      assert.deepEqual(await covers('.otv-recent-project img', 3), projects);
+      const dates = await page.$$eval('.otv-recent-project time', times => times.map(time => time.dateTime));
+      assert.deepEqual(dates, [...dates].sort().reverse());
+      const hero = async () => page.evaluate(() => {
+        const [create, upload] = [...document.querySelectorAll('.otv-hero-card')].map(el => el.getBoundingClientRect());
+        const track = document.querySelector('.otv-recent-track')!;
+        const [first, second] = [...track.children].map(el => el.getBoundingClientRect());
+        return {
+          fixed: [create.x, upload.x], create: create.width, upload: upload.width, project: first.width,
+          height: [create.height, upload.height, first.height],
+          visible: (track.clientWidth - 2 * (second.left - first.right)) / first.width,
+        };
+      });
+      const wide = await hero();
+      assert.ok(wide.create > wide.upload && wide.create > wide.project);
+      assert.ok(Math.abs(wide.visible - 2.5) < 0.01);
+      assert.equal(new Set(wide.height).size, 1);
+      await page.locator('.otv-recent-arrow.is-right').click();
+      await page.waitForSelector('.otv-recent-track:not([data-fade-right])');
+      assert.deepEqual((await hero()).fixed, wide.fixed);
+      await page.setViewport({ width: 820, height: 900 });
+      const narrow = await hero();
+      assert.ok(narrow.create > narrow.upload && narrow.create > narrow.project);
+      assert.equal(new Set(narrow.height).size, 1);
+      await page.setViewport({ width: 1440, height: 1550 });
       const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 10);
       assert.equal(new Set(featured).size, featured.length - 1);
       const sources = await page.$$eval('.otv-featured-card img:not(.otv-cover-blur)', (imgs) =>

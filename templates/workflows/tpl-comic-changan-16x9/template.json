@@ -26,7 +26,7 @@
     {
       "id": "c-script",
       "type": "script",
-      "position": { "x": 80, "y": 180 },
+      "position": { "x": 80, "y": 360 },
       "data": {
         "label": "漫剧分镜脚本",
         "nodeType": "script",
@@ -42,7 +42,7 @@
     {
       "id": "c-panel-1",
       "type": "image",
-      "position": { "x": 420, "y": 80 },
+      "position": { "x": 620, "y": 80 },
       "data": {
         "label": "漫剧画格 1",
         "nodeType": "image",
@@ -55,7 +55,7 @@
     {
       "id": "c-panel-2",
       "type": "image",
-      "position": { "x": 420, "y": 310 },
+      "position": { "x": 620, "y": 440 },
       "data": {
         "label": "漫剧画格 2",
         "nodeType": "image",
@@ -68,7 +68,7 @@
     {
       "id": "c-vid-1",
       "type": "video",
-      "position": { "x": 760, "y": 80 },
+      "position": { "x": 1240, "y": 80 },
       "data": {
         "label": "动态漫片段 1",
         "nodeType": "video",
@@ -82,7 +82,7 @@
     {
       "id": "c-vid-2",
       "type": "video",
-      "position": { "x": 760, "y": 310 },
+      "position": { "x": 1240, "y": 440 },
       "data": {
         "label": "动态漫片段 2 · MAGI-2",
         "nodeType": "video",
@@ -96,7 +96,7 @@
     {
       "id": "c-tts",
       "type": "audio",
-      "position": { "x": 760, "y": 520 },
+      "position": { "x": 1240, "y": 800 },
       "data": {
         "label": "侠客旁白配音",
         "nodeType": "audio",
@@ -113,7 +113,7 @@
     {
       "id": "c-editor",
       "type": "editor",
-      "position": { "x": 1120, "y": 240 },
+      "position": { "x": 1860, "y": 360 },
       "data": {
         "label": "漫剧合成器",
         "nodeType": "editor",

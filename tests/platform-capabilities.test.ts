@@ -161,6 +161,7 @@ async function storeFixture(t: TestContext) {
     });
   }
   const store = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { planCheckout } = await vite.ssrLoadModule('/src/store/checkout-refresh.ts');
   const { localPreferences } = await vite.ssrLoadModule('/src/store/preferences.ts');
   session = store.initializeStore(localPreferences());
   const { apiUrl, mountApi } = await vite.ssrLoadModule('/src/api/transport.ts');
@@ -168,7 +169,7 @@ async function storeFixture(t: TestContext) {
   const { AttributedOutboundLink } = await vite.ssrLoadModule('/src/components/common/AttributedOutboundLink.tsx');
   const { BillingNotice } = await vite.ssrLoadModule('/src/components/common/BillingNotice.tsx');
   const { HostedBillingSummary } = await vite.ssrLoadModule('/src/components/common/HostedBillingSummary.tsx');
-  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink };
+  return { store, storage, timers, apiUrl, mountApi, useAgentTextModels, BillingNotice, HostedBillingSummary, AttributedOutboundLink, planCheckout };
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
@@ -548,4 +549,74 @@ test('injected capabilities handle missing catalogs, events, errors, guest upgra
   dispose();
   assert.equal(disposed, 5);
   assert.equal(state().standalone, true);
+});
+
+test('OPEND-7238: checkout checks stop on fulfillment, scope change, supersession or timeout', async t => {
+  const { store, timers, planCheckout } = await storeFixture(t);
+  const { useAppStore } = store;
+  const state = useAppStore.getState;
+  const free = { ...signedIn, plan: 'free', workspaceId: 'personal', accountScope: 'a' };
+  const plus: AccountStatus = { ...free, plan: 'plus', billing: { balanceUsd: 10, source: 'workspace_snapshot' } };
+  let current: AccountStatus = free;
+  let reads = 0;
+  useAppStore.setState({
+    accountStatus: free,
+    pushToast() {},
+    async refreshAccount(refresh: boolean) {
+      assert.equal(refresh, true);
+      reads++;
+      useAppStore.setState({ accountStatus: current });
+      return current;
+    },
+  });
+  const visit = async (plan = true) => {
+    state().markCheckoutOutbound(plan ? planCheckout : undefined);
+    await state().syncAccountOnReturn();
+  };
+  await visit(false);
+  assert.equal(timers.length, 0);
+  await visit();
+  for (let i = 0; i < 5; i++) await timers.shift()!();
+  assert.equal(reads, 7);
+  assert.equal(timers.length, 0);
+
+  await visit();
+  await visit();
+  await timers.shift()!(); // A callback already queued before the new click.
+  assert.equal(reads, 9);
+  useAppStore.setState({ accountStatus: { ...free, workspaceId: 'team' } });
+  await timers.shift()!();
+  assert.equal(reads, 9);
+  assert.equal(timers.length, 0);
+
+  useAppStore.setState({ accountStatus: free });
+  await visit();
+  useAppStore.setState({ accountStatus: { ...free, accountScope: 'b', userId: 'other' } });
+  await timers.shift()!();
+  assert.equal(reads, 10);
+  assert.equal(timers.length, 0);
+
+  useAppStore.setState({ accountStatus: free });
+  current = plus;
+  await visit();
+  assert.equal(timers.length, 0);
+  useAppStore.setState({ accountStatus: free });
+  current = { ...plus, billing: { balanceUsd: 0, source: 'workspace_snapshot' } };
+  await visit();
+  current = plus;
+  await timers.shift()!();
+  assert.equal(state().accountStatus.billing.balanceUsd, 10);
+  assert.equal(timers.length, 0);
+
+  // Existing recharge credits (and unrelated top-ups) are not a new plan grant.
+  const prepaid = { balanceUsd: 2, subscriptionCreditsUsd: 0, source: 'workspace_snapshot' } as const;
+  useAppStore.setState({ accountStatus: { ...free, billing: prepaid } });
+  current = { ...plus, billing: prepaid };
+  await visit();
+  current = { ...plus, billing: { ...prepaid, balanceUsd: 3 } };
+  await timers.shift()!();
+  current = { ...plus, billing: { ...prepaid, balanceUsd: 13, subscriptionCreditsUsd: 10 } };
+  await timers.shift()!();
+  assert.equal(state().accountStatus.billing.balanceUsd, 13);
+  assert.equal(timers.length, 0);
 });
