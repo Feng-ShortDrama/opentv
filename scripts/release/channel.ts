@@ -30,10 +30,17 @@ export function isLatestRelease(manifest: Manifest, releases: { tag_name: string
     channelOf(release) === manifest.channel && compareVersions(release.tag_name, manifest.version) > 0);
 }
 
-export function channelFeed(source: string, manifest: Manifest) {
+export function stagingPercentage(input = '') {
+  if (!input) return undefined;
+  if (!/^(?:[1-9]\d?|100)$/.test(input)) throw new Error('staging_percentage must be an integer from 1 to 100');
+  return Number(input);
+}
+
+export function channelFeed(source: string, manifest: Manifest, percentage?: number) {
   const doc = parseDocument(source);
   const files = doc.get('files');
   if (doc.errors.length || !isSeq(files) || !files.items.length) throw new Error('Invalid updater YAML');
+  if (doc.has('stagingPercentage')) throw new Error('Versioned updater feeds must not set stagingPercentage');
   const fields = [doc.get('path', true), ...files.items.map(item => isMap(item) && item.get('url', true))];
   // Insert into the original scalars so indentation, quoting, checksums and
   // release notes survive byte-for-byte, even for merged multi-arch feeds.
@@ -47,10 +54,15 @@ export function channelFeed(source: string, manifest: Manifest) {
   for (const at of offsets.sort((a, b) => b - a)) {
     source = source.slice(0, at) + manifest.version + '/' + source.slice(at);
   }
+  if (percentage !== undefined) {
+    if (!isMap(doc.contents) || doc.contents.flow || !doc.contents.range) throw new Error('Expected a block updater feed');
+    const at = doc.contents.range[0];
+    return source.slice(0, at) + `stagingPercentage: ${stagingPercentage(String(percentage))}\n` + source.slice(at);
+  }
   return source;
 }
 
-export function channelObjects(manifest: Manifest, files: string) {
+export function channelObjects(manifest: Manifest, files: string, percentage?: number) {
   const root = `opentv/desktop/${manifest.channel}`;
   const copies = platforms.flatMap(platform => {
     const file = manifest.files.find(f => f.platform === platform.id);
@@ -73,9 +85,10 @@ export function channelObjects(manifest: Manifest, files: string) {
     }
     return [{
       name, key: `${root}/${name}`,
-      body: channelFeed(readFileSync(join(files, name), 'utf8'), manifest),
+      body: channelFeed(readFileSync(join(files, name), 'utf8'), manifest, percentage),
       headers: { contentType: 'application/yaml', cacheControl: 'no-cache' },
     }];
   });
+  if (percentage !== undefined && feeds.length !== 2) throw new Error('Staged rollouts require both updater feeds');
   return { copies, feeds };
 }

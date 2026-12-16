@@ -68,6 +68,18 @@ export async function sha256(path: string) {
   return hash.digest('hex');
 }
 
+export function readChecksums(dir: string) {
+  const digests = new Map<string, string>();
+  for (const line of readFileSync(join(dir, sums), 'utf8').trimEnd().split(/\r?\n/)) {
+    const match = /^([a-fA-F0-9]{64}) [ *]([\w.-]+)$/.exec(line);
+    if (!match || ['.', '..', sums].includes(match[2]) || digests.has(match[2])) {
+      throw new Error('Invalid or inconsistent SHA256SUMS.txt');
+    }
+    digests.set(match[2], match[1].toLowerCase());
+  }
+  return digests;
+}
+
 export async function verify(manifest: Manifest, dir: string) {
   for (const file of manifest.files) {
     const path = join(dir, file.name);
@@ -75,16 +87,13 @@ export async function verify(manifest: Manifest, dir: string) {
       throw new Error(`GitHub asset mismatch: ${file.name}`);
     }
   }
-  const seen = new Set<string>();
-  for (const line of readFileSync(join(dir, sums), 'utf8').trimEnd().split(/\r?\n/)) {
-    const match = /^([a-fA-F0-9]{64}) [ *]([\w.-]+)$/.exec(line);
-    const file = manifest.files.find(f => f.name === match?.[2]);
-    if (!match || !file || file.name === sums || seen.has(file.name) || file.sha256 !== match[1].toLowerCase()) {
+  const digests = readChecksums(dir);
+  for (const [name, digest] of digests) {
+    if (manifest.files.find(file => file.name === name)?.sha256 !== digest) {
       throw new Error('Invalid or inconsistent SHA256SUMS.txt');
     }
-    seen.add(file.name);
   }
   for (const file of manifest.files) {
-    if (file.name !== sums && !seen.has(file.name)) throw new Error(`Missing checksum: ${file.name}`);
+    if (file.name !== sums && !digests.has(file.name)) throw new Error(`Missing checksum: ${file.name}`);
   }
 }
