@@ -205,9 +205,16 @@ The optional portable target has its own filename and skips the updater.
 ## Manual candidate workflow
 
 Desktop candidates runs only via workflow_dispatch. It creates Actions
-artifacts for native Mac arm64 and Intel, Windows x64 NSIS and Linux x64.
-It never tags or publishes releases. Enable signing only on trusted revisions.
-The inputs affect macOS packaging only. Both default to false.
+artifacts for Apple silicon and Windows x64 NSIS by default. Enable
+`include_mac_intel` for Intel Macs or `include_linux` for the Linux x64
+AppImage. Both options default to false. The workflow never tags or
+publishes releases.
+
+Stable releases require `include_mac_intel`, `sign` and `notarize` enabled.
+Prereleases may omit Intel. Enable signing only on trusted revisions.
+`sign` and `notarize` affect macOS packaging only and default to false.
+Without notarization, the macOS job summary includes first-launch instructions
+for internal testers.
 
 | `sign` | `notarize` | macOS package | Required secrets |
 | --- | --- | --- | --- |

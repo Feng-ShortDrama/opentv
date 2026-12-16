@@ -20,9 +20,9 @@ on:
         type: boolean
         default: false
       include_mac_intel:
-        description: Build the Intel macOS x64 app and DMG (disable for faster QA builds)
+        description: Build the Intel Mac (x64) package required for stable releases
         type: boolean
-        default: true
+        default: false
       sign:
         description: Sign the macOS apps with Developer ID
         type: boolean
@@ -59,7 +59,7 @@ jobs:
               { runner: "windows-2025", arch: "x64" },
               { runner: process.env.MAC_ARM64_RUNNER === "macos-26" ? "macos-26" : "macos-15", arch: "arm64" },
             ];
-            if (process.env.INCLUDE_MAC_INTEL !== "false") {
+            if (process.env.INCLUDE_MAC_INTEL === "true") {
               include.push({ runner: "macos-15-intel", arch: "x64" });
             }
             if (process.env.INCLUDE_LINUX === "true") {
@@ -437,3 +437,13 @@ jobs:
             desktop/release/*-setup.exe
             desktop/release/*.blockmap
             desktop/release/latest*.yml
+      - name: Show first-launch instructions for internal testers
+        if: runner.os == 'macOS' && !inputs.notarize
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### 内部测试包首次打开说明
+          macOS 包未经公证，仅供内部测试。请先确认安装包来自本次构建。
+
+          - macOS 首次打开 OpenTV 如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenTV 提示旁点「仍要打开」。
+          - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
+          EOF

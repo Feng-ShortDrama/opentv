@@ -78,6 +78,12 @@ test('allows test channel to omit mac-x64 while keeping it required for stable',
   for (const name of armAndWin) writeFileSync(join(dir, name), name);
   writeFileSync(join(dir, sums), checksums);
   await verify(testManifest, dir);
+  for (const synced of [true, false]) {
+    const { card } = buildCard(testManifest, synced);
+    const text = JSON.stringify(card);
+    for (const name of armAndWin) assert.ok(text.includes(`/f/opentv/prerelease/${testManifest.version}/${name}`));
+    assert.doesNotMatch(text, /Intel|mac-x64/i);
+  }
   assert.throws(() => plan({ ...release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
 });
 
@@ -108,6 +114,7 @@ test('rejects incomplete, ambiguous and unsafe releases', () => {
   }
   const missingMacIntel = installers.filter(name => !name.includes('mac-x64'));
   assert.throws(() => plan({ ...fixture(missingMacIntel).release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
+  assert.throws(() => plan(fixture([...installers, 'OpenTV-other-mac-x64.dmg']).release), /mac-x64/);
   assert.throws(() => plan(fixture([...installers, 'OpenTV-other-linux-x86_64.AppImage']).release), /linux-x64/);
   assert.throws(() => plan(fixture([...installers, '../latest.yml']).release), /Invalid/);
   assert.throws(() => plan(fixture([...installers, installers[0]]).release), /Duplicate/);
