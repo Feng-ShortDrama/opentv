@@ -388,7 +388,7 @@ export const zh = {
       clearUrl: '清空链接',
       storyTitle: '短篇标题', optionalTitle: '标题（可选）', storyBody: '短篇正文',
       storyHint: '粘贴短篇小说、剧本或剧情大纲',
-      example: '试试示例', minLength: '至少 {min} 字', remaining: '已写 {count} 字，还差 {remaining} 字',
+      example: '示例', minLength: '至少 {min} 字', remaining: '已写 {count} 字，还差 {remaining} 字',
       count: '{count} / {max} 字', over: '超出 {count} 字，请精简至 {max} 字以内',
       loadingSamples: '正在加载样片…', noSamples: '暂时没有可用的样片', sampleError: '样片加载失败',
       retry: '重试', pickSample: '从样片开始', select: '选择样片', duration: '{count} 秒',

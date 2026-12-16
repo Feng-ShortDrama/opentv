@@ -389,7 +389,7 @@ export const en = {
       clearUrl: 'Clear link',
       storyTitle: 'Story title', optionalTitle: 'Title (optional)', storyBody: 'Story text',
       storyHint: 'Paste a short story, script or plot outline',
-      example: 'Try an example', minLength: 'At least {min} characters', remaining: '{count} entered · Add {remaining} more',
+      example: 'Example', minLength: 'At least {min} characters', remaining: '{count} entered · Add {remaining} more',
       count: '{count} / {max} characters', over: 'Remove {count} characters to stay within {max}',
       loadingSamples: 'Loading samples…', noSamples: 'No samples available', sampleError: 'Could not load samples',
       retry: 'Retry', pickSample: 'Start with a sample', select: 'Choose sample', duration: '{count}s',
