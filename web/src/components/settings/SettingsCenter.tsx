@@ -4,39 +4,25 @@ import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
-import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
-import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiComputerLine from 'open-design-ui/icons/computer-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
-import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
-import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
-import RiPaletteLine from 'open-design-ui/icons/palette-line';
-import RiPlugLine from 'open-design-ui/icons/plug-line';
-import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import RiSearchLine from 'open-design-ui/icons/search-line';
-import RiShieldLine from 'open-design-ui/icons/shield-line';
-import RiStackLine from 'open-design-ui/icons/stack-line';
-import RiUserLine from 'open-design-ui/icons/user-line';
 import { Alert } from 'open-design-ui/alert';
 import { Avatar } from 'open-design-ui/avatar';
 import { Badge } from 'open-design-ui/badge';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
-import { Menu } from 'open-design-ui/menu';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
-import { showAccountAction, showPricing, planLabel, useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
+import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import {
   getTrackingRuntimeStatus,
@@ -61,100 +47,7 @@ import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
 import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
-
-interface NavItemDef {
-  id: SettingsSection;
-  labelZh: string;
-  labelEn: string;
-  keywords: string;
-  testId?: string;
-  icon: typeof RiUserLine;
-}
-
-interface NavGroupDef {
-  id: string;
-  titleZh: string;
-  titleEn: string;
-  items: NavItemDef[];
-}
-
-const NAV_GROUPS: NavGroupDef[] = [
-  {
-    id: 'personal',
-    titleZh: '个人',
-    titleEn: 'Personal',
-    items: [
-      { id: 'account', labelZh: '账号', labelEn: 'Account', keywords: 'account login opendesign oauth profile 账号 登录', icon: RiUserLine },
-      { id: 'usage', labelZh: '订阅与用量', labelEn: 'Subscription & usage', keywords: 'billing plan credits usage cost 订阅 用量 积分', icon: RiBankCardLine },
-    ],
-  },
-  {
-    id: 'models-connections',
-    titleZh: '模型与连接',
-    titleEn: 'Models & connections',
-    items: [
-      {
-        id: 'providers',
-        labelZh: '模型供应商',
-        labelEn: 'Model providers',
-        keywords: 'providers models atlascloud fal wavespeed openai byok api key 供应商 模型',
-        testId: 'settings-nav-models',
-        icon: RiArchiveStackLine,
-      },
-      {
-        id: 'local-h3',
-        labelZh: '本地视频 H3',
-        labelEn: 'Local MiniMax H3',
-        keywords: 'local h3 minimax video freevideo comfyui sglang h3c gpu 本地 视频 免费',
-        testId: 'settings-nav-local-h3',
-        icon: RiCpuLine,
-      },
-      {
-        id: 'defaults',
-        labelZh: '默认 Agent 与模型',
-        labelEn: 'Default Agent & models',
-        keywords: 'default agent model text image video audio 默认',
-        testId: 'settings-nav-defaults',
-        icon: RiStackLine,
-      },
-      {
-        id: 'local',
-        labelZh: '本机 Agent',
-        labelEn: 'Local Agents',
-        keywords: 'local agents opendesign go codex claude antigravity agy opencode hermes cursor gemini 本地 本机',
-        testId: 'settings-nav-agents',
-        icon: RiComputerLine,
-      },
-      {
-        id: 'mcp',
-        labelZh: 'MCP · 连接 Agent',
-        labelEn: 'MCP · Connect Agent',
-        keywords: 'mcp server stdio http tools connect 插件 连接',
-        testId: 'settings-nav-mcp',
-        icon: RiPlugLine,
-      },
-    ],
-  },
-  {
-    id: 'preferences',
-    titleZh: '偏好设置',
-    titleEn: 'Preferences',
-    items: [
-      { id: 'general', labelZh: '通用', labelEn: 'General', keywords: 'language locale canvas shortcuts followups 通用 语言 画布 快捷键', icon: RiEqualizerLine },
-      { id: 'appearance', labelZh: '外观', labelEn: 'Appearance', keywords: 'theme dark light system appearance 外观 主题 深色 浅色', icon: RiPaletteLine },
-      { id: 'privacy', labelZh: '隐私与数据', labelEn: 'Privacy & data', keywords: 'privacy telemetry diagnostics zip ffmpeg local folder 隐私 数据 诊断', icon: RiShieldLine },
-    ],
-  },
-  {
-    id: 'resources',
-    titleZh: '资源',
-    titleEn: 'Resources',
-    items: [
-      { id: 'help', labelZh: '帮助', labelEn: 'Help', keywords: 'help docs feedback support discord 帮助 反馈', icon: RiQuestionLine },
-      { id: 'about', labelZh: '关于 OpenDesign TV', labelEn: 'About OpenDesign TV', keywords: 'about version open source license 关于 版本', icon: RiInformationLine },
-    ],
-  },
-];
+import { SettingsNavRail } from './SettingsNavRail';
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
@@ -177,7 +70,6 @@ export function SettingsCenter() {
   const summary = useAppStore((s) => s.billing);
   const standalone = useAppStore((s) => s.standalone);
   const defaults = useAppStore((s) => s.modelDefaults);
-  const localAgents = useAppStore((s) => s.localAgents);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
@@ -200,7 +92,6 @@ export function SettingsCenter() {
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [navSearch, setNavSearch] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
   const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -210,20 +101,6 @@ export function SettingsCenter() {
     getTrackingRuntimeStatus,
     getTrackingRuntimeStatus,
   );
-
-  const filteredGroups = useMemo(() => {
-    const q = navSearch.trim().toLowerCase();
-    if (!q) return NAV_GROUPS;
-    return NAV_GROUPS.map((g) => ({
-      ...g,
-      items: g.items.filter(
-        (item) =>
-          item.labelEn.toLowerCase().includes(q) ||
-          item.labelZh.toLowerCase().includes(q) ||
-          item.keywords.toLowerCase().includes(q),
-      ),
-    })).filter((g) => g.items.length > 0);
-  }, [navSearch]);
 
   const copyText = (text: string, id: string) => {
     void navigator.clipboard?.writeText(text);
@@ -1105,6 +982,7 @@ export function SettingsCenter() {
                   placement="bottom-end"
                   style={{ minWidth: 170 }}
                   value={locale}
+                  testId="settings-language-select"
                   ariaLabel={isZh ? '界面语言' : 'Language'}
                   onValueChange={(val) => setLocale(val as 'zh-CN' | 'en-US')}
                   options={[
@@ -1656,58 +1534,11 @@ export function SettingsCenter() {
   return (
     <div className="otv-sc" data-testid="settings-modal">
       {settingsCss && <LazyStyle id="settings-center" css={settingsCss} />}
-      {/* Left Settings Navigation Rail */}
-      <aside className="otv-sc-nav" aria-label={isZh ? '设置导航' : 'Settings navigation'}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          style={{ alignSelf: 'flex-start' }}
-          icon={<RiArrowLeftLine size={14} aria-hidden="true" />}
-          data-testid="settings-go-back"
-          aria-label={isZh ? '返回' : 'Go back'}
-          onClick={closeSettings}
-        >
-          <span>{isZh ? '返回' : 'Go back'}</span>
-        </Button>
-
-        <div className="otv-sc-search-wrap">
-          <RiSearchLine size={13} />
-          <input
-            className="otv-sc-search-input"
-            value={navSearch}
-            onChange={(e) => setNavSearch(e.target.value)}
-            placeholder={isZh ? '搜索设置...' : 'Search settings...'}
-          />
-        </div>
-
-        <Menu
-          mode="vertical"
-          variant="subtle"
-          size="md"
-          value={section}
-          onValueChange={(value) => setSettingsSection(value as SettingsSection)}
-          aria-label={isZh ? '设置分区' : 'Settings sections'}
-        >
-          {filteredGroups.map((group) => (
-            <Menu.Group key={group.id} label={isZh ? group.titleZh : group.titleEn}>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Menu.Item
-                    key={item.id}
-                    value={item.id}
-                    icon={<Icon size={14} aria-hidden="true" />}
-                    data-testid={item.testId ?? `settings-nav-${item.id}`}
-                  >
-                    {isZh ? item.labelZh : item.labelEn}
-                  </Menu.Item>
-                );
-              })}
-            </Menu.Group>
-          ))}
-        </Menu>
-      </aside>
+      <SettingsNavRail
+        section={section}
+        onSelectSection={setSettingsSection}
+        onClose={closeSettings}
+      />
 
       {/* Main Content Area */}
       <main className="otv-sc-main">{renderMainContent()}</main>

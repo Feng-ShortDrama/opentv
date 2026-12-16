@@ -17,6 +17,7 @@ import {
   setSkillEnabled,
   syncSkillsCatalog,
 } from '../api/skills';
+import type { UiClickElement } from '@shared/tracking-registry';
 import { trackUiClick } from '../tracking/tracert';
 import { agentDraftScope, currentAgentContext, useAppStore } from './useAppStore';
 
@@ -46,7 +47,7 @@ export interface SkillsState {
   mountSkillForComposer: (id: string, source: 'marketplace' | 'home_slash' | 'agent_slash') => void;
   clearPendingSkills: () => void;
   trackSkillMarketplaceAction: (
-    element: string,
+    element: UiClickElement<'skill_marketplace'>,
     properties?: Record<string, unknown>,
   ) => void;
 }

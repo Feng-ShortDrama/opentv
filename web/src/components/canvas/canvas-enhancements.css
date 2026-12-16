@@ -1888,19 +1888,29 @@
   gap: var(--od-space-4);
 }
 
+.otv-model-picker-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  margin-bottom: var(--od-space-6);
+  flex-shrink: 0;
+}
+
 .otv-model-row.otv-model-row {
   height: auto;
-  min-height: 52px;
-  padding: var(--od-space-8) var(--od-space-10);
+  min-height: 48px;
+  padding: var(--od-space-6) var(--od-space-8);
   align-items: center;
   justify-content: space-between;
   gap: var(--od-space-10);
+  flex-shrink: 0;
+  text-align: left;
 }
 
 .otv-model-row-main {
   display: flex;
   align-items: center;
-  gap: var(--od-space-10);
+  gap: var(--od-space-8);
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -1918,16 +1928,17 @@
   align-items: center;
   gap: var(--od-space-5);
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .otv-model-row-name {
   font-size: var(--od-text-sm);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--otv-text-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .otv-model-tag {
@@ -1937,9 +1948,10 @@
   padding: 0 var(--od-space-5);
   border-radius: var(--otv-radius-pill);
   font-size: var(--od-text-xs);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
+  flex-shrink: 0;
   background: var(--otv-accent-soft);
   color: var(--otv-accent);
 }
@@ -1967,6 +1979,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.35;
 }
 
 .otv-model-row-right {
@@ -1976,33 +1989,41 @@
   flex-shrink: 0;
 }
 
-.otv-model-power-pill {
+.otv-model-row-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--od-space-2);
+}
+
+.otv-model-row-price {
   font-size: var(--od-text-xs);
   font-weight: 500;
+  color: var(--otv-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+
+.otv-model-row-eta,
+.otv-model-row-unavailable {
+  font-size: var(--od-text-xs);
   color: var(--otv-text-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  line-height: 1.25;
 }
 
-.otv-model-eta-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 34px;
-  height: 22px;
-  padding: 0 var(--od-space-6);
-  border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
-  color: var(--otv-text-2);
-  font-size: var(--od-text-xs);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+.otv-model-row-check {
+  color: var(--otv-accent);
+  flex-shrink: 0;
 }
 
 .otv-model-local-footer {
-  margin-top: var(--od-space-8);
-  padding-top: var(--od-space-8);
+  margin-top: var(--od-space-6);
+  padding-top: var(--od-space-6);
   border-top: 1px solid var(--otv-border-subtle);
+  flex-shrink: 0;
 }
 
 /* ==================== Image Scenario Modes 2-Column Popover ==================== */

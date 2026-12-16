@@ -7,6 +7,7 @@ import { MissingAssetsDialog } from './modals/MissingAssetsDialog';
 import { api, ApiError, JobCancelledError } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import { useI18n } from '../store/useI18n';
+import { trackUiClick } from '../tracking/tracert';
 
 export function ProjectDownload({ projectId, projectLabel, disabled, exportOptions }: {
   projectId: string;
@@ -30,6 +31,9 @@ export function ProjectDownload({ projectId, projectLabel, disabled, exportOptio
       pushToast(locale === 'zh-CN' ? '请等画布保存后再打包。' : 'Wait for the canvas to finish saving before exporting.', 'warning');
       return;
     }
+    trackUiClick(projectLabel ? 'projects' : 'export_modal', 'download_bundle', {
+      work_id: projectId,
+    });
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);

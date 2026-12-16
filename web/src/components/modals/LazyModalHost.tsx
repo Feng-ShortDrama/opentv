@@ -73,7 +73,7 @@ export function LazyModalHost() {
       }}
     >
       {modal.kind === 'settings' && <SettingsModal initialSection={modal.section} />}
-      {modal.kind === 'pricing' && <PricingModal />}
+      {modal.kind === 'pricing' && <PricingModal triggerHookId={modal.hookId} />}
       {modal.kind === 'missing-assets' && <MissingAssetsDialog items={modal.items} onClose={closeModal} />}
       {modal.kind === 'export' && <ExportModal initialTab={modal.tab} />}
       {modal.kind === 'shortcuts' && <ShortcutsModal />}
