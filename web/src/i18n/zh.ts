@@ -141,6 +141,12 @@ export const zh = {
     comicDrama: '漫剧',
     video: '视频',
     linkFolder: '连接本地文件夹',
+    projectActions: {
+      linkFolder: '连接文件夹',
+      importBundle: '导入',
+      newProject: '新建',
+      importHint: '选择 .opentv.zip 项目包导入',
+    },
     importZip: '导入项目包 (.opentv.zip)',
     exportProject: '导出项目',
     defaultModel: '默认',
