@@ -173,6 +173,11 @@ async function launch(previous) {
     await page.waitForSelector('[data-testid="link-folder-btn"]', { visible: true });
     await page.click('[data-testid="link-folder-btn"]');
     await page.waitForSelector('[data-testid="link-folder-modal"] .otv-modal-body button');
+    const version = await page.evaluate(async () => (await window.__OPENTV_DESKTOP__.getAppInfo()).appVersion);
+    assert.equal(health.version, version);
+    await page.goto(origin + '/settings/about');
+    await page.waitForFunction(expected =>
+      document.querySelector('.otv-sc-about-hero .otv-sc-pill')?.textContent === 'v' + expected, {}, version);
     await checkAccount(page, origin);
     await page.goto(origin + '/settings/privacy');
     await page.waitForFunction(ready => (ready ? /FFmpeg Ready|FFmpeg 已就绪/ : /FFmpeg missing|缺少 FFmpeg/)

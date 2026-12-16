@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
+import { BUILD_VERSION } from '../shared/app-version.ts';
 import {
   computeEstimatedCostUsd,
   findCuratedModel,
@@ -14,7 +15,7 @@ import {
   resolveModelAlias,
 } from '../shared/model-presets.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
-import { createDiagnosticsZip } from '../server/diagnostics.ts';
+import { createDiagnosticsZip, healthVersion } from '../server/diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { pollJob } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
@@ -86,6 +87,24 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
     }
   });
 
+  it('uses the root package version for web builds and the running version for desktop health', async () => {
+    const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.equal(BUILD_VERSION, version);
+    assert.equal(healthVersion({ OPENTV_APP_VERSION: '0.0.9' }), version);
+    assert.equal(healthVersion({ OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: ' 0.0.9 ' }), '0.0.9');
+    assert.equal(healthVersion({ OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: ' ' }), version);
+    const dir = await makeTempDir('opentv-health-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const response = await handle.app.request('/api/health');
+      assert.equal((await response.json()).version, version);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('limits every diagnostics ZIP entry to public support metadata', async (t) => {
     const root = await makeTempDir('opentv-diagnostics-');
     const configPath = path.join(root, 'config.json');
@@ -136,6 +155,7 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
       assert.doesNotMatch(await zip.file(name)!.async('string'), /private-|Authorization|Cookie|Bearer|https?:\/\//);
     }
     const health = await read('health.json');
+    assert.equal(health.version, BUILD_VERSION);
     assert.equal(health.ffmpegPath, '~');
     assert.equal(health.ffprobePath, '~');
     assert.deepEqual(await read('agents.json'), [{ id: 'custom', installed: true, supportsMcp: true, bin: '~' }]);

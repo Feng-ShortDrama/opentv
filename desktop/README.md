@@ -172,8 +172,10 @@ are silent. Development and test-environment builds never check the feed.
   version when ready. Later checks leave the staged version in place
   until exit. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
-  and sidecar shutdown sequence. Closing the last Mac window leaves the
-  app running, so use **Quit** to install.
+  and sidecar shutdown sequence. Once a background update is verified,
+  the macOS application menu also offers **Restart to Install** with the
+  staged version, even if notifications are off. Closing the last Mac
+  window leaves the app running, so use **Quit** to install on exit.
 - OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
   to stage the update. Unsigned and ad-hoc Mac builds skip checks.
 - The per-user Windows installer runs silently on exit. Until publisher
@@ -184,9 +186,13 @@ are silent. Development and test-environment builds never check the feed.
   fixed R2 installer link, deferring, or skipping a version does not
   trigger automatic installation. Unpacked Linux builds skip checks.
 
-Select **Check for Updates…** below About in the macOS application menu
-or in Help on Windows and Linux. Settings → About also offers **Check for
-Updates** on desktop. A manual check shares any pending background request,
+On Windows, select **Settings → About & Updates → Check for Updates**.
+You can also search Settings for “updates”. The custom Windows title bar
+has no visible native Help menu. On macOS and Linux, use **Settings → About**
+or select **Check for Updates…** in the macOS application menu or Linux Help
+menu. About shows the running desktop version until you restart.
+
+A manual check shares any pending background request,
 reports the current version or a brief failure reason, and offers **Restart
 now** when an update is ready. Prompt-only builds show available releases
 even if previously skipped.
@@ -214,6 +220,11 @@ The optional portable target has its own filename and only prompts for updates.
   runtime.json is removed. Repeat while upgrading from the previous
   version using the manually downloaded NSIS installer. Confirm shortcuts,
   the chosen install path and projects survive without duplicate entries.
+- For a staged background update, let the banner expire. Click the retained
+  notification in Notification Center and verify a single restart into the
+  new version. Repeat with the live banner. Use the default project directory
+  for the relaunch check. A process-local `OPENTV_PROJECTS_DIR` override is
+  not a saved preference and may be absent from the installer-launched app.
 - Uninstall while open and after a normal exit. Confirm shortcuts and
   program files are removed, projects survive and no sidecar remains.
 

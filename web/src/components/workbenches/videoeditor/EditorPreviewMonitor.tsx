@@ -41,6 +41,9 @@ export interface EditorPreviewMonitorProps {
   onResolveClipSourceDuration?: (clipId: string, durationSec: number) => void;
 }
 
+// The timeline rounds to milliseconds. Even a small drag can cross a frame boundary.
+const SEEK_EPSILON_SEC = 0.001;
+
 function resolveMediaCandidates(
   projectId: string | null,
   clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl' | 'sourceProjectId'>,
@@ -228,17 +231,21 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
       }
     } else {
       if (!el.paused) el.pause();
-      if (
-        el.readyState >= 1 &&
-        !el.seeking &&
-        Math.abs(el.currentTime - targetTime) > 0.04
-      ) {
+      if (el.readyState < 1) return; // loadedmetadata applies the latest playhead.
+      const seek = () => {
+        if (Math.abs(el.currentTime - targetTime) <= SEEK_EPSILON_SEC) return;
         try {
           el.currentTime = targetTime;
         } catch {
-          // Ignore seek errors before metadata loads
+          // Ignore seek errors if the media was unloaded.
         }
+      };
+      // Coalesce drags during decoding. Only the newest target should follow an in-flight seek.
+      if (el.seeking) {
+        el.addEventListener('seeked', seek, { once: true });
+        return () => el.removeEventListener('seeked', seek);
       }
+      seek();
     }
   }, [activeClip, activeUrl, playheadSec, playing, muted, timeline.keepClipAudio]);
 
@@ -391,7 +398,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
                         playheadRef.current,
                         el.duration,
                       );
-                      if (Math.abs(el.currentTime - targetTime) > 0.04) {
+                      if (Math.abs(el.currentTime - targetTime) > SEEK_EPSILON_SEC) {
                         try {
                           el.currentTime = targetTime;
                         } catch {
@@ -410,22 +417,6 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
                       }
                       if (playingRef.current && el.paused) {
                         playVideoSafely(el);
-                      }
-                    }}
-                    onSeeked={(e) => {
-                      if (playingRef.current) return;
-                      const el = e.currentTarget;
-                      const latestTarget = computeClipTargetTime(
-                        activeClip,
-                        playheadRef.current,
-                        el.duration,
-                      );
-                      if (Math.abs(el.currentTime - latestTarget) > 0.08) {
-                        try {
-                          el.currentTime = latestTarget;
-                        } catch {
-                          // Ignore seek errors
-                        }
                       }
                     }}
                     onError={() => {

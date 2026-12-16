@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { createClient } from 'electron-updater/out/providerFactory.js';
@@ -542,14 +542,20 @@ test('later checks retain a staged Mac or NSIS update while AppImage still annou
 });
 
 // Execute both entry points against the same in-memory Electron channels.
-test('menu and main-frame IPC share a localized check and replay progress to Settings', async t => {
-  for (const platform of ['darwin', 'win32', 'linux']) {
-    const zh = platform !== 'win32';
+describe('desktop update entry points', () => {
+  async function desktopFixture(t, platform, zh, notification, env = {}) {
     const handlers = new Map();
     const dialogs = [];
+    const actions = [];
+    let updates;
+    let menuCount = 0;
+    let activate;
+    let toast;
+    let sidecarDir;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: {},
+      async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
     });
@@ -589,11 +595,26 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
       }),
       BrowserWindow: class extends EventEmitter {
         webContents = sender;
+        hide() {}
         isDestroyed() { return false; }
         async loadURL() {}
       },
+      autoUpdater: new EventEmitter(),
+      Notification: class extends EventEmitter {
+        static handleActivation(callback) { activate = callback; }
+        constructor(options) {
+          super();
+          Object.assign(this, options, { id: 'current-toast' });
+          toast = this;
+        }
+        static isSupported() { return notification !== 'unsupported'; }
+        show() {
+          actions.push('notify');
+          if (notification !== 'silent') this.emit(notification);
+        }
+      },
       nativeTheme: {}, powerMonitor: new EventEmitter(),
-      Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; } },
+      Menu: { buildFromTemplate: items => items, setApplicationMenu(items) { menu = items; menuCount++; } },
       dialog: { async showMessageBox(_win, options) { dialogs.push(options); } },
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
       ipcRenderer,
@@ -603,16 +624,19 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
     let checks = 0;
     const updater = Object.assign(new EventEmitter(), {
       checkForUpdates() { checks++; return result.promise; },
+      quitAndInstall() { actions.push('restart'); },
     });
     const mocks = {
       electron,
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
+        constructor(options) { sidecarDir = options.projectsDir; }
+        async stop() { actions.push('stop'); }
         async start() { return { appUrl: 'http://localhost' }; }
       } },
       './updates.ts': {
         createShutdown,
-        createDesktopUpdates: options => createDesktopUpdates({
+        createDesktopUpdates: options => updates = createDesktopUpdates({
           ...options, platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
         }),
       },
@@ -625,36 +649,118 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
         define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false' },
       });
       runInNewContext(code, {
-        module: {}, require: id => mocks[id] ?? require(id), process: { platform, env: {}, argv: [] }, URL,
+        module: {}, require: id => mocks[id] ?? require(id), process: { platform, versions: {}, env, argv: [] }, URL,
       });
     }
     await new Promise(resolve => setImmediate(resolve));
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
-    const handler = handlers.get('opentv:check-for-updates');
-    assert.ok(handler);
-    assert.equal(handler({ ...event, sender: {} }), undefined);
-    assert.equal(handler({ ...event, senderFrame: {} }), undefined);
-    const item = platform === 'darwin' ? menu[0].submenu[1] : menu.at(-1).submenu[0];
-    if (platform === 'darwin') assert.equal(menu[0].submenu[0].role, 'about');
-    else assert.equal(menu.at(-1).label, zh ? '帮助' : 'Help');
-    assert.equal(item.label, zh ? '检查更新…' : 'Check for Updates…');
-    assert.ok(item.enabled);
-    item.click();
-    const states = [];
-    const unsubscribe = bridge.subscribeUpdateChecking(value => states.push(value));
-    const pending = bridge.checkForUpdates();
-    assert.deepEqual(states, [true]);
-    result.resolve({ isUpdateAvailable: false });
-    await pending;
-    unsubscribe();
-    assert.deepEqual(states, [true, false]);
-    assert.equal(checks, 1);
-    assert.equal(dialogs.length, 1);
-    assert.equal(dialogs[0].message, zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date');
-    assert.equal(dialogs[0].detail, zh ? '当前版本 0.1.0' : 'Current version: 0.1.0');
+    return {
+      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      get menu() { return menu; }, get menuCount() { return menuCount; },
+      get toast() { return toast; }, get activate() { return activate; },
+      native: electron.autoUpdater, get checks() { return checks; },
+    };
   }
+
+  test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const zh = platform !== 'win32';
+      const fixture = await desktopFixture(t, platform, zh);
+      const { handlers, event, bridge, menu, dialogs, result } = fixture;
+      assert.equal((await bridge.getAppInfo()).appVersion, '0.1.0');
+      const handler = handlers.get('opentv:check-for-updates');
+      assert.ok(handler);
+      assert.equal(handler({ ...event, sender: {} }), undefined);
+      assert.equal(handler({ ...event, senderFrame: {} }), undefined);
+      if (platform === 'win32') {
+        assert.ok(!menu.some(item => item.label === 'Help'));
+      } else {
+        const item = platform === 'darwin' ? menu[0].submenu[1] : menu.at(-1).submenu[0];
+        if (platform === 'darwin') assert.equal(menu[0].submenu[0].role, 'about');
+        else assert.equal(menu.at(-1).label, '帮助');
+        assert.equal(item.label, '检查更新…');
+        assert.ok(item.enabled);
+        item.click();
+      }
+      const pending = bridge.checkForUpdates();
+      const states = [];
+      const unsubscribe = bridge.subscribeUpdateChecking(value => states.push(value));
+      assert.deepEqual(states, [true]);
+      result.resolve({ isUpdateAvailable: false });
+      await pending;
+      unsubscribe();
+      assert.deepEqual(states, [true, false]);
+      assert.equal(fixture.checks, 1);
+      assert.equal(dialogs.length, 1);
+      assert.equal(dialogs[0].message, zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date');
+      assert.equal(dialogs[0].detail, zh ? '当前版本 0.1.0' : 'Current version: 0.1.0');
+    }
+  });
+
+  test('a verified Mac update adds one passive restart command even without notification permission', async t => {
+    for (const notification of ['unsupported', 'silent', 'failed', 'show']) {
+      const zh = notification === 'silent';
+      const fixture = await desktopFixture(t, 'darwin', zh, notification);
+      const { dialogs, result, updater, updates, actions, native } = fixture;
+      updater.emit('update-downloaded');
+      result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(fixture.menuCount, 1, 'wait for Squirrel verification');
+      native.emit('update-downloaded');
+      await new Promise(resolve => setImmediate(resolve));
+      await updates.check('scheduled');
+      assert.equal(fixture.menuCount, 2);
+      assert.equal(dialogs.length, 0);
+      assert.deepEqual(actions, notification === 'unsupported' ? [] : ['notify']);
+      const command = fixture.menu[0].submenu[2];
+      assert.equal(command.label, zh ? '重启以安装 0.1.1' : 'Restart to Install 0.1.1');
+      command.click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(actions.slice(-3), ['save', 'stop', 'restart']);
+    }
+  });
+
+  test('Windows routes only the current Action Center click through the banner restart guard', async t => {
+    for (const first of ['history', 'banner']) {
+      const fixture = await desktopFixture(t, 'win32', false, 'show');
+      const { result, actions, dialogs } = fixture;
+      result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
+      await new Promise(resolve => setImmediate(resolve));
+      const { toast, activate } = fixture;
+      assert.match(toast.toastXml, /<audio silent="true"/);
+      assert.ok(toast.toastXml.includes(toast.title) && toast.toastXml.includes(toast.body));
+      const launch = toast.toastXml.match(/launch="([^"]+)"/)[1].replaceAll('&amp;', '&');
+      assert.equal(launch, 'type=click&tag=' + toast.id);
+      activate({ type: 'click', arguments: 'type=click&tag=stale' });
+      activate({ type: 'reply', arguments: launch });
+      assert.deepEqual(actions, ['notify']);
+      if (first === 'history') {
+        toast.emit('close', { reason: 'timedOut' });
+        activate({ type: 'click', arguments: launch });
+      } else {
+        toast.emit('click');
+      }
+      assert.deepEqual(actions, ['notify', 'save']);
+      // Electron can also deliver the same interaction through the other channel.
+      if (first === 'history') toast.emit('click');
+      else activate({ type: 'click', arguments: launch });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(actions, ['notify', 'save', 'stop', 'restart']);
+      assert.deepEqual(dialogs, []);
+    }
+  });
+
+  test('the Windows project directory override only applies to launches with that environment', async t => {
+    const custom = path.join(os.tmpdir(), 'custom projects');
+    for (const env of [{ OPENTV_PROJECTS_DIR: custom }, {}]) {
+      const { bridge, sidecarDir, result } = await desktopFixture(t, 'win32', false, 'show', env);
+      result.resolve({ isUpdateAvailable: false });
+      assert.equal(sidecarDir, env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'));
+      assert.equal((await bridge.getAppInfo()).projectsDir, sidecarDir);
+    }
+  });
 });
 
 test('repeated quits wait for the same stop and allow the final quit through', async () => {
