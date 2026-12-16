@@ -1,3 +1,4 @@
+import { endpoints } from '../src/sentry.ts';
 import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
@@ -12,6 +13,10 @@ for (const dir of ['dist', '.stage', 'symbols']) {
   await rm(dir, { recursive: true, force: true });
 }
 
+// Never bake a private DSN (or unrelated secret pasted into the variable)
+// into a distributable. Empty and malformed values keep reporting off.
+const configuredDsn = process.env.OPENTV_SENTRY_DSN?.trim() || '';
+const publicDsn = endpoints(configuredDsn) ? configuredDsn : '';
 const apiEnv = process.env.OPENTV_API_ENV || 'prod';
 if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
 const candidate = apiEnv === 'test';
@@ -30,7 +35,7 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
     define: {
       ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
       __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
-      __OPENTV_SENTRY_DSN__: JSON.stringify(name === 'main' ? process.env.OPENTV_SENTRY_DSN?.trim() || '' : ''),
+      __OPENTV_SENTRY_DSN__: JSON.stringify(name === 'main' ? publicDsn : ''),
     },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,

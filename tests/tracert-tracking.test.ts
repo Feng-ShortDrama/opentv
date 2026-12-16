@@ -3327,3 +3327,28 @@ it('desktop crash reports honor opt-out, retry offline, correlate symbols, and c
   assert.equal(bodies.length, count);
   for (const name of ['outbox.json', 'session.json']) assert.equal(existsSync(path.join(dir, 'stable', name)), false);
 });
+
+it('desktop crash loops share a bounded send budget across restarts and purge it on revocation', async t => {
+  const { createReporter } = await import('../desktop/src/sentry.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-crash-loop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let attempts = 0;
+  let consent = true;
+  const options = {
+    dsn: 'https://public@example.invalid/12', dir, version: '1.2.3', channel: 'stable',
+    ids: {}, allowed: () => consent, hasDump: () => true,
+    transport: async () => { attempts++; return new Response(null, { status: 503 }); },
+  };
+  for (let i = 0; i < 24; i++) {
+    const reporter = createReporter(options);
+    reporter.sync();
+    await reporter.flush();
+  }
+  assert.equal(attempts, 20);
+  const file = path.join(dir, 'stable', 'outbox.json');
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).queue.length, 20);
+  consent = false;
+  createReporter(options).sync();
+  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(path.join(dir, 'stable', 'attempts.json')), false);
+});

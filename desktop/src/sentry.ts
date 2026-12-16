@@ -29,6 +29,7 @@ export function createReporter(options: {
   const dir = path.join(options.dir, channel);
   const file = path.join(dir, 'outbox.json');
   const enabled = () => Boolean(target && options.allowed());
+  const budgetFile = path.join(dir, 'attempts.json');
   const attempts: number[] = [];
   const breadcrumbs: object[] = [];
   let queue: Pending[] = [];
@@ -44,6 +45,8 @@ export function createReporter(options: {
       while (attempts.length && attempts[0] <= now - 60000) attempts.shift();
       if (attempts.length >= 20) return;
       attempts.push(now);
+      // A crash loop can restart the main process many times in one minute.
+      persist(budgetFile, attempts);
       const header = { sent_at: new Date(now).toISOString(), event_id: item.type === 'event' ? item.id : undefined };
       const body = [header, { type: item.type }, item.payload].map(part => JSON.stringify(part)).join('\n') + '\n';
       try {
@@ -76,11 +79,18 @@ export function createReporter(options: {
       active = false;
       queue = [];
       breadcrumbs.length = 0;
+      attempts.length = 0;
+      persist(budgetFile, null);
       session.forget();
       save();
     } else if (!active) {
       active = true;
       controller = new AbortController();
+      const recent = readRecord(budgetFile);
+      if (Array.isArray(recent)) {
+        const now = Date.now();
+        attempts.push(...recent.slice(-20).filter(at => Number.isFinite(at) && at <= now && at > now - 60000));
+      }
       const saved = readRecord(file);
       if (saved?.key === key && Array.isArray(saved.queue)) {
         queue = saved.queue.slice(-20).filter((item: Pending) =>

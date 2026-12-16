@@ -13,10 +13,10 @@ export const logFiles = [
 ];
 
 export function redactDesktopText(text: string) {
-  return text.replace(/(?:https?|file):\/\/\S+|(?:[A-Za-z]:)?[/\\][^\r\n]*/gi, '[path]')
+  const sanitized = text.replace(/(?:https?|file):\/\/\S+|(?:[A-Za-z]:)?[/\\][^\r\n]*/gi, '[path]')
     .replace(/\b(?:authorization|cookie|set-cookie|password|api[_-]?key|token|prompt|dialogue|script)\b["']?\s*[:=].*/gi, '[redacted]')
-    .replace(/\b(?:Bearer\s+|sk-|eyJ|gh[pousr]_|github_pat_)\S+/gi, '[redacted]')
-    .replace(/\S{1,128}@\S+/g, '[email]');
+    .replace(/\b(?:Bearer\s+|sk-|eyJ|gh[pousr]_|github_pat_)\S+/gi, '[redacted]');
+  return sanitized.includes('@') ? sanitized.replace(/\S{1,128}@\S+/g, '[email]') : sanitized;
 }
 
 // Process output can contain arbitrary scripts, multi-line prompts and split credentials.
