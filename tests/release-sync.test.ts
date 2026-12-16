@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
-import { channelFeed, compareVersions, isLatestRelease } from '../scripts/release/channel.ts';
+import { channelFeed, compareVersions, isLatestRelease, stagingPercentage } from '../scripts/release/channel.ts';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
 import { plan, sums, verify } from '../scripts/release/manifest.ts';
+import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
 const installers = [
@@ -332,6 +333,10 @@ test('manual backfills are silent by default and previews use the requested comm
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.equal(inputs.notify.default, false);
+  assert.equal(inputs.feeds_only.default, false);
+  assert.equal(inputs.staging_percentage.type, 'string');
+  assert.equal(inputs.rollback_to.type, 'string');
+  assert.match(workflow.jobs.sync.steps.at(-1).if, /env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == ''/);
   assert.equal(inputs.dry_run.default, true);
   assert.equal(workflow.concurrency.queue, 'max');
   const steps = workflow.jobs.sync.steps;
@@ -371,7 +376,7 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
       checks.push(key);
     },
   };
-  async function sync(build: string, expectedReplacements = 0) {
+  async function sync(build: string, expectedReplacements = 0, percentage?: number) {
     const feed = (name: string) => `version: 0.1.0\nfiles:\n- url: ${name}\n  sha512: ${build}\npath: ${name}\n`;
     const binaries = [...installers.slice(0, 3), zip, intel, ...[zip, intel, win].map(name => name + '.blockmap')];
     const contents = {
@@ -387,7 +392,7 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
     await verify(manifest, files);
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest));
     writes.length = checks.length = 0;
-    const status = await publish(manifest, dir, store);
+    const status = await publish(manifest, dir, store, true, percentage);
     assert.match(status, new RegExp(`Replaced ${expectedReplacements} versioned objects`));
     return manifest;
   }
@@ -406,7 +411,135 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
     assert.equal(objects.get(root + name), objects.get(root + '0.1.0/' + name)!.replaceAll('OpenTV-', '0.1.0/OpenTV-'));
   }
 
-  await sync('new');
+  await sync('new', 0, 10);
+  for (const name of ['latest.yml', 'latest-mac.yml']) {
+    assert.equal(parse(objects.get(root + name)!).stagingPercentage, 10);
+    assert.equal(parse(objects.get(root + '0.1.0/' + name)!).stagingPercentage, undefined);
+  }
   assert.deepEqual(writes, pointers);
   assert.deepEqual(checks, versionKeys);
+});
+
+test('rollout percentage accepts whole percentages and distinguishes an omitted value from zero', () => {
+  assert.equal(stagingPercentage(''), undefined);
+  for (const valid of ['1', '25', '100']) assert.equal(stagingPercentage(valid), Number(valid));
+  for (const invalid of ['0', '-1', '101', '1.2', ' 4', '10%', '1e1']) assert.throws(() => stagingPercentage(invalid));
+});
+
+function existingChannel() {
+  const root = 'opentv/desktop/stable/';
+  const prefix = root + '0.1.0/';
+  const arm = 'OpenTV-0.1.0-mac-arm64.zip';
+  const intel = 'OpenTV-0.1.0-mac-x64.zip';
+  const win = installers[2];
+  const binaries = [...installers.slice(0, 3), arm, intel, ...[arm, intel, win].map(name => name + '.blockmap')];
+  const hash = (name: string) => createHash('sha512').update(name).digest('base64');
+  const feed = (...names: string[]) => `version: 0.1.0
+files:
+${names.map(name => `- url: ${name}\n  size: ${name.length}\n  sha512: ${hash(name)}`).join('\n')}
+path: ${names[0]}
+sha512: ${hash(names[0])}
+releaseDate: '2026-12-16T09:15:10.697Z'
+`;
+  const contents = {
+    ...Object.fromEntries(binaries.map(name => [name, name])),
+    'latest-mac.yml': feed(arm, intel), 'latest.yml': feed(win),
+  };
+  const names = Object.keys(contents);
+  const { release, checksums } = fixture(names, names.length, contents);
+  const manifest = plan({ ...release, tag_name: 'v0.1.0', prerelease: false });
+  const objects = new Map(Object.entries({ ...contents, [sums]: checksums }).map(([name, body]) => [prefix + name, body]));
+  objects.set(root + 'latest.json', JSON.stringify(manifest));
+  const events: string[] = [];
+  const store: Store = {
+    get(key, path) {
+      events.push('get ' + key);
+      if (!objects.has(key)) return;
+      writeFileSync(path, objects.get(key)!);
+      return key + '-etag';
+    },
+    put(key, path, etag, headers) {
+      assert.equal(etag, objects.has(key) ? key + '-etag' : undefined);
+      assert.equal(headers?.cacheControl, 'no-cache');
+      events.push('put ' + key);
+      objects.set(key, readFileSync(path, 'utf8'));
+    },
+    async check(url, size) {
+      const key = new URL(url).pathname.slice(1);
+      events.push('check ' + key);
+      assert.equal(objects.get(key)?.length, size);
+    },
+    copy(source, key) {
+      events.push('copy ' + key);
+      assert.ok(source.startsWith(prefix));
+      objects.set(key, objects.get(source)!);
+    },
+  };
+  return { root, prefix, objects, events, manifest, store };
+}
+
+test('feeds_only stages and clears the current version without reading or uploading installers', async t => {
+  const { root, prefix, objects, events, store } = existingChannel();
+  const options = { tag: 'v0.1.0', channel: 'stable', feedsOnly: true };
+  for (const percentage of [5, 100, undefined]) {
+    events.length = 0;
+    await updatePointers(temp(t), { ...options, percentage }, store);
+    assert.deepEqual(events, [
+      'get ' + root + 'latest.json', 'get ' + prefix + 'latest-mac.yml', 'get ' + prefix + 'latest.yml',
+      'get ' + root + 'latest-mac.yml', 'put ' + root + 'latest-mac.yml',
+      'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
+    ]);
+    for (const name of ['latest-mac.yml', 'latest.yml']) {
+      const feed = parse(objects.get(root + name)!);
+      assert.equal(feed.stagingPercentage, percentage);
+      assert.ok(feed.files.every((f: { url: string }) => f.url.startsWith('0.1.0/')));
+      assert.equal(parse(objects.get(prefix + name)!).stagingPercentage, undefined);
+    }
+  }
+  events.length = 0;
+  await assert.rejects(updatePointers(temp(t), { ...options, tag: 'v0.0.9' }, store), /current R2 version/);
+  objects.set(prefix + 'latest.yml', 'changed');
+  await assert.rejects(updatePointers(temp(t), options, store), /does not match/);
+  assert.ok(events.every(event => event.startsWith('get ')));
+});
+
+test('rollback verifies the entire R2 directory before restoring manifest, copies, then unstaged feeds', async t => {
+  const { root, prefix, objects, events, manifest, store } = existingChannel();
+  const latest = root + 'latest.json';
+  objects.set(latest, JSON.stringify({ ...manifest, version: '0.2.0', tag: 'v0.2.0' }));
+  const before = new Map(objects);
+  const options = { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false };
+  await updatePointers(temp(t), options, store);
+  assert.equal(events.filter(e => e.startsWith('check ')).length, manifest.files.length);
+  assert.deepEqual(events.slice(events.indexOf('put ' + latest)), [
+    'put ' + latest, 'copy ' + root + 'latest/OpenTV-mac-arm64.dmg', 'copy ' + root + 'latest/OpenTV-mac-x64.dmg',
+    'copy ' + root + 'latest/OpenTV-win-x64-setup.exe', 'get ' + root + 'latest-mac.yml',
+    'put ' + root + 'latest-mac.yml', 'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
+  ]);
+  const restored = JSON.parse(objects.get(latest)!);
+  assert.equal(restored.version, '0.1.0');
+  assert.equal(restored.files.length, manifest.files.length);
+  for (const file of manifest.files) {
+    assert.deepEqual(restored.files.find((item: { name: string }) => item.name === file.name), JSON.parse(JSON.stringify(file)));
+  }
+  for (const [key, value] of before) if (key.startsWith(prefix)) assert.equal(objects.get(key), value);
+  for (const name of ['latest.yml', 'latest-mac.yml']) {
+    assert.equal(objects.get(root + name), objects.get(prefix + name)!.replaceAll('OpenTV-', '0.1.0/OpenTV-'));
+  }
+});
+
+test('rollback refuses incomplete, corrupted, mixed-mode and forward targets without any writes', async t => {
+  const { prefix, objects, events, store } = existingChannel();
+  const options = { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false };
+  for (const extra of [{ tag: 'v0.1.0' }, { percentage: 5 }, { feedsOnly: true }, { rollbackTo: '0.2.0' }]) {
+    await assert.rejects(updatePointers(temp(t), { ...options, ...extra }, store));
+  }
+  const blockmap = installers[2] + '.blockmap';
+  objects.set(prefix + blockmap, 'corrupt');
+  await assert.rejects(updatePointers(temp(t), options, store), /checksum mismatch/);
+  objects.delete(prefix + blockmap);
+  await assert.rejects(updatePointers(temp(t), options, store), /Missing R2 object/);
+  objects.set(prefix + sums, objects.get(prefix + sums)!.split('\n').filter(line => !line.endsWith(blockmap)).join('\n'));
+  await assert.rejects(updatePointers(temp(t), options, store), /Incomplete updater payload/);
+  assert.ok(events.every(event => !/^(put|copy) /.test(event)));
 });
