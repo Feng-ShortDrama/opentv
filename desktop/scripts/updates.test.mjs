@@ -784,9 +784,11 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       electron,
-      ...(testApi && { '../../shared/api-environment.ts': {
-        API_ENV: 'test', desktopEnvironment: { candidate: { home, velaHome: home } },
-      } }),
+      // The real module snapshots the build host's OPENTV_API_ENV on import.
+      '../../shared/api-environment.ts': {
+        API_ENV: testApi ? 'test' : 'prod',
+        desktopEnvironment: testApi ? { candidate: { home, velaHome: home } } : undefined,
+      },
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: () => ({
         isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
