@@ -554,6 +554,25 @@ const CanvasInner: React.FC = () => {
   const issue = workflowErrors?.issues[workflowErrors.index];
   const invalidNode = issue && nodesById.get(issue.nodeId);
 
+  React.useLayoutEffect(() => {
+    const notice = noticeRef.current;
+    const stage = stageRef.current;
+    const app = notice?.closest<HTMLElement>('.otv-app');
+    if (!notice || !stage || !app) return;
+    const update = () => {
+      const bottom = notice.getBoundingClientRect().bottom - app.getBoundingClientRect().top;
+      app.style.setProperty('--otv-workflow-bottom', `${bottom}px`);
+    };
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(notice);
+    observer?.observe(stage);
+    return () => {
+      observer?.disconnect();
+      app.style.removeProperty('--otv-workflow-bottom');
+    };
+  }, [invalidNode?.id]);
+
   const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
 
   const workflowDisabledReasonFor = useCallback(
@@ -1882,6 +1901,34 @@ const CanvasInner: React.FC = () => {
     };
   }, [singleSelectedNode, viewport, dimsTick, stageSize]);
 
+  React.useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!minimapVisible || !stage || !singleSelectedNode) return;
+    const map = stage.querySelector<HTMLElement>('.otv-minimap');
+    const dock = stage.querySelector('.otv-param-dock-wrap');
+    const bar = stage.querySelector('.otv-canvas-bottom-bar');
+    if (!map || !dock || !bar) return;
+    const place = () => {
+      const frame = stage.getBoundingClientRect();
+      const panel = dock.getBoundingClientRect();
+      const bottom = bar.getBoundingClientRect().top - 16;
+      const blocked = panel.right + 8 > frame.right - 16 - map.offsetWidth && panel.bottom + 8 > bottom - map.offsetHeight;
+      const quick = stage.parentElement?.querySelector('.otv-quick-edit');
+      const top = Math.max(frame.top + 12, noticeRef.current?.getBoundingClientRect().bottom ?? 0,
+        (quick?.getBoundingClientRect().bottom ?? 0) + 8);
+      const leftFree = panel.left - frame.left >= map.offsetWidth + 24;
+      map.style.inset = !blocked ? '' : leftFree
+        ? `auto auto ${frame.bottom - bottom}px 16px` : `${top - frame.top}px 16px auto auto`;
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(dock);
+    return () => {
+      observer?.disconnect();
+      map.style.removeProperty('inset');
+    };
+  }, [minimapVisible, dockAnchor, invalidNode?.id]);
+
   const makeDockRoom = React.useEffectEvent(() => {
     if (focusNodeId) return;
     if (dockAnchor.fitBottom && singleSelectedNode) {
@@ -2136,7 +2183,8 @@ const CanvasInner: React.FC = () => {
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--otv-dot-color)" />
           {minimapVisible && (
-            <MiniMap className="otv-minimap" pannable zoomable />
+            <MiniMap className="otv-minimap" pannable zoomable
+              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined} />
           )}
           {quickConnect?.origin === 'drag-blank' &&
             quickConnect.draftLine &&
@@ -2502,8 +2550,7 @@ const CanvasInner: React.FC = () => {
         {/* Mac-style Bidirectional Canvas Overlay Scrollbars */}
         <CanvasScrollbars
           stageRef={stageRef}
-          nodes={canvasNodes}
-          measuredRef={measuredRef}
+          nodes={rfNodes}
           viewport={viewport}
           mode={canvasScrollbarMode}
           onSetViewport={(next) => void reactFlow.setViewport(next)}
