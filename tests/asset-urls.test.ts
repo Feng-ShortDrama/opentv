@@ -214,7 +214,7 @@ test('session attachments, camera captures and templates store paths through leg
       else process.env.OPENTV_PI_AGENT = previous;
     });
     // Tool output previews are truncated JSON persisted in the session and sent over SSE.
-    const native = await agentRuntime.createSession(project.id, {});
+    const native = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
     t.mock.method(handle.providers, 'listModels', async () => []);
     const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
     const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
@@ -232,9 +232,13 @@ test('session attachments, camera captures and templates store paths through leg
     assert.ok(preview && preview.includes(asset.relativePath));
     assert.doesNotMatch(preview, /\/api\//);
     assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
+    const callsBeforeAttachment = generate.mock.callCount();
+    const legacy = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
+    await agentRuntime.sendMessage(project.id, legacy.id, { content: 'Attachment', attachments: [asset] });
+    assert.equal(generate.mock.callCount(), callsBeforeAttachment + 1);
   });
   await stubAgentReply(t, 'Offline reply');
-  const session = await agentRuntime.createSession(project.id, {});
+  const session = await agentRuntime.createSession(project.id, { agentId: 'opentv-native' });
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];

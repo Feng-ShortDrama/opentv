@@ -407,6 +407,14 @@ export function HomeView() {
         ? `请查看并处理我上传的文件（${filesToUpload.map((f) => f.name).join('、')}）。`
         : `Please inspect and work with my attached file(s): ${filesToUpload.map((f) => f.name).join(', ')}.`);
     const activeMentions = mentions.length > 0 ? mentions : undefined;
+    const explicitSettings =
+      lastAgentSelection && lastAgentSelection.agentId === selectedAgentId
+        ? {
+            agentId: selectedAgentId,
+            modelId:
+              lastAgentSelection.modelId === selectedModelId ? selectedModelId : undefined,
+          }
+        : undefined;
     const { userSettings } = useAppStore.getState();
     const effectivePermissionMode =
       localPermissionMode ?? userSettings.permissionMode ?? 'auto';
@@ -427,6 +435,7 @@ export function HomeView() {
               permissionMode: effectivePermissionMode,
               reasoning: effectiveReasoning,
               mentions: activeMentions,
+              explicitSettings,
             },
             files: filesToUpload.length ? filesToUpload : undefined,
             agentId: selectedAgentId,
@@ -463,6 +472,7 @@ export function HomeView() {
         launchAgent: true,
         agentId: selectedAgentId,
         modelId: selectedModelId || 'default',
+        explicitSettings,
         reasoning: effectiveReasoning,
         mode: executionMode,
         permissionMode: effectivePermissionMode,

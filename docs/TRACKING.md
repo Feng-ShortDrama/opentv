@@ -70,7 +70,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `generation_finished` | 业务事实 | Node 服务端 | 单个画布节点执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../nodes/:nid/run`） | 节点生成成功率、模型分布、耗时与估算成本 |
 | `workflow_run_finished` | 业务事实 | Node 服务端 | 画布整条工作流批量执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../canvases/:cid/run`） | 端到端批量出片成功率与耗时 |
 | `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `POST .../export 或 GET .../export?wait=1`） | 成片导出成功率与交付转化 |
-| `turn_finished` | 业务事实 | Node 服务端 | Agent 会话单轮对话到达终态（`success` / `failure`） | [`server/index.ts`](../server/index.ts)（`POST .../agent/sessions/:sid/messages`） | Agent 对话成功率与各 Agent/模式占比 |
+| `turn_finished` | 业务事实 | Node 服务端 | Agent 实际执行的一轮任务结束时上报一次（`success` / `failure`） | [`server/index.ts`](../server/index.ts) 接收 `/turn`、`/messages`、`/queue`，[AgentRuntime.executeTurn](../server/agents/runtime.ts) 统一上报 | Agent 对话成功率与各 Agent/模式占比 |
 | `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 全部 MCP 工具任意一次调用返回（`success` / `failure`） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部 Agent 生态渗透 |
 
 ---
@@ -142,11 +142,13 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
   - `has_subtitles`: `boolean`（可选，仅 `video_stitch`）
   - `error_category`: `string`（可选，同上）
 - **`turn_finished`**
-  - `agent_id`: `string`（必填，默认 `'opentv-native'` 或本地 CLI ID 如 `'codex'` / `'claude'`）
+  - 异步 `/turn` 和阻塞式 `/messages` 使用同一计数规则。预检拒绝和入队不计数。排队消息实际执行结束后计一次，`steer` 成功追加到当前轮时不另计。
+  - 服务端只在内存中保留提交时已校验的会话、账号和渠道归因。DNT、GPC 或遥测关闭时跳过上报。服务重启后，失去原始归因的队列任务不补报。
+  - `agent_id` 取实际执行的 Agent，如 `opentv-native`、`codex`、`claude`。自定义 Agent 统一记为 `custom`。
   - `agent_mode`: `string`（可选，`'auto' | 'plan' | 'canvas-only'`）
-  - `duration_ms`: `number`（必填）
-  - `outcome`: `'success' | 'failure'`（必填）
-  - `error_category`: `string`（可选，同上）
+  - `duration_ms` 从该轮开始执行计时，单位为毫秒，不含排队等待时间。
+  - `outcome` 取 `success` 或 `failure`。正常返回选择卡也属于成功。用户停止时记为 `failure`，`error_category` 为 `cancelled`。
+  - `error_category` 仅在失败时记录归一化分类，枚举同 `generation_finished`。
 - **`tool_call_finished`**
   - `tool_name`: `string`（必填，全部 `opentv_*` MCP 工具名）
   - `transport`: `'http' | 'stdio'`（必填）

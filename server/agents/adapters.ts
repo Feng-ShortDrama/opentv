@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { AgentExecutionMode } from '../../shared/types.ts';
+import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
 import type {
   AgentApproval,
   AgentFileOperation,
@@ -236,6 +237,15 @@ function buildToolEventFromClassified(
 // 1. CODEX ADAPTER (App-Server JSON-RPC + Exec JSON fallback)
 // ---------------------------------------------------------------------------
 
+// Avoid merging an HTTP turn URL into a user's persistent stdio configuration.
+function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
+  if (!url || isPlan) return [];
+  return [
+    '-c', `mcp_servers.opentv_session.url=${JSON.stringify(url)}`,
+    '-c', `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
+  ];
+}
+
 export async function runCodexTurnAdapter(opts: {
   bin: string;
   cwd: string;
@@ -285,10 +295,7 @@ async function runCodexAppServerTurn(
   onTurnStarted: () => void,
 ): Promise<void> {
   const isPlan = opts.mode === 'plan';
-  const mcpArgs: string[] = [];
-  if (opts.mcpUrl && !isPlan) {
-    mcpArgs.push('-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`);
-  }
+  const mcpArgs = codexMcpArgs(opts.mcpUrl, isPlan);
   const command = await agentInvocation(opts.bin, ['app-server', ...mcpArgs], { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Codex');
 
@@ -296,6 +303,7 @@ async function runCodexAppServerTurn(
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl && !isPlan ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -766,7 +774,7 @@ async function runCodexExecJsonTurn(opts: {
 }): Promise<void> {
   const isPlan = opts.mode === 'plan';
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
-  const mcpArgs = opts.mcpUrl && !isPlan ? ['-c', `mcp_servers.opentv.url=${JSON.stringify(opts.mcpUrl)}`] : [];
+  const mcpArgs = codexMcpArgs(opts.mcpUrl, isPlan);
   const effortArgs =
     opts.reasoning && opts.reasoning !== 'default'
       ? ['-c', `model_reasoning_effort=${JSON.stringify(opts.reasoning)}`]
@@ -814,6 +822,7 @@ async function runCodexExecJsonTurn(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl && !isPlan ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -981,7 +990,6 @@ export async function runClaudeStreamAdapter(opts: {
     const runOnce = async (resumeId: string | undefined, promptText: string) => {
       const args = [
         '-p',
-        promptText,
         '--output-format',
         'stream-json',
         '--verbose',
@@ -1009,6 +1017,7 @@ export async function runClaudeStreamAdapter(opts: {
         const child = adoptAgentProcess(
           spawn(command.bin, command.args, {
             ...command.spawnOptions,
+            env: effectiveMcpUrl ? { ...process.env, OPENTV_MCP_URL: effectiveMcpUrl } : undefined,
             cwd: opts.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
@@ -1211,7 +1220,9 @@ export async function runClaudeStreamAdapter(opts: {
             }
           });
         });
-        child.stdin.end();
+        // Keep project data and chat history off the process command line.
+        child.stdin.on('error', () => {});
+        child.stdin.end(promptText);
       }).catch(async (err) => {
         if (!sawProgress && resumeId && STALE_SESSION_RE.test(err instanceof Error ? err.message : String(err))) {
           await opts.callbacks.onStaleResume?.();
@@ -1284,6 +1295,7 @@ export async function runAcpAdapter(opts: {
   agentDef: BuiltinAgentDef;
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
@@ -1313,6 +1325,7 @@ export async function runAcpAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1645,6 +1658,7 @@ export async function runAcpAdapter(opts: {
 export async function runAgyStreamJsonAdapter(opts: {
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
@@ -1657,13 +1671,14 @@ export async function runAgyStreamJsonAdapter(opts: {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const args = [
-    '-p',
-    fullPrompt,
+    '--input-format',
+    'stream-json',
     '--output-format',
     'stream-json',
+    ...(opts.mode === 'plan' ? ['--mode', 'plan'] : []),
     ...(opts.model && opts.model !== 'default' ? ['--model', opts.model] : []),
     ...(opts.threadId ? ['--resume', opts.threadId] : []),
-    ...(opts.mode !== 'plan' && opts.permissionMode === 'auto' ? ['--yolo'] : []),
+    ...(opts.mode === 'auto' && opts.permissionMode === 'auto' ? ['--dangerously-skip-permissions'] : []),
   ];
   const command = await agentInvocation(opts.bin, args, { allowShell: true });
   await opts.callbacks.onStatus('connecting', 'Antigravity');
@@ -1672,6 +1687,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1682,6 +1698,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     let stderr = '';
     const msgId = randomUUID();
     let streamedText = '';
+    let failed = false;
     const activeTools = new Map<string, { event: AgentToolEvent; args: Record<string, unknown>; startedAt: number }>();
 
     const onAbort = () => {
@@ -1723,6 +1740,19 @@ export async function runAgyStreamJsonAdapter(opts: {
         return;
       }
       queue = queue.then(async () => {
+        // agy stream-json delivers one terminal result per input line. Keep
+        // accepting the message/tool events from earlier CLI versions below.
+        if (ev.event === 'result' && ev.result) {
+          const result = ev.result;
+          failed = result.status === 'ERROR';
+          if (typeof result.conversation_id === 'string' && result.conversation_id) {
+            await opts.callbacks.onThreadId(result.conversation_id);
+          }
+          if (!streamedText && typeof result.response === 'string') streamedText = result.response;
+          const usage = normalizeUsage(result.usage);
+          if (usage) await opts.callbacks.onUsageUpdate(usage);
+          return;
+        }
         if (typeof ev.session_id === 'string' && ev.session_id) {
           await opts.callbacks.onThreadId(ev.session_id);
         }
@@ -1782,6 +1812,10 @@ export async function runAgyStreamJsonAdapter(opts: {
       void queue.then(async () => {
         if (settled) return;
         settled = true;
+        if (failed) {
+          reject(agentExitError('Antigravity reported a failed turn.', code));
+          return;
+        }
         if (code && code !== 0 && !streamedText.trim()) {
           const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
           reject(agentExitError(msg || `Antigravity exited (${code})`, code));
@@ -1793,7 +1827,8 @@ export async function runAgyStreamJsonAdapter(opts: {
         resolve();
       });
     });
-    child.stdin.end();
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify({ event: 'user', message: { content: fullPrompt } }) + '\n');
   });
 }
 
@@ -1804,6 +1839,7 @@ export async function runAgyStreamJsonAdapter(opts: {
 export async function runPiRpcAdapter(opts: {
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
@@ -1826,6 +1862,7 @@ export async function runPiRpcAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1946,6 +1983,7 @@ export async function runCliFallbackAdapter(opts: {
   agentDef?: BuiltinAgentDef;
   bin: string;
   cwd: string;
+  mcpUrl?: string;
   prompt: string;
   instructions?: string;
   model?: string;
@@ -1984,6 +2022,7 @@ export async function runCliFallbackAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
+        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

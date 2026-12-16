@@ -42,7 +42,8 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const last = JSON.parse(raw).messages.at(-1);
-    const input = last.content[0]?.text ?? last.content;
+    const prompt = last.content[0]?.text ?? last.content;
+    const input = /<user_query>([\s\S]*?)<\/user_query>/.exec(prompt)?.[1] ?? prompt;
     if (input === 'login') return res.writeHead(401).end('{}');
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta: unknown, finish_reason: string | null) => res.write(
@@ -270,14 +271,15 @@ test('first stage messages and setup replay persist the actual session destinati
   const { project } = await handle.store.createProject({ name: 'Stage' });
   const runtime = handle.agentRuntime;
   const sent: { sessionId: string; modelId?: string; canvasId?: string }[] = [];
+  const turns: Parameters<typeof runtime.startTurn>[2][] = [];
   // The API, disk-backed runtime.createSession, submission checks and polling
   // are real. Stop at inference so this matrix needs no provider credentials.
   t.mock.method(runtime, 'sendMessage', async (...args: Parameters<typeof runtime.sendMessage>) => {
     const [projectId, sessionId, input] = args;
     sent.push({ sessionId, canvasId: input.canvasId, modelId: input.modelId });
+    turns.push(input);
     return runtime.getSession(projectId, sessionId);
   });
-  const turns: Parameters<typeof runtime.startTurn>[2][] = [];
   t.mock.method(runtime, 'startTurn', async (...args: Parameters<typeof runtime.startTurn>) => {
     const [projectId, sessionId, input] = args;
     sent.push({ sessionId, canvasId: input.canvasId, modelId: input.modelId });
@@ -372,6 +374,10 @@ test('first stage messages and setup replay persist the actual session destinati
         const composer = '.otv-agent-composer textarea';
         const input = homeLaunch ? '[data-testid="home-composer-input"]' : panel ? composer : stage;
         const draft = () => page.$eval(input, el => (el as HTMLTextAreaElement).value);
+        if (!homeLaunch && !panel) {
+          await page.waitForSelector('.react-flow__node[data-id="stage"]');
+          await page.click('.react-flow__node[data-id="stage"]');
+        }
         const togglePermission = async (target: 'on-request' | 'auto') => {
           await page.click('.otv-composer-settings-btn');
           const label = target === 'on-request' ? 'Step-by-step' : 'Auto-approve';
@@ -399,6 +405,8 @@ test('first stage messages and setup replay persist the actual session destinati
         if (panel) {
           await page.locator('.react-flow__node[data-id="stage"]').click();
           await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes'));
+          await page.click('[data-testid="agent-scope"]');
+          await page.locator('[data-testid="agent-scope-option-selected"]').click();
           await page.type(input, '@');
           await page.locator('.otv-mention-popover .otv-picker-row').click();
         }
@@ -475,6 +483,7 @@ test('first stage messages and setup replay persist the actual session destinati
             await rejected;
             await page.waitForSelector(confirm + ':enabled');
             assert.equal(await draft(), panel ? '@node:stage Build stage' : 'Build stage');
+            if (panel) assert.ok(await page.$('[data-testid="agent-scope"][data-value="selected"]'));
             assert.equal(sent.length, before);
             if (scenario === 'setup-retry') {
               assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes[0].data.prompt, legacy);
@@ -556,7 +565,7 @@ test('first stage messages and setup replay persist the actual session destinati
           assert.equal(turn.reasoning, 'high');
           if (panel) {
             assert.deepEqual(turn.mentions?.map(m => m.id), ['stage']);
-            assert.deepEqual(turn.selectedNodeIds, ['stage']);
+            assert.equal(turn.explicitSettings?.executionScope, 'selected');
             assert.equal(turn.followUpMode, 'queue');
           }
         }
@@ -565,6 +574,8 @@ test('first stage messages and setup replay persist the actual session destinati
         if (existing) assert.equal(saved[0].id, existing.id);
         else assert.equal(saved[0].modelId, modelId);
         assert.deepEqual(sent.slice(before), [{ sessionId: saved[0].id, canvasId: canvas.id, modelId }]);
+        assert.deepEqual(turns[before].selectedNodeIds, ['stage']);
+        assert.equal(turns[before].expectedRevision, canvas.revision);
       } finally {
         savePermission.resolve();
         await page.close();

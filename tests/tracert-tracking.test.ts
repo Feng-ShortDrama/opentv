@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
+import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 import {
   OpenTvTracker,
@@ -885,6 +886,121 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     } finally {
       await collector.close();
     }
+  });
+
+  it('reports one turn_finished per executed turn with its original attribution, including delayed queue drains', async (t) => {
+    const collector = await startMockCollector();
+    const dir = await makeTempDir('opentv-track-turns-');
+    const previousBackend = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+    t.after(() => {
+      if (previousBackend === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previousBackend;
+    });
+    let account: string | null = 'account-first';
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), enableWatcher: false,
+      tracking: {
+        spmA: 99, endpoint: collector.url, environment: 'test', batchSize: 1,
+        forceAllowInTests: true, getUserId: () => account,
+      },
+    });
+    const first = Promise.withResolvers<void>();
+    const manual = Promise.withResolvers<void>();
+    t.after(async () => {
+      first.resolve();
+      manual.resolve();
+      await handle.close();
+      await collector.close();
+    });
+    const { project } = await handle.store.createProject({ name: 'Turn tracking', kind: 'short-drama', aspectRatio: '9:16' });
+    const session = await handle.agentRuntime.createSession(project.id, { modelId: 'mock', mode: 'plan' });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const base = url + '/api/projects/' + project.id + '/agent/sessions/' + session.id;
+    const post = (route: string, id: string, extra = {}, headers = {}) => fetch(base + route, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', 'X-OpenTV-Surface': 'desktop',
+        'X-Tracert-Session-Id': 'trace-' + id, 'X-Tracert-Anonymous-Id': 'anon-' + id,
+        'X-OpenTV-Utm-Source': 'source-' + id, 'X-Private': 'RAW_HEADER', ...headers,
+      },
+      body: JSON.stringify({ content: 'PRIVATE_PROMPT', ...extra }),
+    });
+    const turns = () => collector.events.filter(e => e.event === 'turn_finished');
+    const requests: unknown[] = [];
+    t.mock.method(handle.providers, 'listModels', async () => []);
+    t.mock.method(handle.providers, 'generateText', async (req: unknown) => {
+      requests.push(req);
+      if (requests.length === 1) await first.promise;
+      if (requests.length === 2) throw new Error('timeout PRIVATE_PROVIDER_ERROR');
+      if (requests.length === 5) {
+        (req as { signal: AbortSignal }).signal.addEventListener('abort', () => manual.resolve(), { once: true });
+        await manual.promise;
+      }
+      return { content: 'ok', modelId: 'mock' };
+    });
+
+    assert.equal((await post('/turn', 'first')).status, 200);
+    await waitForCondition(() => requests.length === 1);
+    // Simulate an adapter accepting live input into the same running turn.
+    const running = (handle.agentRuntime as unknown as {
+      activeRuns: Map<string, { liveHandle?: { steer: (text: string) => Promise<void> } }>;
+    }).activeRuns.get(JSON.stringify([project.id, session.id]))!;
+    running.liveHandle = { steer: async () => {} };
+    const steer = await post('/turn', 'steer', { followUpMode: 'steer' });
+    assert.equal((await steer.json() as { steered: boolean }).steered, true);
+    account = 'account-second';
+    const followUp = await post('/turn', 'second', { followUpMode: 'queue', mode: 'auto' });
+    assert.equal((await followUp.json() as { queued: boolean }).queued, true);
+    account = 'account-third';
+    await handle.tracker.flush();
+    assert.equal(turns().length, 0, 'acknowledging and enqueueing are not terminal states');
+    const file = path.join(project.rootDir, RUNTIME_SESSIONS, session.id + '.json');
+    assert.doesNotMatch(await readFile(file, 'utf8'), /trace-|anon-|source-|account-|RAW_HEADER/);
+
+    first.resolve();
+    await waitForCondition(() => turns().length >= 2);
+    assert.equal((await post('/messages?wait=1', 'blocking')).status, 200);
+    assert.equal((await post('/messages?wait=1', 'optout', {}, { 'Sec-GPC': '1' })).status, 200);
+    assert.equal((await post('/turn', 'stale', { expectedRevision: 'old' })).status, 409);
+    await handle.tracker.flush();
+    const all = turns();
+    assert.equal(all.length, 3);
+    for (const [id, outcome, mode] of [['first', 'success', 'plan'], ['second', 'failure', 'auto'], ['blocking', 'success', 'auto']]) {
+      const event = all.find(e => e.identity?.session_id === 'trace-' + id);
+      assert.ok(event);
+      assert.equal(event.identity?.anonymous_id, 'anon-' + id);
+      assert.equal(event.identity?.user_id, 'account-' + (id === 'blocking' ? 'third' : id));
+      assert.equal(event.properties?.utm_source, 'source-' + id);
+      assert.equal(event.properties?.surface, 'desktop');
+      assert.equal(event.properties?.agent_id, 'opentv-native');
+      assert.equal(event.properties?.agent_mode, mode);
+      assert.equal(event.properties?.outcome, outcome);
+      assert.equal(event.properties?.error_category, id === 'second' ? 'timeout' : undefined);
+      assert.ok(Number(event.properties?.duration_ms) >= 0);
+    }
+    account = null;
+    const queued = await post('/queue', 'manual');
+    const [{ id }] = (await queued.json() as { session: { queuedMessages: { id: string }[] } }).session.queuedMessages;
+    account = 'later-account';
+    assert.equal((await post('/queue/' + id + '/send', 'resumer')).status, 200);
+    await waitForCondition(() => requests.length === 5);
+    assert.equal((await post('/stop', 'stopper')).status, 200);
+    manual.resolve();
+    await waitForCondition(() => turns().length === 4);
+    const stopped = turns().find(e => e.identity?.session_id === 'trace-manual');
+    assert.ok(stopped);
+    assert.equal(stopped.identity?.user_id ?? null, null);
+    assert.equal(stopped.properties?.outcome, 'failure');
+    assert.equal(stopped.properties?.error_category, 'cancelled');
+
+    const broken = t.mock.method(handle.tracker, 'trackTurnFinished', () => { throw new Error('offline'); });
+    assert.equal((await post('/messages?wait=1', 'broken')).status, 200);
+    assert.equal((await post('/messages?wait=1', 'next')).status, 200);
+    assert.equal(broken.mock.callCount(), 2, 'reporting failures must not leave the session busy');
+    assert.doesNotMatch(JSON.stringify(requests), /trace-|anon-|source-|account-first|account-second|RAW_HEADER/);
+    assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_PROMPT|PRIVATE_PROVIDER_ERROR|RAW_HEADER/);
   });
 
   it('reports server & MCP events to mock Tracert Collector with session correlation and opt-out gate', async () => {

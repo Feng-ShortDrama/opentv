@@ -49,6 +49,25 @@ test('uses the tag for paths and the original filenames for every verified asset
   await assert.rejects(verify(manifest, dir), /GitHub asset mismatch/);
 });
 
+test('verifies a release without Linux and only shows available downloads', async t => {
+  const dir = temp(t);
+  const names = installers.filter(name => !name.endsWith('.AppImage'));
+  const { release, checksums } = fixture(names);
+  const manifest = plan(release);
+  for (const name of names) writeFileSync(join(dir, name), name);
+  writeFileSync(join(dir, sums), checksums);
+  await verify(manifest, dir);
+
+  for (const synced of [true, false]) {
+    const { card } = buildCard(manifest, synced);
+    const buttons = card.body.elements.filter(e => 'behaviors' in e);
+    assert.deepEqual(buttons.map(b => b.behaviors[0].default_url.split('/').at(-1)), names);
+    const text = JSON.stringify(card);
+    for (const name of names) assert.ok(text.includes(`/f/opentv/prerelease/${manifest.version}/${name}`));
+    assert.doesNotMatch(text, /linux|AppImage|chmod/i);
+  }
+});
+
 test('includes signed Mac ZIPs in checksum verification without adding download buttons', async t => {
   const dir = temp(t);
   const zips = ['OpenTV-0.1.0-mac-arm64.zip', 'OpenTV-0.1.0-mac-x64.zip'];
@@ -69,7 +88,11 @@ test('rejects incomplete, ambiguous and unsafe releases', () => {
   const { release } = fixture();
   assert.throws(() => plan({ ...release, draft: true }));
   assert.throws(() => plan({ ...release, tag_name: 'v1.0.0/../../' }));
-  assert.throws(() => plan(fixture(installers.slice(1)).release), /mac-arm64/);
+  for (const id of ['mac-arm64', 'mac-x64', 'win-x64']) {
+    const missing = installers.filter(name => !name.includes(id));
+    assert.throws(() => plan(fixture(missing).release), new RegExp(id));
+  }
+  assert.throws(() => plan(fixture([...installers, 'OpenTV-other-linux-x86_64.AppImage']).release), /linux-x64/);
   assert.throws(() => plan(fixture([...installers, '../latest.yml']).release), /Invalid/);
   assert.throws(() => plan(fixture([...installers, installers[0]]).release), /Duplicate/);
   release.assets[0].digest = '';
@@ -89,6 +112,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       const buttons = card.body.elements.filter(b => 'behaviors' in b);
       assert.equal(buttons.length, 4);
       const text = JSON.stringify(card);
+      assert.ok(text.includes('Linux 运行 `chmod +x OpenTV-*.AppImage`'));
       assert.equal(text.includes('测试版不自动更新'), prerelease);
       assert.ok(text.includes('https://ops.inner.nexu.space/mirror/search?q=opentv'));
       buttons.forEach((button, i) => {

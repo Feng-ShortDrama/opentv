@@ -28,6 +28,7 @@ export type AgentErrorCode =
   | 'RATE_LIMITED'
   | 'ABORTED'
   | 'PROCESS_EXITED'
+  | 'QUEUE_BLOCKED'
   | 'SPAWN_FAILED'
   | 'UNKNOWN';
 

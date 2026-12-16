@@ -106,20 +106,21 @@ test('take selection, entity extraction and stitching wait for the latest save a
   session = initializeStore({ get: () => null, set() {} });
   const { api } = await server.ssrLoadModule('/src/api/client.ts');
   const { canvasSaves } = await server.ssrLoadModule('/src/store/canvasSaves.ts');
-  const doc = { projectId: 'p', id: 'a', nodes: [], edges: [], updatedAt: '1' };
+  const doc = { projectId: 'p', id: 'a', name: 'A', nodes: [], edges: [], createdAt: '1', updatedAt: '1', revision: 'r1' };
   useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });
   const calls: string[] = [];
-  api.selectNodeTake = async () => {
+  api.selectNodeTake = async (_project: string, _id: string, _node: string, _index: number, revision: string) => {
+    assert.equal(revision, 'r1');
     calls.push('take');
-    return { canvas: { ...doc, updatedAt: '2' } };
+    return { canvas: { ...doc, updatedAt: '2', revision: 'r2' } };
   };
   api.extractEntities = async () => {
     calls.push('entities');
-    return { canvas: { ...doc, updatedAt: '3' }, entities: [] };
+    return { canvas: { ...doc, updatedAt: '3', revision: 'r3' }, entities: [] };
   };
   api.stitchCanvas = async () => {
     calls.push('stitch');
-    return { canvas: { ...doc, updatedAt: '4' } };
+    return { canvas: { ...doc, updatedAt: '4', revision: 'r4' } };
   };
   useAppStore.setState({ refreshProjectAssets: async () => {} });
   const state = useAppStore.getState();
@@ -150,7 +151,7 @@ test('take selection, entity extraction and stitching wait for the latest save a
   const ready = Promise.withResolvers<void>();
   api.getCanvas = async () => {
     ready.resolve();
-    return { ...doc, updatedAt: '5', nodes: [{ id: 'new' }] };
+    return { ...doc, updatedAt: '5', revision: 'r5', nodes: [{ id: 'new' }] };
   };
   const response = Promise.withResolvers<void>();
   canvasSaves.enqueue('p:a', () => response.promise);

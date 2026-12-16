@@ -679,15 +679,19 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         const r = el.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       });
+      // The renderer can paint the optimistic status before Chrome delivers
+      // the request interception event to this process under parallel CI load.
+      const submitted = page.waitForRequest(
+        req => req.method() === 'POST' && req.url().endsWith('/run'), { timeout: 5_000 },
+      );
       await page.mouse.click(runBtnBox.x, runBtnBox.y);
       await waitPopoverClosed();
       await page.waitForFunction(
         () => Boolean(document.querySelector('[data-id="node-image-1"] .otv-node.running')),
         { timeout: 5_000 },
       );
-      for (let i = 0; i < 40 && runRequestCount === 0; i += 1) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
+      const request = await submitted;
+      assert.match(JSON.parse(request.postData()!).expectedRevision, /^[a-f0-9]{64}$/);
       assert.equal(runRequestCount, 1, 'Clicking Generate with open popover must submit exactly once');
       const runningState = await page.evaluate(() => ({
         running: Boolean(document.querySelector('[data-id="node-image-1"] .otv-node.running')),

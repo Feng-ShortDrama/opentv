@@ -1002,6 +1002,7 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
 test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP', async (t) => {
   const { home, providers, state, signIn } = await createCatalogFixture(t);
   state.mediaModels.push({ model: 'happywan', kind: 'video', capabilities: { max_input_images: 50 } });
+  state.mediaModels.push({ model: 'single', kind: 'video', capabilities: { max_input_images: 1 } });
   await signIn();
   const studio = await createStudio({
     projectsDir: path.join(home, 'projects'),
@@ -1062,6 +1063,7 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       assert.match(bodies[0][field], /c2NlbmU=/);
       await assert.rejects(() => providers.generateVideo({
         ...request, referenceImages: [...request.referenceImages, Buffer.from('actor')],
+        beforeDispatch: async () => assert.fail('invalid references must not mark the job as submitted'),
       }), /一张参考图/);
       assert.equal(bodies.length, 1);
       context.mock.restoreAll();
@@ -1109,11 +1111,10 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
   }
   await t.test('workflow preflight catches planned images before generating upstream nodes', async () => {
     await setup('happywan', 'image-to-video');
-    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id), /HappyWan.*首帧.*参考图/);
+    await assert.rejects(() => executor.runWorkflow(project.id, canvas.id, { all: true }), /HappyWan.*首帧.*参考图/);
     assert.deepEqual(state.requests, []);
   });
   await t.test('a single-image model rejects extra references before uploading', async () => {
-    state.mediaModels.push({ model: 'single', kind: 'video', capabilities: { max_input_images: 1 } });
     await providers.listModels({ providerId: 'opendesign-account', refresh: true });
     state.requests.length = 0;
     await assert.rejects(() => generateOpenDesignVideo({
@@ -1124,6 +1125,18 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       model: 'opendesign:single', prompt: 'walk', referenceImages: [Buffer.from('one'), Buffer.from('two')],
     }), /最多支持 1 张/);
     assert.deepEqual(state.requests, []);
+  });
+  await t.test('a catalog rejection leaves the guarded video node available for a corrected request', async () => {
+    await setup('single', 'reference-to-video');
+    const guardedRun = () => executor.runNode(project.id, canvas.id, 'video', {
+      requiredProviderIds: { video: 'opendesign-account' }, idempotencyKey: 'guarded:video',
+    });
+    await assert.rejects(guardedRun, /最多支持 1 张/);
+    assert.equal(state.uploads.size, 0);
+    assert.equal(state.videoTasks.length, 0);
+    await setup('single', 'reference-to-video', 1);
+    assert.equal((await guardedRun()).job.status, 'completed');
+    assert.equal(state.videoTasks.length, 1);
   });
   for (const [model, mode, expected] of [
     ['magi-2', 'reference-to-video', ['reference', 'reference']],
@@ -1143,6 +1156,25 @@ test('OPEND-7114 / OPEND-7117: video roles from canvas through OpenDesign HTTP',
       assert.deepEqual(images.map((image) => state.uploads.get(image.asset_id)), ['person', 'bridge'].slice(0, expected.length));
     });
   }
+});
+
+test('OpenDesign rechecks consent after reference uploads and before each media submission', async t => {
+  const { state, providers, signIn } = await createCatalogFixture(t);
+  state.mediaModels.push({ model: 'picture', kind: 'image' }, { ...speechRows[0], model: 'voice' });
+  await signIn();
+  const guard = {
+    requiredProviderId: 'opendesign-account', prompt: 'test',
+    beforeDispatch: async () => { throw new Error('stale revision'); },
+  };
+  await assert.rejects(providers.generateImage({
+    ...guard, model: 'opendesign:picture', referenceImages: [Buffer.from('scene')],
+  }), /stale revision/);
+  await assert.rejects(providers.generateVideo({
+    ...guard, model: 'opendesign:magi-2', image: Buffer.from('first'),
+  }), /stale revision/);
+  await assert.rejects(providers.generateAudio({ ...guard, model: 'opendesign:voice' }), /stale revision/);
+  assert.equal(state.uploads.size, 2);
+  assert.equal(state.requests.some(path => /^POST .*\/media\/(images|videos|audio)\//.test(path)), false);
 });
 
 test('normalizeOpenDesignRow retains unavailable media models with available=false and disabledReason', () => {

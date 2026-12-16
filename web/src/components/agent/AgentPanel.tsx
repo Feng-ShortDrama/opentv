@@ -47,8 +47,10 @@ import {
 } from '@shared/agent-utils';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
+import { isModelAvailable } from '@shared/model-capabilities';
 import type {
   AgentExecutionMode,
+  AgentExplicitSettings,
   AgentSession,
   AssetKind,
   AssetRef,
@@ -62,7 +64,7 @@ import {
   FileKindIcon,
 } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { canvasKey, useAppStore } from '@/store/useAppStore';
+import { agentDraftKey, canvasKey, useAppStore } from '@/store/useAppStore';
 import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
 import {
   MAX_COMPOSER_FILES,
@@ -71,6 +73,8 @@ import {
   extractClipboardFiles,
   formatFileSize,
 } from '@/utils/composerFiles';
+import { hasConfiguredRemoteProvider } from '../../utils/providerReadiness';
+import { SelectDropdown } from '../common/SelectDropdown';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { AgentModelPicker } from './AgentModelPicker';
@@ -95,6 +99,21 @@ function canonicalAgentId(raw?: string): string {
   return raw;
 }
 
+// Keep the original destination even when an upload finishes after a tab switch.
+function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key: string, initial: T) {
+  const [fields, setFields] = useState<Record<string, T>>({});
+  const update = useCallback(
+    (next: React.SetStateAction<T>) => {
+      setFields((prev) => ({
+        ...prev,
+        [key]: typeof next === 'function' ? next(prev[key] ?? initial) : next,
+      }));
+    },
+    [key, initial],
+  );
+  return [fields[key] ?? initial, update] as const;
+}
+
 export const AgentPanel: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
@@ -115,6 +134,10 @@ export const AgentPanel: React.FC = () => {
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
+  const uploadAsset = useAppStore((s) => s.uploadAsset);
   const userSettings = useAppStore((s) => s.userSettings);
   const savingPermission = useAppStore((s) => s.savingPermission);
   const updateUserSettings = useAppStore((s) => s.updateUserSettings);
@@ -157,10 +180,17 @@ export const AgentPanel: React.FC = () => {
 
   const { markRead, isUnread } = useReadTaskResults();
 
-  const [input, setInput] = useState('');
+  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined);
+  const [input, setInput] = useCanvasDraftField<string>(composerKey, '');
   const [sending, setSending] = useState(false);
-  const [mentions, setMentions] = useState<MentionItem[]>([]);
-  const [attachments, setAttachments] = useState<AssetRef[]>([]);
+  const [updating, setUpdating] = useState(false);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
+  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, []);
+  const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
+  const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
+  const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
+  const choices = explicitSelection?.key === draftKey ? explicitSelection.values : {};
+  const setChoices = (values: AgentExplicitSettings) => setSelection({ key: draftKey, values });
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -287,7 +317,6 @@ export const AgentPanel: React.FC = () => {
     setDrawerOpen(false);
     setEditingQueueId(null);
     setEditingQueueText('');
-    setMentions((prev) => prev.filter((m) => m.kind !== 'node'));
     setDraftMode('auto');
   }, [activeProjectId, activeCanvasId]);
 
@@ -337,6 +366,35 @@ export const AgentPanel: React.FC = () => {
       markRead(activeSession.id, activeSession.lastTurnId);
     }
   }, [activeSession, agentDock, markRead]);
+
+  useEffect(() => {
+    setSelection((prev) => (prev?.key === draftKey ? prev : undefined));
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!rejected || sending) return;
+    // A first send can create a session and change the draft key before it fails.
+    // Restore its settings only when the composer still holds the submitted draft.
+    const empty = !input && !mentions.length && !attachments.length;
+    const unchanged =
+      input === rejected.content &&
+      (mentions === rejected.mentions || (!mentions.length && !rejected.mentions?.length)) &&
+      (attachments === rejected.attachments || (!attachments.length && !rejected.attachments?.length));
+    if (empty) {
+      setInput(rejected.content);
+      setMentions(rejected.mentions ?? []);
+      setAttachments(rejected.attachments ?? []);
+    }
+    if (empty || unchanged) {
+      setSelection({ key: draftKey, values: rejected.explicitSettings ?? {} });
+      if (rejected.followUpMode) setFollowUpMode(rejected.followUpMode);
+    }
+    useAppStore.setState(({ rejectedTurns }) => {
+      const remaining = { ...rejectedTurns };
+      delete remaining[draftKey];
+      return { rejectedTurns: remaining };
+    });
+  }, [draftKey, rejected, sending, input, mentions, attachments, setInput, setMentions, setAttachments]);
 
   // Coalesced sticky auto-scroll during streaming (never fights user scroll-up)
   const lastMsgLen = activeSession?.messages.at(-1)?.content.length ?? 0;
@@ -437,7 +495,7 @@ export const AgentPanel: React.FC = () => {
       value: `@entity:${e.id}`,
     }));
 
-    const topModels = models.slice(0, 20).map<MentionItem>((m) => ({
+    const topModels = models.filter(isModelAvailable).slice(0, 20).map<MentionItem>((m) => ({
       kind: 'model',
       id: m.id,
       label: m.displayName,
@@ -524,6 +582,51 @@ export const AgentPanel: React.FC = () => {
     [isZh],
   );
 
+  const selectedNodes = (canvas?.nodes ?? []).filter((n) => selectedNodeIds.includes(n.id));
+  const mediaSources = providers
+    .filter(
+      (provider) =>
+        provider.kind !== 'openai-compatible' ||
+        models.some((model) => model.providerId === provider.id && model.modality !== 'text' && isModelAvailable(model)),
+    )
+    .map((provider) => {
+      const ready =
+        provider.enabled &&
+        (provider.kind === 'opendesign-account'
+          ? accountStatus?.signedIn
+          : provider.kind === 'local-video' || hasConfiguredRemoteProvider(null, [provider]));
+      return {
+        value: provider.id,
+        label: ready ? provider.name : provider.name + (isZh ? ' · 未配置' : ' · Not configured'),
+        disabled: !ready,
+      };
+    });
+
+  const changeSession = async (patch: {
+    mode?: AgentExecutionMode;
+    permissionMode?: AgentPermissionMode;
+  }) => {
+    if (!activeProjectId || !activeCanvasId || updating || sending) return;
+    const values = { ...choices };
+    if (patch.mode) {
+      values.mode = patch.mode;
+      if (values.executionScope === 'all') delete values.executionScope;
+    }
+    if (!activeSession) {
+      if (patch.mode) setDraftMode(patch.mode);
+      if (patch.permissionMode) void updateUserSettings({ permissionMode: patch.permissionMode });
+      setChoices(values);
+      return;
+    }
+    setUpdating(true);
+    try {
+      const session = await updateAgentSession(activeProjectId, activeSession.id, patch);
+      if (session) setChoices(values);
+    } finally {
+      setUpdating(false);
+    }
+  };
+
   const latestCtxRef = useRef({
     activeProjectId,
     activeCanvasId,
@@ -538,6 +641,10 @@ export const AgentPanel: React.FC = () => {
     attachments,
     selectedNodeIds,
     discoveredAgents,
+    choices,
+    selectedNodes,
+    mediaSources,
+    draftKey,
     isZh,
   });
   latestCtxRef.current = {
@@ -554,6 +661,10 @@ export const AgentPanel: React.FC = () => {
     attachments,
     selectedNodeIds,
     discoveredAgents,
+    choices,
+    selectedNodes,
+    mediaSources,
+    draftKey,
     isZh,
   };
 
@@ -773,7 +884,7 @@ export const AgentPanel: React.FC = () => {
       const ctx = latestCtxRef.current;
       const trimmed = textToSend.trim();
       const currentAttachments = extra?.clearInput !== false ? ctx.attachments : [];
-      if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId) return false;
+      if ((!trimmed && currentAttachments.length === 0) || !ctx.activeProjectId || !ctx.activeCanvasId) return false;
       if ((ctx.activeSession?.approvals?.length ?? 0) > 0) return false;
       if (sendingRef.current) return false;
 
@@ -809,12 +920,8 @@ export const AgentPanel: React.FC = () => {
         }
       }
 
-      let targetSessionId: string | null = ctx.activeSession?.id ?? null;
-      let targetAgentId = ctx.currentAgentId;
-      let targetModelId = ctx.currentModelId;
-      let targetReasoning = ctx.currentReasoning;
-
       const clearDraft = () => {
+        setSelection((prev) => (prev?.key === ctx.draftKey ? undefined : prev));
         if (extra?.clearInput === false) return;
         setInput((value) => (value === textToSend ? '' : value));
         setMentions((value) => (value === ctx.mentions ? [] : value));
@@ -826,59 +933,35 @@ export const AgentPanel: React.FC = () => {
       };
 
       const currentMentions = extra?.clearInput !== false ? ctx.mentions : [];
-      if (ctx.activeCanvasId) {
-        const key = canvasKey(ctx.activeProjectId, ctx.activeCanvasId);
-        const pending = hasPendingSelection(key);
-        const resolved = await resolveAgentSend(
-          ctx.activeProjectId,
-          ctx.activeCanvasId,
-          ctx.activeSession,
-          {
-            content: finalContent,
-            reasoning: ctx.currentReasoning,
-            mode: ctx.currentMode,
-            permissionMode: ctx.currentPermissionMode,
-            followUpMode: ctx.followUpMode,
-            mentions: currentMentions,
-            selectedNodeIds: ctx.selectedNodeIds,
-            choiceCardResponse: finalChoiceResponse,
-            canvasId: ctx.activeCanvasId,
-          },
-          { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft },
-        );
-        if (!resolved) return false;
-        targetSessionId = resolved.session.id;
-        targetAgentId = resolved.session.agentId;
-        targetModelId = resolved.modelId;
-        targetReasoning = pending ? resolved.session.reasoning : ctx.currentReasoning;
-      }
-
-      clearDraft();
+      const explicitSettings = Object.values(ctx.choices).some(Boolean) ? ctx.choices : undefined;
 
       // Snap to bottom and immediately apply 0ms optimistic turn update before network round-trip.
       scheduleScrollToBottom(true);
       sendingRef.current = true;
       setSending(true);
+      setSelection(undefined);
       try {
-        const accepted = await startAgentTurn(ctx.activeProjectId, targetSessionId, {
-          content: finalContent,
-          agentId: targetAgentId,
-          modelId: targetModelId,
-          reasoning: targetReasoning,
-          mode: ctx.currentMode,
-          permissionMode: ctx.currentPermissionMode,
-          followUpMode: ctx.followUpMode,
-          mentions: currentMentions,
-          attachments: currentAttachments.length ? currentAttachments : undefined,
-          selectedNodeIds: ctx.selectedNodeIds,
-          choiceCardResponse: finalChoiceResponse,
-          canvasId: ctx.activeCanvasId ?? undefined,
-        });
-        if (!accepted && extra?.clearInput !== false) {
-          setInput((v) => v || textToSend);
-          setMentions((v) => (v.length ? v : currentMentions));
-          setAttachments((v) => (v.length ? v : currentAttachments));
-        }
+        const accepted = await startAgentTurn(
+          ctx.activeProjectId,
+          ctx.activeSession?.id,
+          {
+            content: finalContent,
+            agentId: ctx.currentAgentId,
+            modelId: ctx.currentModelId,
+            reasoning: ctx.currentReasoning,
+            mode: ctx.currentMode,
+            permissionMode: ctx.currentPermissionMode,
+            followUpMode: ctx.followUpMode,
+            mentions: currentMentions,
+            attachments: currentAttachments.length ? currentAttachments : undefined,
+            selectedNodeIds: ctx.selectedNodeIds,
+            explicitSettings,
+            choiceCardResponse: finalChoiceResponse,
+            canvasId: ctx.activeCanvasId,
+          },
+          { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft },
+        );
+        if (accepted) clearDraft();
         return accepted;
       } finally {
         sendingRef.current = false;
@@ -961,12 +1044,12 @@ export const AgentPanel: React.FC = () => {
   const applySlashCommand = async (cmd: (typeof slashCommands)[number]) => {
     setSlashOpen(false);
     if (cmd.action === 'mode:plan') {
-      await handleUpdateMode('plan');
+      await changeSession({ mode: 'plan' });
       setInput('');
       return;
     }
     if (cmd.action === 'perm:on-request') {
-      await handleUpdatePermissionMode('on-request');
+      await changeSession({ permissionMode: 'on-request' });
       setInput('');
       return;
     }
@@ -1241,7 +1324,7 @@ export const AgentPanel: React.FC = () => {
         data-scroll-reveal
         onScroll={handleStreamScroll}
       >
-        {!activeSession || activeSession.messages.length === 0 ? (
+        {!activeSession || (activeSession.messages.length === 0 && activeSession.errorCode !== 'QUEUE_BLOCKED') ? (
           <div className="otv-agent-empty" data-testid="agent-empty-state">
             <div className="otv-agent-hero-icon" aria-hidden="true">
               <Sparkles size={18} strokeWidth={1.8} />
@@ -1632,7 +1715,7 @@ export const AgentPanel: React.FC = () => {
                     className="otv-composer-seg-btn"
                     data-composer-mode={item.id}
                     data-active={currentMode === item.id || undefined}
-                    onClick={() => void handleUpdateMode(item.id)}
+                    onClick={() => void changeSession({ mode: item.id })}
                   >
                     {item.label}
                   </Button>
@@ -1669,7 +1752,7 @@ export const AgentPanel: React.FC = () => {
         )}
 
         {/* Active context chips: mode indicators, selected nodes, mentions */}
-        {(mentions.length > 0 || selectedNodeIds.length > 0 || hasNonDefaultSettings) && (
+        {(mentions.length > 0 || selectedNodes.length > 0 || hasNonDefaultSettings) && (
           <div className="otv-agent-chips-row">
             {currentPermissionMode === 'on-request' && (
               <Button
@@ -1702,16 +1785,37 @@ export const AgentPanel: React.FC = () => {
                 </span>
               </Button>
             )}
-            {selectedNodeIds.length > 0 && (
+            {selectedNodes.length > 0 && (
               <span className="otv-user-mention-tag">
                 <Layers size={10} />
                 <span>
                   {isZh
-                    ? `已选 ${selectedNodeIds.length} 个节点`
-                    : `${selectedNodeIds.length} nodes`}
+                    ? `已选 ${selectedNodes.length} 个节点`
+                    : `${selectedNodes.length} nodes`}
                 </span>
               </span>
             )}
+            {selectedNodes.map(n => (
+              <span key={n.id} className="otv-user-mention-tag">
+                <Layers size={10} />
+                <span>{n.data.label}</span>
+                <Button variant="plain" type="button" className="otv-icon-action"
+                  aria-label={isZh ? '移除节点引用' : 'Detach node'}
+                  onClick={() => setSelectedNodeIds(selectedNodeIds.filter(id => id !== n.id))}>
+                  <X size={10} />
+                </Button>
+              </span>
+            ))}
+            {attachments.map((att, idx) => (
+              <span key={att.relativePath + idx} className="otv-user-mention-tag">
+                <span>{att.name}</span>
+                <Button variant="plain" type="button" className="otv-icon-action"
+                  aria-label={isZh ? '移除附件' : 'Remove attachment'}
+                  onClick={() => setAttachments(prev => prev.filter((_, i) => i !== idx))}>
+                  <X size={10} />
+                </Button>
+              </span>
+            ))}
             {mentions.map((m) => (
               <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
                 {m.kind === 'node' ? (
@@ -1741,6 +1845,35 @@ export const AgentPanel: React.FC = () => {
             ))}
           </div>
         )}
+
+        <div className="otv-agent-header-row">
+          <SelectDropdown
+            size="sm"
+            placement="top-start"
+            style={{ flex: '1 1 0', minWidth: 0 }}
+            testId="agent-scope"
+            value={choices.executionScope ?? ''}
+            disabled={currentMode === 'plan' || sending || updating}
+            ariaLabel={isZh ? '本轮运行范围' : 'Execution scope for this turn'}
+            options={[
+              { value: '', label: isZh ? '按任务指定节点' : 'Task-specific nodes' },
+              { value: 'selected', label: isZh ? '仅限选中节点' : 'Selected nodes only', disabled: !selectedNodes.length },
+              { value: 'all', label: isZh ? '本轮允许整图运行（可能产生费用）' : 'Allow full workflow this turn (may incur charges)', shortLabel: isZh ? '本轮允许整图' : 'Allow all this turn', disabled: currentMode !== 'auto' },
+            ]}
+            onValueChange={(value) => setChoices({ ...choices, executionScope: value === 'all' || value === 'selected' ? value : undefined })}
+          />
+          <SelectDropdown
+            size="sm"
+            placement="top-end"
+            style={{ flex: '1 1 0', minWidth: 0 }}
+            testId="agent-media-source"
+            value={choices.requiredProviderId ?? ''}
+            disabled={sending || updating}
+            ariaLabel={isZh ? '本轮媒体来源' : 'Media provider for this turn'}
+            options={[{ value: '', label: isZh ? '媒体来源 · 默认' : 'Default media provider' }, ...mediaSources]}
+            onValueChange={(value) => setChoices({ ...choices, requiredProviderId: value || undefined })}
+          />
+        </div>
 
         <div
           className="otv-agent-composer-box"
@@ -1797,7 +1930,6 @@ export const AgentPanel: React.FC = () => {
               void handleFilesUpload(e.currentTarget.files);
             }}
           />
-
           <textarea
             rows={2}
             value={input}
@@ -1908,6 +2040,7 @@ export const AgentPanel: React.FC = () => {
                 compact
                 isZh={isZh}
                 testId="agent-composer-model-picker"
+                disabled={sending || updating}
                 onSelect={handleModelPickerSelect}
               />
             </div>
@@ -1951,14 +2084,16 @@ export const AgentPanel: React.FC = () => {
                   variant="primary"
                   size="xs"
                   type="button"
-                  className="otv-agent-composer-send-btn"
+                  className="otv-agent-composer-send-btn otv-turn-action"
                   data-testid="agent-composer-send-btn"
                   disabled={
                     (!input.trim() && attachments.length === 0) ||
                     hasPendingApproval ||
                     sending ||
+                    updating ||
                     uploadingFiles ||
-                    !currentModelId
+                    !currentModelId ||
+                    !canvas
                   }
                   onClick={() => void handleSendText(input)}
                   title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'}

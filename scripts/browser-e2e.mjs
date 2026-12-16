@@ -103,6 +103,7 @@ async function main() {
     projectsDir: tempProjectsRoot,
     configPath: path.join(tempCfgDir, 'config.json'),
     templatesPath: path.join(tempCfgDir, 'templates.json'),
+    prismCatalog: process.env.OPENTV_PRISM_ENV ? undefined : { env: 'off' },
     enableWatcher: false,
     tracking: { spmA: null },
   });

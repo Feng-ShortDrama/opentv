@@ -9,6 +9,7 @@ import type {
   MentionItem,
   NodeType,
 } from '@shared/types';
+import type { WorkflowScope } from '@shared/workflow-scope';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
 import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type SetupLocation } from '../../store/agentSend';
@@ -16,7 +17,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
 
-export type ProviderSetupPendingAction =
+export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string; revision?: string } & (
   | {
       kind: 'run-node';
       nodeId: string;
@@ -28,10 +29,10 @@ export type ProviderSetupPendingAction =
     }
   | {
       kind: 'run-workflow';
-      nodeIds?: string[];
+      scope: WorkflowScope;
       providerName?: string;
       forceSetup?: boolean;
-    }
+    }))
   | {
       kind: 'home-launch';
       draft: SetupDraft;
@@ -49,6 +50,8 @@ export type ProviderSetupPendingAction =
       kind: 'agent-message';
       projectId: string;
       canvasId: string;
+      revision?: string;
+      delivery?: 'turn' | 'message';
       sessionId?: string;
       rememberSession: (sessionId: string) => void;
       draft: SetupDraft;
@@ -76,6 +79,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const runWorkflow = useAppStore((s) => s.runWorkflow);
   const createProject = useAppStore((s) => s.createProject);
   const startAgentTurn = useAppStore((s) => s.startAgentTurn);
+  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [signingIn, setSigningIn] = useState(false);
@@ -170,6 +174,13 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     }
 
     try {
+      const current = useAppStore.getState();
+      if (pendingAction.kind !== 'home-launch' && (current.activeProjectId !== pendingAction.projectId || current.activeCanvasId !== pendingAction.canvasId ||
+          current.getActiveCanvas()?.revision !== pendingAction.revision)) {
+        closeModal();
+        pushToast(isZh ? '画布已改变，请确认后重新运行。' : 'Canvas changed. Check your target before running again.', 'warning');
+        return;
+      }
       if (pendingAction.kind === 'run-node') {
         closeModal();
         await runNode(pendingAction.nodeId, pendingAction.overrides);
@@ -177,7 +188,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       }
       if (pendingAction.kind === 'run-workflow') {
         closeModal();
-        await runWorkflow(pendingAction.nodeIds);
+        await runWorkflow(pendingAction.scope);
         return;
       }
       if (!modelId) return;
@@ -203,6 +214,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       const draft = { ...pendingAction.draft, canvasId, modelId, agentId: pendingAction.agentId };
       const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
         implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
+        resumeRevision: home ? undefined : pendingAction.revision,
       });
       if (!target) {
         pushToast(t.agentFeedback.sendFailed, 'warning');
@@ -210,7 +222,10 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       }
       if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id });
       else pendingAction.rememberSession(target.session.id);
-      if (!await startAgentTurn(projectId, target.session.id, draft)) return;
+      const accepted = !home && pendingAction.delivery === 'message'
+        ? await sendAgentMessage(projectId, target.session.id, draft, undefined, target.revision)
+        : await startAgentTurn(projectId, target.session.id, draft, { resumeRevision: target.revision });
+      if (!accepted) return;
       pendingAction.onAccepted?.();
       closeModal();
       if (home) {
@@ -257,9 +272,9 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
 
   const targetSummary =
     pendingAction?.kind === 'run-workflow'
-      ? isZh
-        ? '当前工作流'
-        : 'your workflow'
+      ? 'nodeIds' in pendingAction.scope
+        ? isZh ? `指定的 ${pendingAction.scope.nodeIds.length} 个节点` : `${pendingAction.scope.nodeIds.length} specified nodes`
+        : isZh ? '当前整集工作流' : 'Current workflow'
       : pendingAction?.kind === 'home-launch'
         ? isZh
           ? '你的创作指令'

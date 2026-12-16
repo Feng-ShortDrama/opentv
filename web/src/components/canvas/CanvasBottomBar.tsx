@@ -454,7 +454,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                 <Play size={12} aria-hidden="true" />
               )
             }
-            onClick={() => void runWorkflow()}
+            onClick={() => void runWorkflow({ all: true })}
             title={workflowDisabledReason ?? (isZh ? '按顺序运行整条画布工作流' : 'Run canvas workflow')}
           >
             <span className="otv-bar-run-label">

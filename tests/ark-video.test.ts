@@ -79,7 +79,7 @@ test('OPEND-7131 bare Ark IDs identify the missing key and recover without chang
     { id: 'text', type: 'text', mode: 'llm', prompt: 'rain', providerId: 'opencode-go', model: 'deepseek-v4.1-flash' },
     { id: 'clip', type: 'video', mode: 'text-to-video', prompt: 'boat', model },
   ] });
-  await assert.rejects(OPENTV_MCP_TOOL_MAP.get('opentv_run_workflow')!.handler({ projectId: project.id }, deps), /Volcengine Ark API key/);
+  await assert.rejects(OPENTV_MCP_TOOL_MAP.get('opentv_run_workflow')!.handler({ projectId: project.id, all: true }, deps), /Volcengine Ark API key/);
   await service.upsertProvider({ id: 'studio', baseUrl, apiKey: '' });
   await assert.rejects(service.resolveModel(model, 'video', 'studio'), /Volcengine Ark API key/);
   await service.upsertProvider({ id: 'studio', apiKey: key });
@@ -121,26 +121,27 @@ test('OPEND-7192 native fallback uses this turn’s graph results, including blo
   ], edges: [{ source: 'frame', target: 'vo_street' }] };
   const tool = (name: string, args: object) => ({ name, arguments: JSON.stringify(args) });
   let step = 0;
+  const rounds = 10;
   const plan = [
     [tool('batch_build_workflow', batch)],
     [tool('update_canvas_node', { nodeId: 'frame', title: '雨夜' })],
     [tool('get_node', { nodeId: 'missing' }), tool('get_node', { nodeId: 'frame' }),
       tool('connect_nodes', { sourceNodeId: 'frame', targetNodeId: 'vo_street' })],
-    ...Array.from({ length: 5 }, () => [tool('get_project_snapshot', {})]),
+    ...Array.from({ length: rounds - 3 }, () => [tool('get_project_snapshot', {})]),
   ];
   context.mock.method(service, 'generateText', async () => ({
-    modelId: 'fixture', content: step === 7 ? '正在检查画布。' : ' ',
+    modelId: 'fixture', content: step === rounds - 1 ? '正在检查画布。' : ' ',
     toolCalls: plan[step++]?.map((spec, index) => ({ id: `call-${step}-${index}`, type: 'function', function: spec })),
   }));
   const send = () => runtime.sendMessage(project.id, session.id, { content: '只建图，不执行。' });
   const saved = await send();
   const last = saved.messages.at(-1)!;
-  assert.equal(step, 8);
+  assert.equal(step, rounds);
   assert.equal(saved.state, 'idle');
   assert.equal(last.phase, 'final_answer');
-  assert.equal(last.toolCalls?.length, 10);
+  assert.equal(last.toolCalls?.length, rounds + 2);
   assert.equal(last.toolCalls?.[2].status, 'error');
-  assert.match(last.content, /工具调用上限.*8/);
+  assert.match(last.content, /工具调用上限.*10/);
   assert.match(last.content, /创建 2 个节点.*1 条连线/);
   assert.match(last.content, /更新.*frame/);
   assert.match(last.content, /vo_street.*volcengine-ark.*TTS/);
@@ -149,10 +150,10 @@ test('OPEND-7192 native fallback uses this turn’s graph results, including blo
   const next = (await send()).messages.at(-1)!;
   assert.match(next.content, /未收到.*总结/);
   assert.doesNotMatch(next.content, /上限|vo_street|已完成/);
-  plan.push(...Array.from({ length: 8 }, () => [tool('get_project_snapshot', {})]));
-  step = 8;
+  plan.push(...Array.from({ length: rounds }, () => [tool('get_project_snapshot', {})]));
+  step = rounds;
   const readOnly = (await send()).messages.at(-1)!;
-  assert.match(readOnly.content, /工具调用上限.*8/);
+  assert.match(readOnly.content, /工具调用上限.*10/);
   assert.doesNotMatch(readOnly.content, /无法执行|创建|vo_street|已完成/);
   plan.push([tool('delete_node', { nodeId: 'frame' }), tool('batch_build_workflow', batch)]);
   const unsubscribe = runtime.subscribeSession(project.id, session.id, current => {
@@ -162,13 +163,13 @@ test('OPEND-7192 native fallback uses this turn’s graph results, including blo
   assert.ok((await send()).messages.at(-1)?.approvalDeclined);
   unsubscribe();
   assert.equal((await projectStore.getCanvas(project.id)).nodes.length, 2);
-  assert.equal(step, 17);
+  assert.equal(step, rounds * 2 + 1);
   const controller = new AbortController();
   const cancelled = await runtime.createSession(project.id);
   const stop = runtime.subscribeSession(project.id, cancelled.id, current => {
-    if (current.messages.filter(msg => msg.toolEvent?.status === 'completed').length === 8) controller.abort();
+    if (current.messages.filter(msg => msg.toolEvent?.status === 'completed').length === rounds) controller.abort();
   });
-  step = 8;
+  step = rounds;
   await assert.rejects(runtime.sendMessage(project.id, cancelled.id, { content: '查看画布', signal: controller.signal }), { name: 'AbortError' });
   stop();
   const stopped = await runtime.getSession(project.id, cancelled.id);
@@ -459,6 +460,33 @@ test('Ark follows the first frame and preserves explicit text and reference rati
   }
   await assert.rejects(service.generateVideo({ ...request, image: frames[0], referenceImages: frames }), /reference images/);
   assert.equal(calls.length, 15);
+});
+
+test('a locked Ark route resolves provider defaults and aliases without dispatching invalid inputs', async context => {
+  const { service, calls } = await setup(context, [
+    Response.json({ id: 'cgt-locked' }), Response.json(success), new Response(mp4),
+  ]);
+  const [video] = await service.listModels({ providerId });
+  await service.upsertProvider({ id: providerId, defaultVideoModel: model, customModels: [{ ...video, aliases: ['studio-video'] }] });
+  await service.upsertProvider({ id: 'other', baseUrl: 'https://example.org/v1' });
+  let dispatches = 0;
+  const guarded = {
+    providerId: 'other', requiredProviderId: providerId, prompt: 'roll', idempotencyKey: 'guarded-ark',
+    beforeDispatch: async () => { dispatches++; },
+  };
+  await assert.rejects(service.generateVideo({ ...guarded, model: image }), /does not support video/);
+  await assert.rejects(service.generateVideo({ ...guarded, model, requiredProviderId: 'other' }), /does not support video/);
+  await assert.rejects(service.generateVideo({ ...guarded, mode: 'image-to-video' }), /Check first frame/);
+  assert.equal(dispatches, 0);
+  await assert.rejects(service.generateVideo({
+    ...guarded, beforeDispatch: async () => { throw new Error('stale revision'); },
+  }), /stale revision/);
+  assert.equal(calls.length, 0);
+  const result = await service.generateVideo({ ...guarded, model: 'studio-video' });
+  assert.equal(result.modelId, model);
+  assert.equal(result.providerId, providerId);
+  assert.equal(dispatches, 1);
+  assert.deepEqual(calls.filter(call => call.method === 'POST').map(call => call.url), [tasks]);
 });
 
 for (const type of ['image', 'stage3d'] as const) {

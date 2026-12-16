@@ -29,8 +29,8 @@ export function isBinaryFilePath(filePath: string): boolean {
 export function normalizeOpenTvToolName(toolName: string): string {
   return (toolName || '')
     .trim()
-    .replace(/^mcp_+opentv_+/, '')
-    .replace(/^(?:mcp[_.:/-]+)?opentv(?:_+|[.:/-]+)(?=opentv_)/, '');
+    .replace(/^mcp_+opentv(?:_session)?_+/, '')
+    .replace(/^(?:mcp[_.:/-]+)?opentv(?:_session)?(?:_+|[.:/-]+)(?=opentv_)/, '');
 }
 
 export function countUnifiedDiffStats(unifiedDiff: string): { addedLines: number; removedLines: number } {

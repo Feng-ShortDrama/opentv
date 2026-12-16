@@ -530,17 +530,22 @@ test('browser login selects Link for the agent and canvas and both billing error
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  const { home, providers, store, signIn, state } = await fixture(t);
-  state.models.reverse(); // Exercise the shared Home, agent and canvas picker with the default listed second.
   const releaseChat = Promise.withResolvers<void>();
-  const studio = await createStudio({
-    projectsDir: store.projectsRoot, configPath: providers.configPath,
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
-  });
+  const releaseTurn = Promise.withResolvers<void>();
+  // Register before fixture cleanup. A delayed autosave can still be writing
+  // to the fixture's canvas directory while the last toast is visible.
+  let studio: Awaited<ReturnType<typeof createStudio>>;
   t.after(async () => {
     releaseChat.resolve();
+    releaseTurn.resolve();
     await browser.close();
-    await studio.close();
+    await studio?.close();
+  });
+  const { home, providers, store, signIn, state } = await fixture(t);
+  state.models.reverse(); // Exercise the shared Home, agent and canvas picker with the default listed second.
+  studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
@@ -555,7 +560,6 @@ test('browser login selects Link for the agent and canvas and both billing error
     await page.screenshot({ path: path.join(screenshots, `7167-${name}.png`) as `${string}.png` });
   };
   let offlineEvents = false;
-  const releaseTurn = Promise.withResolvers<void>();
   let holdTasks = false;
   await page.setRequestInterception(true);
   page.on('request', async request => {
@@ -866,6 +870,8 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.type('[data-testid="home-composer-input"]', 'Test');
   await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="agent-composer-model-picker"][data-agent="codex"]');
+  const input = '.otv-agent-composer textarea';
+  await page.waitForFunction(selector => document.querySelector<HTMLTextAreaElement>(selector)?.value === 'Test', {}, input);
   assert.deepEqual(sent, ['quick']);
 
   assert.equal(catalogRequests.at(-1), '');
@@ -880,6 +886,17 @@ test('keyless signed-out pickers retain native text models and recover from a st
   snapshot('failed');
   snapshot('failed');
   await page.waitForSelector('[data-testid="agent-composer-model-picker"]');
+
+  catalog = '';
+  snapshot('running');
+  snapshot('failed');
+  const empty = '[data-testid="agent-composer-model-picker"][data-value=""]';
+  await page.waitForSelector(empty);
+  assert.deepEqual(catalogRequests.slice(before), ['', '']);
+  await page.$eval(input, el => (el as HTMLTextAreaElement).select());
+  await page.keyboard.type('draft');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.$eval(input, el => (el as HTMLTextAreaElement).value), 'draft');
 
   catalog = 'newer';
   await page.click('[data-testid="agent-composer-model-picker"]');
@@ -1180,7 +1197,7 @@ test('native graph tools preserve specialized modes and still bind a matching pr
   assert.equal(single.blockedNodes[0].nodeId, single.addedNode.id);
 });
 
-test('Super Agent omits disabled account models before limiting the tool and prompt catalogs', async t => {
+test('Super Agent returns only available models to the next inference when the catalog is requested', async t => {
   const { runtime, project, providers, state, signIn } = await fixture(t);
   process.env.OPENTV_PI_AGENT = '0';
   const disabled = Array.from({ length: 36 }, (_, i) => ({
@@ -1191,12 +1208,23 @@ test('Super Agent omits disabled account models before limiting the tool and pro
   await providers.upsertProvider({ id: 'atlascloud', enabled: false });
   const session = await runtime.createSession(project.id);
   const listed = await runtime.executeNativeTool(session, 'list_models', { modality: 'audio' }) as { id: string }[];
-  const generate = t.mock.method(providers, 'generateText');
+  let step = 0;
+  const generate = t.mock.method(providers, 'generateText', async (_req: Parameters<typeof providers.generateText>[0]) => ({
+    content: '', modelId: 'opendesign:two',
+    toolCalls: step++ === 0 ? [{
+      id: 'voices', type: 'function' as const,
+      function: { name: 'list_models', arguments: JSON.stringify({ modality: 'audio' }) },
+    }] : [],
+  }));
   await runtime.sendMessage(project.id, session.id, { content: 'List available voices' });
   const prompt = generate.mock.calls[0].arguments[0].messages.find(m => m.role === 'system')?.content ?? '';
   assert.deepEqual(listed.map(m => m.id), ['opendesign:minimax-tts']);
-  assert.match(prompt, /opendesign:minimax-tts/);
-  assert.doesNotMatch(prompt, /disabled-voice-/);
+  assert.match(prompt, /list_models/);
+  assert.doesNotMatch(prompt, /opendesign:minimax-tts|disabled-voice-/);
+  const result = generate.mock.calls[1].arguments[0].messages.at(-1);
+  assert.equal(result?.tool_call_id, 'voices');
+  assert.match(result?.content ?? '', /opendesign:minimax-tts/);
+  assert.doesNotMatch(result?.content ?? '', /disabled-voice-/);
 });
 
 test('Super Agent leaves an omitted audio model open for a music-only account', async t => {

@@ -4,10 +4,13 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import type { TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
+import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -140,6 +143,7 @@ export interface McpDeps {
   executor: WorkflowExecutor;
   templateStore?: TemplateStore;
   state?: McpSessionState;
+  turn?: TurnGuard;
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
   trackingContext?: RequestTrackingContext;
@@ -2075,6 +2079,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           mode: z.string().optional(),
         })
         .optional(),
+      requiredProviderId: z.string().trim().min(1).max(100).optional()
+        .describe('Standalone MCP media source. Studio uses the user’s turn settings.'),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
@@ -2083,8 +2090,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         args.canvasId,
         String(args.nodeId),
         {
+          ...(deps.turn?.executionOptions(args.nodeId) ?? {
+            guarded: true,
+            expectedRevision: args.expectedRevision,
+            idempotencyKey: args.idempotencyKey,
+            requiredProviderId: args.requiredProviderId,
+          }),
           autoCreateWorkflow: args.autoCreateWorkflow,
-          idempotencyKey: args.idempotencyKey,
           overrides: args.overrides,
           conversationKey: deps.conversationKey,
           signal: deps.signal,
@@ -2096,6 +2108,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         canvasId: result.canvas.id,
       });
       return {
+        canvasRevision: result.canvas.revision,
         node: result.node,
         job: result.job,
         canvasId: result.canvas.id,
@@ -2106,13 +2119,17 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_run_workflow',
     title: 'Run Canvas Workflow',
-    description: 'Execute all nodes (or a subset of nodeIds) on a canvas in topological DAG dependency order.',
+    description: 'Run only the named nodes in dependency order. Provide non-empty nodeIds OR all:true for an explicitly authorized whole-canvas run.',
     inputShape: {
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
-      nodeIds: z.array(z.string()).optional(),
+      nodeIds: z.array(z.string().min(1)).min(1).optional(),
+      all: z.literal(true).optional(),
       concurrency: z.number().int().positive().max(8).optional(),
       stopOnError: z.boolean().optional(),
+      requiredProviderId: z.string().trim().min(1).max(100).optional()
+        .describe('Standalone MCP media source. Studio uses the user’s turn settings.'),
+      expectedRevision: EXPECTED_REVISION_SCHEMA,
       idempotencyKey: z.string().min(1).max(128).optional(),
     },
     handler: async (args, deps) => {
@@ -2120,8 +2137,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         String(args.projectId),
         args.canvasId,
         {
-          idempotencyKey: args.idempotencyKey,
-          nodeIds: args.nodeIds,
+          ...parseWorkflowScope(args),
+          ...(deps.turn?.executionOptions() ?? {
+            guarded: true,
+            expectedRevision: args.expectedRevision,
+            idempotencyKey: args.idempotencyKey,
+            requiredProviderId: args.requiredProviderId,
+          }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
           conversationKey: deps.conversationKey,
@@ -2508,6 +2530,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         createWorkflowProviderAdapter(deps.providers),
         projectId,
         {
+          expectedRevision: args.expectedRevision,
           signal: deps.signal,
           conversationKey: deps.conversationKey,
           text: sourceText || undefined,
@@ -2520,6 +2543,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       rememberCurrent(deps, result.project.id, result.canvas?.id);
       return {
         entities: result.entities,
+        canvasRevision: result.canvas?.revision,
         project: result.project,
         canvasId: result.canvas?.id,
         createdNodes: result.createdNodes,
@@ -2529,13 +2553,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_list_templates',
     title: 'List Workflow Templates',
-    description:
-      'List built-in and custom saved WorkflowTemplates (short-drama, comic-drama, lipsync, commercial, custom).',
+    description: `List built-in and custom saved WorkflowTemplates (${WORKFLOW_TEMPLATE_CATEGORIES.join(', ')}).`,
     readOnlyHint: true,
     inputShape: {
-      category: z
-        .enum(['short-drama', 'comic-drama', 'lipsync', 'commercial', 'custom'])
-        .optional(),
+      category: z.enum(WORKFLOW_TEMPLATE_CATEGORIES).optional(),
     },
     handler: async (args, deps) => {
       const tplStore = deps.templateStore ?? new TemplateStore();
@@ -2622,6 +2643,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined);
+      const guard = deps.turn;
+      if (guard) jobs = jobs.filter(job => guard.canAccessJob(job));
       if (args.status) {
         jobs = jobs.filter((j) => j.status === args.status);
       }
@@ -3004,14 +3027,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             status: 'completed',
             stage3d: nextStage,
           },
-        });
+        }, { expectedRevision: args.expectedRevision });
         emitEvent({
           type: 'canvas:updated',
           projectId,
           canvasId: added.canvas.id,
           payload: { canvas: added.canvas },
         });
-        return { node: added.node, stage3d: nextStage, created: true };
+        return { canvasRevision: added.canvas.revision, node: added.node, stage3d: nextStage, created: true };
       }
 
       deps.signal?.throwIfAborted();
@@ -3021,14 +3044,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           status: 'completed',
           stage3d: nextStage,
         },
-      });
+      }, { expectedRevision: args.expectedRevision });
       emitEvent({
         type: 'canvas:updated',
         projectId,
         canvasId: updated.canvas.id,
         payload: { canvas: updated.canvas },
       });
-      return { node: updated.node, stage3d: nextStage, created: false };
+      return { canvasRevision: updated.canvas.revision, node: updated.node, stage3d: nextStage, created: false };
     },
   },
 ];
@@ -3119,14 +3142,29 @@ export const OPENTV_MCP_RESOURCE_MAP = new Map<string, McpResourceDefinition>(
   OPENTV_MCP_RESOURCES.map((res) => [res.uri, res]),
 );
 
-export function listMcpToolSchemas(): Array<{
+const readTurnResult: McpToolDefinition = {
+  name: 'opentv_read_tool_result',
+  title: 'Read a partial result',
+  description: 'Read a page by callId and offset from readMore. Does not repeat the original tool.',
+  inputShape: { callId: z.string().min(1), offset: z.number().int().nonnegative().optional() },
+  readOnlyHint: true,
+  handler: async (args, deps) => {
+    if (!deps.turn) throw new Error('No active Studio turn.');
+    const page = deps.turn.progress.readPage(args);
+    if (page.error) throw new Error(String(page.error));
+    return page;
+  },
+};
+
+export function listMcpToolSchemas(scoped = false): Array<{
   name: string;
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }> {
-  return OPENTV_MCP_TOOLS.map((tool) => ({
+  const tools = scoped ? [...OPENTV_MCP_TOOLS, readTurnResult] : OPENTV_MCP_TOOLS;
+  return tools.map((tool) => ({
     name: tool.name,
     title: tool.title,
     description: tool.description,
@@ -3147,7 +3185,7 @@ export async function callOpenTvMcpTool(
 ): Promise<McpToolResultPayload> {
   const startedAt = Date.now();
   const transport = deps.transport ?? 'stdio';
-  const tool = OPENTV_MCP_TOOL_MAP.get(name);
+  const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
   if (!tool) {
     deps.tracker?.trackToolCallFinished({
       toolName: name,
@@ -3168,7 +3206,15 @@ export async function callOpenTvMcpTool(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
     deps.signal?.throwIfAborted();
-    const result = await tool.handler(parsed, deps);
+    const { turn } = deps;
+    const run = () => tool.handler(turn ? {
+      ...parsed, projectId: turn.binding.projectId, canvasId: turn.binding.canvasId,
+      expectedRevision: turn.binding.revision,
+    } : parsed, deps);
+    const output = turn
+      ? await turn.invoke(deps.projectStore, name.slice('opentv_'.length), parsed, run, id => deps.executor.getJob(id))
+      : await run();
+    const result = turn && tool !== readTurnResult ? turn.progress.onToolResult(name, output, randomUUID()) : output;
     deps.tracker?.trackToolCallFinished({
       toolName: name,
       transport,
@@ -3185,6 +3231,7 @@ export async function callOpenTvMcpTool(
     const message = needsLogin(error)
       ? accountHint(deps)
       : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
+    deps.turn?.progress.recordToolFailure(name, message);
     deps.tracker?.trackToolCallFinished({
       toolName: name,
       transport,

@@ -8,7 +8,9 @@ import { pipeline } from 'node:stream/promises';
 import type { Context } from 'hono';
 import { AgentImportError } from '../agents/turn-policy.ts';
 import { AgentTurnError } from '../agents/turn-error.ts';
-import { SessionCanvasMismatchError, SessionProviderMismatchError, TurnInProgressError } from '../agents/runtime.ts';
+import { AgentTurnNotSavedError, SessionCanvasMismatchError, SessionProviderMismatchError, StaleAgentSelectionError, TurnInProgressError } from '../agents/runtime.ts';
+import { AgentSettingsConflict } from '../agents/turn-decisions.ts';
+import { CanvasRevisionConflictError } from '../projects/store.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
@@ -18,6 +20,15 @@ import { NodeValidationError, type JobRetention, type WorkflowExecutor } from '.
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
+  if (error instanceof AgentSettingsConflict) return { status: 409, code: 'agent_settings_conflict' };
+  if (error instanceof StaleAgentSelectionError) return { status: 409, code: 'stale_agent_selection' };
+  if (error instanceof CanvasRevisionConflictError) {
+    return {
+      status: 409, code: error.code,
+      expectedRevision: error.expectedRevision, currentRevision: error.currentRevision,
+    };
+  }
   if (error instanceof SessionCanvasMismatchError) {
     return {
       status: 409, code: error.code, sessionId: error.sessionId,

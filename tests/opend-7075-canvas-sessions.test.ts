@@ -404,6 +404,10 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     const { url: baseUrl } = await handle.listen(0);
 
     // Deterministic offline mocks so native turns never wait on external model catalog fetches
+    // The composer also checks configured providers before submitting the first turn.
+    await handle.providers.upsertProvider({
+      id: 'mock', kind: 'openai-compatible', enabled: true, baseUrl: 'http://127.0.0.1:1/v1',
+    });
     // Include a non-atlascloud text model so signed-in dev environments without an AtlasCloud key also stay enabled offline.
     const offlineTextFallback = {
       ...CURATED_MODELS.find((m) => m.modality === 'text')!,
@@ -566,6 +570,8 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       }
 
       // 2. Click '+' to create Canvas 2 -> right Agent panel MUST show empty state with ZERO Canvas 1 history
+      const composer = '.otv-agent-composer-box textarea';
+      await page.type(composer, 'Unsent canvas 1 draft');
       sessionRequests.length = 0;
       await page.click('[data-testid="add-canvas-btn"]');
       await page.waitForFunction(
@@ -577,6 +583,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
 
       await page.waitForSelector('[data-testid="agent-empty-state"]', { timeout: 10_000 });
       const c2PanelText = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
+      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), '');
       assert.ok(!c2PanelText.includes('node-8dff98a1'), 'Canvas 2 must not display Canvas 1 node IDs');
       assert.ok(!c2PanelText.includes('雨夜追踪三镜短剧'), 'Canvas 2 must not display Canvas 1 prompt');
       assert.ok(
@@ -698,6 +705,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         { timeout: 10_000 },
       );
       const c1BackText = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
+      assert.equal(await page.$eval(composer, el => (el as HTMLTextAreaElement).value), 'Unsent canvas 1 draft');
       assert.ok(!c1BackText.includes('node-c2-shot01'), 'Canvas 1 must not show Canvas 2 reply');
 
       // 5b. Stale SSE snapshot for Canvas 1 MUST NOT overwrite newer Canvas 1 state

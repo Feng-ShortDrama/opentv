@@ -139,6 +139,7 @@ describe('Composer file handling & icon hygiene', () => {
       'Inspect attached files',
       [],
       [],
+      undefined,
       [
         shortScript,
         largeScript,

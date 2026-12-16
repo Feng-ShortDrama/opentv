@@ -18,8 +18,6 @@ import { createDiagnosticsZip } from './diagnostics.ts';
 import { optimizeNodePrompt } from './prompt-optimizer.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
-  AgentChoiceCardResponse,
-  AgentFollowUpMode,
   AgentPermissionMode,
   AgentTurnFeedback,
   AspectRatio,
@@ -31,7 +29,6 @@ import type {
   EditorTimelineState,
   LocalAgentInfo,
   MaterialCategory,
-  MentionItem,
   ModelModality,
   NodeType,
   ProjectMetadata,
@@ -46,7 +43,8 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { AgentRuntime, readSwitchedAgentModel } from './agents/runtime.ts';
+import { parseWorkflowScope } from '../shared/workflow-scope.ts';
+import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
 import {
@@ -88,7 +86,6 @@ import { computeUsageAnalytics } from './projects/analytics.ts';
 import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip } from './projects/archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
-  CanvasRevisionConflictError,
   inferAssetKindFromFilename,
   mimeTypeFromFilename,
   ProjectStore,
@@ -213,6 +210,29 @@ function validateLoopbackMcpEndpoint(rawUrl: string): string {
   return parsed.toString();
 }
 
+// The new asynchronous composer, queued follow-ups and the blocking API
+// share one contract. The client cannot supply a transport URL or signal.
+function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput | undefined {
+  const body = raw as SendAgentMessageInput;
+  if (!body || typeof body.content !== 'string'
+    || (body.mode !== undefined && !['auto', 'canvas-only', 'plan'].includes(body.mode))
+    || (body.permissionMode !== undefined && !['auto', 'on-request'].includes(body.permissionMode))
+    || (body.followUpMode !== undefined && !['queue', 'steer'].includes(body.followUpMode))
+    || (body.canvasId !== undefined && (typeof body.canvasId !== 'string' || !body.canvasId.trim()))
+    || (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string')
+    || (body.attachments !== undefined && !Array.isArray(body.attachments))
+    || (body.mentions !== undefined && !Array.isArray(body.mentions))
+    || (body.selectedNodeIds !== undefined && (!Array.isArray(body.selectedNodeIds)
+      || body.selectedNodeIds.some(id => typeof id !== 'string' || !id.trim())))) return;
+  const { content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+    selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId } = body;
+  return {
+    content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+    selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
+    attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
+  };
+}
+
 function isJsonRequest(req: Request): boolean {
   const ct = req.headers.get('content-type') || '';
   return ct.toLowerCase().includes('application/json');
@@ -294,6 +314,21 @@ export async function createServer(
     ...options.tracking,
   });
 
+  // Capture only the validated, consented identity at submission. A queued
+  // turn may run after the user has switched accounts or left the page.
+  function turnReporter(request: Request): SendAgentMessageInput['onTurnFinished'] {
+    try {
+      if (!tracker.isActive()) return;
+      const attribution = extractRequestTrackingContext(request);
+      if (attribution.dnt) return;
+      const userId = (options.tracking?.getUserId ?? getCachedAccountUserId)() ?? null;
+      const ctx = { ...attribution, userId };
+      return result => tracker.trackTurnFinished({ ...result, ctx });
+    } catch {
+      return;
+    }
+  }
+
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
@@ -303,6 +338,12 @@ export async function createServer(
   await cleanAbandonedExports(options.jobLimits?.tempRoot);
   const jobs = new HttpJobs(executor, options.jobLimits);
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
+  // The Studio CLI runs on the same machine as this server. Hosted clients
+  // can arrive through a different site, protocol and port.
+  const localMcpUrl = (address: string, port: number) => {
+    const loopback = address === 'localhost' ? 'localhost' : address.includes(':') ? '[::1]' : '127.0.0.1';
+    return `http://${loopback}:${port}/mcp`;
+  };
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
@@ -311,7 +352,7 @@ export async function createServer(
     providers,
     executor,
     templateStore,
-    mcpUrl: `${currentBaseUrl}/mcp`,
+    mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
   });
 
@@ -332,17 +373,6 @@ export async function createServer(
     }
     if (err instanceof ProjectSchemaError) {
       return c.json({ error: err.message }, 400);
-    }
-    if (err instanceof CanvasRevisionConflictError) {
-      return c.json(
-        {
-          error: err.message,
-          code: err.code,
-          expectedRevision: err.expectedRevision,
-          currentRevision: err.currentRevision,
-        },
-        409,
-      );
     }
     if (err instanceof McpSetupError) {
       return c.json(
@@ -834,7 +864,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
-    > & { expectedRevision?: string; preserveLipsyncConflicts?: boolean };
+    > & { expectedRevision?: string; clientSaveId?: string; preserveLipsyncConflicts?: boolean };
     const headerRevision = c.req
       .header('if-match')
       ?.trim()
@@ -865,7 +895,11 @@ export async function createServer(
       type: 'canvas:updated',
       projectId,
       canvasId,
-      payload: { canvas },
+      payload: {
+        canvas,
+        ...(typeof body.clientSaveId === 'string' && /^[\w-]{1,64}$/.test(body.clientSaveId)
+          ? { clientSaveId: body.clientSaveId } : {}),
+      },
     });
     return c.json({ canvas });
   });
@@ -899,7 +933,7 @@ export async function createServer(
       projectId,
       payload: { project },
     });
-    return c.json({ ok: true, activeCanvasId: result.activeCanvasId });
+    return c.json({ ok: true, activeCanvasId: result.activeCanvasId, project });
   });
 
   // ==================== ASSETS ====================
@@ -1262,7 +1296,10 @@ export async function createServer(
       typeof rawBody.idempotencyKey === 'string' ? rawBody.idempotencyKey.trim() : undefined;
     const headerIdempotencyKey = c.req.header('idempotency-key')?.trim() || undefined;
     const idempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
-    const { idempotencyKey: _ignoredKey, ...overrides } = rawBody;
+    const { idempotencyKey: _ignoredKey, expectedRevision, ...overrides } = rawBody;
+    if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
+      return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'node', projectId, canvasId, nodeId, cancellable: true }, async ({ jobId, signal }) => {
       const startedAt = Date.now();
@@ -1271,6 +1308,7 @@ export async function createServer(
         const result = await executor.runNode(projectId, canvasId, nodeId, {
           jobId,
           idempotencyKey,
+          expectedRevision,
           overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         });
         const outcome =
@@ -1310,11 +1348,16 @@ export async function createServer(
     if (!Number.isFinite(index)) {
       return c.json({ error: 'Invalid take index' }, 400);
     }
+    const { expectedRevision } = await c.req.json<{ expectedRevision?: string }>().catch(() => ({ expectedRevision: undefined }));
+    if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
+      return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
     const result = await executor.selectNodeTake(
       projectId,
       canvasId,
       nodeId,
       index,
+      expectedRevision,
     );
     return c.json(result);
   });
@@ -1325,9 +1368,20 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       idempotencyKey?: string;
       nodeIds?: string[];
+      all?: boolean;
+      expectedRevision?: string;
       concurrency?: number;
       stopOnError?: boolean;
     };
+    let scope;
+    try {
+      scope = parseWorkflowScope(body);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+    if (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string') {
+      return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
     const ctx = extractRequestTrackingContext(c.req.raw);
@@ -1337,7 +1391,8 @@ export async function createServer(
         const result = await executor.runWorkflow(projectId, canvasId, {
           jobId,
           idempotencyKey,
-          nodeIds: body.nodeIds,
+          ...scope,
+          expectedRevision: body.expectedRevision,
           concurrency: body.concurrency,
           stopOnError: body.stopOnError,
         });
@@ -2348,25 +2403,11 @@ export async function createServer(
   api.post('/projects/:id/agent/sessions/:sid/turn', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
-    const body = (await c.req.json()) as {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: 'auto' | 'plan' | 'canvas-only';
-      permissionMode?: AgentPermissionMode;
-      followUpMode?: AgentFollowUpMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-      choiceCardResponse?: AgentChoiceCardResponse;
-      requestId?: string;
-      canvasId?: string;
-    };
-    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const body = readAgentInput(await c.req.json(), c.req.param('id'));
+    if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const result = await agentRuntime.startTurn(projectId, sessionId, {
       ...body,
-      mcpUrl: `${origin}/mcp`,
+      onTurnFinished: turnReporter(c.req.raw),
     });
     return c.json(result);
   });
@@ -2415,23 +2456,12 @@ export async function createServer(
   });
 
   api.post('/projects/:id/agent/sessions/:sid/queue', async (c) => {
-    const body = (await c.req.json()) as {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: 'auto' | 'plan' | 'canvas-only';
-      permissionMode?: AgentPermissionMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-      requestId?: string;
-      canvasId?: string;
-    };
+    const body = readAgentInput(await c.req.json(), c.req.param('id'));
+    if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const session = await agentRuntime.enqueueMessage(
       c.req.param('id'),
       c.req.param('sid'),
-      body,
+      { ...body, onTurnFinished: turnReporter(c.req.raw) },
     );
     return c.json({ session });
   });
@@ -2570,66 +2600,23 @@ export async function createServer(
   api.post('/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
-    const body = (await c.req.json()) as {
-      content: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: 'auto' | 'plan' | 'canvas-only';
-      permissionMode?: AgentPermissionMode;
-      followUpMode?: AgentFollowUpMode;
-      mentions?: MentionItem[];
-      attachments?: AssetRef[];
-      selectedNodeIds?: string[];
-      choiceCardResponse?: AgentChoiceCardResponse;
-      canvasId?: string;
-    };
-    const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const body = readAgentInput(await c.req.json(), projectId);
+    if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const input = await agentRuntime.validateMessage(projectId, sessionId, {
-      content: body.content,
-      agentId: body.agentId,
-      modelId: body.modelId,
-      reasoning: body.reasoning,
-      mode: body.mode,
-      permissionMode: body.permissionMode,
-      followUpMode: body.followUpMode,
-      mentions: body.mentions,
-      attachments: body.attachments?.map((asset) => storedAsset(asset, projectId)),
-      selectedNodeIds: body.selectedNodeIds,
-      choiceCardResponse: body.choiceCardResponse,
-      canvasId: body.canvasId,
-      mcpUrl: `${origin}/mcp`,
+      ...body, onTurnFinished: turnReporter(c.req.raw),
     });
-    const startedAt = Date.now();
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    const finished = (outcome: 'success' | 'failure', error?: unknown) => {
-      tracker.trackTurnFinished({
-        agentId: body.agentId, mode: body.mode, durationMs: Date.now() - startedAt, outcome, error, ctx,
-      });
-    };
     const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
     let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
     return jobs.run(c, { kind: 'agent-message', projectId }, async ({ signal, jobId }) => {
-      try {
-        const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
-          ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
-        }));
-        finished('success');
-        return { session };
-      } catch (error) {
-        finished('failure', error);
-        throw error;
-      }
+      const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
+        ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
+      }));
+      return { session };
     }, 200, asyncReceipt ? async signal => {
-      try {
-        turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
-        // The job observes this same promise on the next event loop tick.
-        void turn.completion.catch(() => {});
-        return { sessionId: turn.sessionId, messageId: turn.messageId };
-      } catch (error) {
-        finished('failure', error);
-        throw error;
-      }
+      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
+      // The job observes this same promise on the next event loop tick.
+      void turn.completion.catch(() => {});
+      return { sessionId: turn.sessionId, messageId: turn.messageId };
     } : undefined);
   });
 
@@ -2934,7 +2921,7 @@ export async function createServer(
           actualPort = addr.port;
         }
         currentBaseUrl = `http://${targetHost}:${actualPort}`;
-        agentRuntime.setMcpUrl(`${currentBaseUrl}/mcp`);
+        agentRuntime.setMcpUrl(localMcpUrl(targetHost, actualPort));
         resolve();
       };
       server.once('error', onError);

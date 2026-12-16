@@ -381,6 +381,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
       templatesPath: path.join(dir, 'templates.json'),
+      prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR,
       enableWatcher: false,
       writeRuntimeState: false,
@@ -439,27 +440,42 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       }
       assert.equal(projects.filter((src) => src.startsWith('/stills/project-')).length, 2);
       await page.click('[data-testid="nav-home"]');
-      const featured = await covers('.otv-featured-card img', 10);
+      const featured = await covers('.otv-featured-card img:not(.otv-cover-blur)', 10);
       assert.equal(new Set(featured).size, featured.length - 1);
-      const sources = await page.$$eval('.otv-featured-card img', imgs => imgs.map(img => img.getAttribute('src')));
+      const sources = await page.$$eval('.otv-featured-card img:not(.otv-cover-blur)', (imgs) =>
+        imgs.map((img) => img.getAttribute('src')),
+      );
       assert.ok(sources.every((src, i) => i === 0 || src !== sources[i - 1]));
       assert.ok(featured.every((src) => !src.startsWith('/stills/project-')));
-      const captions = await page.$$eval('.otv-featured-copy', (cards) =>
-        cards.map((card) => ({ title: card.querySelector('h3')?.textContent, details: card.querySelector('span')?.textContent })),
+      const captions = await page.$$eval('.otv-featured-card', (cards) =>
+        cards.map((card) => ({
+          mode: card.getAttribute('data-mode'),
+          title: card.querySelector('.otv-featured-copy h3')?.textContent,
+          details: card.querySelector('.otv-featured-meta-text')?.textContent,
+        })),
       );
       assert.equal(captions.length, featured.length);
-      assert.match(captions[0].title ?? '', /^Neon Rain/);
-      assert.equal(captions.filter(card => card.title === 'Second cut').length, 2);
+      const neonTitle = await page.$eval(
+        '[data-testid="featured-case-case-neon-rain"]',
+        (el) => el.closest('article')?.querySelector('.otv-featured-copy h3')?.textContent,
+      );
+      assert.match(neonTitle ?? '', /^Neon Rain/);
+      assert.equal(captions.some((card) => card.title === '都市悬疑短剧'), false);
+      assert.equal(captions.filter((card) => card.title === 'Second cut').length, 2);
       assert.ok(captions.every((card, i) => i === 0 || card.title !== captions[i - 1].title));
-      for (const { title, details } of captions) {
+      for (const { mode, title, details } of captions) {
         assert.ok(title?.trim());
-        assert.match(details ?? '', /^\d+ (节点|nodes) · .+ · .+/);
+        if (mode === 'agent-remix') {
+          assert.match(details ?? '', /^(AI 复刻|AI Remix) · .+ · .+/);
+        } else {
+          assert.match(details ?? '', /^(含画布|Canvas) · \d+ (节点|nodes) · .+/);
+        }
       }
       await page.click('.otv-featured-tab:last-child');
-      assert.equal((await covers('.otv-featured-card img', 2)).length, 2);
+      assert.equal((await covers('.otv-featured-card img:not(.otv-cover-blur)', 1)).length, 1);
       await page.click('.otv-featured-header > button');
       await page.waitForSelector('[data-testid="remix-template-saved"]');
-      const library = await covers('.otv-featured-card img', featured.length);
+      const library = await covers('.otv-featured-card img:not(.otv-cover-blur)', featured.length);
       assert.deepEqual(library, featured);
       await page.goto(`${url}/projects`);
       await waitForGenerated();
@@ -694,7 +710,13 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.click(input);
       await page.keyboard.type('discard again');
       await page.waitForSelector(retry);
+      const creating = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`)
+        && r.request().method() === 'POST' && r.ok());
       await page.click('[data-testid="tab-add-project-btn"]');
+      const { project: created } = await (await creating).json();
+      await page.waitForFunction(({ id, name }) => location.pathname.includes('/' + id + '/')
+        && document.querySelector('.otv-tab-pill.active')?.getAttribute('title') === name,
+      {}, { id: created.id, name: created.name });
       await page.waitForSelector('.otv-tab-pill:not(.active)');
       await page.waitForSelector(input, { hidden: true });
       await page.waitForFunction(id => !location.pathname.includes('/' + id + '/'), {}, project.id);
