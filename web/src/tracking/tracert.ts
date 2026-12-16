@@ -81,15 +81,14 @@ interface TrackingEventDraftLike {
   readonly [key: string]: unknown;
 }
 
-declare const __OPENTV_MOUNTED__: boolean;
-const isMountedProduct = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
-
 // Only standalone owns the browser SDK. The mounted entry leaves analytics
 // to its host and never imports the client or accumulates a local queue.
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 type TrackingLoader = () => Promise<typeof import('./tracert-client')>;
 let loadTracking: TrackingLoader | undefined;
 export function registerTrackingLoader(loader: TrackingLoader): void {
-  if (isMountedProduct) return;
+  if (mounted) return;
   loadTracking = loader;
 }
 
@@ -137,7 +136,7 @@ let currentLocale = 'zh';
 let latestAccount: AccountStatus | null = null;
 let lastIdentifiedUserId: string | null = null;
 let bootQueue: QueuedEvent[] = [];
-let pendingInitialLanding: RawLandingSnapshot | null = isMountedProduct ? null : captureInitialLanding();
+let pendingInitialLanding: RawLandingSnapshot | null = mounted ? null : captureInitialLanding();
 let lastSeenLocationSearch: string | null = null;
 let utmSyncedOnce = false;
 let currentUtmSnapshot: UtmAttributionSnapshot = EMPTY_UTM_SNAPSHOT;
@@ -309,7 +308,7 @@ function notifyStatusListeners(): void {
 }
 
 export function subscribeTrackingStatus(listener: () => void): () => void {
-  if (isMountedProduct) return () => {};
+  if (mounted) return () => {};
   statusListeners.add(listener);
   return () => {
     statusListeners.delete(listener);
@@ -317,12 +316,12 @@ export function subscribeTrackingStatus(listener: () => void): () => void {
 }
 
 export function detectClientSurface(): ClientSurface {
-  if (isMountedProduct) return 'web';
+  if (mounted) return 'web';
   return getHost().surface;
 }
 
 export function isBrowserDntEnabled(): boolean {
-  if (isMountedProduct) return false;
+  if (mounted) return false;
   try {
     if (typeof navigator === 'undefined') return false;
     return (
@@ -614,7 +613,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
 }
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
-  if (isMountedProduct || !loadTracking) return;
+  if (mounted || !loadTracking) return;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
@@ -646,7 +645,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 }
 
 export function syncTrackingConsent(enabled: boolean): void {
-  if (isMountedProduct || !loadTracking) return;
+  if (mounted || !loadTracking) return;
   consentEnabled = Boolean(enabled);
   if (consentEnabled !== true || isBrowserDntEnabled()) {
     bootQueue = [];
@@ -668,7 +667,7 @@ export function syncTrackingConsent(enabled: boolean): void {
 }
 
 export function syncTrackingIdentity(account: AccountStatus | null): void {
-  if (isMountedProduct) return;
+  if (mounted) return;
   latestAccount = account;
   if (lensClient && shouldCollectNow()) {
     applyIdentity(lensClient, account);
@@ -676,7 +675,7 @@ export function syncTrackingIdentity(account: AccountStatus | null): void {
 }
 
 export function syncTrackingLocale(locale: string): void {
-  if (isMountedProduct) return;
+  if (mounted) return;
   currentLocale = locale;
   if (lensClient && shouldCollectNow()) {
     try {
@@ -692,7 +691,7 @@ export function trackEvent(
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (isMountedProduct || !loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
+  if (mounted || !loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
   if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked || isViteDevBlockedForProd(runtimeConfig))) return;
 
   const surface = detectClientSurface();
@@ -739,7 +738,7 @@ export function trackUiClick<A extends UiClickArea>(
   element: UiClickElement<A>,
   properties?: Record<string, unknown> & { readonly nav_target?: TrackingNavTarget },
 ): void {
-  if (isMountedProduct) return;
+  if (mounted) return;
   const spec = getUiClickSpec(area, element);
   const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
   const derivedWorkId =
@@ -763,7 +762,7 @@ export function trackElementViewed<A extends UiViewArea>(
   element: UiViewElement<A>,
   properties?: Record<string, unknown>,
 ): void {
-  if (isMountedProduct) return;
+  if (mounted) return;
   const spec = getUiViewSpec(area, element);
   const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
   const derivedWorkId =
@@ -789,7 +788,7 @@ export function trackDraftEdited(
     readonly work_id?: string;
   },
 ): void {
-  if (isMountedProduct) return;
+  if (mounted) return;
   trackEvent('draft_edited', {
     page: currentTrackingPage(properties.page),
     area,
@@ -800,7 +799,7 @@ export function trackDraftEdited(
 }
 
 export function getTrackingRuntimeStatus(): WebTrackingStatus {
-  if (isMountedProduct) return MOUNTED_DISABLED_STATUS;
+  if (mounted) return MOUNTED_DISABLED_STATUS;
   if (!cachedStatusSnapshot) {
     cachedStatusSnapshot = buildStatusSnapshot();
   }
@@ -808,7 +807,7 @@ export function getTrackingRuntimeStatus(): WebTrackingStatus {
 }
 
 export function isOutboundAttributionAllowed(): boolean {
-  if (isMountedProduct) return false;
+  if (mounted) return false;
   return getTrackingRuntimeStatus().active;
 }
 
@@ -817,19 +816,19 @@ export function createTrackingEntryId(): string {
 }
 
 export function getTrackingAttributionHeaders(): Record<string, string> {
-  if (isMountedProduct || !loadTracking || !shouldCollectNow()) return {};
+  if (mounted || !loadTracking || !shouldCollectNow()) return {};
   return buildUtmSnapshotHeaders(syncInboundUtmAttribution());
 }
 
 export function getCurrentUtmSnapshot(): UtmAttributionSnapshot {
-  if (isMountedProduct) return EMPTY_UTM_SNAPSHOT;
+  if (mounted) return EMPTY_UTM_SNAPSHOT;
   return currentUtmSnapshot;
 }
 
 export function buildAttributedOutboundUrl(
   input: Omit<OutboundAttributionInput, 'telemetryEnabled' | 'locale'> & { locale?: string },
 ): BuiltOutboundLink {
-  if (isMountedProduct) {
+  if (mounted) {
     return buildOpenDesignOutboundUrl({
       ...input,
       locale: input.locale ?? currentLocale,
@@ -853,7 +852,7 @@ export function trackOutboundClick<A extends UiClickArea>(input: {
   page?: OpenTvTrackingPage;
 }): void {
   // Never emit or queue an entry_id click if the navigated URL was degraded to a clean unattributed URL.
-  if (isMountedProduct || !input.link.attributed) return;
+  if (mounted || !input.link.attributed) return;
   const spec = getUiClickSpec(input.area, input.element);
   const pathname = typeof window !== 'undefined' ? window.location.pathname : undefined;
   const derivedWorkId = input.workId ?? resolveTrackingWorkIdFromPath(pathname);
@@ -882,7 +881,7 @@ export function trackOutboundClick<A extends UiClickArea>(input: {
 }
 
 export async function flushWebTracking(timeoutMs = 2000): Promise<void> {
-  if (isMountedProduct || !lensClient || !shouldCollectNow()) return;
+  if (mounted || !lensClient || !shouldCollectNow()) return;
   try {
     await lensClient.flush({ timeoutMs });
   } catch {
