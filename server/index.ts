@@ -2600,20 +2600,22 @@ export async function createServer(
   api.post('/projects/:id/agent/sessions/:sid/messages', async (c) => {
     const projectId = c.req.param('id');
     const sessionId = c.req.param('sid');
-    const body = readAgentInput(await c.req.json(), projectId);
+    const raw = await c.req.json<{ stagePrompt?: unknown }>();
+    const body = readAgentInput(raw, projectId);
     if (!body) return c.json({ error: 'Invalid agent request.' }, 400);
     const input = await agentRuntime.validateMessage(projectId, sessionId, {
       ...body, onTurnFinished: turnReporter(c.req.raw),
     });
     const asyncReceipt = c.req.query('wait') === '0' || c.req.query('async') === '1';
+    const stagePrompt = !asyncReceipt && typeof raw.stagePrompt === 'string' ? raw.stagePrompt : undefined;
     let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
     return jobs.run(c, { kind: 'agent-message', projectId }, async ({ signal, jobId }) => {
       const session = await (turn?.completion ?? agentRuntime.sendMessage(projectId, sessionId, {
         ...input, signal: jobId ? signal : AbortSignal.any([signal, c.req.raw.signal]),
       }));
       return { session };
-    }, 200, asyncReceipt ? async signal => {
-      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal });
+    }, 200, asyncReceipt || stagePrompt ? async signal => {
+      turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal, stagePrompt });
       // The job observes this same promise on the next event loop tick.
       void turn.completion.catch(() => {});
       return { sessionId: turn.sessionId, messageId: turn.messageId };

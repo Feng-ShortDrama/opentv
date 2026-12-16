@@ -41,6 +41,14 @@ export class TurnGuard {
     this.progress = new TurnProgress(turn);
   }
 
+  // Consuming the dock seed is our own revision-checked write, just like a
+  // tool commit. Keep both live tool calls and queued messages on that chain.
+  recordStageConsumption(canvasId: string, from: string, to: string) {
+    if (this.binding.canvasId !== canvasId || this.binding.revision !== from) return;
+    this.committedFrom.add(from);
+    this.binding.revision = to;
+  }
+
   // A queued request may have observed any step in this turn's chain of
   // successful writes. Never move a baseline to a revision merely read back.
   advanceQueue(session: Pick<AgentSession, 'projectId' | 'queuedMessages'>) {

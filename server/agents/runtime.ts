@@ -216,6 +216,7 @@ export interface SendAgentMessageInput {
   choiceCardResponse?: AgentChoiceCardResponse;
   requestId?: string;
   receiptId?: string;
+  stagePrompt?: string;
   mcpUrl?: string;
   signal?: AbortSignal;
 }
@@ -4060,6 +4061,10 @@ ${choiceHint}
       session.queuedMessages = session.queuedMessages.filter(q => q !== item);
       throw new AgentTurnNotSavedError('Could not queue the message.', { cause: error });
     }
+    if (input.stagePrompt) {
+      const active = this.activeRuns.get(runKey(projectId, sessionId));
+      if (active) await this.consumeStagePrompt(canvas, input, active.guard);
+    }
     if (input.onTurnFinished) {
       const key = JSON.stringify([session.projectId, session.id]);
       const pending = this.queuedReports.get(key) ?? new Map<string, TurnReporter>();
@@ -4121,8 +4126,26 @@ ${choiceHint}
     });
   }
 
+  private async consumeStagePrompt(canvas: CanvasDocument, input: SendAgentMessageInput, guard: TurnGuard) {
+    const nodeId = input.selectedNodeIds?.[0];
+    if (!nodeId || input.selectedNodeIds?.length !== 1 || !input.expectedRevision) return;
+    const node = canvas.nodes.find(n => n.id === nodeId);
+    if (node?.type !== 'stage3d' || node.data.prompt !== input.stagePrompt) return;
+    try {
+      const saved = await this.projectStore.updateNode(canvas.projectId, canvas.id, nodeId,
+        { data: { prompt: '' } }, { expectedRevision: input.expectedRevision });
+      guard.recordStageConsumption(canvas.id, input.expectedRevision, saved.canvas.revision!);
+      emitEvent({ type: 'canvas:updated', projectId: canvas.projectId, canvasId: canvas.id, payload: { canvas: saved.canvas } });
+    } catch {
+      // A concurrent edit must not turn an already persisted message into a
+      // rejection. The dock can retry cleanup on completion.
+    }
+  }
+
   async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
-    const messageId = 'msg-' + randomUUID();
+    // The dock waits for acceptance but still allows queueing. Only explicit
+    // SSE correlation requests reserve a message ID and reject busy sessions.
+    const messageId = input.stagePrompt ? undefined : 'msg-' + randomUUID();
     const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId });
     const run = this.activeRuns.get(runKey(projectId, sessionId));
     const completion = run ? run.promise.then(result => result.session) : Promise.resolve(started.session);
@@ -4336,6 +4359,9 @@ ${choiceHint}
     };
     session.updatedAt = new Date().toISOString();
     await this.saveSession(session);
+    // Commit the seed only after the user message is durable and before
+    // inference can issue a write against this turn's canvas revision.
+    if (input.stagePrompt) await this.consumeStagePrompt(canvas, input, guard);
     this.emitSessionSnapshot(session, true);
 
     const runEntry: ActiveRunEntry = {
