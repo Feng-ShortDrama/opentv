@@ -556,7 +556,7 @@ test('later checks retain a staged Mac or NSIS update while AppImage still annou
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system') {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', previousHome) {
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
@@ -577,8 +577,8 @@ describe('desktop update entry points', () => {
     ipcRenderer.invoke = async (channel, ...args) => handlers.get(channel)(event, ...args);
     let bridge;
     let menu;
-    const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
-    t.after(() => rm(home, { recursive: true, force: true }));
+    const home = previousHome ?? await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
+    if (!previousHome) t.after(() => rm(home, { recursive: true, force: true }));
     const config = path.join(home, 'config.json');
     await writeFile(config, JSON.stringify({ settings: { locale } }));
     env = { ...env, OPENTV_CONFIG_PATH: config };
@@ -686,7 +686,7 @@ describe('desktop update entry points', () => {
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
-      electron, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
+      home, electron, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
@@ -716,6 +716,19 @@ describe('desktop update entry points', () => {
     const marker = JSON.parse(await readFile(path.join(logs, 'crash-marker.json'), 'utf8'));
     assert.equal(marker.incidentId, electron.crashOptions.globalExtra['sentry[tags][incident_id]']);
     assert.equal(marker.role, 'gpu');
+  });
+
+  test('the next launch keeps a sidecar signal instead of replacing it with a generic unclean exit', async t => {
+    const first = await desktopFixture(t, 'linux', false);
+    first.electron.dialog.showMessageBox = async () => ({ response: 0 });
+    first.sidecarDiagnostics.exited(null, 'SIGSEGV');
+    const marker = path.join(first.logs, 'crash-marker.json');
+    const original = JSON.parse(await readFile(marker, 'utf8'));
+    assert.equal(original.role, 'sidecar');
+    assert.equal(original.reason, 'SIGSEGV');
+    // Simulate losing the shell before will-quit can mark the session inactive.
+    await desktopFixture(t, 'linux', false, undefined, {}, 'system', first.home);
+    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), original);
   });
 
   test('known network noise is ignored and fatal exceptions rethrow only after removing the handler', async t => {

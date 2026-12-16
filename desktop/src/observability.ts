@@ -15,7 +15,7 @@ declare const __OPENTV_NATIVE_REPORTS__: boolean;
 type Marker = { incidentId: string; reason: string; role: Role; timestamp: string };
 function previousMarker(value: Marker | null): Marker | undefined {
   if (!value || !/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(value.incidentId) ||
-      !/^[a-z_-]{1,40}$/.test(value.reason) || !Number.isFinite(Date.parse(value.timestamp)) ||
+      !/^(?:[a-z_-]{1,40}|SIG[A-Z0-9]{1,20})$/.test(value.reason) || !Number.isFinite(Date.parse(value.timestamp)) ||
       !['main', 'sidecar', 'renderer', 'gpu', 'child'].includes(value.role)) return;
   return { incidentId: value.incidentId, reason: value.reason, role: value.role, timestamp: new Date(value.timestamp).toISOString() };
 }
