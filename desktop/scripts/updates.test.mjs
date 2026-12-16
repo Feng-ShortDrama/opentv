@@ -658,7 +658,8 @@ describe('desktop update entry points', () => {
         async loadURL(url) {
           window = this;
           await startup.load?.promise;
-          if (url.includes('/projects/')) throw new Error('ERR_ABORTED');
+          this.url = url;
+          if (url.endsWith('/projects/x/canvas')) throw new Error('ERR_ABORTED');
         }
       },
       autoUpdater: new EventEmitter(),
@@ -740,6 +741,20 @@ describe('desktop update entry points', () => {
       native: electron.autoUpdater, get checks() { return checks; },
     };
   }
+
+  test('a second launch routes CLI targets and deep links through the same save guard', async t => {
+    const { app, actions, window } = await desktopFixture(t, 'linux', false);
+    for (const [args, route] of [
+      [['--open-project', 'p1', '--open-canvas', 'c1'], '/projects/p1/canvas/c1'],
+      [['--open-view=settings'], '/settings/providers'],
+      [['--', 'opendesign-tv://open?project=p2'], '/projects/p2/canvas'],
+    ]) {
+      app.emit('second-instance', {}, ['opentv', ...args], process.cwd());
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(window.url, 'http://localhost' + route);
+      assert.deepEqual(actions.splice(0), ['save']);
+    }
+  });
 
   test('aborted deep links report navigation errors in the current language', async t => {
     for (const [locale, prefix] of [['en-US', 'Could not open link'], ['zh-CN', '无法打开链接'],
@@ -1152,6 +1167,20 @@ test('a broken shutdown channel falls back to SIGTERM without waiting for SIGKIL
     await manager.stop(100);
     assert.deepEqual(signals, ['SIGTERM']);
   }
+});
+
+test('start reuses an already-running sidecar instead of spawning a duplicate', async () => {
+  const manager = new DesktopSidecarManager({ appRoot: '/nonexistent-app-root', projectsDir: '/' });
+  const child = Object.assign(new EventEmitter(), { exitCode: null });
+  manager.child = child;
+  manager._origin = 'http://127.0.0.1:4321';
+  manager._appUrl = 'http://127.0.0.1:4321';
+  assert.equal(manager.isRunning(), true);
+  const expected = { appUrl: 'http://127.0.0.1:4321', apiOrigin: 'http://127.0.0.1:4321', managed: true };
+  assert.deepEqual(await manager.start(), expected);
+  assert.equal(manager.child, child);
+  assert.deepEqual(await manager.ensureStarted(), expected);
+  assert.equal(manager.child, child);
 });
 
 function leaveFixture(flush, confirmDiscard) {

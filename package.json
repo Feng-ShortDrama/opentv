@@ -45,6 +45,7 @@
     "dev:server": "node --experimental-strip-types server/index.ts --dev",
     "dev:web": "vite --config web/vite.config.ts",
     "start": "node --experimental-strip-types server/index.ts",
+    "cli": "node --experimental-strip-types cli/index.ts",
     "mcp": "node --experimental-strip-types mcp/index.ts",
     "setup": "node --experimental-strip-types scripts/setup-mcp.ts",
     "mcp:setup": "node --experimental-strip-types scripts/setup-mcp.ts",

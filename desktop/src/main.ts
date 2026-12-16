@@ -79,6 +79,60 @@ const inventory = createInventory({
     API_ENV === 'test' ? 'test' : '.'),
   runtime: resolveRuntimeStatePath(),
 });
+
+interface DesktopOpenTarget {
+  projectId?: string;
+  canvasId?: string;
+  view?: string;
+}
+
+function parseOpenTargetArgs(argv: readonly string[]): DesktopOpenTarget | null {
+  let projectId: string | undefined;
+  let canvasId: string | undefined;
+  let view: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--open-project' && argv[i + 1]) {
+      projectId = argv[++i];
+    } else if (token?.startsWith('--open-project=')) {
+      projectId = token.slice('--open-project='.length);
+    } else if (token === '--open-canvas' && argv[i + 1]) {
+      canvasId = argv[++i];
+    } else if (token?.startsWith('--open-canvas=')) {
+      canvasId = token.slice('--open-canvas='.length);
+    } else if (token === '--open-view' && argv[i + 1]) {
+      view = argv[++i];
+    } else if (token?.startsWith('--open-view=')) {
+      view = token.slice('--open-view='.length);
+    }
+  }
+  if (!projectId && !view) return null;
+  return {
+    ...(projectId ? { projectId } : {}),
+    ...(canvasId ? { canvasId } : {}),
+    ...(view ? { view } : {}),
+  };
+}
+
+function desktopTargetRoute(target: DesktopOpenTarget): string {
+  if (target.projectId) {
+    const base = `/projects/${encodeURIComponent(target.projectId)}/canvas`;
+    return target.canvasId ? `${base}/${encodeURIComponent(target.canvasId)}` : base;
+  }
+  const viewPaths: Record<string, string> = {
+    home: '/',
+    projects: '/projects',
+    assets: '/assets',
+    plugins: '/plugins',
+    featured: '/featured',
+    settings: '/settings/providers',
+    canvas: '/',
+  };
+  return target.view && Object.hasOwn(viewPaths, target.view) ? viewPaths[target.view] : '/';
+}
+
+let pendingOpenTarget: DesktopOpenTarget | null = parseOpenTargetArgs(process.argv.slice(1));
+
 const sidecar = new DesktopSidecarManager({
   resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
@@ -86,6 +140,29 @@ const sidecar = new DesktopSidecarManager({
   projectsDir,
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
+  onFocusStudio: (payload) => {
+    if (shutdown.active) return;
+    const target: DesktopOpenTarget | null =
+      payload.projectId || payload.view
+        ? {
+            ...(payload.projectId ? { projectId: payload.projectId } : {}),
+            ...(payload.canvasId ? { canvasId: payload.canvasId } : {}),
+            ...(payload.view ? { view: payload.view } : {}),
+          }
+        : null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      focusMainWindow(mainWindow);
+      // If SSE was paused/disconnected (e.g. hidden tab), navigate directly.
+      if (target && payload.activeClients === 0) {
+        enqueue({ route: desktopTargetRoute(target) });
+      }
+    } else if (app.isReady()) {
+      if (target) {
+        pendingOpenTarget = target;
+      }
+      void openMainWindow();
+    }
+  },
 });
 
 function readDesktopPreferences() {
@@ -105,7 +182,7 @@ let startupFailed = false;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 const pending: Activation[] = [];
-const initial = findActivation(process.argv.slice(1), Boolean(candidate));
+const initial = pendingOpenTarget ? undefined : findActivation(process.argv.slice(1), Boolean(candidate));
 if (initial) pending.push(initial);
 let draining = false;
 let opening: Promise<void> | undefined;
@@ -614,8 +691,12 @@ async function createMainWindow(preferences: typeof startupPreferences): Promise
     return { action: 'deny' };
   });
 
+  const initialUrl = pendingOpenTarget
+    ? new URL(desktopTargetRoute(pendingOpenTarget), started.appUrl).href
+    : started.appUrl;
+  pendingOpenTarget = null;
   try {
-    await win.loadURL(started.appUrl);
+    await win.loadURL(initialUrl);
   } catch (error) {
     if (closing || win.isDestroyed()) return;
     throw error;
@@ -664,9 +745,12 @@ function focusMainWindow(win: BrowserWindow): void {
 }
 
 app.on('second-instance', (_event, argv, cwd) => {
-  if (mainWindow && !mainWindow.isDestroyed()) focusMainWindow(mainWindow);
-  const activation = findActivation(argv.slice(1), Boolean(candidate), cwd);
+  const args = argv.slice(1);
+  const target = parseOpenTargetArgs(args);
+  const activation = target ? { route: desktopTargetRoute(target) } : findActivation(args, Boolean(candidate), cwd);
   if (activation) enqueue(activation);
+  else if (mainWindow && !mainWindow.isDestroyed()) focusMainWindow(mainWindow);
+  else if (app.isReady() && !shutdown.active) void openMainWindow();
 });
 
 app.on('window-all-closed', () => {
