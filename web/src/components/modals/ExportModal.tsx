@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronLeft,
@@ -11,10 +11,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { Dialog } from '@base-ui/react/dialog';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { AssetItem, AssetRef } from '@shared/types';
+import { PortalContainer } from '../../productRoot';
 import { api } from '../../api/client';
 import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -41,6 +43,7 @@ function Preview({ asset, url, zh }: { asset: AssetRef; url: string; zh: boolean
 
 export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModalTab }) {
   const t = useI18n();
+  const filenameRef = useRef<HTMLInputElement>(null);
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const project = useAppStore(s => s.getActiveProject());
   const canvas = useAppStore(s => s.getActiveCanvas());
@@ -180,16 +183,16 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const modalTitle =
     tab === 'video' && result ? (zh ? '成片已导出' : 'Export complete') : t.modals.exportTitle;
 
-  return (
-    <div className="otv-modal-backdrop" data-testid="export-modal"
-      onClick={e => { if (!busy && e.target === e.currentTarget) closeWithTracking(); }}
-      onKeyDown={e => {
-        e.stopPropagation();
-        if (e.key === 'Escape' && !busy && !e.defaultPrevented && !e.nativeEvent.isComposing) closeWithTracking();
-      }}>
-      <div className="otv-modal otv-export" role="dialog" aria-modal="true" aria-labelledby="export-title">
+  const popup = (
+    <Dialog.Popup
+      className="otv-modal otv-export"
+      aria-modal="true"
+      initialFocus={() => filenameRef.current && !filenameRef.current.disabled ? filenameRef.current : true}
+      finalFocus
+      onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}
+    >
         <div className="otv-modal-header">
-          <h2 className="otv-modal-title" id="export-title">{modalTitle}</h2>
+          <Dialog.Title className="otv-modal-title" id="export-title">{modalTitle}</Dialog.Title>
           <IconButton type="button" variant="ghost" size="xs" aria-label={t.app.close} disabled={busy}
             icon={<X size={16} aria-hidden="true" />} onClick={closeWithTracking} />
         </div>
@@ -320,7 +323,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                         <label className="otv-export-row">
                           <span>{zh ? '文件名' : 'File name'}</span>
                           <input className="otv-input" value={name} maxLength={76} disabled={busy || !sources.length}
-                            autoFocus data-testid="export-filename" aria-invalid={!file} onChange={e => setName(e.target.value)} />
+                            ref={filenameRef} data-testid="export-filename" aria-invalid={!file} onChange={e => setName(e.target.value)} />
                         </label>
                       ) : <span className="otv-muted">{zh ? '将用新成片更新所选合成节点，原文件仍保留在项目中。' : 'Updates the selected editor node. Previous files remain in the project.'}</span>}
                       <div className="otv-export-row"><span>{zh ? '格式' : 'Format'}</span>MP4</div>
@@ -448,7 +451,25 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Dialog.Popup>
+  );
+
+  const dismissDialog = () => {
+    if (result) close();
+    else closeWithTracking();
+  };
+
+  return (
+    <Dialog.Root open disablePointerDismissal={busy} onOpenChange={open => { if (!open && !busy) dismissDialog(); }}>
+      <Dialog.Portal container={use(PortalContainer)}>
+        <Dialog.Viewport
+          className="otv-modal-backdrop"
+          data-testid="export-modal"
+          onClick={event => { if (!busy && event.target === event.currentTarget) dismissDialog(); }}
+        >
+          {popup}
+        </Dialog.Viewport>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
