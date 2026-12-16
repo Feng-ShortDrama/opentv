@@ -25,6 +25,7 @@ import {
   PROP_CATALOG,
 } from '../web/src/components/workbenches/director3d/sceneBuilder.ts';
 import {
+  applySourceDuration,
   buildExportTimeline,
   buildInitialTimelineFromCanvas,
   computeActualContentEndSec,
@@ -96,6 +97,36 @@ describe('Workbenches, Timeline & 3D Scene Builder Tests', () => {
       assert.equal(buildExportTimeline(state).burnSubtitles, false);
     }
     assert.deepEqual(timeline.subtitles, [line, blank]);
+  });
+
+  it('keeps unknown video and audio durations probeable when building a timeline', () => {
+    const nodes = (['video', 'audio'] as const).map((kind, i) => makeCanvasNode(kind, kind, i * 100, {
+      outputAssets: [{
+        id: kind, name: kind, kind, relativePath: 'assets/' + kind, sourceProjectId: 'other',
+        createdAt: '2026-01-01T00:00:00Z',
+      }],
+    }));
+    const canvas = {
+      id: 'main', projectId: 'current', name: 'Main', nodes, edges: [], createdAt: '', updatedAt: '',
+    };
+    const build = () => buildInitialTimelineFromCanvas('editor', canvas, 'current').clips;
+    assert.deepEqual(build().map(c => [c.durationSec, c.sourceDurationSec]), [[5, undefined], [4, undefined]]);
+    nodes[0].data.durationSec = 8;
+    nodes[1].data.outputAssets![0].durationSec = 2;
+    assert.deepEqual(build().map(c => [c.durationSec, c.sourceDurationSec]), [[8, undefined], [2, 2]]);
+  });
+
+  it('lets probes correct preview metadata without undoing a trim during the request', () => {
+    const initial = {
+      id: 'video', label: 'Video', track: 'video', kind: 'video', assetPath: 'assets/shot.mp4',
+      startSec: 0, durationSec: 5, trimEndSec: 5,
+    } as const;
+    const temporary = applySourceDuration(initial, 6);
+    assert.equal(applySourceDuration(temporary, 3, initial).durationSec, 3);
+    const trimmed = { ...temporary, durationSec: 2, trimEndSec: 2 };
+    assert.deepEqual(applySourceDuration(trimmed, 3, initial), { ...trimmed, sourceDurationSec: 3 });
+    const short = { ...initial, durationSec: 2, trimEndSec: undefined };
+    assert.deepEqual(applySourceDuration(short, 3, initial), { ...short, sourceDurationSec: 3 });
   });
 
   it('builds initial multi-track timeline from wired canvas nodes and falls back when unwired', () => {

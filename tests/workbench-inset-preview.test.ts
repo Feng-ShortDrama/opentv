@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { storedCanvas } from '../server/projects/asset-paths.ts';
@@ -246,6 +247,13 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     const { url } = await handle.listen(0, '127.0.0.1');
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
+    // Hold the probe until a second loadedmetadata event has arrived for the first clip.
+    const probe = Promise.withResolvers<void>();
+    await page.setRequestInterception(true);
+    page.on('request', async request => {
+      if (request.url().includes('/media/probe?')) await probe.promise;
+      await request.continue();
+    });
     await page.setViewport({ width: 1280, height: 800 });
     await page.evaluateOnNewDocument(() => {
       (window as unknown as Record<string, unknown>).__OPENTV_DESKTOP__ = {
@@ -266,10 +274,34 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
     });
 
+    const jumpBack = async () => {
+      await page.click('button[aria-label="跳到结尾"],button[aria-label="Jump to end"]');
+      await page.waitForSelector('.otv-ve-stage-layer video', { hidden: true });
+      await page.click('button[aria-label="跳到开头"],button[aria-label="Jump to start"]');
+      await page.waitForFunction(() => {
+        const video = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
+        return video?.duration === 5 && video.readyState >= 2;
+      });
+    };
+    await jumpBack();
+    probe.resolve();
     // The initial probe must replace the second clip's five-second fallback.
     await page.waitForFunction(() =>
       document.querySelector('.otv-ve-timecode-total')?.textContent === '00:07.00',
     );
+
+    // A later metadata event must also leave the other project's duration alone.
+    await jumpBack();
+    const deadline = AbortSignal.timeout(8000);
+    for (;;) {
+      const saved = await handle.store.getCanvas(project.id, canvas.id);
+      const clips = saved.nodes.find(n => n.id === 'ed-1')!.data.editorTimeline!.clips;
+      if (clips[1].durationSec === 2) {
+        assert.deepEqual(clips.map(c => [c.durationSec, c.sourceDurationSec]), [[5, 5], [2, 2]]);
+        break;
+      }
+      await delay(50, undefined, { signal: deadline });
+    }
 
     const expectedRatios: Record<string, number> = {
       '16:9': 16 / 9,

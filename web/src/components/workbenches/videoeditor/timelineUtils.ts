@@ -167,6 +167,27 @@ export function importSubtitlesFromCanvas(
   return subtitles;
 }
 
+// A probe can finish after preview metadata or a manual edit. Only resize an
+// untouched placeholder, even if the preview has already filled in its length.
+export function applySourceDuration(
+  clip: EditorTimelineClip,
+  sourceDurationSec: number,
+  initial: EditorTimelineClip = clip,
+): EditorTimelineClip {
+  const speed = clampNum(clip.speed ?? 1, 0.5, 2);
+  const fallback = clip.kind === 'audio' ? DEFAULT_AUDIO_DURATION_SEC : DEFAULT_VIDEO_DURATION_SEC;
+  const untouched = (clip.trimStartSec ?? 0) === 0 &&
+    (clip.trimEndSec === undefined || Math.abs(clip.trimEndSec - clip.durationSec * speed) < 0.05) &&
+    initial.durationSec === fallback &&
+    (clip.durationSec === initial.durationSec ||
+      (clip.sourceDurationSec !== undefined && clip.trimEndSec === clip.sourceDurationSec));
+  if (!untouched) return { ...clip, sourceDurationSec };
+  return {
+    ...clip, sourceDurationSec, trimEndSec: sourceDurationSec,
+    durationSec: roundSec(Math.max(MIN_CLIP_DURATION_SEC, sourceDurationSec / speed)),
+  };
+}
+
 export function buildInitialTimelineFromCanvas(
   editorNodeId: string,
   canvas: CanvasDocument | null | undefined,
@@ -232,7 +253,7 @@ export function buildInitialTimelineFromCanvas(
         kind: isVideo ? 'video' : 'image',
         startSec: roundSec(videoCursor),
         durationSec,
-        sourceDurationSec: isVideo ? durationSec : undefined,
+        sourceDurationSec: isVideo && asset.durationSec && asset.durationSec > 0 ? roundSec(asset.durationSec) : undefined,
         trimStartSec: 0,
         trimEndSec: durationSec,
         speed: 1,
@@ -283,7 +304,7 @@ export function buildInitialTimelineFromCanvas(
         kind: 'audio',
         startSec: roundSec(startSec),
         durationSec,
-        sourceDurationSec: durationSec,
+        sourceDurationSec: asset.durationSec && asset.durationSec > 0 ? roundSec(asset.durationSec) : undefined,
         trimStartSec: 0,
         trimEndSec: durationSec,
         speed: 1,
