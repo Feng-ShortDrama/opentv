@@ -9,7 +9,6 @@ import {
   Building2,
   ChevronDown,
   DollarSign,
-  Download,
   Gem,
   LogIn,
   LogOut,
@@ -76,7 +75,7 @@ const SUBBAR_BP = {
   OVERFLOW_SECONDARY: 1220,
   COMPACT_CHROME: 960,
   COMPACT_ACTIONS: 820,
-  ICON_PRIMARY: 680,
+  COMPACT_PRIMARY: 680,
   COLLAPSE_UTILITIES: 580,
   ULTRA_NARROW: 460,
 } as const;
@@ -1146,7 +1145,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="secondary"
                 size="sm"
                 className="otv-subbar-save-template-btn"
-                icon={<BookmarkPlus size={14} aria-hidden="true" />}
                 data-testid="save-template-btn"
               >
                 <span>{t.workspace.saveTemplate}</span>
@@ -1218,13 +1216,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="sm"
             className="otv-subbar-share-btn"
-            icon={<Share2 size={14} aria-hidden="true" />}
             onClick={() => openModal('export', 'bundle')}
             title={t.workspace.shareBundle}
             aria-label={t.workspace.shareBundle}
             data-testid="share-bundle-btn"
           >
-            <span className="otv-subbar-label-chrome">{t.workspace.shareBundle}</span>
+            {t.workspace.shareBundle}
           </Button>
         )}
 
@@ -1390,13 +1387,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
           className="otv-subbar-export-btn"
-          icon={<Download size={14} aria-hidden="true" />}
           onClick={() => openModal('export', 'video')}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          <span className="otv-subbar-label-primary">{hostChrome ? (locale === 'zh-CN' ? '导出' : 'Export') : t.workspace.exportSettings}</span>
+          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
         </Button>
       </div>
       </div>

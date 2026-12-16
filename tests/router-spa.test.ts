@@ -967,6 +967,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     const tip = '.otv-icon-tooltip:popover-open';
     await page.waitForSelector(modelsBtn, { visible: true });
     for (const [selector, label] of [
+      ['.otv-row1-right [data-odui-component="icon-button"]', 'Feedback'],
       ['.otv-subbar-sync-pill', 'Synced'],
       [jobs, 'Jobs'],
       [modelsBtn, 'Model Manager'],

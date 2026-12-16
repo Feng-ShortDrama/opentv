@@ -330,9 +330,6 @@ select option {
     padding: 0 var(--od-space-8);
     gap: var(--od-space-6);
   }
-  .otv-row1-btn-label {
-    display: none;
-  }
 }
 
 @media (max-width: 720px) {

@@ -229,17 +229,14 @@ export function ProjectTabBar() {
         {isHome && <GitHubStarLink />}
 
         {parsedWorkspace && (
-          <Button
+          <IconButton
             type="button"
             variant="ghost"
             size="xs"
             onClick={() => openModal('settings', 'feedback')}
-            title={t.app.feedback}
             aria-label={t.app.feedback}
-            icon={<MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />}
-          >
-            <span className="otv-row1-btn-label">{t.app.feedback}</span>
-          </Button>
+            icon={<MessageSquare size={14} strokeWidth={1.7} aria-hidden="true" />}
+          />
         )}
       </div>
     </header>
