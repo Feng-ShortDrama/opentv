@@ -207,6 +207,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     }
   });
 
+  it('locks the Test API environment even with production tracking overrides', async () => {
+    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { OpenTvTracker } from './server/tracking.ts';
+      const tracker = new OpenTvTracker({ spmA: 9, environment: 'prod', forceAllowInTests: true });
+      assert.equal(tracker.isActive(), false);
+      assert.deepEqual(tracker.getBrowserRuntimeConfig(), {
+        enabled: false, locked: true, reason: 'environment', tracert: null,
+      });
+    `], { cwd: REPO_ROOT, env: { OPENTV_API_ENV: 'test', OPENTV_TELEMETRY: '1' } });
+  });
+
   it('validates config parsing, environment gates, property sanitization, and HTML injection', () => {
     assert.equal(parseTracertSpmA(9), 9);
     assert.equal(parseTracertSpmA('9'), 9);

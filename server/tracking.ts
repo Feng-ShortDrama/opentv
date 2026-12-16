@@ -1,3 +1,4 @@
+import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -478,7 +479,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     readPackageVersion()
   ).slice(0, MAX_APP_VERSION_LENGTH);
 
-  if (isTelemetryForceDisabled(env)) {
+  if (!endpoints.tracert || isTelemetryForceDisabled(env)) {
     return {
       spmA: null,
       browserEndpoint: null,
@@ -522,7 +523,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
       ? options.endpoint
       : envEndpoint
         ? envEndpoint
-        : fileCfg.endpoint;
+        : endpoints.tracert;
   const rawEnv =
     options.environment !== undefined
       ? options.environment
