@@ -83,6 +83,7 @@ export function subscribeEvents(
     const eventTypes: (AppEvent['type'] | 'message')[] = [
       'message',
       'connected',
+      'account:updated',
       'project:updated',
       'studio:open',
       'canvas:updated',

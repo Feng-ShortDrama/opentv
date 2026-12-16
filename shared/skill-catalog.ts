@@ -1,8 +1,9 @@
+import { API_ENDPOINTS } from './api-environment.ts';
 import type { AspectRatio } from './types.ts';
 
 export const SKILL_CATALOG_SCHEMA_VERSION = 1 as const;
 export const SKILL_CATALOG_NAMESPACE = 'opentv-skills' as const;
-export const DEFAULT_HOSTED_SKILLS_ORIGIN = 'https://releases.open-design.ai';
+export const DEFAULT_HOSTED_SKILLS_ORIGIN = API_ENDPOINTS.prod.releases;
 export const DEFAULT_HOSTED_SKILLS_PREFIX = 'open-tv/skills';
 export const DEFAULT_HOSTED_SKILLS_CATALOG_URL = `${DEFAULT_HOSTED_SKILLS_ORIGIN}/${DEFAULT_HOSTED_SKILLS_PREFIX}/main/catalog.json`;
 

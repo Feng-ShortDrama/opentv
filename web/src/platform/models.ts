@@ -1,6 +1,6 @@
 import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
-import { isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
+import { canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 
@@ -43,6 +43,43 @@ export function pinnedKey(kind: ModelModality, id?: string): string | undefined 
     pin = pins.get(kind);
   }
   if (pin?.id === id && typeof pin.providerId === 'string' && pin.providerId) return modelKey(pin);
+}
+
+// Legacy catalogs can mark every chat endpoint as text. Check output modes
+// so vision models that write scripts remain eligible.
+function matchesDefaultModality(model: ModelDescriptor): boolean {
+  const outputs = new Set<ModelModality>();
+  const endpoint = model.id.split('/').at(-1) ?? '';
+  for (const raw of [...(model.supportedModes ?? []), ...model.categories, endpoint]) {
+    const mode = raw.trim().toLowerCase().replaceAll('_', '-');
+    if (mode === 'upscale') continue; // Both image and video support this.
+    if (mode === 'image-generation' || canonicalizeImageMode(mode)) outputs.add('image');
+    else if (mode === 'video-generation' || canonicalizeVideoMode(mode)) outputs.add('video');
+    else if (/^(?:text-to-)?(?:audio|speech|music|sfx|sound|tts)$/.test(mode)) outputs.add('audio');
+    else if (mode.endsWith('-to-text')) outputs.add('text');
+  }
+  if (outputs.size) return outputs.has(model.modality);
+
+  // Untyped Link rows only carry the generic LLM tag. Restrict the fallback
+  // to known generation families, including provider-prefixed IDs.
+  const imageFamily = /\b(?:gpt[- ]image[- ]\d+|gemini[- ]\d+(?:\.\d+)?[- ](?:flash|pro)[- ]image|nano[- ]banana)\b/i;
+  return model.modality === 'image' || ![model.id, model.name, model.displayName].some(name => imageFamily.test(name));
+}
+
+export function defaultModelChoices(models: ModelDescriptor[], providers?: ProviderConfig[]) {
+  const choices: Record<ModelModality, ModelDescriptor[]> = { text: [], image: [], video: [], audio: [] };
+  // Standalone starts with unannotated AtlasCloud presets before /models
+  // returns. Mounted catalogs own their credentials and availability.
+  for (const model of models) {
+    if (!matchesDefaultModality(model)) continue;
+    const keyless = providers && model.providerKind === 'atlascloud' &&
+      !providers.some(p => p.id === model.providerId && p.enabled && p.hasApiKey);
+    choices[model.modality].push(keyless ? { ...model, available: false } : model);
+  }
+  for (const list of Object.values(choices)) {
+    list.sort((a, b) => Number(isModelAvailable(b)) - Number(isModelAvailable(a)));
+  }
+  return choices;
 }
 
 export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): ModelCatalog['defaults'] {

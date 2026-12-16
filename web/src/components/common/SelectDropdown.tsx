@@ -23,7 +23,7 @@ export interface SelectDropdownOption {
 }
 
 export interface SelectDropdownProps {
-  searchableModel?: { defaultId: string; historyKey: string };
+  searchableModel?: { defaultId: string; historyKey: string; collapseUnavailable?: boolean };
   onOpen?: () => void;
   value: string;
   options: ReadonlyArray<SelectDropdownOption>;

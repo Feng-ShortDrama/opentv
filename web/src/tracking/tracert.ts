@@ -1,3 +1,4 @@
+import { API_ENV } from '../../../shared/api-environment.ts';
 import { getHost } from '../host.ts';
 import { apiFetch, apiUrl } from '../api/transport.ts';
 import type { AccountStatus } from '@shared/types';
@@ -68,7 +69,7 @@ const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 type TrackingLoader = () => Promise<typeof import('./tracert-client')>;
 let loadTracking: TrackingLoader | undefined;
 export function registerTrackingLoader(loader: TrackingLoader): void {
-  loadTracking = loader;
+  if (API_ENV !== 'test') loadTracking = loader;
 }
 
 interface RawLandingSnapshot {
@@ -250,7 +251,8 @@ function syncInboundUtmAttribution(): UtmAttributionSnapshot {
 }
 
 function buildStatusSnapshot(): WebTrackingStatus {
-  const cfg = runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
+  // A mounted product must not read the host document's standalone analytics config.
+  const cfg = mounted ? null : runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
   if (cfg && !runtimeConfig) {
     runtimeConfig = cfg;
   }
