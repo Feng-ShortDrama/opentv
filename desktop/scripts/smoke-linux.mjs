@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { checkPricing } from '../e2e/pricing.mjs';
 import puppeteer from 'puppeteer-core';
 
 const unpacked = fileURLToPath(new URL('../release/linux-unpacked/', import.meta.url));
@@ -169,6 +170,7 @@ async function launch(previous) {
     });
     const mcp = await check.json();
     assert.ok(mcp.http?.ok && mcp.stdio?.ok, JSON.stringify(mcp));
+    await checkPricing(page);
     await page.click('[data-testid="home-import-menu"]');
     await page.waitForSelector('[data-testid="link-folder-btn"]', { visible: true });
     await page.click('[data-testid="link-folder-btn"]');

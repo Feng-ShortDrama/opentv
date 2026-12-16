@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { checkPricing } from './pricing.mjs';
 import { _electron } from 'playwright';
 import pkg from '../package.json' with { type: 'json' };
 
@@ -93,6 +94,9 @@ async function smoke(attempt) {
     const health = await (await page.request.get(new URL('/api/health', origin).href)).json();
     assert.equal(health.ok, true);
     await capture();
+
+    start('pricing');
+    await checkPricing(page, capture);
 
     start('help');
     const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
