@@ -99,7 +99,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | --- | --- | --- | --- |
 | `product` | `string` | 固定 `'opentv'`（用于数仓与其他 OpenDesign 产品隔离） | `properties.product` / `context.runtime` |
 | `surface` | `string` | `'web' \| 'desktop' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
-| `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，优先取事件自身 `context.page.path` 防软路由切页串位），13 值闭集：`home \| projects \| assets \| plugins \| mcp \| usage \| academy \| featured \| challenge \| settings \| canvas \| storyboard \| other` | `properties.page` |
+| `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，优先取事件自身 `context.page.path` 防软路由切页串位），14 值闭集：`home \| projects \| assets \| plugins \| mcp \| usage \| remake \| academy \| featured \| challenge \| settings \| canvas \| storyboard \| other` | `properties.page` |
 | `scene` | `string` | 可选，多子页路由自动注入的受控子场景（如设置中心 `/settings/models` → `'providers'`、`/settings/feedback` → `'help'`，白名单闭集） | `properties.scene` |
 | `ui_tier` | `string` | **注册表自动注入**（仅 `element_viewed` / `element_clicked`），3 级信号分层：`core`（核心创作/商业化/转化/反馈） \| `navigation`（导航/抽屉/标签切换/入口路由） \| `utility`（画布微操作：撤销/缩放/平移/布局/小地图/折叠/主题语言），供 BI 大盘一键降噪 | `properties.ui_tier` |
 | `nav_target` | `string` | 可选（点击跳转去向，优先取注册表默认值或动态路由目标）：`page` 枚举 \| `'modal'` \| `'drawer'` \| `'popover'` \| `'external'` \| `'none'` | `properties.nav_target` |

@@ -48,6 +48,7 @@ export const OPENTV_TRACKING_PAGES = [
   'canvas',
   'storyboard',
   'featured',
+  'remake',
   'academy',
   'challenge',
   'assets',
@@ -457,6 +458,7 @@ export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPag
     if (seg === 'mcp' || seg === 'mcp-hub') return 'mcp';
     if (
       seg === 'featured' ||
+      seg === 'remake' ||
       seg === 'academy' ||
       seg === 'challenge' ||
       seg === 'assets' ||

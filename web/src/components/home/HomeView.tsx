@@ -1277,6 +1277,17 @@ export function HomeView() {
           </div>
 
           <PillRail variant="examples">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-composer-query-pill"
+              data-testid="home-adapt-drama-btn"
+              disabled={busy}
+              onClick={() => void navigate('/remake')}
+            >
+              <RiFilmLine size={13} aria-hidden="true" className="otv-composer-query-pill-icon" />
+              <span>{t.home.quickPills.remake}</span>
+            </Button>
             {quickStarters.map((item, idx) => {
               const isSelected = prompt.trim() === item.prompt.trim();
               return (

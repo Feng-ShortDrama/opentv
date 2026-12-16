@@ -14,6 +14,10 @@ export type FeaturedCategory =
 export interface FeaturedCanvasCase {
   id: string;
   serverTemplateId?: string;
+  /** When set, the card navigates to this route instead of building a canvas. */
+  route?: string;
+  /** Real poster image that replaces the generated gradient when present. */
+  coverUrl?: string;
   sample?: { poster: string; video: string };
   category: Exclude<FeaturedCategory, 'recommended'>;
   kind: ProjectMetadata['kind'];

@@ -287,6 +287,10 @@ export function FeaturedTemplateWall({
     trigger: 'card_direct' | 'detail_modal' = 'card_direct',
     position?: number,
   ) => {
+    if (item.route) {
+      void navigate(item.route);
+      return;
+    }
     if (busy) return;
     const mode = resolveTemplateMode(item);
     const trackedTemplateId = normalizeTrackingTemplateId(item.serverTemplateId ?? item.id, true);

@@ -98,6 +98,13 @@ export interface VideoOrder {
   take: NodeTake;
 }
 
+export interface ProjectAdaptationMeta {
+  sourceAnalysisId: string;
+  runId: string;
+  sourceTitle: string;
+  canvasId?: string;
+}
+
 export interface ProjectMetadata {
   videoOrders?: VideoOrder[];
   schemaVersion?: number;
@@ -115,6 +122,7 @@ export interface ProjectMetadata {
   archivedTakeUsage?: TakeUsage[];
   entities?: StoryEntity[];
   tags?: string[];
+  adaptationMeta?: ProjectAdaptationMeta;
   sourceTemplateId?: string;
   createdAt: string;
   updatedAt: string;
@@ -163,6 +171,9 @@ export interface NodeTake {
 }
 
 export interface ScriptShot {
+  handoff?: 'continue' | 'reverse' | 'reset';
+  sceneId?: string;
+  lines?: import('./scene-dialogue.ts').SceneLine[];
   id: string;
   index: number;
   title: string;
@@ -361,6 +372,17 @@ export interface EditorTimelineState {
   lastRenderedAssetPath?: string;
 }
 
+export interface AdaptProductionSettings {
+  autoFilmReview?: boolean;
+  autoRetake?: boolean;
+  directVideo?: boolean;
+  imageModel: string;
+  videoModel: string;
+  audioModel: string;
+  audioSyncMode: 'native' | 'tts';
+  burnSubtitles: boolean;
+}
+
 export interface CanvasNodeData extends Record<string, unknown> {
   label: string;
   nodeType: NodeType;
@@ -377,6 +399,11 @@ export interface CanvasNodeData extends Record<string, unknown> {
   outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
+  adaptProduction?: AdaptProductionSettings;
+  adaptDirection?: { summary: string; action: string };
+  adaptImageInput?: { edge: CanvasEdge; prompt?: string; mode?: string; native: boolean };
+  keepClipAudio?: boolean;
+  burnSubtitles?: boolean;
   voiceId?: string;
   seed?: number;
   fps?: number;
@@ -384,6 +411,19 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
+  adaptContinuity?: {
+    assetId: string;
+    status: 'observed' | 'unavailable';
+    ending?: string;
+    sourceAssetId?: string;
+  };
+  adaptFilmReview?: {
+    assetId: string;
+    status: 'passed' | 'issues' | 'unavailable';
+    issues: Array<{ atSec: number; shotNumber?: number; reason: string; suggestion: string; kind: 'picture' | 'motion' | 'sound' | 'story' }>;
+    retake?: { shotNumber: number; outcome: 'accepted' | 'kept' | 'failed' };
+  };
+  adaptFrameReview?: { key: string; frameId: string; status: 'clear' | 'hold' | 'unavailable'; correction?: string };
   inputAssets?: AssetRef[];
   outputAssets?: AssetRef[];
   outputText?: string;
@@ -406,6 +446,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
     voiceId: string;
     source: 'selected' | 'default';
   };
+  speakerName?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
   editorTimeline?: EditorTimelineState;

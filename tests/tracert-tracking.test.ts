@@ -1756,12 +1756,21 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         const asset = new URL(request.url()).pathname;
         requests.push(asset);
         if (asset.includes('vendor-tracking')) await sdkGate;
+        // Model preflight disables Run when credentials are already known to be missing.
+        // Simulate a key revoked after loading the catalog. Neither run may reach a provider.
+        if (request.method() === 'POST' && asset.startsWith('/api/projects/') && asset.endsWith('/run')) {
+          await request.respond({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'missing_provider_credentials', providerId: 'atlascloud', error: 'Missing key' }),
+          });
+          return;
+        }
         await request.continue();
       });
-      // Always exercise the setup gate independently of the host's local credentials.
       t.mock.method(handle.providers, 'getAccountStatus', async () => ({ signedIn: false, mode: 'byok' }));
       t.mock.method(handle.providers, 'listProviders', async () => [
-        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: false },
+        { id: 'atlascloud', kind: 'atlascloud', name: 'AtlasCloud', enabled: true, hasApiKey: true },
       ]);
       t.mock.method(handle.providers, 'listModelsWithWarnings', async () => ({
         models: [],
@@ -2381,9 +2390,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(toTrackingWorkId(hashedA.toUpperCase()), hashedA);
     assert.ok(!hashedA.includes('secret'));
 
-    // Page 13-value closed enum resolution (standalone & mounted prefix)
+    // Page 14-value closed enum resolution (standalone & mounted prefix)
     assert.equal(resolveTrackingPage('/'), 'home');
     assert.equal(resolveTrackingPage('/projects'), 'projects');
+    assert.equal(resolveTrackingPage('/remake'), 'remake');
     assert.equal(resolveTrackingPage('/mcp'), 'mcp');
     assert.equal(resolveTrackingPage('/settings/providers'), 'settings');
     assert.equal(resolveTrackingPage('/projects/proj-12345678/canvas/c1'), 'canvas');
