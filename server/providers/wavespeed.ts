@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
@@ -5,7 +6,7 @@ import { toAtlasMediaInput } from './atlascloud.ts';
 export const DEFAULT_WAVESPEED_BASE_URL = 'https://api.wavespeed.ai';
 
 const CATALOG_TTL_MS = 15 * 60_000;
-let cachedWaveSpeedModels: { fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let cachedWaveSpeedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 
 function waveHeaders(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -27,20 +28,20 @@ export async function listWaveSpeedModels(options: {
   apiKey?: string;
   baseUrl?: string;
   forceRefresh?: boolean;
+  preview?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<ModelDescriptor[]> {
   if (!options.apiKey) return [];
-  if (!options.forceRefresh && cachedWaveSpeedModels && Date.now() - cachedWaveSpeedModels.fetchedAt < CATALOG_TTL_MS) {
-    return cachedWaveSpeedModels.models;
-  }
-
   const baseUrl = (options.baseUrl || DEFAULT_WAVESPEED_BASE_URL).replace(/\/$/, '');
+  const key = hash('sha256', JSON.stringify([baseUrl, options.apiKey]));
+  const cached = !options.preview && !options.forceRefresh && cachedWaveSpeedModels?.key === key ? cachedWaveSpeedModels : null;
+  if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return cached.models;
   try {
     const res = await fetch(`${baseUrl}/api/v3/models`, {
       headers: waveHeaders(options.apiKey, { Accept: 'application/json' }),
       signal: options.signal ?? AbortSignal.timeout(12_000),
     });
-    if (!res.ok) return cachedWaveSpeedModels?.models ?? [];
+    if (!res.ok) return [];
     const json = (await res.json()) as { code?: number; data?: any[] };
     const rows = Array.isArray(json?.data) ? json.data : [];
     const models: ModelDescriptor[] = [];
@@ -62,10 +63,10 @@ export async function listWaveSpeedModels(options: {
         priceLabel: 'WaveSpeed BYOK',
       });
     }
-    cachedWaveSpeedModels = { fetchedAt: Date.now(), models };
+    if (!options.preview) cachedWaveSpeedModels = { key, fetchedAt: Date.now(), models };
     return models;
   } catch {
-    return cachedWaveSpeedModels?.models ?? [];
+    return cached?.models ?? [];
   }
 }
 

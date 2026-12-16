@@ -529,7 +529,12 @@ export interface UsageAnalyticsSummary extends UsageCostSources {
   }>;
 }
 
+export type AssetRecoveryStatus =
+  | 'missing' | 'unverified-missing' | 'ready' | 'unverified' | 'mismatch' | 'changed';
+
 export interface AssetItem extends AssetRef {
+  /** Recorded at ingestion. Older project files may not have a digest. */
+  sha256?: string;
   projectId: string;
   projectName?: string;
   canvasId?: string;
@@ -563,6 +568,25 @@ export interface ProviderConfig {
   customModels?: ModelDescriptor[];
   notes?: string;
   updatedAt?: string;
+}
+
+export interface ProviderEndpointExpectation {
+  expectedKind?: ProviderKind;
+  expectedBaseUrl?: string;
+}
+
+export type ProviderSaveInput = Partial<ProviderConfig> & ProviderEndpointExpectation & { id: string; createOnly?: boolean };
+
+export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'>, ProviderEndpointExpectation {
+  catalogOnly?: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+  modelCount?: number;
+  latencyMs?: number;
+  models?: ModelDescriptor[];
 }
 
 export interface ModelParamSpec {
@@ -636,7 +660,7 @@ export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
   recheckAccount?: boolean;
-  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed';
+  code: 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
 }
 
@@ -680,6 +704,10 @@ export interface AccountStatus {
   workspaceType?: OpenDesignWorkspaceType;
   workspaceRole?: string;
   activeWorkspace?: OpenDesignWorkspaceSummary;
+  /** An available fallback is only a proposal until the user selects it. */
+  workspaceConfirmationRequired?: boolean;
+  /** Only a verified empty list or a legacy 404 without a saved selection. */
+  personalWithoutWorkspace?: boolean;
   workspaces?: OpenDesignWorkspaceSummary[];
   billing?: OpenDesignBillingOverview;
   accountScope?: string;

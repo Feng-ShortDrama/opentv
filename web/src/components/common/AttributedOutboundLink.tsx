@@ -6,7 +6,8 @@ import {
   type ButtonSize,
   type ButtonVariant,
 } from 'open-design-ui/button';
-import type { OpenTvHookId, OutboundConversionTarget } from '@shared/tracking-config';
+import { safeRechargeUrl } from '@shared/link-billing';
+import { isBillingDashboard, type OpenTvHookId, type OutboundConversionTarget } from '@shared/tracking-config';
 import { getTranslations } from '../../i18n';
 import { showPricing, useAppStore } from '../../store/useAppStore';
 import { resolveTemplatePlacementId } from '../../utils/monetization';
@@ -39,7 +40,7 @@ export interface AttributedOutboundLinkProps {
 }
 
 export function AttributedOutboundLink({
-  targetKind,
+  targetKind: requestedTarget,
   billingUrl,
   onOpenExternal,
   hookId,
@@ -58,6 +59,15 @@ export function AttributedOutboundLink({
   children,
 }: AttributedOutboundLinkProps) {
   const locale = useAppStore((s) => s.locale);
+  const guest = useAppStore(s => s.standalone && s.accountStatus?.signedIn === false && !s.accountStatus.reauthRequired && !s.sessionExpired);
+  const dashboard = (requestedTarget === 'billing_plan' || requestedTarget === 'billing_recharge') &&
+    (!billingUrl || isBillingDashboard(new URL(safeRechargeUrl(billingUrl))));
+  const targetKind = guest && dashboard ? 'pricing' : requestedTarget;
+  const billingAccount = useAppStore(s =>
+    s.accountStatus?.signedIn && !s.sessionExpired && !s.accountStatus.workspaceConfirmationRequired
+      ? s.accountStatus : undefined,
+  );
+  const billingWorkspaceId = billingAccount?.activeWorkspace?.workspaceId;
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const projects = useAppStore((s) => s.projects);
   const markCheckoutOutbound = useAppStore((s) => s.markCheckoutOutbound);
@@ -89,6 +99,7 @@ export function AttributedOutboundLink({
       buildAttributedOutboundUrl({
         target: targetKind,
         billingUrl,
+        billingWorkspaceId,
         hookId,
         entryId,
         locale,
@@ -101,6 +112,7 @@ export function AttributedOutboundLink({
     [
       targetKind,
       billingUrl,
+      billingWorkspaceId,
       hookId,
       entryId,
       locale,
@@ -117,6 +129,7 @@ export function AttributedOutboundLink({
     const freshLink = buildAttributedOutboundUrl({
       target: targetKind,
       billingUrl,
+      billingWorkspaceId,
       hookId,
       entryId,
       locale,
@@ -167,6 +180,13 @@ export function AttributedOutboundLink({
       >
         {icon}
         {children}
+      </Button>
+    );
+  }
+  if (!guest && dashboard && !billingWorkspaceId && !billingAccount?.personalWithoutWorkspace) {
+    return (
+      <Button type="button" disabled variant={variant} size={size} data-testid={testId} className={className} style={style}>
+        {getTranslations(locale).app.confirmBillingWorkspace}
       </Button>
     );
   }

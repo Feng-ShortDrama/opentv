@@ -12,6 +12,7 @@ import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPrevi
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { usePreviewRetry } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
@@ -49,11 +50,12 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const [duration, setDuration] = useState(0);
 
   const output = nodeData.outputAssets?.[0];
-  const audioUrl = output
+  const src = output
     ? api.getAssetFileUrl(activeProjectId, output)
     : nodeData.uploadState === 'uploading'
       ? (getUploadPreviewUrl(id) ?? '')
       : '';
+  const { url: audioUrl, retryPreview } = usePreviewRetry(src);
 
   // A take can reuse the same file, and different canvases can reuse a node id.
   const take = nodeData.takeHistory?.at(nodeData.activeTakeIndex ?? -1);
@@ -167,6 +169,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="audio"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       widthOverride={400}

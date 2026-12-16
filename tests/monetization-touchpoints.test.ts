@@ -17,11 +17,13 @@ import {
 } from '../web/src/utils/monetization.ts';
 
 test('OpenDesignMediaError maps 402/403/401 cleanly and never attaches billing to 429/503', () => {
-  const err402 = new OpenDesignMediaError('image', 402, 'insufficient credits');
+  const err402 = new OpenDesignMediaError('image', 402, 'insufficient credits', 'ws_test');
+  assert.equal(new URL(err402.billing!.rechargeUrl).searchParams.get('workspaceId'), 'ws_test');
   assert.equal(err402.billing?.code, 'insufficient_balance');
   assert.equal(err402.authExpired, undefined);
 
-  const err403 = new OpenDesignMediaError('video', 403, 'plan tier required');
+  const err403 = new OpenDesignMediaError('video', 403, 'plan tier required', 'ws_test');
+  assert.equal(new URL(err403.billing!.rechargeUrl).searchParams.get('workspaceId'), 'ws_test');
   assert.doesNotMatch(err402.message, /HTTP|insufficient credits/);
   assert.doesNotMatch(err403.message, /HTTP|plan tier required/);
   assert.match(err402.message, /workspace credits/);

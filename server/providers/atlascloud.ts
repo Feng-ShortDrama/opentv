@@ -264,13 +264,14 @@ export async function fetchAtlasCloudModels(options: {
   baseUrl?: string;
   apiKey?: string;
   forceRefresh?: boolean;
+  preview?: boolean;
   signal?: AbortSignal;
   onCatalogFailure?: () => void;
 } = {}): Promise<ModelDescriptor[]> {
   const baseUrl = (options.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const now = Date.now();
   if (
-    !options.forceRefresh &&
+    !options.preview && !options.forceRefresh &&
     catalogCache &&
     catalogCache.baseUrl === baseUrl &&
     now - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS
@@ -311,7 +312,7 @@ export async function fetchAtlasCloudModels(options: {
       }
     }
 
-    await Promise.all([...liveMap.values()].filter(atlasUpscaler).map(async model => {
+    if (!options.preview) await Promise.all([...liveMap.values()].filter(atlasUpscaler).map(async model => {
       const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
       liveMap.set(model.id, withUpscaleSchema(model, schema));
     }));
@@ -325,7 +326,7 @@ export async function fetchAtlasCloudModels(options: {
       ordered.push(model);
     }
 
-    catalogCache = {
+    if (!options.preview) catalogCache = {
       baseUrl,
       fetchedAt: Date.now(),
       models: ordered,
@@ -334,6 +335,7 @@ export async function fetchAtlasCloudModels(options: {
     return ordered;
   } catch (error) {
     options.onCatalogFailure?.();
+    if (options.preview) throw error;
     if (catalogCache && catalogCache.baseUrl === baseUrl) {
       return catalogCache.models;
     }

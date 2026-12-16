@@ -12,11 +12,12 @@ import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
-import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { clearOpenDesignCaches, invalidateOpenDesignStatusCache } from '../server/providers/opendesign.ts';
 import { quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
 import {
   loadLocalEnvOnce,
@@ -52,6 +53,7 @@ interface MockWorkspace {
   role: string;
   isDefault?: boolean;
   memberCount: number;
+  memberStatus?: string;
   balanceUsd: string;
   planTier: string;
   planStatus: string;
@@ -202,11 +204,19 @@ async function createTv104Fixture(t: TestContext) {
     },
   ];
 
+  workspaces.push({ ...workspaces[0], isDefault: false, workspaceId: 'ws_go', workspaceName: 'Go', planTier: 'go' });
+
   const state: {
     videoFault?: string;
     chatAttempts: number;
     taskKeys: Set<string>;
     switchAccount: () => Promise<void>;
+    workspaceStatus?: number;
+    workspaceProbes: number;
+    atlasImages: number;
+    compatibleImages: number;
+    rejectMedia?: string[];
+    beforeChatResponse?: () => Promise<void>;
     mediaStatus: number;
     running?: boolean;
     terminalStatus?: 'failed' | 'expired' | 'cancelled';
@@ -239,6 +249,9 @@ async function createTv104Fixture(t: TestContext) {
       }));
       clearOpenDesignCaches();
     },
+    workspaceProbes: 0,
+    atlasImages: 0,
+    compatibleImages: 0,
     mediaStatus: 200,
     estimates: [],
     estimateStatus: 200,
@@ -262,11 +275,25 @@ async function createTv104Fixture(t: TestContext) {
       res.end(JSON.stringify(body));
     };
 
+    if (url === '/atlas/api/v1/model/generateImage') {
+      state.atlasImages++;
+      return json({ data: { status: 'completed', outputs: ['data:image/png;base64,' + VALID_PNG_BUFFER.toString('base64')] } });
+    }
     if (url === '/atlas/api/v1/models') {
       return json({ data: [] });
     }
 
+    if (url === '/byok/v1/models') return json({ data: [{ id: 'byok-text' }, { id: 'gpt-image-1' }] });
+    if (url === '/byok/v1/images/generations') {
+      state.compatibleImages++;
+      return json({ data: [{ b64_json: VALID_PNG_BUFFER.toString('base64') }] });
+    }
+    if (url === '/byok/v1/chat/completions') {
+      return json({ choices: [{ message: { role: 'assistant', content: 'BYOK result' }, finish_reason: 'stop' }] });
+    }
     if (url === '/api/v1/workspaces') {
+      state.workspaceProbes++;
+      if (state.workspaceStatus) return json({}, state.workspaceStatus);
       if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       return json({
         items: workspaces.map((w) => ({
@@ -276,7 +303,7 @@ async function createTv104Fixture(t: TestContext) {
           role: w.role,
           ...(w.isDefault ? { isDefault: true } : {}),
           memberCount: w.memberCount,
-          memberStatus: 'active',
+          memberStatus: w.memberStatus ?? 'active',
           lifecycleState: 'active',
         })),
       });
@@ -356,6 +383,11 @@ async function createTv104Fixture(t: TestContext) {
       return json({ data: LINK_TEXT_MODELS });
     }
 
+    if (state.rejectMedia && req.method === 'POST' && url.startsWith('/api/v1/media/')) {
+      state.rejectMedia.push(url + ':' + wsHeader);
+      return json({ error: 'access_denied' }, 403);
+    }
+
     if (req.method === 'POST' && url === '/api/v1/media/videos/tasks') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
@@ -419,6 +451,7 @@ async function createTv104Fixture(t: TestContext) {
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw) as Record<string, unknown>;
       state.chatRequests.push({ workspaceId: wsHeader, body });
+      await state.beforeChatResponse?.();
       const decision = state.scriptedToolCall
         ? state.scriptedToolCall(body)
         : { kind: 'text' as const, text: 'QA completed' };
@@ -801,6 +834,298 @@ for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] a
     assert.equal(state.videoSubmissions.length, 3);
   });
 }
+
+test('OPEND-7210: pricing links follow the verified workspace from canvas and settings', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { runtime, studio, url, workspaces } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'Billing' });
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  for (const workspaceId of ['ws_plus', 'ws_free', 'ws_go']) {
+    await studio.providers.setActiveOpenDesignWorkspace(workspaceId);
+    await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
+    await page.locator('[data-testid="open-pricing-btn"]').click();
+    const check = async (id: string, billing: string) => {
+      const link = await page.waitForSelector('a[data-testid="' + id + '"]');
+      const href = new URL(await link!.evaluate(el => (el as HTMLAnchorElement).href));
+      assert.deepEqual(Object.fromEntries(href.searchParams), { billing, workspaceId });
+    };
+    await check('settings-opendesign-go-link', 'plan');
+    await page.locator('[data-testid="settings-nav-usage"]').click();
+    await check('settings-subscription-plans-link', 'plan');
+    await check('settings-subscription-recharge-link', 'recharge');
+    await page.locator('.otv-sc-row:has([data-testid="settings-usage-plan-label"]) button').click();
+    await check('pricing-modal-upgrade-link', 'plan');
+    await check('pricing-modal-recharge-link', 'recharge');
+  }
+  for (const workspace of workspaces) workspace.memberStatus = 'expired';
+  await studio.providers.getAccountStatus(true);
+  await page.reload();
+  await page.waitForSelector('[data-testid="settings-subscription-plans-link"][disabled]');
+  assert.equal(await page.$('a[data-testid="settings-subscription-plans-link"]'), null);
+});
+
+for (const scenario of ['control', 'switch', 'revoked', 'expired'] as const) {
+  test('OPEND-7211: chained and queued workflow requests, ' + scenario, async t => {
+    const { studio, state, workspaces } = await createTv104Fixture(t);
+    await studio.providers.setActiveOpenDesignWorkspace('ws_go');
+    const { project, canvas } = await studio.store.createProject({ name: 'Bound workflow' });
+    for (const id of ['first', 'second', 'queued']) {
+      await studio.store.addNode(project.id, canvas.id, {
+        id, type: 'text',
+        data: { label: id, nodeType: 'text', status: 'idle', model: 'opendesign:deepseek-v4.1-flash',
+          providerId: 'opendesign-account', mode: 'llm', prompt: 'write a motion prompt' },
+      });
+    }
+    await studio.store.connectNodes(project.id, canvas.id, { source: 'first', target: 'second' });
+    state.beforeChatResponse = async () => {
+      if (state.chatRequests.length !== 1) return;
+      if (scenario === 'switch') await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+      if (scenario === 'revoked') workspaces.pop();
+      if (scenario === 'expired') workspaces.at(-1)!.memberStatus = 'expired';
+    };
+    const run = studio.executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1 });
+    const blocked = scenario === 'revoked' || scenario === 'expired';
+    if (blocked) await assert.rejects(run, /original workspace/);
+    else assert.equal((await run).job.status, 'completed');
+    assert.deepEqual(state.chatRequests.map(r => r.workspaceId),
+      blocked ? ['ws_go'] : ['ws_go', 'ws_go', 'ws_go']);
+    if (scenario === 'switch') assert.equal((await studio.providers.getAccountStatus()).workspaceId, 'ws_free');
+  });
+}
+
+test('OPEND-7211: BYOK nodes and workflows ignore unavailable and expired workspaces with or without UI scope', async t => {
+  const { studio, apiUrl, url, workspaces, state } = await createTv104Fixture(t);
+  await studio.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: false });
+  await studio.providers.upsertProvider({
+    id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: apiUrl + '/byok/v1', apiKey: randomUUID(),
+  });
+  const { project, canvas } = await studio.store.createProject({ name: 'Local billing' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'text', type: 'text',
+    data: { label: 'BYOK', nodeType: 'text', status: 'idle', model: 'byok-text',
+      providerId: 'byok', mode: 'llm', prompt: 'a test' },
+  });
+  const selected = await studio.providers.setActiveOpenDesignWorkspace('ws_go');
+  const base = url + '/api/projects/' + project.id + '/canvases/' + canvas.id;
+  const run = async (scope?: string) => {
+    const before = state.workspaceProbes;
+    for (const action of ['/nodes/text/run', '/run']) {
+      const response = await fetch(base + action + '?wait=1', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...(scope ? { 'X-OpenTV-Account-Scope': scope } : {}) },
+        body: JSON.stringify(action === '/run' ? { all: true } : {}),
+      });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).job.status, 'completed');
+    }
+    assert.equal(state.workspaceProbes, before);
+  };
+  state.workspaceStatus = 503;
+  invalidateOpenDesignStatusCache();
+  await run();
+  await run(selected.accountScope);
+  clearOpenDesignCaches();
+  await run(selected.accountScope);
+  await run((await studio.providers.getAccountStatus(true)).accountScope);
+  state.workspaceStatus = undefined;
+  workspaces.at(-1)!.memberStatus = 'expired';
+  await run((await studio.providers.getAccountStatus(true)).accountScope);
+});
+
+for (const channel of ['AtlasCloud', 'OpenAI-compatible'] as const) {
+  test(`OPEND-7211: unpinned ${channel} images run in hybrid mode when OpenDesign is unavailable or revoked`, async t => {
+    const { studio, apiUrl, url, state, workspaces } = await createTv104Fixture(t);
+    const atlas = channel === 'AtlasCloud';
+    const model = atlas ? 'google/nano-banana-3/text-to-image' : 'gpt-image-1';
+    await studio.providers.upsertProvider(atlas ? {
+      id: 'atlascloud', kind: 'atlascloud', enabled: true, baseUrl: apiUrl + '/atlas', apiKey: randomUUID(),
+    } : {
+      id: 'byok', kind: 'openai-compatible', enabled: true, baseUrl: apiUrl + '/byok/v1', apiKey: randomUUID(),
+      defaultImageModel: model,
+    });
+    await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+    for (const outage of [true, false]) {
+      state.workspaceStatus = outage ? 503 : undefined;
+      if (!outage) workspaces.splice(1);
+      const status = await studio.providers.getAccountStatus(true);
+      assert.equal(status.mode, 'hybrid');
+      for (const action of ['/nodes/image/run', '/run']) {
+        const { project, canvas } = await studio.store.createProject({ name: 'Hybrid' });
+        await studio.store.addNode(project.id, canvas.id, {
+          id: 'image', type: 'image', data: { label: 'Image', nodeType: 'image', status: 'idle',
+            mode: 'text-to-image', model, prompt: 'waves' },
+        });
+        const response = await fetch(url + '/api/projects/' + project.id + '/canvases/' + canvas.id + action + '?wait=1', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': status.accountScope! },
+          body: JSON.stringify(action === '/run' ? { all: true } : {}),
+        });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).job.status, 'completed');
+      }
+    }
+    assert.equal(atlas ? state.atlasImages : state.compatibleImages, 4);
+    assert.equal(state.imageSubmissions.length, 0);
+  });
+}
+
+async function cloudTextRun(t: TestContext) {
+  const fixture = await createTv104Fixture(t);
+  const { studio, url } = fixture;
+  const { project, canvas } = await studio.store.createProject({ name: 'Cloud text' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'text', type: 'text', data: { label: 'Text', nodeType: 'text', status: 'idle',
+      model: 'opendesign:deepseek-v4.1-flash', providerId: 'opendesign-account', mode: 'llm', prompt: 'a test' },
+  });
+  const run = async () => fetch(url + '/api/projects/' + project.id + '/canvases/' + canvas.id + '/run?wait=1', {
+    method: 'POST', headers: { 'Content-Type': 'application/json',
+      'X-OpenTV-Account-Scope': (await studio.providers.getAccountStatus()).accountScope! },
+    body: JSON.stringify({ all: true }),
+  });
+  return { ...fixture, run };
+}
+
+test('OPEND-7211: personal accounts without workspaces bind to no header, never to a new workspace', async t => {
+  const { studio, state, workspaces, run } = await cloudTextRun(t);
+  await studio.providers.getAccountStatus(true);
+  const removed = workspaces.splice(0);
+  assert.equal((await run()).status, 409, 'a previously bound workspace cannot turn into a personal run');
+  for (const code of [404, undefined]) {
+    state.workspaceStatus = code;
+    assert.equal((await studio.providers.getAccountStatus(true)).personalWithoutWorkspace, true);
+    assert.equal((await run()).status, 200);
+  }
+  state.workspaceStatus = 503;
+  assert.equal((await run()).status, 409);
+  state.workspaceStatus = undefined;
+  workspaces.push(...removed);
+  assert.equal((await run()).status, 409);
+  for (const workspace of workspaces) workspace.memberStatus = 'expired';
+  const expired = await studio.providers.getAccountStatus(true);
+  assert.equal(expired.personalWithoutWorkspace, undefined);
+  assert.equal((await run()).status, 409);
+  assert.deepEqual(state.chatRequests.map(r => r.workspaceId), [undefined, undefined]);
+});
+
+test('OPEND-7210/7211: after team revocation confirm the only remaining workspace in Settings before checkout and generation', async t => {
+  const executablePath = resolveChromePath();
+  if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires build and Chrome');
+  const { studio, state, workspaces, run, runtime, url } = await cloudTextRun(t);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  state.workspaceStatus = 503;
+  assert.equal((await studio.providers.getAccountStatus(true)).workspaceConfirmationRequired, undefined);
+  state.workspaceStatus = undefined;
+  workspaces.splice(1);
+  await studio.providers.getAccountStatus(true);
+  assert.equal((await run()).status, 409);
+  assert.equal(state.chatRequests.length, 0);
+  const browser = await runtime.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  await page.goto(url + '/settings/account');
+  await page.waitForSelector('[data-testid="settings-opendesign-go-link"][disabled]');
+  const confirm = page.locator('[data-testid="confirm-billing-workspace"]');
+  await confirm.click();
+  await page.waitForSelector('a[data-testid="settings-opendesign-go-link"][href*="workspaceId=ws_plus"]');
+  assert.equal((await run()).status, 200);
+  assert.deepEqual(state.chatRequests.map(r => r.workspaceId), ['ws_plus']);
+});
+
+test('OPEND-7211: loss of membership returns workspace_unavailable instead of provider setup', async t => {
+  const { studio, url, workspaces, state } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'Revocation' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'text', type: 'text', data: { label: 'Text', nodeType: 'text', status: 'idle',
+      model: 'opendesign:deepseek-v4.1-flash', providerId: 'opendesign-account', mode: 'llm', prompt: 'a test' },
+  });
+  const { accountScope } = await studio.providers.setActiveOpenDesignWorkspace('ws_go');
+  workspaces.pop();
+  const expectBlocked = async (scope?: string) => {
+    for (const action of ['/nodes/text/run', '/run']) {
+      const response = await fetch(url + '/api/projects/' + project.id + '/canvases/' + canvas.id + action + '?wait=1', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...(scope ? { 'X-OpenTV-Account-Scope': scope } : {}) },
+        body: JSON.stringify(action === '/run' ? { all: true } : {}),
+      });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, 'workspace_unavailable');
+    }
+  };
+  await expectBlocked(accountScope);
+  clearOpenDesignCaches();
+  await expectBlocked(accountScope);
+  // Account refresh may display a default. It does not replace the persisted selection for a run.
+  const fallback = await studio.providers.getAccountStatus(true);
+  assert.equal(fallback.activeWorkspace?.workspaceId, 'ws_plus');
+  assert.ok(fallback.accountScope);
+  await expectBlocked(fallback.accountScope);
+  await expectBlocked();
+  assert.equal(state.chatRequests.length, 0);
+});
+
+test('OPEND-7211: an unconfirmed fallback cannot submit a pinned OpenDesign image', async t => {
+  const { studio, workspaces, state, url } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'Pending workspace' });
+  await studio.store.addNode(project.id, canvas.id, {
+    id: 'image', type: 'image', data: { label: 'Image', nodeType: 'image', status: 'idle', mode: 'text-to-image',
+      providerId: 'opendesign-account', model: 'opendesign:nano-banana-3', prompt: 'waves' },
+  });
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  workspaces.splice(1);
+  const pending = await studio.providers.getAccountStatus(true);
+  assert.equal(pending.workspaceConfirmationRequired, true);
+  state.rejectMedia = [];
+  const response = await fetch(url + '/api/projects/' + project.id + '/canvases/' + canvas.id + '/nodes/image/run?wait=1', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': pending.accountScope! }, body: '{}',
+  });
+  assert.deepEqual(state.rejectMedia, []);
+  assert.equal((await response.json()).code, 'workspace_unavailable');
+});
+
+test('OPEND-7211: queued HTTP workflow keeps image, video and audio on the submitting workspace', async t => {
+  const { studio, url, state } = await createTv104Fixture(t);
+  const { project, canvas } = await studio.store.createProject({ name: 'Queued media' });
+  for (const [type, model, mode] of [
+    ['image', 'nano-banana-3', 'text-to-image'],
+    ['video', 'happywan', 'text-to-video'],
+    ['audio', 'byteplus-tts-2', 'text-to-speech'],
+  ] as const) {
+    await studio.store.addNode(project.id, canvas.id, {
+      id: type, type,
+      data: { label: type, nodeType: type, status: 'idle', model: 'opendesign:' + model,
+        providerId: 'opendesign-account', mode, prompt: 'a test', durationSec: 4, voiceId: 'zh_female_1' },
+    });
+  }
+  const start = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const execute = studio.executor.runWorkflow.bind(studio.executor);
+  t.mock.method(studio.executor, 'runWorkflow', async (...args: Parameters<typeof execute>) => {
+    await start.promise;
+    try {
+      return await execute(...args);
+    } finally {
+      done.resolve();
+    }
+  });
+  // Record only the submission boundary. Reject each request so no media needs to be produced.
+  state.rejectMedia = [];
+  const response = await fetch(url + '/api/projects/' + project.id + '/canvases/' + canvas.id + '/run', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ all: true, stopOnError: false }),
+  });
+  assert.equal(response.status, 202);
+  const foreground = await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  start.resolve();
+  await done.promise;
+  const after = await studio.providers.getAccountStatus();
+  assert.equal(after.workspaceId, 'ws_free');
+  assert.equal(after.accountScope, foreground.accountScope);
+  assert.deepEqual(state.rejectMedia.sort(), [
+    '/api/v1/media/audio/speech:ws_plus',
+    '/api/v1/media/images/generations:ws_plus',
+    '/api/v1/media/videos/tasks:ws_plus',
+  ]);
+});
 
 test('OPEND-7222: quote the active workspace and submitted spec without generating or reusing stale prices', async t => {
   const { studio, url, state } = await createTv104Fixture(t);
@@ -1670,13 +1995,18 @@ async function videoOrderFixture(t: TestContext) {
   const base = `${url}/api/projects/${project.id}`;
   const post = (path: string) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   const run = (wait = true) => post(`${base}/canvases/${canvas.id}/nodes/video/run${wait ? '?wait=1' : ''}`);
+  const runWorkflow = async () => fetch(`${base}/canvases/${canvas.id}/run?wait=1`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json',
+      'X-OpenTV-Account-Scope': (await studio.providers.getAccountStatus()).accountScope! },
+    body: JSON.stringify({ all: true }),
+  });
   const read = () => studio.store.getProject(project.id);
   const takes = async () => (await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory ?? [];
   const usage = async () => (await (await fetch(url + '/api/analytics/usage')).json()).summary;
   const recover = async () => post(base + '/video-orders/' + (await read()).videoOrders?.[0].id + '/recover');
   const cancel = (id: string) => post(`${url}/api/jobs/${id}/cancel?projectId=${project.id}`);
   const pageUrl = `${url}/projects/${project.id}/canvas/${canvas.id}`;
-  return { studio, runtime, run, read, takes, usage, recover, cancel, state, pageUrl };
+  return { studio, runtime, run, runWorkflow, read, takes, usage, recover, cancel, state, pageUrl };
 }
 
 test('OPEND-7143: distinguish settled, estimated and zero-cost videos through the gateway', async t => {
@@ -1702,6 +2032,21 @@ test('OPEND-7143: distinguish settled, estimated and zero-cost videos through th
   assert.equal(mixed.byProject[0].settledCostUsd, 1);
   assert.equal(mixed.byModel[0].settledCostUsd, 1);
   assert.deepEqual(mixed.byModality.video, { count: 3, costUsd: 1.18, settledCostUsd: 1 });
+});
+
+test('OPEND-7211: recover a video order from a bound workflow only in the submitting account and workspace', async t => {
+  const { studio, runWorkflow, read, recover, takes, state } = await videoOrderFixture(t);
+  state.contentStatus = 503;
+  assert.match(await (await runWorkflow()).text(), /download HTTP 503/);
+  assert.equal((await read()).videoOrders?.[0].workspaceId, 'ws_plus');
+  state.contentStatus = undefined;
+  await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+  assert.equal((await recover()).status, 403);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  assert.equal((await recover()).status, 200);
+  assert.equal((await takes()).length, 1);
+  assert.equal((await read()).totalCostUsd, 1);
+  assert.equal(state.videoSubmissions.length, 1);
 });
 
 test('OPEND-7232: settle before download and recover the original video once', async t => {

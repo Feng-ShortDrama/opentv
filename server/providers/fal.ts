@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
@@ -6,7 +7,7 @@ export const DEFAULT_FAL_QUEUE_URL = 'https://queue.fal.run';
 export const DEFAULT_FAL_CATALOG_URL = 'https://api.fal.ai';
 
 const CATALOG_TTL_MS = 15 * 60_000;
-let cachedFalModels: { fetchedAt: number; models: ModelDescriptor[] } | null = null;
+let cachedFalModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 
 function falHeaders(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -25,14 +26,25 @@ function classifyFalCategory(category: string, id: string): ModelModality | null
   return null;
 }
 
+export function falCatalogUrl(baseUrl?: string): string {
+  const base = baseUrl?.trim().replace(/\/+$/, '');
+  if (!base || base === DEFAULT_FAL_QUEUE_URL || base === 'https://rest.alpha.fal.ai') {
+    return `${DEFAULT_FAL_CATALOG_URL}/v1/models`;
+  }
+  return `${base.replace(/\/v1$/, '')}/v1/models`;
+}
+
 export async function listFalModels(options: {
   apiKey?: string;
+  baseUrl?: string;
   forceRefresh?: boolean;
+  preview?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<ModelDescriptor[]> {
-  if (!options.forceRefresh && cachedFalModels && Date.now() - cachedFalModels.fetchedAt < CATALOG_TTL_MS) {
-    return cachedFalModels.models;
-  }
+  const catalogUrl = falCatalogUrl(options.baseUrl);
+  const key = hash('sha256', JSON.stringify([catalogUrl, options.apiKey]));
+  const cached = !options.preview && !options.forceRefresh && cachedFalModels?.key === key ? cachedFalModels : null;
+  if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return cached.models;
 
   const models: ModelDescriptor[] = [];
   let cursor = '';
@@ -40,7 +52,7 @@ export async function listFalModels(options: {
     for (let page = 0; page < 2; page++) {
       const params = new URLSearchParams({ limit: '100', status: 'active' });
       if (cursor) params.set('cursor', cursor);
-      const res = await fetch(`${DEFAULT_FAL_CATALOG_URL}/v1/models?${params}`, {
+      const res = await fetch(`${catalogUrl}?${params}`, {
         headers: {
           'User-Agent': 'OpenTV/1.0',
           Accept: 'application/json',
@@ -48,7 +60,7 @@ export async function listFalModels(options: {
         },
         signal: options.signal ?? AbortSignal.timeout(12_000),
       });
-      if (!res.ok) break;
+      if (!res.ok) return [];
       const body = (await res.json()) as { models?: any[]; next_cursor?: string };
       const rows = Array.isArray(body.models) ? body.models : [];
       for (const row of rows) {
@@ -77,10 +89,10 @@ export async function listFalModels(options: {
       if (!body.next_cursor) break;
       cursor = String(body.next_cursor);
     }
-    cachedFalModels = { fetchedAt: Date.now(), models };
+    if (!options.preview) cachedFalModels = { key, fetchedAt: Date.now(), models };
     return models;
   } catch {
-    return cachedFalModels?.models ?? [];
+    return cached?.models ?? [];
   }
 }
 

@@ -3,10 +3,12 @@ import { Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
+import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
 interface ShowcaseTemplate {
@@ -40,7 +42,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-text-1',
           type: 'text',
-          position: { x: 60, y: 180 },
+          position: { x: 80, y: 240 },
           data: {
             label: '故事大纲 · 霓虹雨夜',
             nodeType: 'text',
@@ -53,7 +55,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-img-1',
           type: 'image',
-          position: { x: 410, y: 80 },
+          position: { x: 560, y: 80 },
           data: {
             label: '分镜1 · 雨夜回眸首帧',
             nodeType: 'image',
@@ -68,7 +70,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-vid-1',
           type: 'video',
-          position: { x: 760, y: 80 },
+          position: { x: 970, y: 80 },
           data: {
             label: '分镜1 · H3 推镜视频',
             nodeType: 'video',
@@ -83,7 +85,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-aud-1',
           type: 'audio',
-          position: { x: 760, y: 340 },
+          position: { x: 970, y: 700 },
           data: {
             label: '悬疑旁白 TTS',
             nodeType: 'audio',
@@ -96,7 +98,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'tpl-ed-1',
           type: 'editor',
-          position: { x: 1120, y: 200 },
+          position: { x: 1470, y: 240 },
           data: {
             label: 'FFmpeg 成片剪辑器',
             nodeType: 'editor',
@@ -144,7 +146,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'comic-img-1',
           type: 'image',
-          position: { x: 440, y: 100 },
+          position: { x: 620, y: 80 },
           data: {
             label: '漫剧主视觉 · 飞檐剑客',
             nodeType: 'image',
@@ -159,7 +161,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'comic-vid-1',
           type: 'video',
-          position: { x: 780, y: 100 },
+          position: { x: 1030, y: 80 },
           data: {
             label: 'HappyWan 漫剧动效',
             nodeType: 'video',
@@ -174,7 +176,7 @@ const TEMPLATES: ShowcaseTemplate[] = [
         {
           id: 'comic-ed-1',
           type: 'editor',
-          position: { x: 1120, y: 160 },
+          position: { x: 1440, y: 80 },
           data: {
             label: '漫剧成片合成',
             nodeType: 'editor',
@@ -228,10 +230,12 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         description: locale === 'zh-CN' ? tpl.subtitleZh : tpl.subtitleEn,
       });
       const graph = tpl.buildGraph(tpl.aspectRatio);
-      setNodes(graph.nodes, false);
-      setEdges(graph.edges, true);
+      const { nodes: laidOutNodes } = ensureNonOverlappingLayout(graph.nodes, graph.edges);
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      markCanvasPendingTemplateLayout(created.id, cid);
+      setNodes(laidOutNodes, false);
+      setEdges(graph.edges, true);
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
         locale === 'zh-CN' ? '模板工作流已在画布中创建，可直接运行生成' : 'Template workflow ready in canvas',
@@ -249,6 +253,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
       const created = await createProjectFromTemplate(tpl.id, tpl.name);
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+      markCanvasPendingTemplateLayout(created.id, cid);
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));
       pushToast(
         locale === 'zh-CN' ? `已复用模板「${tpl.name}」并创建本地项目` : `Created project from template "${tpl.name}"`,

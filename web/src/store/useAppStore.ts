@@ -80,6 +80,7 @@ import type {
   NodeType,
   ProjectMetadata,
   ProviderConfig,
+  ProviderSaveInput,
   StoryEntity,
   UsageAnalyticsSummary,
   UserSettingsConfig,
@@ -90,7 +91,7 @@ import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
 import type { Locale } from '../i18n';
 import { videoOrders } from '../i18n/video-orders';
-import { pricingUnavailable } from '../i18n/pricing';
+import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
 import { parseTrackingUuid, type OpenTvHookId } from '@shared/tracking-config';
@@ -852,6 +853,7 @@ export interface AppState {
     canvasId: string,
     opts?: { preserveViewMode?: boolean },
   ) => Promise<{ ok: boolean; stale?: boolean; canvas?: CanvasDocument; error?: string }>;
+  renameCanvas: (canvas: CanvasDocument, name: string) => Promise<CanvasDocument | null>;
   createCanvas: (projectId: string, name?: string) => Promise<CanvasDocument | undefined>;
   deleteCanvas: (
     projectId: string,
@@ -955,9 +957,9 @@ export interface AppState {
   deleteUserPreset: (id: string) => void;
 
   refreshProviders: () => Promise<void>;
-  saveProvider: (provider: ProviderConfig) => Promise<void>;
+  saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
-  testProvider: (providerId: string) => Promise<{ ok: boolean; message?: string; modelCount?: number; latencyMs?: number }>;
+  testProvider: typeof api.testProvider;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
@@ -1363,6 +1365,13 @@ function createAppStore(
       return;
     }
     return saved.revision;
+  }
+
+  function workspaceFailure(code: string | undefined, message: string) {
+    if (code !== 'account_changed' && code !== 'workspace_unavailable') return;
+    const state = store.getState();
+    void state.refreshAccount(true);
+    return code === 'account_changed' ? message : workspaceUnavailable[state.locale];
   }
 
   let bootstrapPromise: Promise<void> | null = null;
@@ -2155,6 +2164,26 @@ function createAppStore(
       get().pushToast(message, 'error');
       return { ok: false, error: message };
     }
+  },
+
+  renameCanvas: async (canvas, input) => {
+    const { projectId, id, revision } = canvas;
+    const name = input.trim();
+    if (!name || !revision) throw new Error('Invalid canvas name or revision');
+    if (hasUnsavedChanges(canvasKey(projectId, id))) throw new Error('Save pending edits before renaming.');
+    let result: CanvasDocument;
+    let conflict = false;
+    try {
+      result = await api.renameCanvas(projectId, id, name, revision);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409) throw error;
+      result = await api.getCanvas(projectId, id, AbortSignal.timeout(6000));
+      conflict = true;
+    }
+    // Preserve pending local edits and update both the tab and the switcher.
+    applyRemoteCanvas(projectId, id, result);
+    await get().refreshProjects();
+    return conflict && result.name !== name ? result : null;
   },
 
   createCanvas: async (projectId, name) => {
@@ -3289,6 +3318,7 @@ function createAppStore(
       );
       const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
       const availability = evaluateCanvasNodeAvailability({
+        forExecution: true,
         node: requestedNode,
         models,
         textModels: textSelection.textModels,
@@ -3375,11 +3405,8 @@ function createAppStore(
             detail?.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
           )
         : limit ?? (err instanceof Error ? err.message : 'Node execution failed');
-      if (detail?.code === 'account_changed') void get().refreshAccount(true);
-      const isValidationError =
-        detail?.code === 'node_validation_error' ||
-        detail?.code === 'account_changed' ||
-        isModelUnavailable;
+      const workspaceError = workspaceFailure(detail?.code, msg);
+      const isValidationError = detail?.code === 'node_validation_error' || workspaceError || isModelUnavailable;
       if (isValidationError || detail?.code === 'missing_provider_credentials') {
         if (canUpdate) get().updateNode(
           nodeId,
@@ -3396,7 +3423,7 @@ function createAppStore(
         if (detail?.code === 'missing_provider_credentials' && onTarget()) {
           promptForProvider(revision, true, detail.providerId);
         }
-        get().pushToast(msg, 'warning');
+        get().pushToast(workspaceError ?? msg, 'warning');
         return;
       }
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
@@ -3473,6 +3500,7 @@ function createAppStore(
       const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
       for (const targetNode of targetNodes) {
         const availability = evaluateCanvasNodeAvailability({
+          forExecution: true,
           node: targetNode,
           models,
           textModels: textSelection.textModels,
@@ -3523,10 +3551,9 @@ function createAppStore(
               providerDisabled?: boolean;
             })
           : undefined;
-      if (err instanceof ApiError && err.status === 409) {
-        if (detail?.code === 'account_changed') void get().refreshAccount(true);
-        else refreshRemoteCanvas(activeProjectId, activeCanvasId);
-      }
+      const workspaceError = workspaceFailure(detail?.code, msg);
+      if (workspaceError) return get().pushToast(workspaceError, 'warning');
+      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
       if (detail?.code === 'node_validation_error') {
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
@@ -3981,9 +4008,9 @@ function createAppStore(
     await get().refreshModels();
   },
 
-  testProvider: async (providerId) => {
+  testProvider: async (providerId, input) => {
     trackUiClick('settings_providers', 'test_provider', { provider_id: providerId });
-    return api.testProvider(providerId);
+    return api.testProvider(providerId, input);
   },
 
   refreshModels: async (opts) => {
@@ -5008,6 +5035,7 @@ function createAppStore(
       const toolCall = event.payload?.toolCall as AgentToolCall | undefined;
       const errMsg = typeof event.payload?.error === 'string' ? event.payload.error : undefined;
       const billing = event.type === 'agent:error' ? parseLinkBilling(event.payload?.billing) : undefined;
+      if (event.type === 'agent:error' && event.payload?.code === 'workspace_unavailable') void state.refreshAccount(true);
 
       if (billing && !blockingAgentSessions.has(event.sessionId)
         && !showsBillingCard(state, event.projectId, event.sessionId)) {
