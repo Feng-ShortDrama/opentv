@@ -604,12 +604,16 @@ export const api = {
     nodeId: string,
     index: number,
     expectedRevision: string,
-  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
+    selectionSeq?: number,
+  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode; ignored?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({ expectedRevision }),
+        body: JSON.stringify({
+          expectedRevision,
+          ...(selectionSeq !== undefined ? { selectionSeq } : {}),
+        }),
       },
     );
   },

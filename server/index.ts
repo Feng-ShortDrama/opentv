@@ -26,6 +26,7 @@ import type {
   AssetRef,
   AssetRole,
   CanvasDocument,
+  CanvasNode,
   EditorTimelineState,
   LocalAgentInfo,
   MaterialCategory,
@@ -1420,9 +1421,14 @@ export async function createServer(
     if (!Number.isFinite(index)) {
       return c.json({ error: 'Invalid take index' }, 400);
     }
-    const { expectedRevision } = await c.req.json<{ expectedRevision?: string }>().catch(() => ({ expectedRevision: undefined }));
+    const { expectedRevision, selectionSeq } = await c.req
+      .json<{ expectedRevision?: string; selectionSeq?: number }>()
+      .catch(() => ({ expectedRevision: undefined, selectionSeq: undefined }));
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
       return c.json({ error: 'Invalid expectedRevision' }, 400);
+    }
+    if (selectionSeq !== undefined && (typeof selectionSeq !== 'number' || !Number.isFinite(selectionSeq))) {
+      return c.json({ error: 'Invalid selectionSeq' }, 400);
     }
     const result = await executor.selectNodeTake(
       projectId,
@@ -1430,6 +1436,7 @@ export async function createServer(
       nodeId,
       index,
       expectedRevision,
+      selectionSeq,
     );
     return c.json(result);
   });
@@ -1584,9 +1591,26 @@ export async function createServer(
           }));
           resolvedSrt = buildSrtFromCues(subtitleCues);
         }
+      } else if (body.nodeId && canvas.nodes.some((n) => n.id === body.nodeId && n.type === 'editor')) {
+        if (Array.isArray(body.clipPaths) && body.clipPaths.length === 0) {
+          const error = '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。';
+          if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
+          return Response.json({ error }, { status: 400 });
+        }
+        const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId, signal);
+        absClips.push(...resolved.clips);
+        const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
+        absAudios = explicitEmptyAudio ? [] : resolved.audioTracks;
+        if (!resolvedSrt && !subtitleCues?.length && resolved.shots.length > 0 && (body.generateSrt || body.burnSubtitles)) {
+          resolvedSrt = buildSrtFromShots(
+            resolved.shots,
+            absClips.map((c) => c.durationSec ?? 5),
+          );
+        }
       } else {
-        const clipRelPaths: string[] = body.clipPaths?.length
-          ? body.clipPaths
+        const hasExplicitClips = Array.isArray(body.clipPaths);
+        const clipRelPaths: string[] = hasExplicitClips
+          ? body.clipPaths!
           : [...canvas.nodes]
               .filter((n) => n.type === 'video' && n.data.outputAssets?.length)
               .sort((a, b) =>
@@ -1596,8 +1620,8 @@ export async function createServer(
               )
               .flatMap((n) => n.data.outputAssets!.map((a) => a.relativePath));
 
-        if (clipRelPaths.length === 0) {
-          // Fall back to generated image frames if no video clips exist yet
+        if (!hasExplicitClips && clipRelPaths.length === 0) {
+          // Fall back to generated image frames only when caller omitted clipPaths
           for (const n of [...canvas.nodes].sort((a, b) =>
             Math.abs(a.position.y - b.position.y) > 20
               ? a.position.y - b.position.y
@@ -1610,33 +1634,87 @@ export async function createServer(
         }
 
         if (clipRelPaths.length === 0) {
-          const error = '没有可合并的视频或画面片段，请先生成镜头。';
-          if (submittedId) throw new Error(error);
+          const error = hasExplicitClips
+            ? '没有已连接的视频或画面片段，请先连接素材节点后再合成。'
+            : '没有可合并的视频或画面片段，请先生成镜头。';
+          if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
           return Response.json({ error }, { status: 400 });
         }
 
-        const audioRelPaths: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx' }> =
-          body.audioPaths?.length
-            ? body.audioPaths.map((p) => ({ path: p, role: 'voiceover' as const }))
-            : [...canvas.nodes]
-                .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
-                .sort((a, b) =>
-                  Math.abs(a.position.y - b.position.y) > 20
-                    ? a.position.y - b.position.y
-                    : a.position.x - b.position.x,
-                )
-                .flatMap((n) =>
-                  n.data.outputAssets!.map((a) => ({
+        const audioNodeByPath = new Map<string, { node: CanvasNode; asset: AssetRef }>();
+        for (const n of canvas.nodes) {
+          if (n.type !== 'audio') continue;
+          for (const a of [...(n.data.outputAssets ?? []), ...(n.data.inputAssets ?? [])]) {
+            if (a.kind === 'audio' && a.relativePath && !audioNodeByPath.has(a.relativePath)) {
+              audioNodeByPath.set(a.relativePath, { node: n, asset: a });
+            }
+          }
+        }
+        const videoNodeByPath = new Map<string, string>();
+        for (const n of canvas.nodes) {
+          if (n.type !== 'video' && n.type !== 'editor') continue;
+          for (const a of [...(n.data.outputAssets ?? []), ...(n.data.inputAssets ?? [])]) {
+            if (a.kind === 'video' && a.relativePath && !videoNodeByPath.has(a.relativePath)) {
+              videoNodeByPath.set(a.relativePath, n.id);
+            }
+          }
+        }
+        const videoNodeIdToClipIndex = new Map<string, number>();
+        clipRelPaths.forEach((rel, idx) => {
+          const vid = videoNodeByPath.get(rel);
+          if (vid && !videoNodeIdToClipIndex.has(vid)) {
+            videoNodeIdToClipIndex.set(vid, idx);
+          }
+        });
+        const allCanvasShots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        const audioNodeIdToClipIndex = new Map<string, number>();
+        for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
+          const shot = allCanvasShots[sIdx];
+          if (!shot.audioNodeId) continue;
+          if (shot.videoNodeId && videoNodeIdToClipIndex.has(shot.videoNodeId)) {
+            audioNodeIdToClipIndex.set(shot.audioNodeId, videoNodeIdToClipIndex.get(shot.videoNodeId)!);
+          } else if (sIdx < clipRelPaths.length) {
+            audioNodeIdToClipIndex.set(shot.audioNodeId, sIdx);
+          }
+        }
+
+        const inferAudioRole = (node?: CanvasNode, asset?: AssetRef): 'voiceover' | 'bgm' | 'sfx' => {
+          if (node?.data.audioTrackKind) return node.data.audioTrackKind;
+          if (asset?.role === 'bgm' || node?.data.mode === 'text-to-music') return 'bgm';
+          if (asset?.role === 'sfx' || node?.data.mode === 'text-to-sfx') return 'sfx';
+          return 'voiceover';
+        };
+
+        const hasExplicitAudios = Array.isArray(body.audioPaths);
+        const audioRelPaths: Array<{
+          path: string;
+          role: 'voiceover' | 'bgm' | 'sfx';
+          clipIndex?: number;
+        }> = hasExplicitAudios
+          ? body.audioPaths!.map((p) => {
+              const matched = audioNodeByPath.get(p);
+              const role = inferAudioRole(matched?.node, matched?.asset);
+              const clipIndex = matched ? audioNodeIdToClipIndex.get(matched.node.id) : undefined;
+              return { path: p, role, ...(clipIndex !== undefined ? { clipIndex } : {}) };
+            })
+          : [...canvas.nodes]
+              .filter((n) => n.type === 'audio' && n.data.outputAssets?.length)
+              .sort((a, b) =>
+                Math.abs(a.position.y - b.position.y) > 20
+                  ? a.position.y - b.position.y
+                  : a.position.x - b.position.x,
+              )
+              .flatMap((n) =>
+                n.data.outputAssets!.map((a) => {
+                  const role = inferAudioRole(n, a);
+                  const clipIndex = audioNodeIdToClipIndex.get(n.id);
+                  return {
                     path: a.relativePath,
-                    role:
-                      n.data.audioTrackKind ??
-                      (a.role === 'bgm'
-                        ? ('bgm' as const)
-                        : a.role === 'sfx'
-                          ? ('sfx' as const)
-                          : ('voiceover' as const)),
-                  })),
-                );
+                    role,
+                    ...(clipIndex !== undefined ? { clipIndex } : {}),
+                  };
+                }),
+              );
 
         for (const rel of clipRelPaths) {
           const abs = path.isAbsolute(rel)
@@ -1645,7 +1723,12 @@ export async function createServer(
           absClips.push({ path: abs });
         }
 
-        const rawAudios: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; volume?: number }> = [];
+        const rawAudios: Array<{
+          path: string;
+          role?: 'voiceover' | 'bgm' | 'sfx';
+          clipIndex?: number;
+          volume?: number;
+        }> = [];
         for (const entry of audioRelPaths) {
           const abs = path.isAbsolute(entry.path)
             ? entry.path
@@ -1653,6 +1736,7 @@ export async function createServer(
           rawAudios.push({
             path: abs,
             role: entry.role,
+            ...(entry.clipIndex !== undefined ? { clipIndex: entry.clipIndex } : {}),
             volume: entry.role === 'bgm' ? 0.25 : 1.0,
           });
         }
@@ -1807,25 +1891,55 @@ export async function createServer(
           sizeBytes: asset.sizeBytes,
           createdAt: asset.createdAt,
         };
-        const updated = await store.updateNode(projectId, canvasId, body.nodeId, {
-          data: {
-            status: 'completed',
-            outputAssets: [assetRef],
-            stale: false,
-            staleReason: undefined,
-            staleSince: undefined,
-          },
-        });
-        canvas = updated.canvas;
-        emitEvent({
-          type: 'node:updated',
-          projectId,
-          canvasId,
-          nodeId: body.nodeId,
-          payload: { node: updated.node },
-        });
         const editorNodeId = body.nodeId;
-        const staleReason = `上游「${updated.node.data.label || updated.node.type}」已重新合成`;
+        const durationMs = Date.now() - stitchStartedMs;
+        const mutatedNode = await store.mutateCanvas<CanvasNode | null>(projectId, canvasId, (latest) => {
+          const idx = latest.nodes.findIndex((n) => n.id === editorNodeId);
+          if (idx < 0) return { patch: {}, meta: null };
+          const existing = latest.nodes[idx];
+          const newTake = {
+            id: `take-${randomUUID().slice(0, 6)}`,
+            createdAt: new Date().toISOString(),
+            aspectRatio: effectiveAspectRatio,
+            ...(effectiveResolution ?? existing.data.resolution
+              ? { resolution: effectiveResolution ?? existing.data.resolution }
+              : {}),
+            prompt: '',
+            costUsd: 0,
+            durationMs,
+            outputAssets: [assetRef],
+          };
+          const nextTakes = [...(existing.data.takeHistory ?? []), newTake];
+          const nextNode: CanvasNode = {
+            ...existing,
+            data: {
+              ...existing.data,
+              status: 'completed',
+              outputAssets: [assetRef],
+              takeHistory: nextTakes,
+              activeTakeIndex: nextTakes.length - 1,
+              lastDurationMs: durationMs,
+              errorMessage: undefined,
+              stale: false,
+              staleReason: undefined,
+              staleSince: undefined,
+            },
+          };
+          const nodes = [...latest.nodes];
+          nodes[idx] = nextNode;
+          return { patch: { nodes }, meta: nextNode };
+        });
+        canvas = mutatedNode.canvas;
+        if (mutatedNode.meta) {
+          emitEvent({
+            type: 'node:updated',
+            projectId,
+            canvasId,
+            nodeId: editorNodeId,
+            payload: { node: mutatedNode.meta },
+          });
+        }
+        const staleReason = `上游「${mutatedNode.meta?.data.label || mutatedNode.meta?.type || '剪辑器'}」已重新合成`;
         const stalePreview = markDownstreamStale(
           canvas.nodes,
           canvas.edges,
