@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { parse } from 'yaml';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
 import { plan, sums, verify } from '../scripts/release/manifest.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
@@ -31,6 +32,15 @@ function temp(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('desktop candidates default to signed and notarized Mac builds with Intel and Linux opt-in', () => {
+  const workflow = new URL('../.github/workflows/desktop-candidate.yml', import.meta.url);
+  const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
+  assert.equal(inputs.sign.default, true);
+  assert.equal(inputs.notarize.default, true);
+  assert.equal(inputs.include_mac_x64.default, false);
+  assert.equal(inputs.include_linux.default, false);
+});
 
 test('uses the tag for paths and the original filenames for every verified asset', async t => {
   const dir = temp(t);
@@ -78,6 +88,12 @@ test('allows test channel to omit mac-x64 while keeping it required for stable',
   for (const name of armAndWin) writeFileSync(join(dir, name), name);
   writeFileSync(join(dir, sums), checksums);
   await verify(testManifest, dir);
+  for (const synced of [true, false]) {
+    const { card } = buildCard(testManifest, synced);
+    const text = JSON.stringify(card);
+    for (const name of armAndWin) assert.ok(text.includes(`/f/opentv/prerelease/${testManifest.version}/${name}`));
+    assert.doesNotMatch(text, /Intel|mac-x64/i);
+  }
   assert.throws(() => plan({ ...release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
 });
 
@@ -108,6 +124,7 @@ test('rejects incomplete, ambiguous and unsafe releases', () => {
   }
   const missingMacIntel = installers.filter(name => !name.includes('mac-x64'));
   assert.throws(() => plan({ ...fixture(missingMacIntel).release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
+  assert.throws(() => plan(fixture([...installers, 'OpenTV-other-mac-x64.dmg']).release), /mac-x64/);
   assert.throws(() => plan(fixture([...installers, 'OpenTV-other-linux-x86_64.AppImage']).release), /linux-x64/);
   assert.throws(() => plan(fixture([...installers, '../latest.yml']).release), /Invalid/);
   assert.throws(() => plan(fixture([...installers, installers[0]]).release), /Duplicate/);
@@ -129,11 +146,18 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       const text = JSON.stringify(card);
       assert.ok(text.includes('Linux 运行 `chmod +x OpenTV-*.AppImage`'));
       assert.equal(text.includes('测试版不自动更新'), prerelease);
-      assert.equal(text.includes('跳过 Apple 公证'), prerelease);
-      assert.equal(text.includes('macOS 已签名并公证'), !prerelease);
+      assert.doesNotMatch(text, /跳过 Apple 公证/);
+      if (prerelease) {
+        assert.match(text, /macOS 测试版默认签名并通过 Apple 公证/);
+        assert.match(text, /拖入「应用程序」后直接打开/);
+        assert.match(text, /仅当发布者确认该包未公证且首次打开被拦截时[^。]*`xattr -dr com\.apple\.quarantine \/Applications\/OpenTV\.app`/);
+      } else {
+        assert.match(text, /macOS 已签名并公证/);
+        assert.doesNotMatch(text, /xattr|未公证/);
+      }
       assert.ok(text.includes('https://ops.inner.nexu.space/mirror/search?q=opentv'));
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
+        : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
       if (prerelease && synced) {
         assert.equal(buttons.length, 2);
         assert.ok(text.includes('curl -fsSL https://cdn.example.org/opentv/desktop/test/install.sh | bash'));

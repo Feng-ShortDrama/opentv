@@ -1,10 +1,12 @@
 import { PortalContainer } from '../productRoot';
-import { use, useCallback, useEffect, useState } from 'react';
+import { use, useCallback, useEffect, useRef, useState } from 'react';
 import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
 import { useElementViewed } from '../tracking/useElementViewed';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiArchiveLine from 'open-design-ui/icons/archive-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import { isZipArchiveFile } from '@shared/asset-drop';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Outlet, useLocation, useNavigate } from 'react-router';
@@ -81,6 +83,11 @@ export function RootLayout() {
   const closeModal = useAppStore((s) => s.closeModal);
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
+  const importProjectZip = useAppStore((s) => s.importProjectZip);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [isBundleDragOver, setIsBundleDragOver] = useState(false);
+  const bundleDragDepthRef = useRef(0);
 
   const hosted = Boolean(use(PortalContainer));
   const hostChrome = !hosted && isHostChromeMode();
@@ -330,8 +337,88 @@ export function RootLayout() {
     };
   }, [hosted, syncAccountOnReturn]);
 
+  const isZipFileDrag = (dt: DataTransfer | null): boolean => {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    if (!types.includes('Files')) return false;
+    const items = Array.from(dt.items ?? []);
+    if (items.length === 0) return false;
+    return items.some(
+      (item) =>
+        item.kind === 'file' &&
+        (item.type === 'application/zip' ||
+          item.type === 'application/x-zip-compressed' ||
+          item.type === 'application/x-zip'),
+    );
+  };
+
   return (
-    <div className="otv-app">
+    <div
+      className="otv-app"
+      onDragEnter={(e) => {
+        if (e.defaultPrevented) return;
+        if (!isZipFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        bundleDragDepthRef.current += 1;
+        setIsBundleDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (e.defaultPrevented) return;
+        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        e.preventDefault();
+        if (isZipFileDrag(e.dataTransfer)) {
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isBundleDragOver) setIsBundleDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!isBundleDragOver) return;
+        if (bundleDragDepthRef.current > 0) {
+          bundleDragDepthRef.current -= 1;
+        }
+        if (bundleDragDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+          bundleDragDepthRef.current = 0;
+          setIsBundleDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        bundleDragDepthRef.current = 0;
+        setIsBundleDragOver(false);
+        if (e.defaultPrevented) return;
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        if (files.length === 1 && isZipArchiveFile(files[0].name)) {
+          e.preventDefault();
+          void (async () => {
+            try {
+              if (route === 'workspace' && !await confirmCanvasLeave()) return;
+              const imported = await importProjectZip(files[0]);
+              const cid =
+                useAppStore.getState().activeCanvasId ??
+                imported.activeCanvasId ??
+                imported.canvases?.[0]?.id;
+              void navigate(buildWorkspacePath(imported.id, 'canvas', cid));
+            } catch (err) {
+              pushToast(
+                err instanceof Error
+                  ? err.message
+                  : locale === 'zh-CN'
+                    ? '项目包导入失败'
+                    : 'Bundle import failed',
+                'error',
+              );
+            }
+          })();
+        }
+      }}
+    >
+      {isBundleDragOver && (
+        <div className="otv-bundle-drop-overlay" aria-hidden="true">
+          <div className="otv-bundle-drop-pill">
+            <RiArchiveLine size={16} aria-hidden="true" />
+            <span>{locale === 'zh-CN' ? '松开以导入 .opentv.zip 项目包' : 'Drop .opentv.zip bundle to import'}</span>
+          </div>
+        </div>
+      )}
       <ProjectActionsProvider>
         {!hostChrome && <ProjectTabBar />}
 

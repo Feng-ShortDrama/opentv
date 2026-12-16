@@ -62,8 +62,8 @@ export function RouteLoadingFallback({
       <aside
         className={
           variant === 'floating-panel'
-            ? 'otv-route-panel-skeleton otv-route-panel-skeleton--floating otv-route-brand-loading'
-            : 'otv-route-panel-skeleton otv-route-brand-loading'
+            ? 'otv-route-panel-skeleton otv-route-panel-skeleton--floating'
+            : 'otv-route-panel-skeleton'
         }
         role="status"
         aria-busy="true"

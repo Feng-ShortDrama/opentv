@@ -115,12 +115,19 @@ export type UiViewElement<A extends UiViewArea> = keyof (typeof UI_VIEW_REGISTRY
  * Organized by spatial UI zone (`area`) and concise `snake_case` action (`element`).
  */
 export const UI_CLICK_REGISTRY = {
+  skill_marketplace: {
+    filter_category: { tier: 'core', navTarget: 'none' },
+    view_detail: { tier: 'core', navTarget: 'modal' },
+    install_skill: { tier: 'core', navTarget: 'none' },
+    toggle_skill: { tier: 'core', navTarget: 'none' },
+    import_custom_skill: { tier: 'core', navTarget: 'none' },
+    mount_skill: { tier: 'core', navTarget: 'none' },
+  },
   sidebar: {
     brand_logo: { tier: 'navigation', navTarget: 'home' },
     nav_item: { tier: 'navigation' },
     open_pricing: { tier: 'core', navTarget: 'modal' },
     open_account_menu: { tier: 'navigation', navTarget: 'popover' },
-    open_usage_balance: { tier: 'navigation', navTarget: 'usage' },
     switch_theme: { tier: 'utility', navTarget: 'none' },
     switch_locale: { tier: 'utility', navTarget: 'none' },
     open_settings: { tier: 'navigation', navTarget: 'settings' },

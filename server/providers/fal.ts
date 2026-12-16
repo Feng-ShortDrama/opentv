@@ -40,6 +40,7 @@ export async function listFalModels(options: {
   forceRefresh?: boolean;
   preview?: boolean;
   signal?: AbortSignal;
+  onCatalogError?: (error: unknown) => void;
 } = {}): Promise<ModelDescriptor[]> {
   const catalogUrl = falCatalogUrl(options.baseUrl);
   const key = hash('sha256', JSON.stringify([catalogUrl, options.apiKey]));
@@ -91,7 +92,8 @@ export async function listFalModels(options: {
     }
     if (!options.preview) cachedFalModels = { key, fetchedAt: Date.now(), models };
     return models;
-  } catch {
+  } catch (error) {
+    options.onCatalogError?.(error);
     return cached?.models ?? [];
   }
 }

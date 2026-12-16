@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { createServer } from '../server/index.ts';
+import { editorRenderSettings } from '../server/workflows/editor-render.ts';
+import type { AssetRef, CanvasNode, CanvasNodeData, ScriptShot } from '../shared/types.ts';
+
+const exec = promisify(execFile);
+
+async function inspectMovie(file: string, burned = false) {
+  const { stdout } = await exec('ffprobe', [
+    '-v', 'error', '-show_entries', 'stream=codec_name,width,height,r_frame_rate', '-of', 'json', file,
+  ]);
+  const { streams } = JSON.parse(stdout) as {
+    streams: Array<{ codec_name: string; width: number; height: number; r_frame_rate: string }>;
+  };
+  const video = streams.find(s => s.codec_name === 'h264');
+  assert.ok(video);
+  const hasTrack = streams.some(s => s.codec_name === 'mov_text');
+  const sidecar = file.replace(/\.mp4$/, '.srt');
+  assert.equal(existsSync(sidecar), burned || hasTrack);
+  let subtitles = '';
+  if (burned) {
+    assert.equal(hasTrack, false, 'Burned captions must not create a second selectable track');
+    subtitles = await readFile(sidecar, 'utf8');
+    // The fixture is solid red. Bright pixels in the first cue must come from its white text.
+    const { stdout: pixels } = await exec('ffmpeg', [
+      '-v', 'error', '-ss', '0.5', '-i', file, '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+    ], { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 });
+    assert.ok(pixels.some(value => value > 180), 'Expected visible captions in the rendered frame');
+  } else if (hasTrack) {
+    subtitles = (await exec('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:s:0', '-f', 'srt', '-'])).stdout;
+    assert.ok(subtitles.trim(), 'Subtitle track must contain captions');
+  }
+  return { width: video.width, height: video.height, fps: video.r_frame_rate, subtitles };
+}
+
+test('OPEND-7206: editor resolution scales square and non-widescreen formats unless dimensions are explicit', () => {
+  const editor = { nodeType: 'editor', label: 'Edit', status: 'idle' } as const;
+  for (const [aspectRatio, width, height] of [['1:1', 720, 720], ['4:3', 960, 720], ['3:4', 720, 960]] as const) {
+    const node = { ...editor, aspectRatio };
+    const size = (settings: Partial<CanvasNodeData>) => {
+      const output = editorRenderSettings({ ...node, ...settings }, '16:9');
+      return [output.width, output.height];
+    };
+    assert.deepEqual(size({ resolution: '720p' }), [width, height], aspectRatio);
+    for (const resolution of ['1080p', '2k', '4k']) {
+      assert.deepEqual(size({ resolution }), [width * 1.5, height * 1.5], aspectRatio);
+    }
+    assert.deepEqual(size({ resolution: '720p', width: 320, height: 240 }), [320, 240]);
+  }
+});
+
+test('OPEND-7206: card re-stitch preserves node output settings and timed captions', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-restitch-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'),
+    configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'),
+    enableWatcher: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, executor, store } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Re-stitch', aspectRatio: '16:9' });
+  const clipPaths = [1, 2, 3].map(i => `assets/videos/shot-${i}.mp4`);
+  const first = path.join(project.rootDir, clipPaths[0]);
+  await exec('ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=160x90:d=2:r=24', '-c:v', 'libx264', first,
+  ]);
+  const nodes: CanvasNode[] = [];
+  for (const [index, rel] of clipPaths.entries()) {
+    if (index) await copyFile(first, path.join(project.rootDir, rel));
+    const asset = await store.registerExistingAsset(project.id, rel, {
+      kind: 'video', category: 'video', name: path.basename(rel), durationSec: 2, source: 'uploaded',
+    });
+    nodes.push({
+      id: `video-${index}`, type: 'video', position: { x: 0, y: index * 100 },
+      data: { label: rel, nodeType: 'video', status: 'completed', outputAssets: [asset] },
+    });
+  }
+  const scriptShots: ScriptShot[] = nodes.map((video, i) => ({
+    id: `s${i}`, index: i + 1, title: video.id, scene: '', visualPrompt: '', dialogue: `caption ${i + 1}`,
+    durationSec: 2, videoNodeId: video.id,
+  }));
+  nodes.push({
+    id: 'script', type: 'script', position: { x: 0, y: 400 },
+    data: { label: 'Script', nodeType: 'script', status: 'completed', scriptShots },
+  });
+
+  async function configure(settings: Partial<CanvasNodeData>) {
+    const editor: CanvasNode = {
+      id: 'editor', type: 'editor', position: { x: 400, y: 0 },
+      data: { label: 'Editor', nodeType: 'editor', status: 'idle', ...settings },
+    };
+    await store.updateCanvas(project.id, canvas.id, {
+      nodes: [...nodes, editor],
+      edges: nodes.map(n => ({ id: `edge-${n.id}`, source: n.id, target: editor.id })),
+    });
+  }
+
+  async function restitch(overrides: Record<string, unknown> = {}, burned = false) {
+    const response = await app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: 'editor', clipPaths, audioPaths: [], ...overrides }),
+    });
+    assert.equal(response.status, 200);
+    const { asset } = await response.json() as { asset: AssetRef };
+    return inspectMovie(path.join(project.rootDir, asset.relativePath), burned);
+  }
+
+  await configure({ aspectRatio: '9:16', width: 720, height: 1280, fps: 25 });
+  const initial = await executor.runNode(project.id, canvas.id, 'editor');
+  const expected = await inspectMovie(path.join(project.rootDir, initial.node.data.outputAssets![0].relativePath));
+  assert.deepEqual([expected.width, expected.height, expected.fps], [720, 1280, '25/1']);
+  assert.deepEqual(expected.subtitles.match(/\d\d:\d\d:\d\d,\d\d\d(?= -->)/g), [
+    '00:00:00,000', '00:00:02,000', '00:00:04,000',
+  ]);
+  assert.deepEqual(await restitch(), expected);
+  assert.deepEqual(await restitch({ aspectRatio: '16:9', resolution: '720p', fps: 24, generateSrt: false }), {
+    width: 1280, height: 720, fps: '24/1', subtitles: '',
+  });
+
+  await configure({});
+  assert.deepEqual(await restitch({ subtitles: [] }), { width: 1920, height: 1080, fps: '24/1', subtitles: '' });
+
+  await configure({ aspectRatio: '4:3', resolution: '720p' });
+  assert.deepEqual(await restitch({ burnSubtitles: false }), {
+    width: 960, height: 720, fps: '24/1', subtitles: '',
+  });
+  const timeline = {
+    aspectRatio: '4:3', resolution: '720p', fps: 24,
+    clips: [{ track: 'video', assetPath: clipPaths[0], startSec: 0, durationSec: 2 }],
+    subtitles: [{ id: 'line', text: 'Timeline caption', startSec: 0, endSec: 1 }],
+  };
+  for (const [saved, request] of [[false, undefined], [false, false], [false, true], [true, false], [true, true]]) {
+    const output = await restitch({ timeline: { ...timeline, burnSubtitles: saved }, burnSubtitles: request }, saved && request);
+    assert.deepEqual([output.width, output.height], [960, 720]);
+    if (saved && request) assert.match(output.subtitles, /Timeline caption/);
+    else assert.equal(output.subtitles, '', `saved=${saved}, request=${request}`);
+  }
+
+  const manual = await restitch({ burnSubtitles: false, subtitles: [{ startSec: 0, endSec: 1, text: 'Manual' }] });
+  assert.match(manual.subtitles, /Manual/);
+  assert.doesNotMatch(manual.subtitles, /caption 1/);
+
+  // With the script detached and all shot bindings cleared, an explicit request
+  // for automatic captions must not fall back to scanning the whole canvas.
+  for (const shot of scriptShots) delete shot.videoNodeId;
+  await configure({ width: 160, height: 90 });
+  await store.updateCanvas(project.id, canvas.id, {
+    edges: nodes.filter(n => n.type === 'video').map(n => ({ id: `edge-${n.id}`, source: n.id, target: 'editor' })),
+  });
+  assert.equal((await restitch({ generateSrt: true })).subtitles, '');
+  assert.deepEqual(await restitch({
+    timeline: {
+      aspectRatio: '1:1', resolution: '720p', fps: 24, subtitles: [], burnSubtitles: true,
+      clips: [{ track: 'video', assetPath: clipPaths[0], startSec: 0, durationSec: 2 }],
+    },
+  }), { width: 720, height: 720, fps: '24/1', subtitles: '' });
+});

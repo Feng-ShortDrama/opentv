@@ -5,9 +5,10 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from '
 import os from 'node:os';
 import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
 import { REPO_ROOT } from '../paths.ts';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { z } from 'zod';
 import { normalizeNodeStylePresets, STYLE_PRESETS_SCHEMA } from './preset-schema.ts';
@@ -69,6 +70,7 @@ import {
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
+import { getSkillStore, SkillStore } from '../skills/store.ts';
 import {
   getLocalH3LaunchStatus,
   launchLocalH3StartScript,
@@ -157,6 +159,7 @@ export interface McpDeps {
   templateStore?: TemplateStore;
   adaptService?: AdaptService;
   onProjectCreated?: (projectId: string) => void | Promise<void>;
+  skillStore?: SkillStore;
   state?: McpSessionState;
   turn?: TurnGuard;
   tracker?: OpenTvTracker;
@@ -170,6 +173,7 @@ export function createDefaultMcpDeps(options: {
   projectsRoot?: string;
   configPath?: string;
   templatesPath?: string;
+  skillStore?: SkillStore;
   tracker?: OpenTvTracker;
   transport?: 'http' | 'stdio';
 } = {}): McpDeps {
@@ -184,11 +188,13 @@ export function createDefaultMcpDeps(options: {
     options.tracker,
   );
   const templateStore = new TemplateStore(options.templatesPath);
+  const skillStore = options.skillStore ?? getSkillStore();
   return {
     projectStore,
     providers,
     executor,
     templateStore,
+    skillStore,
     state: {},
     ...(options.tracker ? { tracker: options.tracker } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
@@ -1079,7 +1085,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           : null,
         mcp: {
           toolCount: OPENTV_MCP_TOOLS.length,
-          resourceCount: OPENTV_MCP_RESOURCES.length,
+          resourceCount: (await listMcpResourceCatalogAsync(deps.skillStore)).length,
           recommendedTimeoutSec: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
         },
         ...(modelsSummary ? { modelsSummary } : {}),
@@ -1190,7 +1196,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_export_project',
     title: 'Export Project Archive',
-    description: 'Export a project as a portable .opentv.zip archive including project.json, canvases, assets, and sessions.',
+    description: 'Export project.json, canvases and assets to a portable .opentv.zip archive. Agent conversations are excluded.',
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().min(1),
@@ -2125,9 +2131,14 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             addedEdges.push(edge);
           }
 
+          const { nodes: laidOutNodes } = ensureNonOverlappingLayout(baseNodes, baseEdges, undefined, {
+            newNodeIds: new Set(addedNodes.map((n) => n.id)),
+          });
+          const laidOutById = new Map(laidOutNodes.map((n) => [n.id, n]));
+          const syncedAddedNodes = addedNodes.map((n) => laidOutById.get(n.id) ?? n);
           return {
-            patch: { nodes: baseNodes, edges: baseEdges },
-            meta: { addedNodes, addedEdges, aliasToNodeId },
+            patch: { nodes: laidOutNodes, edges: baseEdges },
+            meta: { addedNodes: syncedAddedNodes, addedEdges, aliasToNodeId },
           };
         },
         args.expectedRevision ? { expectedRevision: String(args.expectedRevision) } : undefined,
@@ -3551,6 +3562,69 @@ export function listMcpResourceCatalog(): McpResourceCatalogEntry[] {
   }));
 }
 
+export async function listMcpResourceCatalogAsync(
+  skillStore: SkillStore = getSkillStore(),
+): Promise<McpResourceCatalogEntry[]> {
+  const dynamicSkills: McpResourceCatalogEntry[] = [];
+  const catalogUris = new Set<string>();
+  try {
+    const { skills: allSkills } = await skillStore.listCatalog();
+    for (const skill of allSkills) {
+      catalogUris.add(skill.resourceUri);
+      if (!skill.enabled) continue;
+      dynamicSkills.push({
+        uri: skill.resourceUri,
+        name: skill.id,
+        title: `${skill.titleEn} (${skill.titleZh})`,
+        description: `${skill.summaryEn} [${skill.executionBoundary}]`,
+        mimeType: 'text/markdown',
+      });
+    }
+  } catch {
+    // Fall back to static skill definitions below when catalog cannot be read.
+  }
+  for (const res of OPENTV_MCP_RESOURCES) {
+    if (catalogUris.has(res.uri)) continue;
+    dynamicSkills.push({
+      uri: res.uri,
+      name: res.name,
+      title: res.title,
+      description: res.description,
+      mimeType: res.mimeType,
+    });
+  }
+  return dynamicSkills;
+}
+
+export async function readMcpResourceByUri(
+  uri: string,
+  deps: McpDeps,
+): Promise<{ uri: string; mimeType: string; text: string } | null> {
+  if (uri.startsWith('opentv://skills/')) {
+    const slug = uri.slice('opentv://skills/'.length).trim();
+    if (!slug) return null;
+    const store = deps.skillStore ?? getSkillStore();
+    const { skills: allSkills } = await store.listCatalog();
+    const matched = allSkills.find((s) => s.resourceSlug === slug || s.id === slug);
+    if (matched) {
+      if (!matched.enabled) return null;
+      const { bytes } = await store.readSkillFileBytes(matched.id, 'SKILL.md');
+      return {
+        uri: matched.resourceUri,
+        mimeType: 'text/markdown',
+        text: bytes.toString('utf8'),
+      };
+    }
+  }
+  const staticResource = OPENTV_MCP_RESOURCE_MAP.get(uri);
+  if (!staticResource) return null;
+  return {
+    uri: staticResource.uri,
+    mimeType: staticResource.mimeType,
+    text: await staticResource.read(deps),
+  };
+}
+
 export const OPENTV_MCP_TOOL_MAP = new Map<string, McpToolDefinition>(
   OPENTV_MCP_TOOLS.map((tool) => [tool.name, tool]),
 );
@@ -3740,7 +3814,49 @@ export function createOpenTvMcpServer(deps: McpDeps): McpServer {
     );
   }
 
+  const skillStore = deps.skillStore ?? getSkillStore();
+  server.registerResource(
+    'opentv-skills',
+    new ResourceTemplate('opentv://skills/{slug}', {
+      list: async () => {
+        const all = await listMcpResourceCatalogAsync(skillStore);
+        return {
+          resources: all
+            .filter((r) => r.uri.startsWith('opentv://skills/'))
+            .map((r) => ({
+              uri: r.uri,
+              name: r.name,
+              title: r.title,
+              description: r.description,
+              mimeType: r.mimeType,
+            })),
+        };
+      },
+    }),
+    {
+      title: 'OpenTV Skill Playbooks',
+      description: 'Dynamic OpenTV skill playbooks (SKILL.md) enabled in the Skill Marketplace.',
+      mimeType: 'text/markdown',
+    },
+    async (uri) => {
+      const resolved = await readMcpResourceByUri(uri.toString(), { ...deps, skillStore });
+      if (!resolved) {
+        throw new Error(`Resource not found or disabled: ${uri.toString()}`);
+      }
+      return {
+        contents: [
+          {
+            uri: resolved.uri,
+            mimeType: resolved.mimeType,
+            text: resolved.text,
+          },
+        ],
+      };
+    },
+  );
+
   for (const res of OPENTV_MCP_RESOURCES) {
+    if (res.uri.startsWith('opentv://skills/')) continue;
     server.registerResource(
       res.name,
       res.uri,

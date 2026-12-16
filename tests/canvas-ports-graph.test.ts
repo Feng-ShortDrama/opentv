@@ -6,14 +6,18 @@ import { after, describe, it } from 'node:test';
 import {
   computeAlignedPositions,
   computeCompactAutoLayout,
+  computeNonOverlappingPosition,
   ensureNonOverlappingLayout,
   findDownstreamNodeIds,
+  getDefaultNodeDimensions,
   getStaleNodeIds,
   hasOverlappingNodes,
   markDownstreamStale,
 } from '../shared/canvas-graph.ts';
 import {
+  NODE_CONNECTION_WHITELIST,
   canConnectPorts,
+  canNodesConnect,
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
@@ -86,11 +90,19 @@ describe('shared/canvas-ports', () => {
   it('returns expected input ports across node types and modes', () => {
     assert.deepEqual(
       getNodeInputPorts('text').map((p) => [p.id, p.channel]),
-      [['prompt', 'text']],
+      [
+        ['prompt', 'text'],
+        ['ref_image', 'image'],
+        ['video', 'video'],
+      ],
     );
     assert.deepEqual(
       getNodeInputPorts('script').map((p) => [p.id, p.channel]),
-      [['prompt', 'text']],
+      [
+        ['prompt', 'text'],
+        ['ref_image', 'image'],
+        ['video', 'video'],
+      ],
     );
     assert.deepEqual(
       getNodeInputPorts('director').map((p) => [p.id, p.channel]),
@@ -171,7 +183,11 @@ describe('shared/canvas-ports', () => {
     // Audio & Editor
     assert.deepEqual(
       getNodeInputPorts('audio').map((p) => [p.id, p.channel]),
-      [['prompt', 'text']],
+      [
+        ['prompt', 'text'],
+        ['audio', 'audio'],
+        ['video', 'video'],
+      ],
     );
     assert.deepEqual(
       getNodeInputPorts('editor').map((p) => [p.id, p.channel]),
@@ -400,6 +416,17 @@ describe('shared/canvas-ports', () => {
       ['text-to-speech', 'text-to-music', 'text-to-sfx'],
     );
     assert.ok(audioUp.every((o) => o.targetHandle === 'audio' && o.sourceHandle === 'out_audio'));
+  });
+
+  it('enforces explicit NODE_CONNECTION_WHITELIST across video->video and reference workflows', () => {
+    assert.equal(canNodesConnect('video', 'video'), true);
+    assert.equal(canNodesConnect('audio', 'video'), true);
+    assert.equal(canNodesConnect('image', 'text'), true);
+    assert.equal(canNodesConnect('video', 'image'), false);
+    assert.equal(canNodesConnect('audio', 'image'), false);
+    assert.equal(NODE_CONNECTION_WHITELIST.video.includes('video'), true);
+    assert.equal(NODE_CONNECTION_WHITELIST.audio.includes('video'), true);
+    assert.equal(NODE_CONNECTION_WHITELIST.audio.includes('image'), false);
   });
 
   it('computes localized semantic edge badges', () => {
@@ -709,6 +736,63 @@ describe('shared/canvas-graph', () => {
     const fixedWide = ensureNonOverlappingLayout(cleanNodes, cleanEdges, wideMeasured);
     assert.equal(fixedWide.relaidOut, true);
     assert.equal(hasOverlappingNodes(fixedWide.nodes, wideMeasured), false);
+  });
+
+  it('offsets consecutive manually added nodes so they never stack on top of each other', () => {
+    const center = { x: 240, y: 120 };
+    const firstPos = computeNonOverlappingPosition([], center, 'image', {}, '9:16');
+    assert.deepEqual(firstPos, center);
+
+    const firstNode: CanvasNode = {
+      ...makeNode('img-1', 'image', firstPos),
+      data: { label: 'Image 1', nodeType: 'image', status: 'idle', aspectRatio: '9:16' },
+    };
+
+    // Simulate consecutive click near the same viewport center (38x66px drift)
+    const secondPos = computeNonOverlappingPosition(
+      [firstNode],
+      { x: center.x + 38, y: center.y + 66 },
+      'video',
+      {},
+      '9:16',
+    );
+    const firstDim = getDefaultNodeDimensions('image', '9:16');
+    assert.ok(
+      secondPos.x >= firstPos.x + firstDim.width + 64,
+      `Expected second node x (${secondPos.x}) to clear first node right edge (${firstPos.x + firstDim.width})`,
+    );
+
+    const secondNode: CanvasNode = {
+      ...makeNode('vid-1', 'video', secondPos),
+      data: { label: 'Video 1', nodeType: 'video', status: 'idle', aspectRatio: '9:16' },
+    };
+    const thirdPos = computeNonOverlappingPosition([firstNode, secondNode], secondPos, 'audio');
+    const thirdNode = makeNode('aud-1', 'audio', thirdPos);
+
+    assert.equal(hasOverlappingNodes([firstNode, secondNode, thirdNode]), false);
+  });
+
+  it('reserves >= 480px width for director nodes and prevents overlap with downstream script nodes', () => {
+    const directorDim = getDefaultNodeDimensions('director');
+    assert.ok(directorDim.width >= 480, `Expected director default width >= 480, got ${directorDim.width}`);
+
+    // Simulate Agent placing script only 380px to the right of director
+    const cramped = [
+      makeNode('dir-1', 'director', { x: 100, y: 100 }),
+      makeNode('scr-1', 'script', { x: 480, y: 100 }),
+    ];
+    const edges = [makeEdge('e-dir-scr', 'dir-1', 'scr-1')];
+    assert.equal(hasOverlappingNodes(cramped), true);
+
+    const { nodes: laidOut, relaidOut } = ensureNonOverlappingLayout(cramped, edges);
+    assert.equal(relaidOut, true);
+    const dir = laidOut.find((n) => n.id === 'dir-1')!;
+    const scr = laidOut.find((n) => n.id === 'scr-1')!;
+    assert.ok(
+      scr.position.x - dir.position.x >= directorDim.width + 80,
+      `Expected gap >= 80px after director (${directorDim.width}px), got ${scr.position.x - dir.position.x}`,
+    );
+    assert.equal(hasOverlappingNodes(laidOut), false);
   });
 
   it('ships built-in and repository workflow templates without overlapping node positions and auto-fixes cramped custom templates on instantiate', async () => {

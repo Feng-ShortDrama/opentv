@@ -13,7 +13,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import type { AssetItem, AssetRef } from '@shared/types';
+import type { AssetItem, AssetRef, ProjectArchiveMode } from '@shared/types';
 import { PortalContainer } from '../../productRoot';
 import { api } from '../../api/client';
 import { planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
@@ -23,10 +23,18 @@ import { isPaidMultimodalPlan } from '../../utils/monetization';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { ProjectDownload } from '../ProjectDownload';
 import { SelectDropdown } from '../common/SelectDropdown';
-import { exportPlan, exportSizes, fileStem } from './exportPlan';
+import { LazyStyle } from '../common/LazyStyle';
+import exportModalCss from './export-modal.css?inline';
+import {
+  EXPORT_ASPECT_RATIOS,
+  exportPlan,
+  exportSizes,
+  fileStem,
+  resolveDefaultExportAspectRatio,
+  type ExportAspectRatio,
+} from './exportPlan';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
-import './export-modal.css';
 
 function time(seconds: number) {
   return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
@@ -58,10 +66,13 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const lastSyncedTabRef = useRef<ExportModalTab>(initialTab);
   const [name, setName] = useState(() => fileStem(project?.name ?? '').slice(0, 76));
   const [destination, setDestination] = useState('local');
+  const [manualRatio, setManualRatio] = useState<ExportAspectRatio | null>(null);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [result, setResult] = useState<AssetItem>();
+  const [bundleMode, setBundleMode] = useState<ProjectArchiveMode>('full');
+  const [includeSessions, setIncludeSessions] = useState(false);
   const [upgradeDismissed, setUpgradeDismissed] = useState(() => {
     try {
       return localStorage.getItem('opentv.firstExportUpgradeDismissed') === '1';
@@ -131,7 +142,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const { sources, stills, duration, missing, editors, audioCount } = exportPlan(canvas?.nodes ?? []);
   const current = Math.min(index, Math.max(0, sources.length - 1));
   const preview = result ?? sources[current];
-  const ratio = project.aspectRatio === 'auto' ? '9:16' : project.aspectRatio;
+  const defaultRatio = resolveDefaultExportAspectRatio(canvas?.nodes ?? [], project.aspectRatio);
+  const ratio = manualRatio ?? defaultRatio;
   const aspectLabel = project.aspectRatio === 'auto' ? (zh ? '自适应' : 'Auto') : project.aspectRatio;
   const local = destination === 'local';
   const editor = editors.find(n => n.id === destination);
@@ -162,6 +174,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
       // Keep server-generated unique paths. The editable name belongs to the download only.
       const asset = await stitchCanvas({
         aspectRatio: ratio, clipPaths: sources.map(a => a.relativePath), nodeId: editor?.id,
+        // Rendering to an editor still uses the size and frame rate shown in this dialog.
+        ...(editor ? { resolution: ratio === '16:9' ? '720p' : '1080p', fps: 24 } : {}),
       });
       if (!asset) {
         setFailed(true);
@@ -327,7 +341,24 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                         </label>
                       ) : <span className="otv-muted">{zh ? '将用新成片更新所选合成节点，原文件仍保留在项目中。' : 'Updates the selected editor node. Previous files remain in the project.'}</span>}
                       <div className="otv-export-row"><span>{zh ? '格式' : 'Format'}</span>MP4</div>
-                      <div className="otv-export-row"><span>{zh ? '分辨率' : 'Resolution'}</span>{exportSizes[ratio]} · {ratio}</div>
+                      <div className="otv-export-row">
+                        <span>{zh ? '分辨率' : 'Resolution'}</span>
+                        <SelectDropdown
+                          value={ratio}
+                          disabled={busy || !sources.length}
+                          onValueChange={(value) => {
+                            if (value in exportSizes) {
+                              setManualRatio(value as ExportAspectRatio);
+                            }
+                          }}
+                          ariaLabel={zh ? '分辨率' : 'Resolution'}
+                          testId="export-resolution"
+                          options={EXPORT_ASPECT_RATIOS.map((ar) => ({
+                            value: ar,
+                            label: `${exportSizes[ar]} · ${ar}`,
+                          }))}
+                        />
+                      </div>
                       <div className="otv-export-row"><span>{zh ? '帧率' : 'Frame rate'}</span>24 fps</div>
                       <div className="otv-export-row"><span>{zh ? '声音' : 'Audio'}</span>
                         {audioCount ? (zh ? `混入 ${audioCount} 条音轨` : `Mix in ${audioCount} audio track${audioCount === 1 ? '' : 's'}`)
@@ -379,7 +410,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                     <strong>{canvasCount}</strong>
                   </div>
                   <div className="otv-export-bundle-stat">
-                    <span>{zh ? '素材' : 'Assets'}</span>
+                    <span>{zh ? '现有素材' : 'Available assets'}</span>
                     <strong>{assetCount}</strong>
                   </div>
                   <div className="otv-export-bundle-stat">
@@ -389,13 +420,82 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 </div>
               </div>
 
+              <div className="otv-export-bundle-options">
+                <div
+                  className="otv-export-bundle-modes"
+                  role="radiogroup"
+                  aria-label={zh ? '打包范围' : 'Bundle contents'}
+                >
+                  {(
+                    [
+                      {
+                        id: 'full' as const,
+                        title: zh ? '完整项目包' : 'Full project',
+                        desc: zh ? '包含全部画布与媒体素材' : 'All canvases and media files',
+                      },
+                      {
+                        id: 'lightweight' as const,
+                        title: zh ? '轻量分享包' : 'Lightweight share',
+                        desc: zh
+                          ? '仅含当前在用素材，剔除未用文件与历史版本'
+                          : 'Active media only, skips unused files & draft takes',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = bundleMode === opt.id;
+                    return (
+                      <Button
+                        key={opt.id}
+                        type="button"
+                        variant="plain"
+                        role="radio"
+                        aria-checked={selected}
+                        data-testid={`export-bundle-mode-${opt.id}`}
+                        className={`otv-export-bundle-mode${selected ? ' is-selected' : ''}`}
+                        onClick={() => setBundleMode(opt.id)}
+                      >
+                        <strong className="otv-export-bundle-mode-title">{opt.title}</strong>
+                        <span className="otv-export-bundle-mode-desc">{opt.desc}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                <div className="otv-export-bundle-switch-row">
+                  <div className="otv-export-bundle-switch-copy">
+                    <strong>{zh ? '包含对话记录' : 'Include chat history'}</strong>
+                    <span>
+                      {zh
+                        ? '默认关闭，分享时不包含历史对话内容。'
+                        : 'Off by default so chat history stays out of shared files.'}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="plain"
+                    role="switch"
+                    aria-checked={includeSessions}
+                    aria-label={zh ? '包含对话记录' : 'Include chat history'}
+                    data-testid="export-bundle-include-sessions"
+                    className="otv-export-switch"
+                    onClick={() => setIncludeSessions((prev) => !prev)}
+                  >
+                    <span className="otv-export-switch-thumb" />
+                  </Button>
+                </div>
+              </div>
+
               <div className="otv-export-bundle-notes">
                 <p className="otv-export-bundle-note">
                   <RiShieldCheckLine size={14} aria-hidden="true" />
                   <span>
-                    {zh
-                      ? '打包全部画布、项目配置与媒体素材为单个 .opentv.zip 文件，自动移除本机路径。'
-                      : 'Packages all canvases, project config, and media assets into one .opentv.zip file. Local paths are automatically stripped.'}
+                    {includeSessions
+                      ? zh
+                        ? '打包前会检查画布引用的本地素材。包含全部画布（含提示词）、项目配置、媒体素材与对话记录。自动移除本机路径。'
+                        : 'Checks local files before export. Includes all canvases, prompts, project settings, media, and chat history. Local paths are automatically stripped.'
+                      : zh
+                        ? '打包前会检查画布引用的本地素材。包含全部画布（含提示词）、项目配置和媒体素材。自动移除本机路径，不包含 Agent 历史对话。'
+                        : 'Checks local files before export. Includes all canvases, prompts, project settings and media. Local paths are automatically stripped. Agent conversations are excluded.'}
                   </span>
                 </p>
                 <p className="otv-export-bundle-note">
@@ -404,6 +504,14 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                     {zh
                       ? '接收方导入方式：创作 → + → 导入项目包 (.opentv.zip)，或前往 项目 → 导入项目包 (.opentv.zip)。'
                       : 'How to open: Create → + → Import Bundle (.opentv.zip), or Projects → Import Bundle (.opentv.zip).'}
+                  </span>
+                </p>
+                <p className="otv-export-bundle-note">
+                  <RiBox2Line size={14} aria-hidden="true" />
+                  <span>
+                    {zh
+                      ? '接收方也可直接将 .opentv.zip 文件拖入 OpenTV 窗口完成导入。'
+                      : 'Recipients can also drag and drop a .opentv.zip file anywhere into OpenTV to import.'}
                   </span>
                 </p>
               </div>
@@ -447,7 +555,11 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <Button type="button" variant="secondary" size="sm" onClick={closeWithTracking}>
                 {t.app.close}
               </Button>
-              <ProjectDownload projectId={project.id} disabled={sync !== 'synced'} />
+              <ProjectDownload
+                projectId={project.id}
+                disabled={sync !== 'synced'}
+                exportOptions={{ mode: bundleMode, includeSessions }}
+              />
             </>
           )}
         </div>
@@ -461,6 +573,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
 
   return (
     <Dialog.Root open disablePointerDismissal={busy} onOpenChange={open => { if (!open && !busy) dismissDialog(); }}>
+      <LazyStyle id="export-modal" css={exportModalCss} />
       <Dialog.Portal container={use(PortalContainer)}>
         <Dialog.Viewport
           className="otv-modal-backdrop"

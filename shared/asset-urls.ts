@@ -3,6 +3,10 @@ import type { AssetRef } from './types.ts';
 
 type AssetLocation = Pick<AssetRef, 'relativePath' | 'url' | 'sourceProjectId'>;
 
+export function isSubtitlePath(relativePath: string): boolean {
+  return /\.(srt|vtt|lrc|ass|ssa)$/i.test(relativePath);
+}
+
 export function isExternalAssetUrl(url?: string): boolean {
   return !!url && /^(?:https?:\/\/|data:|blob:)/i.test(url);
 }

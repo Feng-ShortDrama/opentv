@@ -45,11 +45,11 @@ OpenDesign TV は、**オープンソース・ローカルファーストの Hig
 
 ### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 
-ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opentv/releases) で順次公開予定）：
+ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases) で順次公開予定）：
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ OpenDesign TV MCP ツールと opentv://skills/short-drama を使って、9:16 �
 ### 4. ソースから Web Studio を起動（ブラウザモード）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY を設定（または設定画面で OpenDesign Go にログイン）
 npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は npm run dev）
 ```
@@ -94,9 +94,62 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="showcase"></a>
 
-## 🎬 実機レンダリング事例 & Studio プレビュー
+## 🎬 210+ 動画テンプレート & 実機レンダリング事例
 
-実機で完走した完成作品（[`examples/`](examples/)）と再利用テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）を同梱。編集可能な DAG、カット別コスト明細、ローカル FFmpeg 生成の `final.mp4` を含みます。
+OpenDesign TV には **210+ 種の複製可能な動画テンプレート**（ショートドラマ・モーションコミック・AI 短編映画・MV・CM・ペット IP）、実機完成作品（[`examples/`](examples/)）、5 種の純 Rust **Sculta** 3D セット（[`examples/sets/`](examples/sets/)）、16 種の監督 Skills（[`skills/`](skills/)）が収録されています。
+
+### 210+ 動画テンプレートからの厳選プレビュー
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="The Peephole — サスペンス短編"></a><br>
+<strong>The Peephole（猫眼）</strong> · <code>サスペンス短編</code> · by Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="GRID — SF 短編映画"></a><br>
+<strong>GRID（格子）</strong> · <code>AI 短編映画 · 01:58</code> · by 星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">動画プレビューを視聴 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="換骨 — 東洋幻想アニメ"></a><br>
+<strong>換骨（Bone Swap）</strong> · <code>東洋幻想アニメ · 03:31</code> · by 都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI MV"></a><br>
+<strong>UnTouchable</strong> · <code>AI 音楽 MV · 02:38</code> · by Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">動画プレビューを視聴 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA Ep.4 — ファンタジー大作"></a><br>
+<strong>GAEA 第 4 話・昇龍</strong> · <code>ファンタジー漫劇 · 04:01</code> · by Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="薄情郡主 — 時代劇ロマンス"></a><br>
+<strong>薄情郡主・摂政王の計略</strong> · <code>時代劇ロマンス · 00:59</code> · by 短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">動画プレビューを視聴 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="アクションカメラ TVC"></a><br>
+<strong>アクションカメラ TVC</strong> · <code>商用プロダクト CM · 00:41</code> · by 小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="茶トラ猫ドウドウの一家 — ペット IP アニメ"></a><br>
+<strong>茶トラ猫ドウドウの一家</strong> · <code>癒やしペット IP アニメ</code> · by 大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">動画プレビューを視聴 →</a>
+</td>
+</tr>
+</table>
 
 ### 実機完成作品
 
@@ -117,57 +170,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 </tr>
 </table>
 
-### Studio コア画面
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 無限キャンバス DAG"><br>
-<strong>無限キャンバス DAG</strong> · 7 種ノード、A/B 比較、v1/v2 テイク管理、リアルタイムコスト計測。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV ストーリーボード"><br>
-<strong>ストーリーボード &amp; 一貫性ロック</strong> · キャラ・画風を全カット固定し、ローカル FFmpeg で 1080p + SRT 出力。
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent パネル"><br>
-<strong>BYOA Agent コパイロット</strong> · <code>@model / @node / @asset</code> 参照に対応。サイドバー／フローティング切替可。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV パラメータドック"><br>
-<strong>フローティング設定ドック</strong> · モデル・比率・秒数・リップシンク・Ref2V・見積り費用を即座に調整。
-</td>
-</tr>
-</table>
-
-<details>
-<summary><strong>その他 6 枚の画面スクリーンショットとテンプレート一覧を展開</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="コスト分析"><br><strong>10 倍コスト削減アナリティクス</strong> · フラグシップ基準との差額をリアルタイム可視化。</td>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="ホーム画面"><br><strong>ホーム &amp; ローカルライブラリ</strong> · フォルダ直開き、<code>.opentv.zip</code> 移行、テンプレート複製。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="モデル設定"><br><strong>デュアルモード設定</strong> · OpenDesign Go ログイン＋AtlasCloud / Fal / WaveSpeed BYOK。</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="Agent 自動検出"><br><strong>ローカル Agent 自動検出</strong> · Codex、Claude Code、Antigravity、Cursor などを自動認識。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="フローティングウィンドウ"><br><strong>フローティング Agent</strong> · フルスクリーン作業に最適な自由配置ウィンドウ。</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="ライトテーマ"><br><strong>ダーク / ライト両対応</strong> · キャンバス・ストーリーボード・設定画面まで完全対応。</td>
-</tr>
-</table>
-
-| テンプレート ID | ジャンル | 比率 | パイプライン |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | 都市ミステリー短編ドラマ | `9:16` | 概要 → 監督 → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | サイバー時代劇モーションコミック | `16:9` | 脚本 → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` → FFmpeg |
-| `tpl-digital-human-lipsync` | デジタルヒューマン UGC 広告 | `9:16` | 人物写真 → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | Video Arena A/B 比較 | `9:16` | 単一キーフレームから `MiniMax H3 Dev ($0.015/s)` vs `HappyWan ($0.045/s)` を同時比較 |
-
-</details>
+> さらに **[Last Ferry](examples/last-ferry/README.md)**（そのまま読み込める 3D サスペンス `.opentv.zip`）、**[5 種の GPU 不要 Rust Sculta 3D セット](examples/sets/README.md)**、**[16 種の監督 Skills](skills/catalog.json)** も同梱。
 
 <a id="features"></a>
 
@@ -343,7 +346,7 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ショートドラマ／広告テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）、演出 Skill（[`skills/`](skills/)）、ローカル GPU／BYOK アダプタ（[`server/providers/`](server/providers/)）などのコントリビューションを歓迎します。
 
-[Issue を投稿](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Issue を投稿](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign オープンソースファミリー：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -359,17 +362,17 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ## コントリビューター
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

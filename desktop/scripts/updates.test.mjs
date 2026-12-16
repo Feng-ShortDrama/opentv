@@ -82,7 +82,7 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    assert.deepEqual(await simulate(options), [...prompt, 'https://github.com/nexu-io/opentv/releases']);
+    assert.deepEqual(await simulate(options), [...prompt, 'https://github.com/nexu-io/opendesign-tv/releases']);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
     assert.deepEqual(await simulate(options), checked);

@@ -1,3 +1,5 @@
+import { API_ENV } from '@shared/api-environment';
+import { Badge } from 'open-design-ui/badge';
 import { PortalContainer } from "../../productRoot";
 import { getHost, titleBar } from '../../host';
 import { use, useEffect, useState } from 'react';
@@ -7,7 +9,7 @@ import RiChat3Line from 'open-design-ui/icons/chat-3-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
-import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -18,60 +20,60 @@ import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useApp
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
+import {
+  OPENTV_GITHUB_REPOSITORY,
+  peekRepositoryStars,
+  readRepositoryStars,
+  STARS_REFRESH_MS,
+} from '../../utils/githubRepository';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { GlobalAccountMenu } from './GlobalAccountMenu';
 import { useProjectActions } from './ProjectActions';
 
-// Private builds can provide a count without exposing a GitHub token.
-const starSnapshot = import.meta.env.VITE_OPENTV_GITHUB_STARS;
 const compactStars = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
-let starRequest: { expires: number; count: Promise<number | undefined> } | undefined;
-
-function getGitHubStars() {
-  if (starRequest && starRequest.expires > Date.now()) return starRequest.count;
-  const count = fetch('https://api.github.com/repos/nexu-io/opentv', {
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    signal: AbortSignal.timeout(5000),
-  }).then(async (res) => {
-    if (!res.ok) return;
-    const { stargazers_count: stars } = await res.json();
-    return Number.isSafeInteger(stars) && stars >= 0 ? Number(stars) : undefined;
-  }).catch(() => undefined);
-  starRequest = { expires: Date.now() + 10 * 60_000, count };
-  return count;
-}
 
 function GitHubStarLink() {
   const mounted = use(PortalContainer) !== undefined;
   const locale = useAppStore((s) => s.locale);
-  const [stars, setStars] = useState<number | undefined>(
-    /^\d+$/.test(starSnapshot) ? Number(starSnapshot) : undefined,
-  );
+  const [stars, setStars] = useState<number>(peekRepositoryStars);
+
   useEffect(() => {
     if (mounted) return;
-    let active = true;
-    void getGitHubStars().then(count => {
-      if (active && count !== undefined) setStars(count);
-    });
-    return () => { active = false; };
+    let cancelled = false;
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      void readRepositoryStars().then((value) => {
+        if (!cancelled) setStars(value);
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, STARS_REFRESH_MS);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [mounted]);
 
   const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenDesign TV 点 Star' : 'Star OpenDesign TV on GitHub';
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
-      className={buttonClasses('ghost', buttonSizes.xs, 'otv-github-stars')}
+      className="otv-github-stars"
       data-odui-component="link-button"
-      href="https://github.com/nexu-io/opentv"
+      data-testid="github-stars-link"
+      href={OPENTV_GITHUB_REPOSITORY}
       target="_blank"
       rel="noopener noreferrer"
       title={label}
       aria-label={label}
       onClick={() => trackUiClick('project_tab_bar', 'open_github')}
     >
-      <GitHubIcon size={18} aria-hidden="true" />
-      {stars !== undefined && compactStars.format(stars)}
+      <GitHubIcon size={15} aria-hidden="true" />
+      <span className="otv-github-stars-count" aria-hidden="true">
+        {compactStars.format(stars)}
+      </span>
     </a>
   );
 }
@@ -123,7 +125,7 @@ export function ProjectTabBar() {
   const tabBar = (
     <header
       className={homeTab ? 'otv-row1 otv-row1-with-sidebar' : 'otv-row1'}
-      data-sidebar-only={sidebarOnly || undefined}
+      data-sidebar-only={(sidebarOnly && API_ENV !== 'test') || undefined}
       style={showAnnouncement ? undefined : { paddingRight: windowInsets?.paddingRight }}
       data-testid="project-tab-bar"
     >
@@ -162,6 +164,9 @@ export function ProjectTabBar() {
             />
           )}
         </div>
+        {API_ENV === 'test' && <Badge variant="warning" size="sm" data-testid="api-environment-badge">
+          {locale === 'zh-CN' ? 'TEST 环境' : 'TEST'}
+        </Badge>}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {

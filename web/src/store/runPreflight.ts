@@ -7,9 +7,25 @@ import type { AppState } from './useAppStore';
 import type { api } from '../api/client';
 
 // Load the checks together on the first run, before validating the active canvas.
-export { applyNodeOverrides, validateCanvasNodeInputs, validateCanvasWorkflowInputs } from '@shared/node-validation';
+export { applyNodeOverrides, validateCanvasNodeInputs, workflowInputIssues } from '@shared/node-validation';
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
+
+export interface WorkflowErrors {
+  canvas: CanvasDocument;
+  issues: { nodeId: string; message: string }[];
+  numbers: Map<string, number>;
+  index: number;
+}
+
+export function showWorkflowErrors(store: StoreApi<AppState>, canvas: CanvasDocument, issues: WorkflowErrors['issues']) {
+  const invalid = new Set(issues.map(issue => issue.nodeId));
+  const numbers = new Map<string, number>();
+  canvas.nodes.forEach((node, index) => {
+    if (invalid.has(node.id)) numbers.set(node.id, index + 1);
+  });
+  store.setState({ workflowErrors: { canvas, issues, numbers, index: 0 }, focusNodeId: issues[0].nodeId });
+}
 
 interface ReviewContext {
   reviewRun: typeof api.reviewRun;

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,7 @@ import {
   readTrackingIdentitySync,
   saveInstallationAttribution,
 } from '../server/tracking.ts';
+import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
   buildOpenDesignOutboundUrl,
   buildUtmContextAttribution,
@@ -204,6 +205,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('locks the Test API environment even with production tracking overrides', async () => {
+    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { OpenTvTracker } from './server/tracking.ts';
+      const tracker = new OpenTvTracker({ spmA: 9, environment: 'prod', forceAllowInTests: true });
+      assert.equal(tracker.isActive(), false);
+      assert.deepEqual(tracker.getBrowserRuntimeConfig(), {
+        enabled: false, locked: true, reason: 'environment', tracert: null,
+      });
+    `], { cwd: REPO_ROOT, env: { OPENTV_API_ENV: 'test', OPENTV_TELEMETRY: '1' } });
   });
 
   it('validates config parsing, environment gates, property sanitization, and HTML injection', () => {
@@ -1327,7 +1340,30 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
 
       // 7. Corrupt config.json fails closed on /api/settings (prevents renderer consent fail-open)
       const cfgPath = path.join(cfgDir, 'config.json');
+      // Rapid writes can share the same mtime on CI and coarse-grained filesystems.
+      const stamp = new Date('2026-01-01T00:00:00Z');
+      // Replace the file without changing its timestamp or byte count.
+      const replaceConsent = async (enabled: boolean) => {
+        const next = cfgPath + '.next';
+        const json = JSON.stringify({ settings: { telemetryEnabled: enabled } });
+        await writeFile(next, enabled ? json + ' ' : json, 'utf8');
+        await utimes(next, stamp, stamp);
+        await rename(next, cfgPath);
+      };
+      await replaceConsent(true);
+      assert.equal(handle.tracker.isActive(), true);
+      collector.reset();
+      await replaceConsent(false);
+      handle.tracker.trackWorkCreated({ source: 'blank' });
+      await handle.tracker.flush(3000);
+      assert.equal(collector.events.length, 0, 'Revoking consent must block the very next event');
+      assert.equal(handle.tracker.isActive(), false);
+
+      await replaceConsent(true);
+      assert.equal(handle.tracker.isActive(), true);
       await writeFile(cfgPath, '{corrupt json', 'utf8');
+      await utimes(cfgPath, stamp, stamp);
+      assert.equal(handle.tracker.isActive(), false, 'Same-mtime corruption must revoke consent before another event');
       const corruptSettingsRes = await fetch(`${url}/api/settings`);
       assert.equal(corruptSettingsRes.status, 200);
       const corruptSettings = (await corruptSettingsRes.json()) as {
@@ -2206,8 +2242,21 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         10_000,
       );
       await page.keyboard.press('Escape');
+      const collapse = 'button[aria-label="收起对话面板"],button[aria-label="Collapse panel"]';
+      if (await page.$(collapse)) await page.click(collapse);
+      const reopen = '[data-testid="reopen-agent-btn"]';
+      await page.waitForSelector(reopen, { visible: true });
+      await page.click(reopen);
+      await page.waitForSelector(reopen, {hidden: true});
+      const opens = () => collector.events.filter(e => e.event === 'element_clicked' && e.properties?.element === 'reopen_agent');
+      await waitForCondition(() => opens().length > 0, 10_000);
+      assert.equal(opens().length, 1);
+      assert.equal(opens()[0].properties?.trigger, 'floating_pill');
+
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
+      // The dock validates empty prompts before calling the store's runNode.
+      await page.click('[data-testid="dock-run-btn"]');
       await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
       await page.click('[data-testid="dock-run-btn"]');
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
@@ -2224,6 +2273,11 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       }
       assert.ok(setupDismisses().length >= 1, 'Expected symmetric dismiss click when closing ProviderSetupModal');
       assert.doesNotMatch(JSON.stringify(setupViews()), /private-gate-prompt/);
+      const blockedRuns = collector.events.filter((e) =>
+        e.event === 'element_clicked' && e.properties?.area === 'canvas_run' &&
+        e.properties?.element === 'run_blocked' && e.properties?.trigger === 'run_node',
+      );
+      assert.deepEqual(blockedRuns.map((e) => e.properties?.option_value), ['image_t2i_missing_prompt']);
 
       // 4b. Custom/imported project ID stays idempotent across server, auto page_view, explicit work_id, and route-derived UI events
       const customProjectRawId = 'imported-client-drama';
@@ -2390,9 +2444,10 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(toTrackingWorkId(hashedA.toUpperCase()), hashedA);
     assert.ok(!hashedA.includes('secret'));
 
-    // Page 14-value closed enum resolution (standalone & mounted prefix)
+    // Page 15-value closed enum resolution (standalone & mounted prefix)
     assert.equal(resolveTrackingPage('/'), 'home');
     assert.equal(resolveTrackingPage('/projects'), 'projects');
+    assert.equal(resolveTrackingPage('/skills'), 'skills');
     assert.equal(resolveTrackingPage('/remake'), 'remake');
     assert.equal(resolveTrackingPage('/mcp'), 'mcp');
     assert.equal(resolveTrackingPage('/settings/providers'), 'settings');
@@ -2429,6 +2484,8 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
       }
     }
+    assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
+    assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
     for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
       assert.match(area, snakeCaseRe, `UI_CLICK_REGISTRY area must be snake_case: ${area}`);
       for (const [element, spec] of Object.entries(elements)) {
@@ -2894,6 +2951,27 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
       await handle.close();
       await collector.close();
     }
+  });
+
+  it('redacts custom and unresolved skill IDs in skill_marketplace telemetry (fail closed)', () => {
+    assert.equal(publicSkillTrackingId({ id: 'cinematic-shot-designer', origin: 'official' }), 'cinematic-shot-designer');
+    assert.equal(publicSkillTrackingId({ id: 'opentv-director', origin: 'hosted' }), 'opentv-director');
+    assert.equal(publicSkillTrackingId({ id: 'my-secret-client-playbook', origin: 'custom' }), 'custom');
+    assert.equal(publicSkillTrackingId(undefined), 'custom');
+    assert.equal(publicSkillTrackingId(null), 'custom');
+
+    const sanitized = sanitizeTrackingProperties({
+      skill_id: publicSkillTrackingId({ id: 'private-name', origin: 'custom' }),
+      category: 'film-directing',
+      file_count: 2,
+      sourceDir: '/Users/alice/secret/skill',
+      prompt: 'secret',
+    });
+    assert.equal(sanitized.skill_id, 'custom');
+    assert.equal(sanitized.category, 'film-directing');
+    assert.equal(sanitized.file_count, 2);
+    assert.equal('sourceDir' in sanitized, false);
+    assert.equal('prompt' in sanitized, false);
   });
 
   it('tracks outbound placementId/recommendedPlan, Sculta provider route, pre-stitch failures, and remake/adapt sources', async () => {

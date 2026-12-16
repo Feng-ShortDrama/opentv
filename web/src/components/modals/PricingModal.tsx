@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -249,7 +250,7 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)' }}>
                 {signedIn ? (
-                  <>
+                  <WorkspaceBillingActions>
                     {accountStatus?.workspaceConfirmationRequired ? <ConfirmBillingWorkspace /> : (
                       <p className="otv-plan-desc">
                         {workspace ? t.app.verifyBillingWorkspace(workspace.workspaceName)
@@ -285,7 +286,7 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
                     >
                       <span>{isZh ? '充值云端积分' : 'Top up Credits'}</span>
                     </AttributedOutboundLink>
-                  </>
+                  </WorkspaceBillingActions>
                 ) : (
                   <>
                     <Button

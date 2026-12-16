@@ -1,3 +1,4 @@
+import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -478,7 +479,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     readPackageVersion()
   ).slice(0, MAX_APP_VERSION_LENGTH);
 
-  if (isTelemetryForceDisabled(env)) {
+  if (!endpoints.tracert || isTelemetryForceDisabled(env)) {
     return {
       spmA: null,
       browserEndpoint: null,
@@ -522,7 +523,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
       ? options.endpoint
       : envEndpoint
         ? envEndpoint
-        : fileCfg.endpoint;
+        : endpoints.tracert;
   const rawEnv =
     options.environment !== undefined
       ? options.environment
@@ -560,27 +561,36 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   };
 }
 
+// Multiple writes can share an mtime. Also detect replacements and in-place edits.
+function preferenceVersion(file: string): string {
+  try {
+    const st = statSync(file, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    throw error;
+  }
+}
+
 function readTelemetryPreferenceFileSync(configFilePath: string): {
-  mtimeMs: number;
+  version: string | null;
   enabled: boolean;
 } {
   try {
-    if (!existsSync(configFilePath)) {
-      return { mtimeMs: -1, enabled: true };
-    }
-    const st = statSync(configFilePath);
+    const version = preferenceVersion(configFilePath);
+    if (version === 'missing') return { version, enabled: true };
     const parsed = JSON.parse(readFileSync(configFilePath, 'utf8')) as {
       settings?: { telemetryEnabled?: unknown };
     };
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { mtimeMs: st.mtimeMs, enabled: false };
+      return { version, enabled: false };
     }
     const rawVal = parsed.settings?.telemetryEnabled;
     const enabled = typeof rawVal === 'boolean' ? rawVal : true;
-    return { mtimeMs: st.mtimeMs, enabled };
+    return { version, enabled };
   } catch {
     // Corrupt or unreadable config file fails closed.
-    return { mtimeMs: -2, enabled: false };
+    return { version: null, enabled: false };
   }
 }
 
@@ -597,7 +607,7 @@ export class OpenTvTracker {
   private readonly startupUtm: UtmTouch | null;
   private identity: TrackingIdentity | null = null;
   private telemetryEnabled: boolean;
-  private lastConfigMtimeMs: number | null = null;
+  private lastConfigVersion: string | null = null;
   private client: TracertNode | null = null;
   private initFailed = false;
   private closed = false;
@@ -621,7 +631,7 @@ export class OpenTvTracker {
       this.telemetryEnabled = Boolean(options.initialTelemetryEnabled);
     } else if (this.configFilePath) {
       const pref = readTelemetryPreferenceFileSync(this.configFilePath);
-      this.lastConfigMtimeMs = pref.mtimeMs;
+      this.lastConfigVersion = pref.version;
       this.telemetryEnabled = pref.enabled;
     } else {
       this.telemetryEnabled = true;
@@ -631,16 +641,13 @@ export class OpenTvTracker {
   private syncPreferenceFromDiskIfNeeded(): void {
     if (!this.configFilePath || !this.runtime.configured || this.runtime.locked) return;
     try {
-      const exists = existsSync(this.configFilePath);
-      const currentMtime = exists ? statSync(this.configFilePath).mtimeMs : -1;
-      if (this.lastConfigMtimeMs === currentMtime) return;
+      if (this.lastConfigVersion === preferenceVersion(this.configFilePath)) return;
       const pref = readTelemetryPreferenceFileSync(this.configFilePath);
-      this.lastConfigMtimeMs = pref.mtimeMs;
-      if (pref.enabled !== this.telemetryEnabled) {
-        this.setTelemetryEnabled(pref.enabled);
-      }
+      this.lastConfigVersion = pref.version;
+      if (pref.enabled !== this.telemetryEnabled) this.applyTelemetryEnabled(pref.enabled);
     } catch {
-      this.setTelemetryEnabled(false);
+      this.lastConfigVersion = null;
+      this.applyTelemetryEnabled(false);
     }
   }
 
@@ -684,16 +691,13 @@ export class OpenTvTracker {
   }
 
   setTelemetryEnabled(enabled: boolean): void {
-    this.telemetryEnabled = Boolean(enabled);
-    if (this.configFilePath) {
-      try {
-        this.lastConfigMtimeMs = existsSync(this.configFilePath)
-          ? statSync(this.configFilePath).mtimeMs
-          : -1;
-      } catch {
-        // Ignore stat failures.
-      }
-    }
+    // A settings update may race another writer. Revalidate before the next event.
+    this.lastConfigVersion = null;
+    this.applyTelemetryEnabled(enabled);
+  }
+
+  private applyTelemetryEnabled(enabled: boolean): void {
+    this.telemetryEnabled = enabled;
     if (!this.telemetryEnabled && this.client) {
       try {
         this.client.destroy();

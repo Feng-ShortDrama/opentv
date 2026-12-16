@@ -3,6 +3,11 @@ name: Desktop candidates
 on:
   workflow_dispatch:
     inputs:
+      api_env:
+        description: Default API environment (test enables switching and requires a fresh login)
+        type: choice
+        default: prod
+        options: [prod, test]
       mac_arm64_runner:
         description: GitHub-hosted runner for the Apple silicon build
         type: choice
@@ -14,25 +19,25 @@ on:
         description: Build the Linux x64 AppImage
         type: boolean
         default: false
-      include_mac_intel:
-        description: Build the Intel macOS x64 app and DMG (disable for faster QA builds)
+      include_mac_x64:
+        description: Build for Intel Macs (x64). This must be enabled for stable releases.
         type: boolean
-        default: true
+        default: false
       sign:
         description: Sign the macOS apps with Developer ID
         type: boolean
-        default: false
+        default: true
       notarize:
         description: Notarize the macOS apps (requires signing)
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   validate:
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -43,7 +48,7 @@ jobs:
           NOTARIZE: ${{ inputs.notarize }}
           MAC_ARM64_RUNNER: ${{ inputs.mac_arm64_runner }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
-          INCLUDE_MAC_INTEL: ${{ inputs.include_mac_intel }}
+          INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
         run: |
           if [[ "$NOTARIZE" == "true" && "$SIGN" != "true" ]]; then
             echo "::error::Notarization requires sign=true."
@@ -54,7 +59,7 @@ jobs:
               { runner: "windows-2025", arch: "x64" },
               { runner: process.env.MAC_ARM64_RUNNER === "macos-26" ? "macos-26" : "macos-15", arch: "arm64" },
             ];
-            if (process.env.INCLUDE_MAC_INTEL !== "false") {
+            if (process.env.INCLUDE_MAC_X64 === "true") {
               include.push({ runner: "macos-15-intel", arch: "x64" });
             }
             if (process.env.INCLUDE_LINUX === "true") {
@@ -73,6 +78,8 @@ jobs:
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      OPENTV_API_ENV: ${{ inputs.api_env }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -430,3 +437,13 @@ jobs:
             desktop/release/*-setup.exe
             desktop/release/*.blockmap
             desktop/release/latest*.yml
+      - name: Show first-launch instructions for internal testers
+        if: runner.os == 'macOS' && !inputs.notarize
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### 内部测试包首次打开说明
+          macOS 包未经公证，仅供内部测试。请先确认安装包来自本次构建。
+
+          - macOS 首次打开 OpenTV 如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenTV 提示旁点「仍要打开」。
+          - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
+          EOF

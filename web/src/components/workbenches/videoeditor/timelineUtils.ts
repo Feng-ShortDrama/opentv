@@ -12,6 +12,25 @@ import type {
   EditorTransitionType,
 } from '../../../../../shared/types.ts';
 
+export type MediaTarget = 'video' | 'audio-vo' | 'audio-bgm';
+
+export function matchesMediaTarget(kind: AssetRef['kind'], target: MediaTarget | null): boolean {
+  if (!target) return kind === 'image' || kind === 'video' || kind === 'audio';
+  return target === 'video' ? kind === 'image' || kind === 'video' : kind === 'audio';
+}
+
+export function resolveMediaTrack(
+  asset: Pick<AssetRef, 'kind' | 'role'>,
+  target: MediaTarget | null,
+  hint?: EditorTrackKind,
+): EditorTrackKind {
+  if (asset.kind !== 'audio') return 'video';
+  if (target === 'audio-vo') return target;
+  if (hint === 'audio-sfx' || asset.role === 'sfx') return 'audio-sfx';
+  if (target === 'audio-bgm' || hint === 'audio-bgm' || asset.role === 'bgm') return 'audio-bgm';
+  return 'audio-vo';
+}
+
 export type SubtitleStyleKind = 'classic' | 'cinema' | 'vivid';
 
 export interface ActiveVideoFrameState {
@@ -382,8 +401,26 @@ export function rippleCompactVideoTrack(
   return clips.map((clip) => compactedMap.get(clip.id) ?? clip);
 }
 
+type SubtitleState = Pick<EditorTimelineState, 'subtitles' | 'burnSubtitles'>;
+
+function visibleSubtitles(timeline: SubtitleState): EditorSubtitleItem[] {
+  if (timeline.burnSubtitles === false) return [];
+  return timeline.subtitles.filter((sub) => sub.text.trim().length > 0);
+}
+
+export function buildExportTimeline(timeline: EditorTimelineState): EditorTimelineState {
+  const subtitles = visibleSubtitles(timeline);
+  return {
+    ...timeline,
+    clips: rippleCompactVideoTrack(timeline.clips),
+    subtitles,
+    // Avoid falling back to script subtitles when all editor cues are blank.
+    burnSubtitles: subtitles.length > 0,
+  };
+}
+
 export function findActiveClipsAtTime(
-  timeline: Pick<EditorTimelineState, 'clips' | 'subtitles'>,
+  timeline: Pick<EditorTimelineState, 'clips'> & SubtitleState,
   t: number,
 ): ActiveClipsSnapshot {
   const safeT = Number.isFinite(t) ? Math.max(0, t) : 0;
@@ -455,11 +492,8 @@ export function findActiveClipsAtTime(
       safeT < c.startSec + c.durationSec,
   );
 
-  const subtitles = timeline.subtitles.filter(
-    (s) =>
-      s.text.trim().length > 0 &&
-      safeT >= s.startSec &&
-      safeT < s.endSec,
+  const subtitles = visibleSubtitles(timeline).filter(
+    (sub) => safeT >= sub.startSec && safeT < sub.endSec,
   );
 
   return {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,6 +98,30 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
         const parsed = JSON.parse(err.stdout || '{}') as { baseSha?: string; errors?: string[] };
         return parsed.baseSha === baseSha && Array.isArray(parsed.errors) && parsed.errors.length > 0;
       },
+    );
+  });
+
+  it('rejects tracked node_modules and absolute-path symlinks in checkRepositoryStorage', async () => {
+    const repo = await makeTempDir('opentv-symlink-guard-');
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repo });
+    await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await writeFile(path.join(repo, 'README.md'), 'init\n');
+    await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    await symlink('/Users/someone/project/node_modules', path.join(repo, 'node_modules'));
+    await execFileAsync('git', ['add', '-f', 'node_modules'], { cwd: repo });
+    await execFileAsync('git', ['commit', '-m', 'accidentally commit symlink'], { cwd: repo });
+
+    const res = checkRepositoryStorage(repo);
+    assert.ok(
+      res.errors.some((e) => /node_modules/i.test(e)),
+      `Expected tracked node_modules error, got: ${JSON.stringify(res.errors)}`,
+    );
+    assert.ok(
+      res.errors.some((e) => /absolute path/i.test(e)),
+      `Expected absolute symlink target error, got: ${JSON.stringify(res.errors)}`,
     );
   });
 
@@ -283,7 +307,7 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       });
       const templateStore = new TemplateStore(customTemplatesPath, catalog);
 
-      // List templates: Prism visible card present, hidden draft filtered out, repository starters merged
+      // List templates: Prism visible card present, hidden draft filtered out, legacy starters omitted online
       const templates = await templateStore.listTemplates(undefined, { locale: 'zh-CN', refresh: true });
       const prismCard = templates.find((t) => t.id === 'tpl-prism-bundle-case');
       assert.ok(prismCard, 'Visible Prism template should be listed');
@@ -291,6 +315,19 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       assert.equal(prismCard.coverImageUrl, `${baseUrl}/covers/demo.png`);
       assert.equal(prismCard.bundleSha256, zipHash);
       assert.equal(templates.some((t) => t.id === 'tpl-prism-hidden-draft'), false);
+      assert.equal(
+        templates.some((t) => t.source === 'repository' || t.source === 'builtin'),
+        false,
+        'Repository/built-in starters must not be merged when Prism catalog is populated',
+      );
+      assert.equal(
+        (await templateStore.listTemplates('mv', { locale: 'zh-CN' })).length,
+        0,
+        'Empty category filter must not leak fallback starters when Prism catalog is populated',
+      );
+      // Direct ID lookup remains backward-compatible for legacy starters
+      const legacyById = await templateStore.getTemplate('tpl-short-drama-9x16', { locale: 'en-US' });
+      assert.ok(legacyById?.name.includes('Neon Rain'), 'Legacy starter should still resolve via getTemplate');
 
       // Instantiate remote bundle template into a fresh ProjectStore
       const destProjectsDir = await makeTempDir('opentv-dest-proj-');

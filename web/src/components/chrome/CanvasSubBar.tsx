@@ -12,7 +12,6 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiPulseLine from 'open-design-ui/icons/pulse-line';
-import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
@@ -38,7 +37,8 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { RenameCanvasDialog } from './RenameCanvasDialog';
-import './canvas-subbar.css';
+import { LazyStyle } from '../common/LazyStyle';
+import canvasSubbarCss from './canvas-subbar.css?inline';
 
 interface PendingCanvasDelete {
   projectId: string;
@@ -82,13 +82,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
-  const agentDock = useAppStore((s) => s.agentDock);
-  const waitingSession = useAppStore(s => agentDock === 'closed' && project && activeCanvasId
-    ? s.sessions[project.id]?.find(session => session.canvasId === activeCanvasId && session.approvals?.length)?.id
-    : undefined);
-  const reopenLabel = waitingSession
-    ? locale === 'zh-CN' ? '等待确认' : 'Awaiting approval'
-    : locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent';
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
 
@@ -100,7 +93,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
   const [recovering, setRecovering] = useState<string>();
   const saveTemplate = useAppStore((s) => s.saveTemplate);
-  const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
   const portalContainer = use(PortalContainer);
 
@@ -227,6 +219,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       data-popover-open={anyPopoverOpen ? 'true' : undefined}
     >
       <div className="otv-row2-inner">
+      <LazyStyle id="canvas-subbar" css={canvasSubbarCss} />
       <div className="otv-row2-left">
         {!hostChrome && (
         <div
@@ -523,12 +516,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 aria-label={jobsTitle}
               >
                 <RiPulseLine size={12} aria-hidden="true" />
-                <span className="otv-hide-label-md">
-                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
-                </span>
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
                 )}
+                <span className="otv-hide-label-md">
+                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
+                </span>
               </Button>
             }
           />
@@ -710,26 +703,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
           </PopoverContent>
         </Popover>
-
-        {!hostChrome && agentDock === 'closed' && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="otv-subbar-agent-btn"
-            icon={<RiRobot2Line size={14} aria-hidden="true" />}
-            onClick={() => {
-              trackUiClick('canvas_header', 'reopen_agent', { work_id: project.id });
-              if (waitingSession && project && activeCanvasId) useAppStore.getState().setActiveSession(project.id, waitingSession, activeCanvasId);
-              setAgentDock('sidebar');
-            }}
-            title={reopenLabel}
-            aria-label={reopenLabel}
-            data-testid="reopen-agent-btn"
-          >
-            {waitingSession ? <span role="status">{reopenLabel}</span> : <span className="otv-subbar-label-actions">Agent</span>}
-          </Button>
-        )}
 
         <Popover open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
           <PopoverContent

@@ -39,6 +39,18 @@ export function storedNodes(nodes: CanvasNode[], projectId?: string): CanvasNode
       });
       data.stage3d = { ...data.stage3d, cameras };
     }
+    if (Array.isArray(data.editorTimeline?.clips)) {
+      const clips = data.editorTimeline.clips.map((clip) => {
+        if (!clip.thumbnailUrl || isExternalAssetUrl(clip.thumbnailUrl)) return clip;
+        const { thumbnailUrl, ...rest } = clip;
+        const { relativePath } = localAssetLocation({ relativePath: '', url: thumbnailUrl });
+        if (!rest.assetPath && relativePath) {
+          return { ...rest, assetPath: relativePath };
+        }
+        return rest;
+      });
+      data.editorTimeline = { ...data.editorTimeline, clips };
+    }
     return { ...node, data };
   });
 }

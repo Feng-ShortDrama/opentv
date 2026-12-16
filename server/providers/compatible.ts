@@ -7,7 +7,8 @@ import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { readErrorBody } from './error-body.ts';
 import { isArkProvider, isArkVideoModel } from '../../shared/compatible-provider.ts';
 import { arkImageFeatures, compatibleImageSpec } from '../../shared/ark-image.ts';
-import type { ModelDescriptor } from '../../shared/types.ts';
+import type { ModelDescriptor, ProviderTestResult } from '../../shared/types.ts';
+import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts';
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
@@ -49,7 +50,7 @@ export async function testCompatibleConnection(opts: {
   baseUrl: string;
   apiKey?: string;
   signal?: AbortSignal;
-}): Promise<{ ok: boolean; message: string; modelCount?: number; latencyMs: number }> {
+}): Promise<ProviderTestResult> {
   const startedAt = Date.now();
   try {
     const res = await requestCompatibleApi(opts, '/models');
@@ -69,11 +70,12 @@ export async function testCompatibleConnection(opts: {
       latencyMs: Date.now() - startedAt,
     };
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
+    return buildProviderConnectionFailure(error, {
+      providerKind: 'openai-compatible',
+      baseUrl: opts.baseUrl,
+      apiKey: opts.apiKey,
       latencyMs: Date.now() - startedAt,
-    };
+    });
   }
 }
 
@@ -143,7 +145,7 @@ export async function listCompatibleModels(opts: {
   forceRefresh?: boolean;
   preview?: boolean;
   signal?: AbortSignal;
-  onCatalogFailure?: () => void;
+  onCatalogFailure?: (error?: unknown) => void;
 }): Promise<ModelDescriptor[]> {
   const baseUrl = cleanBaseUrl(opts.baseUrl);
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
@@ -209,8 +211,8 @@ export async function listCompatibleModels(opts: {
       const list = [...results.values()];
       if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
       return list;
-    } catch {
-      opts.onCatalogFailure?.();
+    } catch (error) {
+      opts.onCatalogFailure?.(error);
       return [...results.values()];
     }
   })().finally(() => {

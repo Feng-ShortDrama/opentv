@@ -31,7 +31,7 @@ export interface TextGeneratorLike {
   }>;
 }
 
-const MENTION_PATTERN = /@[^\s@，。！？、,;；:：()（）\[\]【】]+/g;
+const MENTION_PATTERN = /@\[[^\]\r\n]+\]|@[^\s@，。！？、,;；:：()（）\[\]【】]+/g;
 
 function extractMentions(text: string): string[] {
   const matches = text.match(MENTION_PATTERN) ?? [];
@@ -286,5 +286,85 @@ export async function optimizeNodePrompt(
   return {
     optimizedPrompt: preserveMentions(raw, buildFallbackOptimizedPrompt(input)),
     source: 'local',
+  };
+}
+
+export interface TranslatePromptInput {
+  prompt: string;
+  nodeType?: NodeType;
+  targetLang?: 'zh' | 'en';
+}
+
+export interface TranslatePromptResult {
+  translatedPrompt: string;
+  source: 'llm' | 'unavailable';
+  targetLang: 'zh' | 'en';
+  model?: string;
+}
+
+export function resolveTranslateTargetLang(prompt: string, explicit?: 'zh' | 'en'): 'zh' | 'en' {
+  if (explicit === 'zh' || explicit === 'en') return explicit;
+  return /[\u4e00-\u9fff]/.test(prompt) ? 'en' : 'zh';
+}
+
+export function buildTranslateSystemPrompt(input: TranslatePromptInput): string {
+  const target = resolveTranslateTargetLang(input.prompt, input.targetLang);
+  const direction =
+    target === 'en'
+      ? 'Translate the prompt into natural, cinematic production English.'
+      : '请将这段提示词精准翻译为自然、富有画面感的影视创作中文。';
+  const mentionRule =
+    target === 'en'
+      ? 'Preserve every @mention token (such as @[Image 1] or @Hero) verbatim without translating, renaming, or removing it.'
+      : '如果原文包含 @[...] 或 @引用标记，必须原样保留这些标记，不要翻译或删除。';
+  const formatRule =
+    target === 'en'
+      ? 'Return ONLY the translated prompt text with no quotes, markdown, or explanation.'
+      : '只输出翻译后的提示词正文，不要加引号、标题或多余说明。';
+
+  return [direction, mentionRule, formatRule].join('\n');
+}
+
+export async function translateNodePrompt(
+  providers: TextGeneratorLike | null | undefined,
+  input: TranslatePromptInput,
+  signal?: AbortSignal,
+): Promise<TranslatePromptResult> {
+  const raw = input.prompt.trim();
+  const targetLang = resolveTranslateTargetLang(raw, input.targetLang);
+  if (!raw) {
+    return { translatedPrompt: '', source: 'unavailable', targetLang };
+  }
+
+  if (providers) {
+    try {
+      const res = await providers.generateText({
+        prompt:
+          targetLang === 'en'
+            ? `Translate to English:\n${raw}`
+            : `翻译为中文：\n${raw}`,
+        systemPrompt: buildTranslateSystemPrompt(input),
+        temperature: 0.3,
+        maxTokens: 600,
+        signal,
+      });
+      const cleaned = stripWrappingQuotes(res.text || '');
+      if (cleaned.length > 0) {
+        return {
+          translatedPrompt: preserveMentions(raw, cleaned),
+          source: 'llm',
+          targetLang,
+          model: res.model,
+        };
+      }
+    } catch {
+      // Surface unavailable gracefully so the UI does not overwrite the user's draft with an identical string.
+    }
+  }
+
+  return {
+    translatedPrompt: raw,
+    source: 'unavailable',
+    targetLang,
   };
 }

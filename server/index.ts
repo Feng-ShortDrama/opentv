@@ -15,7 +15,9 @@ import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
-import { optimizeNodePrompt } from './prompt-optimizer.ts';
+import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
+import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
+import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AgentPermissionMode,
@@ -28,10 +30,12 @@ import type {
   CanvasDocument,
   CanvasNode,
   EditorTimelineState,
+  ImportedBlockedNode,
   LocalAgentInfo,
   MaterialCategory,
   ModelModality,
   NodeType,
+  ProjectExportOptions,
   ProjectMetadata,
   ProviderSaveInput,
   ProviderTestInput,
@@ -97,7 +101,7 @@ import {
   ProjectStore,
   clientProject,
 } from './projects/store.ts';
-import { normalizeCanvasMedia } from './projects/account-models.ts';
+import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
@@ -107,6 +111,7 @@ import {
   getLocalH3LaunchStatus,
   launchLocalH3StartScript,
   runLocalH3Doctor,
+  verifyLocalH3Engine,
 } from './providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
@@ -119,6 +124,18 @@ import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { currentTextTarget } from './agents/text-target.ts';
 import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
+import { SkillStore, SkillStoreError, type SkillStoreOptions } from './skills/store.ts';
+import {
+  ALLOWED_SKILL_TEXT_EXTENSIONS,
+  isSkillCategory,
+  isSkillExecutionBoundary,
+  isSkillMediaType,
+  type SkillCategory,
+  type SkillExecutionBoundary,
+  type SkillMediaType,
+  type SkillOrigin,
+} from '../shared/skill-catalog.ts';
+import { listMcpResourceCatalogAsync } from './mcp/tools.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -129,6 +146,7 @@ import { registerRemakeRoutes } from './remake/routes.ts';
 import { RemakeService } from './remake/service.ts';
 import { AdaptService } from './remake/adapt.ts';
 import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
+import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -170,6 +188,8 @@ export interface ServerOptions {
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
   tracking?: OpenTvTrackerOptions;
+  skills?: SkillStoreOptions;
+  skillStore?: SkillStore;
 }
 
 export interface OpenTvServerHandle {
@@ -180,6 +200,7 @@ export interface OpenTvServerHandle {
   url: string;
   store: ProjectStore;
   templateStore: TemplateStore;
+  skillStore: SkillStore;
   providers: ProviderService;
   executor: WorkflowExecutor;
   agentRuntime: AgentRuntime;
@@ -235,12 +256,16 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
     || (body.expectedRevision !== undefined && typeof body.expectedRevision !== 'string')
     || (body.attachments !== undefined && !Array.isArray(body.attachments))
     || (body.mentions !== undefined && !Array.isArray(body.mentions))
+    || (body.skillIds !== undefined && (!Array.isArray(body.skillIds)
+      || body.skillIds.length > 16
+      || body.skillIds.some(id => typeof id !== 'string' || !id.trim())))
     || (body.selectedNodeIds !== undefined && (!Array.isArray(body.selectedNodeIds)
       || body.selectedNodeIds.some(id => typeof id !== 'string' || !id.trim())))) return;
-  const { content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+  const { content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions, skillIds,
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId } = body;
   return {
     content, singleReference: body.singleReference, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+    ...(skillIds?.length ? { skillIds: skillIds.map(id => id.trim()) } : {}),
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
     attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
   };
@@ -249,6 +274,71 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
 function isJsonRequest(req: Request): boolean {
   const ct = req.headers.get('content-type') || '';
   return ct.toLowerCase().includes('application/json');
+}
+
+function isLoopbackHostName(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
+function isLoopbackRemoteAddress(address: unknown): boolean {
+  if (typeof address !== 'string') return false;
+  const normalized = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (normalized === '::1' || normalized === '127.0.0.1' || normalized === '::ffff:127.0.0.1') {
+    return true;
+  }
+  const ipv4 = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
+  const parts = ipv4.split('.');
+  return (
+    parts.length === 4 &&
+    parts[0] === '127' &&
+    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
+  );
+}
+
+function readPeerRemoteAddress(c: Context): string | undefined {
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined;
+  const addr = env?.incoming?.socket?.remoteAddress;
+  return typeof addr === 'string' ? addr : undefined;
+}
+
+function checkLoopbackMutationGuard(
+  c: Context,
+  requireJson: boolean,
+): { ok: true } | { ok: false; status: 403 | 415; error: string } {
+  const req = c.req.raw;
+  if (!isLoopbackRemoteAddress(readPeerRemoteAddress(c))) {
+    return { ok: false, status: 403, error: 'Forbidden: loopback peer address required' };
+  }
+  const hostHeader = req.headers.get('host')?.trim();
+  if (hostHeader) {
+    try {
+      const hostname = new URL(`http://${hostHeader}`).hostname;
+      if (!isLoopbackHostName(hostname)) {
+        return { ok: false, status: 403, error: 'Forbidden: non-loopback Host header' };
+      }
+    } catch {
+      return { ok: false, status: 403, error: 'Forbidden: invalid Host header' };
+    }
+  }
+  const originHeader = req.headers.get('origin')?.trim();
+  if (originHeader) {
+    try {
+      const parsed = new URL(originHeader);
+      if (
+        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+        !isLoopbackHostName(parsed.hostname)
+      ) {
+        return { ok: false, status: 403, error: 'Forbidden: cross-origin mutation rejected' };
+      }
+    } catch {
+      return { ok: false, status: 403, error: 'Forbidden: invalid Origin header' };
+    }
+  }
+  if (requireJson && !isJsonRequest(req)) {
+    return { ok: false, status: 415, error: 'Content-Type must be application/json' };
+  }
+  return { ok: true };
 }
 
 function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
@@ -271,27 +361,6 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
   }
 }
 
-function dimensionsForTimeline(
-  aspectRatio: AspectRatio | undefined,
-  resolution: '720p' | '1080p' | undefined,
-): { width: number; height: number } {
-  const is1080 = resolution === '1080p';
-  switch (aspectRatio) {
-    case '16:9':
-      return is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
-    case '1:1':
-      return is1080 ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
-    case '4:3':
-      return is1080 ? { width: 1440, height: 1080 } : { width: 960, height: 720 };
-    case '3:4':
-      return is1080 ? { width: 1080, height: 1440 } : { width: 720, height: 960 };
-    case '9:16':
-    case 'auto':
-    default:
-      return is1080 ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
-  }
-}
-
 export async function createServer(
   options: ServerOptions = {},
 ): Promise<OpenTvServerHandle> {
@@ -307,6 +376,12 @@ export async function createServer(
   const store = new ProjectStore(options.projectsDir);
   await store.ensureRoot();
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
+  const skillStore =
+    options.skillStore ??
+    new SkillStore({
+      ...options.skills,
+      ...(options.canAccessProject ? { includeCustom: false } : {}),
+    });
 
   const watcher = new ProjectWatcher(250);
   store.onWrite = (projectId: string) => {
@@ -372,6 +447,7 @@ export async function createServer(
     executor,
     templateStore,
     tracker,
+    skillStore,
     mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
   });
@@ -406,6 +482,15 @@ export async function createServer(
         err.statusCode as 400 | 409,
       );
     }
+    if (err instanceof SkillStoreError) {
+      return c.json(
+        {
+          error: err.message,
+          code: err.code,
+        },
+        err.statusCode as 400 | 404 | 409 | 500 | 502 | 503,
+      );
+    }
     const message = err instanceof Error ? err.message : String(err);
     const status = message.includes('not found') || message.includes('Not found')
       ? 404
@@ -425,6 +510,14 @@ export async function createServer(
       projectsDir: store.projectsRoot,
       ...media,
     });
+  });
+
+  api.get('/github-stars', async (c) => {
+    const data = await readGithubStars();
+    if (!data) {
+      return c.json({ repository: OPENTV_STARS_REPOSITORY, stars: null, available: false });
+    }
+    return c.json(data);
   });
 
   api.get('/tracking/config', (c) => {
@@ -678,7 +771,17 @@ export async function createServer(
         caller: 'ui',
         ctx,
       });
-      return result;
+      let blockedNodes: ImportedBlockedNode[] | undefined;
+      try {
+        const graphModels = await loadGraphModels(providers, result.canvas.nodes.map((n) => n.data));
+        const report = graphModels?.report(result.canvas.nodes);
+        if (report?.blockedNodes?.length) {
+          blockedNodes = report.blockedNodes;
+        }
+      } catch {
+        // Non-fatal: import must still succeed if provider catalog check fails
+      }
+      return { ...result, ...(blockedNodes ? { blockedNodes } : {}) };
     }, 201);
   });
 
@@ -763,6 +866,28 @@ export async function createServer(
     return c.json(result);
   });
 
+  api.post('/prompt/translate', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      prompt?: string;
+      nodeType?: NodeType;
+      targetLang?: 'zh' | 'en';
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return c.json({ error: 'Prompt is required' }, 400);
+    }
+    const result = await translateNodePrompt(
+      createWorkflowProviderAdapter(providers),
+      {
+        prompt,
+        nodeType: body.nodeType,
+        targetLang: body.targetLang === 'zh' || body.targetLang === 'en' ? body.targetLang : undefined,
+      },
+      c.req.raw.signal,
+    );
+    return c.json(result);
+  });
+
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -809,16 +934,32 @@ export async function createServer(
       return c.json({ error: 'Submit exports with POST' }, 405, { Allow: 'POST' });
     }
     const projectId = c.req.param('id');
+    const body = c.req.method === 'POST'
+      ? ((await c.req.json().catch(() => ({}))) as { mode?: unknown; includeSessions?: unknown })
+      : {};
+    const rawMode = body.mode ?? c.req.query('mode');
+    const rawIncludeSessions = body.includeSessions ?? c.req.query('includeSessions');
+    const exportOpts: ProjectExportOptions = {};
+    if (rawMode === 'lightweight' || rawMode === 'full') {
+      exportOpts.mode = rawMode;
+    }
+    if (typeof rawIncludeSessions === 'boolean') {
+      exportOpts.includeSessions = rawIncludeSessions;
+    } else if (rawIncludeSessions === '0' || rawIncludeSessions === 'false') {
+      exportOpts.includeSessions = false;
+    } else if (rawIncludeSessions === '1' || rawIncludeSessions === 'true') {
+      exportOpts.includeSessions = true;
+    }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'));
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
-          const { buffer, filename } = await exportProjectZip(store, projectId);
+          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts);
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
@@ -1596,6 +1737,8 @@ export async function createServer(
 
       const timeline = body.timeline;
       let absAudios: StitchAudioInput[] = [];
+      let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
+      const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
       if (timeline) {
@@ -1647,7 +1790,7 @@ export async function createServer(
           });
         }
 
-        if (timeline.subtitles?.length) {
+        if (useEditorCaptions && timeline.subtitles?.length) {
           subtitleCues = timeline.subtitles.map((s) => ({
             startSec: s.startSec,
             endSec: s.endSec,
@@ -1662,10 +1805,13 @@ export async function createServer(
           return Response.json({ error }, { status: 400 });
         }
         const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId, signal);
+        editorSettings = editorRenderSettings(resolved.editorNode.data, project.aspectRatio);
         absClips.push(...resolved.clips);
         const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
         absAudios = explicitEmptyAudio ? [] : resolved.audioTracks;
-        if (!resolvedSrt && !subtitleCues?.length && resolved.shots.length > 0 && (body.generateSrt || body.burnSubtitles)) {
+        // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
+        if (useEditorCaptions && body.generateSrt !== false
+          && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
           resolvedSrt = buildSrtFromShots(
             resolved.shots,
             absClips.map((c) => c.durationSec ?? 5),
@@ -1832,13 +1978,14 @@ export async function createServer(
         { signal },
       );
 
-      const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? project.aspectRatio;
+      const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? editorSettings?.aspectRatio ?? project.aspectRatio;
       const effectiveResolution = timeline?.resolution ?? body.resolution;
-      const dims =
-        timeline || effectiveResolution
-          ? dimensionsForTimeline(effectiveAspectRatio, effectiveResolution ?? '720p')
+      const dims = timeline || effectiveResolution
+        ? editorDimensions(effectiveAspectRatio, effectiveResolution ?? '720p')
+        : editorSettings && effectiveAspectRatio === editorSettings.aspectRatio
+          ? editorSettings
           : dimensionsForAspectRatio(effectiveAspectRatio);
-      const effectiveFps = timeline?.fps ?? body.fps ?? 24;
+      const effectiveFps = timeline?.fps ?? body.fps ?? editorSettings?.fps ?? 24;
       const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
 
       const outName = body.outputName?.trim()
@@ -1857,7 +2004,8 @@ export async function createServer(
       if (!resolvedSrt && subtitleCues?.length) {
         resolvedSrt = buildSrtFromCues(subtitleCues);
       }
-      if (!resolvedSrt && (body.generateSrt || body.burnSubtitles || timeline?.burnSubtitles)) {
+      // Only a whole-canvas stitch may discover subtitles outside the selected editor or timeline.
+      if (!body.nodeId && !timeline && !resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
         const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
         if (shots.length > 0) {
           resolvedSrt = buildSrtFromShots(shots);
@@ -2544,6 +2692,9 @@ export async function createServer(
       (report.recommendedEngine !== 'cloud-fallback'
         ? report.recommendedEngine
         : 'freevideo');
+    if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
+      return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
+    }
     const baseUrl =
       body.baseUrl?.trim() ||
       report.activeEndpoint ||
@@ -3029,9 +3180,209 @@ export async function createServer(
     } : undefined);
   });
 
+  // ==================== SKILL MARKETPLACE ====================
+
+  const guardSkillMutation = (c: Context, requireJson: boolean, standaloneOnly = false) => {
+    if (standaloneOnly && options.canAccessProject) {
+      return { ok: false as const, status: 403 as const, error: 'Forbidden in hosted mode' };
+    }
+    return checkLoopbackMutationGuard(c, requireJson);
+  };
+
+  api.get('/skills', async (c) => {
+    const q = c.req.query('q') || undefined;
+    const rawCat = c.req.query('category');
+    const rawMedia = c.req.query('mediaType');
+    const rawBoundary = c.req.query('boundary');
+    const rawOrigin = c.req.query('origin');
+    const enabledOnly = c.req.query('enabledOnly') === 'true';
+    const refresh = !options.canAccessProject && c.req.query('refresh') === 'true';
+
+    const category: SkillCategory | undefined =
+      rawCat && isSkillCategory(rawCat) ? rawCat : undefined;
+    const mediaType: SkillMediaType | undefined =
+      rawMedia && isSkillMediaType(rawMedia) ? rawMedia : undefined;
+    const boundary: SkillExecutionBoundary | undefined =
+      rawBoundary && isSkillExecutionBoundary(rawBoundary) ? rawBoundary : undefined;
+    const origin: SkillOrigin | undefined =
+      rawOrigin === 'official' || rawOrigin === 'hosted' || rawOrigin === 'custom'
+        ? rawOrigin
+        : undefined;
+
+    const result = await skillStore.listCatalog({
+      q,
+      category,
+      mediaType,
+      boundary,
+      origin,
+      enabledOnly,
+      refresh,
+    });
+    return c.json(result);
+  });
+
+  api.post('/skills/sync', async (c) => {
+    const guard = guardSkillMutation(c, true, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    const result = await skillStore.listCatalog({ refresh: true });
+    return c.json(result);
+  });
+
+  api.post('/skills/import', async (c) => {
+    const guard = guardSkillMutation(c, true, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      sourceDir?: string;
+      id?: string;
+      category?: SkillCategory;
+      mediaType?: SkillMediaType;
+      executionBoundary?: SkillExecutionBoundary;
+      force?: boolean;
+    };
+    if (!body.sourceDir || typeof body.sourceDir !== 'string') {
+      return c.json({ error: 'sourceDir is required' }, 400);
+    }
+    const skill = await skillStore.importCustomSkill({
+      sourceDir: body.sourceDir,
+      id: body.id,
+      category: body.category,
+      mediaType: body.mediaType,
+      executionBoundary: body.executionBoundary,
+      force: body.force,
+    });
+    return c.json({ skill }, 201);
+  });
+
+  api.post('/skills/install', async (c) => {
+    const guard = guardSkillMutation(c, true, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body' }, 400);
+    }
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return c.json({ error: 'JSON object body is required' }, 400);
+    }
+    const body = rawBody as {
+      skillIds?: unknown;
+      host?: unknown;
+      force?: unknown;
+    };
+    let skillIds: string[] | undefined;
+    if (body.skillIds !== undefined) {
+      if (
+        !Array.isArray(body.skillIds) ||
+        body.skillIds.some((id) => typeof id !== 'string' || !id.trim())
+      ) {
+        return c.json({ error: 'skillIds must be an array of non-empty strings' }, 400);
+      }
+      skillIds = body.skillIds.map((id) => id.trim());
+    }
+    if (body.host !== undefined && typeof body.host !== 'string') {
+      return c.json({ error: 'host must be a string' }, 400);
+    }
+    const result = await skillStore.installSkillsToHost({
+      skillIds,
+      host: body.host ?? 'agents',
+      force: Boolean(body.force),
+    });
+    return c.json(result);
+  });
+
+  api.get('/skills/:id', async (c) => {
+    const id = c.req.param('id');
+    const filePath = c.req.query('file') || 'SKILL.md';
+    const skill = await skillStore.getSkillDetail(id, filePath);
+    return c.json({ skill });
+  });
+
+  api.get('/skills/:id/files', async (c) => {
+    const id = c.req.param('id');
+    const relPath = c.req.query('path') || 'SKILL.md';
+    const { file, bytes } = await skillStore.readSkillFileBytes(id, relPath);
+    const ext = path.extname(file.path).toLowerCase();
+    const isBinary = !ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext);
+    return c.json({
+      file,
+      isBinary,
+      content: isBinary
+        ? `[Binary asset: ${file.path} (${bytes.byteLength} bytes)]`
+        : bytes.toString('utf8'),
+    });
+  });
+
+  api.get('/skills/:id/asset', async (c) => {
+    const id = c.req.param('id');
+    const relPath = c.req.query('path') || '';
+    if (!relPath) {
+      return c.json({ error: 'Query param "path" is required' }, 400);
+    }
+    const { file, bytes, contentType } = await skillStore.readSkillImageAsset(id, relPath);
+    const etag = `"${file.sha256}"`;
+    if (c.req.header('if-none-match') === etag) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=86400',
+        },
+      });
+    }
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': contentType,
+        'Content-Length': String(bytes.byteLength),
+        ETag: etag,
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      },
+    });
+  });
+
+  api.patch('/skills/:id', async (c) => {
+    const guard = guardSkillMutation(c, true, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    const id = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+    if (typeof body.enabled !== 'boolean') {
+      return c.json({ error: 'enabled boolean is required' }, 400);
+    }
+    const skill = await skillStore.setSkillEnabled(id, body.enabled);
+    return c.json({ skill });
+  });
+
+  api.post('/skills/:id/install', async (c) => {
+    const guard = guardSkillMutation(c, true, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    const id = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as {
+      host?: string;
+      force?: boolean;
+    };
+    const result = await skillStore.installSkillsToHost({
+      skillIds: id === 'all' ? undefined : [id],
+      host: body.host ?? 'agents',
+      force: Boolean(body.force),
+    });
+    return c.json(result);
+  });
+
+  api.delete('/skills/:id', async (c) => {
+    const guard = guardSkillMutation(c, false, true);
+    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
+    const id = c.req.param('id');
+    await skillStore.deleteCustomSkill(id);
+    return c.json({ ok: true });
+  });
+
   api.get('/mcp/config', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const baseConfig = getClientConfigs(origin, REPO_ROOT);
+    const resources = await listMcpResourceCatalogAsync(skillStore);
+    const baseConfig = getClientConfigs(origin, REPO_ROOT, resources);
     const statusReport = await inspectMcpHostStatuses({
       repoRoot: REPO_ROOT,
       projectsDir: store.projectsRoot,
@@ -3192,6 +3543,7 @@ export async function createServer(
       templateStore,
       adaptService,
       onProjectCreated: watchCreatedProject,
+      skillStore,
       agentRuntime,
       tracker,
     });
@@ -3320,7 +3672,7 @@ export async function createServer(
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
-    html = injectTrackingRuntimeConfigIntoHtml(html, tracker.getBrowserRuntimeConfig());
+    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
       status: 200,
       headers: noStoreHtmlHeaders,
@@ -3410,6 +3762,7 @@ export async function createServer(
     },
     store,
     templateStore,
+    skillStore,
     providers,
     executor,
     agentRuntime,

@@ -9,8 +9,8 @@ export function CanvasPage() {
   const showQuickEdit = navigation === 'PUSH' && location.state?.remixedTemplateId === 'tpl-comic-changan-16x9';
   return (
     <>
-      <CanvasWorkspace />
       {showQuickEdit && <TemplateQuickEdit key={location.key} />}
+      <CanvasWorkspace />
     </>
   );
 }

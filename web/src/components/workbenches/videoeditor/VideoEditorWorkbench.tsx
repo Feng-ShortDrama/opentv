@@ -33,6 +33,7 @@ import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
 import { EditorTimeline, type EditorSelection } from './EditorTimeline';
 import {
+  buildExportTimeline,
   buildInitialTimelineFromCanvas,
   clampNum,
   computeActualContentEndSec,
@@ -42,7 +43,9 @@ import {
   findSplittableClipAtTime,
   importSubtitlesFromCanvas,
   MIN_CLIP_DURATION_SEC,
-  rippleCompactVideoTrack,
+  matchesMediaTarget,
+  resolveMediaTrack,
+  type MediaTarget,
   roundSec,
   sortNodesLeftToRight,
   splitClipAtTime,
@@ -174,6 +177,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   });
   const [timelineHeight, setTimelineHeight] = useState(296);
   const [mediaTab, setMediaTab] = useState<MediaBinTab>('canvas');
+  const [mediaTarget, setMediaTarget] = useState<MediaTarget | null>(null);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [uploading, setUploading] = useState(false);
   const [rendering, setRendering] = useState(false);
@@ -538,7 +542,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   ]);
 
   // Collect canvas media sources (wired first, then all canvas media nodes)
-  const canvasMediaEntries = useMemo(() => {
+  const canvasMedia = useMemo(() => {
     const nodes = canvas?.nodes ?? [];
     const upstreamIds = new Set(
       (canvas?.edges ?? [])
@@ -595,18 +599,26 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     return items;
   }, [canvas?.edges, canvas?.nodes, effectiveNodeId]);
 
+  const canvasMediaEntries = useMemo(
+    () => canvasMedia.filter(({ asset }) => matchesMediaTarget(asset.kind, mediaTarget)),
+    [canvasMedia, mediaTarget],
+  );
   const libraryMediaAssets = useMemo(() => {
     if (!activeProjectId) return [];
     return (projectAssets[activeProjectId] ?? []).filter(
-      (a) => a.kind === 'video' || a.kind === 'image' || a.kind === 'audio',
+      (a) => matchesMediaTarget(a.kind, mediaTarget),
     );
-  }, [activeProjectId, projectAssets]);
+  }, [activeProjectId, projectAssets, mediaTarget]);
 
   // Add asset to timeline with real media probing
   const addAssetToTimeline = async (
     asset: AssetRef,
     opts?: { label?: string; sourceNodeId?: string; trackHint?: EditorTrackKind; fallbackDuration?: number },
   ) => {
+    if (!matchesMediaTarget(asset.kind, mediaTarget)) {
+      pushToast(isZh ? '请选择与目标轨道匹配的素材' : 'Choose media that matches this track', 'error');
+      return;
+    }
     let probedDuration = asset.durationSec ?? opts?.fallbackDuration;
     if (activeProjectId && asset.relativePath && (asset.kind === 'video' || asset.kind === 'audio')) {
       try {
@@ -622,16 +634,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     const kind: EditorTimelineClip['kind'] =
       asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'image' : 'video';
 
-    const track: EditorTrackKind =
-      kind === 'audio'
-        ? opts?.trackHint && opts.trackHint !== 'video'
-          ? opts.trackHint
-          : asset.role === 'bgm'
-            ? 'audio-bgm'
-            : asset.role === 'sfx'
-              ? 'audio-sfx'
-              : 'audio-vo'
-        : 'video';
+    const track = resolveMediaTrack(asset, mediaTarget, opts?.trackHint);
 
     const defaultDur =
       kind === 'image'
@@ -685,6 +688,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     const latestTimeline = timelineRef.current;
     handleChangeTimeline({ ...latestTimeline, clips: [...latestTimeline.clips, newClip] }, true);
     setSelection({ kind: 'clip', id: newClip.id });
+    setMediaTarget((current) => current === mediaTarget ? null : current);
     pushToast(
       isZh ? `已添加「${newClip.label}」到时间线` : `Added "${newClip.label}" to timeline`,
       'success',
@@ -706,6 +710,24 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleAddSubtitle = () => {
+    setPlaying(false);
+    setMediaTarget(null);
+    const startSec = roundSec(playheadSec);
+    const created = {
+      id: `sub-${Date.now().toString(36)}`,
+      startSec,
+      endSec: roundSec(startSec + 2.5),
+      text: '',
+    };
+    handleChangeTimeline({
+      ...timeline,
+      burnSubtitles: true,
+      subtitles: [...timeline.subtitles, created],
+    });
+    setSelection({ kind: 'subtitle', id: created.id });
   };
 
   const handleImportScriptSubtitles = () => {
@@ -788,12 +810,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     setRenderProgress(10);
 
     try {
-      const compactedClips = rippleCompactVideoTrack(timeline.clips);
-      const exportTimeline: EditorTimelineState = {
-        ...timeline,
-        clips: compactedClips,
-        subtitles: timeline.burnSubtitles === false ? [] : timeline.subtitles,
-      };
+      const exportTimeline = buildExportTimeline(timeline);
       const asset = await stitchCanvas({
         nodeId: effectiveNodeId,
         timeline: exportTimeline,
@@ -801,7 +818,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         resolution: timeline.resolution,
         fps: timeline.fps,
         keepClipAudio: timeline.keepClipAudio,
-        burnSubtitles: timeline.burnSubtitles,
+        burnSubtitles: exportTimeline.burnSubtitles,
         silentToast: true,
       });
 
@@ -977,7 +994,10 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             variant="line"
             size="sm"
             value={mediaTab}
-            onValueChange={(v) => setMediaTab(v as MediaBinTab)}
+            onValueChange={(v) => {
+              setMediaTab(v as MediaBinTab);
+              if (v === 'subtitles') setMediaTarget(null);
+            }}
             className="otv-ve-bin-tabs"
           >
             <TabsList className="otv-ve-bin-tablist">
@@ -992,6 +1012,26 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 {isZh ? '字幕' : 'Subtitles'}
               </TabsTrigger>
             </TabsList>
+            {mediaTarget && (
+              <div className="otv-ve-media-target">
+                <span role="status">
+                  {isZh ? '添加到 ' : 'Add to '}
+                  {mediaTarget === 'video'
+                    ? (isZh ? 'V1 视频轨' : 'V1 Video')
+                    : mediaTarget === 'audio-vo'
+                      ? (isZh ? 'A1 配音轨' : 'A1 Voiceover')
+                      : (isZh ? 'A2 配乐/音效轨' : 'A2 Music/SFX')}
+                </span>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label={isZh ? '取消指定轨道' : 'Clear target track'}
+                  icon={<RiCloseLine size={14} aria-hidden="true" />}
+                  onClick={() => setMediaTarget(null)}
+                />
+              </div>
+            )}
 
             <TabsPanel value="canvas" className="otv-ve-bin-panel">
               <div className="otv-ve-bin-scroll">
@@ -999,9 +1039,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                   <div className="otv-ve-bin-empty">
                     <RiStackLine size={22} aria-hidden="true" />
                     <span>
-                      {isZh
-                        ? '画布中暂无已生成的视频、图片或音频节点'
-                        : 'No generated video, image, or audio nodes on canvas yet'}
+                      {mediaTarget
+                        ? (isZh ? '画布中暂无匹配素材，可前往资产库上传' : 'No matching media. Upload in Assets.')
+                        : (isZh ? '画布中暂无已生成的视频、图片或音频节点' : 'No generated video, image, or audio nodes on canvas yet')}
                     </span>
                   </div>
                 ) : (
@@ -1084,7 +1124,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept="video/*,audio/*,image/*"
+                  accept={!mediaTarget ? 'video/*,audio/*,image/*' : mediaTarget === 'video' ? 'video/*,image/*' : 'audio/*'}
                   className="otv-ve-hidden-input"
                   onChange={(e) => void handleUploadLocalFiles(e.target.files)}
                 />
@@ -1116,8 +1156,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                     <RiFolderOpenLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
-                        ? '项目资产库暂无媒体文件，点击上方按钮上传'
-                        : 'No project media assets yet'}
+                        ? '暂无匹配素材，点击上方按钮上传'
+                        : 'No matching media. Upload above.'}
                     </span>
                   </div>
                 ) : (
@@ -1182,24 +1222,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                   variant="secondary"
                   size="xs"
                   icon={<RiAddLine size={12} aria-hidden="true" />}
-                  onClick={() => {
-                    const startSec = roundSec(playheadSec);
-                    const created = {
-                      id: `sub-${Date.now().toString(36)}`,
-                      startSec,
-                      endSec: roundSec(startSec + 2.5),
-                      text: isZh ? '请输入字幕台词' : 'Subtitle text',
-                    };
-                    handleChangeTimeline(
-                      {
-                        ...timeline,
-                        burnSubtitles: true,
-                        subtitles: [...timeline.subtitles, created],
-                      },
-                      true,
-                    );
-                    setSelection({ kind: 'subtitle', id: created.id });
-                  }}
+                  onClick={handleAddSubtitle}
                 >
                   {isZh ? '添加字幕' : '+ Subtitle'}
                 </Button>
@@ -1273,7 +1296,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                                 }}
                               />
                             </div>
-                            <p className="otv-ve-sub-cue-text">{sub.text}</p>
+                            <p className="otv-ve-sub-cue-text">{sub.text.trim() || (isZh ? '空字幕' : 'Empty subtitle')}</p>
                           </div>
                         );
                       })}
@@ -1347,12 +1370,11 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           onCommitSnapshot={handleCommitSnapshot}
           onUndo={handleUndo}
           onRedo={handleRedo}
+          onAddSubtitle={handleAddSubtitle}
           onRequestAddMedia={(track) => {
-            if (track === 'subtitle') {
-              setMediaTab('subtitles');
-            } else {
-              setMediaTab('canvas');
-            }
+            setMediaTarget(track);
+            const hasCanvasMedia = canvasMedia.some(({ asset }) => matchesMediaTarget(asset.kind, track));
+            setMediaTab(mediaTab === 'assets' || !hasCanvasMedia ? 'assets' : 'canvas');
           }}
         />
       </section>
