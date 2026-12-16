@@ -18,7 +18,7 @@ export function LanguageSelect({ compact = false }: { compact?: boolean }) {
       variant={compact ? 'ghost' : 'secondary'}
       style={compact ? undefined : { minWidth: 170 }}
       ariaLabel={t.app.language}
-      testId={compact ? 'locale-toggle-btn' : 'locale-setting'}
+      testId={compact ? 'locale-toggle-btn' : 'settings-language-select'}
       value={choice}
       onValueChange={value => setLocale(value as LanguagePreference)}
       options={standalone ? [{ value: 'system', label: systemLanguageLabel[locale] }, ...languages] : languages}
