@@ -164,6 +164,14 @@ per launch. No repository token is bundled. Missing access, missing
 metadata and failed downloads are silent. Portable Windows and unpacked
 Linux skip checks.
 
+Select **Check for Updates…** below About in the macOS application menu
+or in Help on Windows and Linux. Settings → About also offers **Check for
+Updates** on desktop. A manual check shares any pending startup request,
+reports the current version or a brief failure reason, and shows available
+releases even if previously skipped. It follows the same download and
+installation rules as startup. Development and candidate builds never
+contact the release feed.
+
 - Windows NSIS and Linux AppImage only announce new versions. They never
   download or install updates. Users can open the fixed
   [Releases page](https://github.com/nexu-io/opendesign-tv/releases) in their

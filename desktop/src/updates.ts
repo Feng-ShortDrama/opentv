@@ -83,7 +83,10 @@ async function hasDeveloperId(): Promise<boolean> {
 
 const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/latest/';
 
+type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
+
 interface UpdateOptions {
+  notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
   userData: string;
   promptRelease: (version: string) => Promise<'open' | 'skip' | 'later'>;
@@ -96,49 +99,81 @@ interface UpdateOptions {
   load?: () => Promise<Updater>;
 }
 
-export async function checkDesktopUpdate({
-  packaged, userData, promptRelease, openExternal, confirmRestart, restartAndInstall,
+export function createDesktopUpdates({
+  packaged, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
   platform = process.platform, env = process.env, signed = hasDeveloperId,
   load = async () => (await import('electron-updater')).default.autoUpdater,
-}: UpdateOptions): Promise<void> {
-  if (!packaged) return;
-  try {
+}: UpdateOptions) {
+  let updater: Updater | undefined;
+  let pending: Promise<void> | undefined;
+  let manual = false;
+
+  async function run(): Promise<UpdateNotice | void> {
+    if (!packaged) return 'development';
     const canInstall = platform === 'darwin' && await signed();
     if (!canInstall) {
       // Until NSIS has a trusted publisher and AppImage verifies a signed
       // manifest, only inspect metadata. Never use release-provided URLs.
       const nsis = platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE;
       const appImage = platform === 'linux' && Boolean(env.APPIMAGE);
-      if (!nsis && !appImage) return;
+      if (!nsis && !appImage) return 'unsupported';
     }
 
-    const updater = await load();
-    updater.on('error', () => {});
-    updater.autoDownload = canInstall;
-    updater.autoInstallOnAppQuit = false;
+    if (!updater) {
+      updater = await load();
+      // electron-updater also emits errors for rejected checks and downloads.
+      updater.on('error', () => {});
+      updater.autoDownload = canInstall;
+      updater.autoInstallOnAppQuit = false;
+    }
     const result = await updater.checkForUpdates();
-    if (!result?.isUpdateAvailable) return;
+    if (!result) return 'failed';
+    if (!result.isUpdateAvailable) return 'current';
     if (canInstall) {
-      if (!result.downloadPromise) return;
-      await result.downloadPromise;
+      if (!result.downloadPromise) return 'download';
+      try {
+        await result.downloadPromise;
+      } catch {
+        return 'download';
+      }
     }
     const version = displayVersion(result.updateInfo.version);
-    if (!version) return;
+    if (!version) return 'failed';
 
     if (!canInstall) {
       const file = path.join(userData, 'skipped-release.txt');
-      if (await readFile(file, 'utf8').catch(() => '') === version) return;
+      const skipped = await readFile(file, 'utf8').catch(() => '');
+      if (!manual && skipped === version) return;
       const choice = await promptRelease(version);
       if (choice === 'skip') await writeFile(file, version, 'utf8');
       if (choice === 'open') {
         const installer = platform === 'win32' ? 'OpenTV-win-x64-setup.exe' : 'OpenTV-linux-x86_64.AppImage';
-        await openExternal(RELEASES + installer);
+        try {
+          await openExternal(RELEASES + installer);
+        } catch {
+          return 'open';
+        }
       }
       return;
     }
 
     if (await confirmRestart(version)) await restartAndInstall(updater);
-  } catch {
-    // A missing manifest or offline host must not block work.
   }
+
+  function check(source: 'startup' | 'manual') {
+    // A click can join the startup check, including its download and prompt.
+    if (source === 'manual') manual = true;
+    pending ??= run()
+      .catch(() => 'failed' as const)
+      .then(notice => {
+        if (manual && notice) return notify(notice);
+      })
+      .finally(() => {
+        pending = undefined;
+        manual = false;
+      });
+    return pending;
+  }
+
+  return { check, get manual() { return manual; } };
 }
