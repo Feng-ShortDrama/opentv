@@ -20,7 +20,7 @@
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign on YouTube" /></a>
 </p>
 
-<p align="center"><a href="#quick-start">Quick Start</a> · <a href="#agent-wall">Agents</a> · <a href="#showcase">Showcase</a> · <a href="#features">Why OpenDesign TV</a> · <a href="#publish-monetize">Platforms &amp; Roadmap</a> · <a href="#technical-guide">Setup &amp; MCP</a> · <a href="#community">Community</a></p>
+<p align="center"><a href="#workspace">Workspace</a> · <a href="#quick-start">Quick Start</a> · <a href="#agent-wall">Agents</a> · <a href="#showcase">Showcase</a> · <a href="#features">Why OpenDesign TV</a> · <a href="#publish-monetize">Platforms &amp; Roadmap</a> · <a href="#technical-guide">Setup &amp; MCP</a> · <a href="#community">Community</a></p>
 
 <div align="center">
 
@@ -36,6 +36,50 @@
 - 🎬 **210+ One-Click Remixable Short Drama Workflows.** Start from 210+ built-in short drama, motion comic, lip-sync ad, and A/B templates — swap cast, art style, voices, and languages in minutes.
 - 🌍 **Make One Short Drama, Monetize Globally:** 🎨 Create → 🗣️ Localize → 💰 Distribute. Produce at 1/10 cost with **MiniMax H3**, **HappyWan**, **MAGI-2**, and **Nano Banana 3**, then spin one master storyboard into EN/JA/KO/ES dubs, lip-sync & SRT — monetizing simultaneously across **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok & Instagram Reels**.
 - 💻 **Local-First & Uncapped Concurrency.** Plain local folders + native Electron desktop app. Run **100% login-free with BYOK** (`631+` models), or sign in with **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)** for unified access to frontier LLMs and multimodal models.
+
+<a id="workspace"></a>
+
+## 🎛️ Inside OpenDesign TV
+
+<details open>
+<summary><strong>Product screenshots (6)</strong></summary>
+
+<table width="100%">
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/workspace.webp"><img src="docs/assets/readme/workspace.webp" width="100%" alt="OpenDesign TV canvas with character and costume references on the left, scene studies in the middle, and two video shots beside the AI Director"></a><br>
+<strong>Canvas</strong> (from Zeno’s <a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">UnTouchable</a> music video template)
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/home.webp"><img src="docs/assets/readme/studio/home.webp" width="100%" alt="Start with a blank canvas, a local file or a featured template"></a><br>
+<strong>Home</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/adapt.webp"><img src="docs/assets/readme/studio/adapt.webp" width="100%" alt="Adapt a video link, a story, a sample or a local video into a short drama"></a><br>
+<strong>Drama adaptation</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.webp"><img src="docs/assets/readme/studio/editor.webp" width="100%" alt="Arrange and trim shots on the timeline and preview the cut"></a><br>
+<strong>Video editor</strong>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/media.webp"><img src="docs/assets/readme/studio/media.webp" width="100%" alt="Eight reference images and two video clips from UnTouchable"></a><br>
+<strong>Project media</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/export.webp"><img src="docs/assets/readme/studio/export.webp" width="100%" alt="Preview the video and choose the output format, resolution and frame rate"></a><br>
+<strong>Export and share</strong>
+</td>
+</tr>
+</table>
+
+</details>
 
 <a id="quick-start"></a>
 
