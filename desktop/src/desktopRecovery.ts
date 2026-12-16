@@ -1,3 +1,4 @@
+import type { NativeLocale } from './i18n.ts';
 import type { BrowserWindow, dialog } from 'electron';
 import type { guardCanvasLeave } from './canvasLeave.ts';
 import type { DesktopSidecarManager } from './sidecar.ts';
@@ -12,13 +13,13 @@ export function desktopRecovery(options: {
   Window: typeof BrowserWindow;
   dialogs: typeof dialog;
   manager: DesktopSidecarManager;
-  chinese: () => boolean;
+  locale: () => NativeLocale;
   shuttingDown: () => boolean;
   publish: (url: string | null) => void;
   ready: () => void;
   rendererGone?: (reason: string) => void;
 }) {
-  const { diagnostics, Window, dialogs, chinese, shuttingDown } = options;
+  const { diagnostics, Window, dialogs, locale, shuttingDown } = options;
 
   let view: { canFlush(): boolean; resume(): void; unavailable(): void; reload(): void } | undefined;
   const service = superviseSidecar(options.manager, {
@@ -59,7 +60,7 @@ export function desktopRecovery(options: {
       dismiss();
       options.publish(null);
       paused = true;
-      const modal = showRecoveryPage(Window, dialogs, win, diagnostics, incident, chinese(), retry, () => {
+      const modal = showRecoveryPage(Window, dialogs, win, diagnostics, incident, locale(), retry, () => {
         if (!live() || page !== modal) return;
         if (needsLoad) win.destroy();
         else win.webContents.send('opentv:service-offline');
@@ -150,7 +151,7 @@ export function desktopRecovery(options: {
     }
 
     const resetBreaker = guardRenderer(win, {
-      dialogs, chinese, afterCanvasSave, active: live,
+      dialogs, locale, afterCanvasSave, active: live,
       reload() {
         needsLoad = true;
         if (service.url && !paused) void navigate(service.url, false);

@@ -649,7 +649,7 @@ describe('desktop update entry points', () => {
           assert.ok(statSync(value).isDirectory(), key);
           paths.set(key, value);
         },
-        setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
+        setName(name) { names.push(name); }, setAppUserModelId() {}, isReady: () => true, whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
         static getFocusedWindow() { return null; }
@@ -678,10 +678,14 @@ describe('desktop update entry points', () => {
             this.emit('closed');
           });
         }
+        isMinimized() { return false; }
+        focus() {}
         async loadURL(url) {
           if (pages.includes(this)) { this.url = url; return; }
           navigations.push(url);
           await startup.load?.promise;
+          this.url = url;
+          if (url.endsWith('/projects/x/canvas')) throw new Error('ERR_ABORTED');
         }
       },
       crashReporter: { start(options) { electron.crashOptions = options; } },
@@ -770,7 +774,7 @@ describe('desktop update entry points', () => {
     }
     await new Promise(resolve => setImmediate(resolve));
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
-    assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
+    assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : [profileName, 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
@@ -961,6 +965,31 @@ describe('desktop update entry points', () => {
     assert.equal(text.match(/"category":"runtime"/g).length, 6);
   });
 
+  test('a second launch routes CLI targets and deep links through the same save guard', async t => {
+    const { app, actions, window } = await desktopFixture(t, 'linux', false);
+    for (const [args, route] of [
+      [['--open-project', 'p1', '--open-canvas', 'c1'], '/projects/p1/canvas/c1'],
+      [['--open-view=settings'], '/settings/providers'],
+      [['--', 'opendesign-tv://open?project=p2'], '/projects/p2/canvas'],
+    ]) {
+      app.emit('second-instance', {}, ['opentv', ...args], process.cwd());
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(window.url, 'http://localhost' + route);
+      assert.deepEqual(actions.splice(0), ['save']);
+    }
+  });
+
+  test('aborted deep links report navigation errors in the current language', async t => {
+    for (const [locale, prefix] of [['en-US', 'Could not open link'], ['zh-CN', '无法打开链接'],
+      ['ja-JP', 'リンクを開けませんでした'], ['ko-KR', '링크를 열 수 없습니다']]) {
+      const { app, errors } = await desktopFixture(t, 'darwin', false, 'show', {}, locale);
+      app.emit('open-url', { preventDefault() {} }, 'opendesign-tv://open?project=x');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(errors[0]?.startsWith(prefix), errors[0]);
+      assert.match(errors[0], /ERR_ABORTED/);
+    }
+  });
+
   test('a test API package still isolates its profile and logs with updates disabled', async t => {
     const fixture = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { channel: 'none', testApi: true });
     assert.equal(fixture.checks, 0);
@@ -973,6 +1002,16 @@ describe('desktop update entry points', () => {
   const requiredOffer = {
     isUpdateAvailable: true, updateInfo: { version: '0.1.1', minVersion: '0.1.1' }, downloadPromise: Promise.resolve(),
   };
+
+  test('required updates use the selected Japanese or Korean dialog strings', async t => {
+    for (const [locale, label] of [['ja-JP', '再確認'], ['ko-KR', '다시 확인']]) {
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, locale,
+        { readiness: ['unavailable'], responses: ['escape', 'escape'], channel: 'test' });
+      f.result.resolve(requiredOffer);
+      await f.updates.check('startup');
+      assert.equal(f.dialogs[0].buttons[0], label);
+    }
+  });
 
   test('a required update keeps the canvas usable during jobs and saves before restarting when idle', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1342,6 +1381,31 @@ describe('desktop update entry points', () => {
         assert.equal(dialogs[1].buttonLabel, zh ? '选择文件夹' : 'Select Folder');
       }
     }
+  });
+
+  test('storage rejects subframes, off-origin windows, raw paths and project deletion', async t => {
+    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    const handle = handlers.get('opentv:storage');
+    assert.equal(handle({ ...event, senderFrame: {} }, 'scan'), undefined);
+    await assert.rejects(bridge.storage('clean', '../projects'), /Invalid storage/);
+    await assert.rejects(bridge.storage('clean', 'projects'), /Read-only/);
+    event.senderFrame.url = 'https://other.invalid';
+    assert.equal(await bridge.storage('scan'), undefined);
+  });
+
+  test('Japanese and Korean menus follow explicit and system language changes', async t => {
+    const fixture = await desktopFixture(t, 'darwin', false, 'show', {}, 'ja-JP');
+    assert.equal(fixture.menu[0].submenu[1].label, 'アップデートを確認…');
+    assert.deepEqual(Array.from(fixture.menu.at(-1).submenu, item => item.label), ['診断情報をエクスポート…', 'ログフォルダを開く']);
+    await fixture.bridge.selectFolder();
+    assert.equal(fixture.dialogs[0].buttonLabel, 'フォルダを選択');
+    fixture.setSystemLocale('ko-KR');
+    await fixture.bridge.setLocale('system');
+    assert.equal(fixture.menu[0].submenu[1].label, '업데이트 확인…');
+    assert.deepEqual(Array.from(fixture.menu.at(-1).submenu, item => item.label), ['진단 정보 내보내기…', '로그 폴더 열기']);
+    fixture.result.resolve({ isUpdateAvailable: false });
+    await fixture.bridge.checkForUpdates();
+    assert.equal(fixture.dialogs[1].buttons[0], '확인');
   });
 
   test('System refreshes the installed menu and update dialog after a live language change', async t => {

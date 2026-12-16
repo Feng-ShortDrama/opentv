@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import puppeteer, { type Browser } from 'puppeteer-core';
+import { launchBrowser, type TestBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 
 test('OPEND-7279: clicking an edge enables Delete and Backspace, undo, redo and reload', async context => {
@@ -31,7 +31,7 @@ test('OPEND-7279: clicking an edge enables Delete and Backspace, undo, redo and 
     tracking: { spmA: null },
     webDistDir,
   });
-  let browser: Browser | undefined;
+  let browser: TestBrowser | undefined;
   context.after(async () => {
     await browser?.close();
     await studio.close();
@@ -48,7 +48,7 @@ test('OPEND-7279: clicking an edge enables Delete and Backspace, undo, redo and 
   });
   const { edge } = await store.connectNodes(project.id, canvas.id, { source: source.id, target: target.id });
   const { url } = await studio.listen(0, '127.0.0.1');
-  browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
+  browser = await launchBrowser(context, { executablePath, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
   await page.setViewport({ width: 1440, height: 900 });

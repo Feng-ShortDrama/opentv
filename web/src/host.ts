@@ -1,3 +1,4 @@
+import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
@@ -13,6 +14,7 @@ type OpenResult = { ok: boolean; error?: string };
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
+  storage?: StorageAction;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
   openLogsDir?: () => Promise<void>;
@@ -47,6 +49,7 @@ export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const apiEnvironment = 'opentv.apiEnvironment@1';
 export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
+export const storage = 'opentv.storage@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
@@ -115,6 +118,19 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       error: async ({ reason, fault }) => hostOk(await rendererError(reason, fault)),
     },
   });
+  const manageStorage = desktop?.storage;
+  if (manageStorage) {
+    providers.push({
+      id: storage,
+      methods: {
+        async manage({ command, group }) {
+          if (command === 'scan') return hostOk(await manageStorage(command));
+          if ((command !== 'clean' && command !== 'reveal') || !storageGroups.includes(group as StorageGroup)) return invalid;
+          return hostOk(await manageStorage(command, group as StorageGroup));
+        },
+      },
+    });
+  }
   const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
     providers.push({

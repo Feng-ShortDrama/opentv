@@ -1,3 +1,4 @@
+import type { StorageAction } from '../../shared/storage.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 import { contextBridge, ipcRenderer } from 'electron';
 
@@ -27,6 +28,7 @@ export interface OpenTVDesktopBridge {
   readonly isDesktop: true;
   readonly platform: DesktopPlatform;
   readonly insetLeft: number;
+  storage: StorageAction;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
   checkForUpdates: () => Promise<void>;
@@ -70,6 +72,7 @@ const bridge: OpenTVDesktopBridge = {
   } : {}),
   platform,
   insetLeft: platform === 'darwin' ? 76 : 0,
+  storage: (command, group) => ipcRenderer.invoke('opentv:storage', command, group),
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
   exportDiagnostics: client => ipcRenderer.invoke('opentv:export-diagnostics', client),

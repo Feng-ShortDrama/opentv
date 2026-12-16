@@ -1782,7 +1782,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   runtime.trackStudio(studio);
   const browser = await runtime.launchBrowser({
     executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    args: ['--no-sandbox', '--disable-gpu'],
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');

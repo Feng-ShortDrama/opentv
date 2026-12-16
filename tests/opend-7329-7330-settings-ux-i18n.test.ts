@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import type { LocalH3DoctorReport, LocalH3HardwareInfo, LocalH3ServiceInfo } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import {
@@ -266,13 +266,14 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     const addr = await handle.listen(0, '127.0.0.1');
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chrome,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
     });
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1280, height: 800 });
 
@@ -573,9 +574,6 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
-    } finally {
-      await browser.close().catch(() => undefined);
-      await handle.close();
     }
   });
 });

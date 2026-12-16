@@ -34,15 +34,16 @@ if (rootSpki !== null) {
 }
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
-  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
+  : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
 const common = { sourcemap: 'external', platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
+    // The updater's YAML parser and JSZip's stream adapter require Node builtins.
+    // Keep require local to the ESM main process, never expose it in preload.
     ...(name === 'main' ? {
       ...environment,
-      // JSZip's CommonJS stream adapter imports Node builtins.
-      banner: { js: "import { createRequire as createMainRequire } from 'node:module'; const require = createMainRequire(import.meta.url);" },
+      banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
     } : {}),
     define: {
       ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { listLocalVideoModels } from '../server/providers/local-video.ts';
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
@@ -325,7 +325,7 @@ test('ProviderSetupModal blocks Escape and Cmd/Ctrl+, while home-launch resume i
   });
   const addr = await handle.listen(0);
   const baseUrl = `http://127.0.0.1:${addr.port}`;
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath: chrome,
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],

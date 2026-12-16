@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { OpenTvTracker } from '../../server/tracking.ts';
 import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../../shared/desktop-fault.ts';
 import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
+import { nativeStrings, type NativeLocale } from './i18n.ts';
 import { DesktopLogger } from './logger.ts';
 import { createReporter, endpoints, type Role } from './sentry.ts';
 import { isRecoveryPage } from './recoveryPage.ts';
@@ -24,10 +25,10 @@ function previousMarker(value: Marker | null): Marker | undefined {
 export function startDiagnostics(options: {
   tracker?: Pick<OpenTvTracker, 'isActive'>;
   logs: string; crashDumps: string; config: string; dist: string; channel: string;
-  zh: () => boolean; window: () => BrowserWindow | null;
+  locale: () => NativeLocale; window: () => BrowserWindow | null;
   archive: (client?: unknown) => Promise<Buffer | undefined>; stopping: () => boolean;
 }) {
-  const { logs, crashDumps, config, channel, zh } = options;
+  const { logs, crashDumps, config, channel, locale } = options;
   const logger = new DesktopLogger(logs);
   const version = app.getVersion();
   const id = incidentId();
@@ -109,17 +110,16 @@ export function startDiagnostics(options: {
   async function exportArchive(client?: unknown, parent?: BrowserWindow) {
     if (exporting) return;
     exporting = true;
-    const cn = zh();
+    const t = nativeStrings[locale()];
     try {
       const snapshot = marker;
       const incident = snapshot?.incidentId ?? id;
       let includeMemory = false;
       if (dumps(crashDumps).length) {
         const choice = await showMessage({
-          type: 'info', message: cn ? '是否包含原始崩溃转储？' : 'Include raw crash dumps?',
-          detail: cn ? '转储可能含账号凭据和项目内容。仅通过私密渠道发送给支持人员。'
-            : 'Memory may contain credentials and project content. Share dumps only with support in private.',
-          buttons: cn ? ['仅脱敏信息', '包含转储', '取消'] : ['Redacted only', 'Include dumps', 'Cancel'],
+          type: 'info', message: t.includeDumps,
+          detail: t.dumpWarning,
+          buttons: [t.redactedOnly, t.withDumps, t.cancel],
           defaultId: 0, cancelId: 2,
         }, parent);
         if (parent?.isDestroyed() || choice.response === 2) return;
@@ -134,23 +134,23 @@ export function startDiagnostics(options: {
       const data = await createDesktopArchive({ logs, crashDumps, includeMemory, incidentId: incident, version, channel, gpu, marker: snapshot, sidecar });
       await writeFile(result.filePath, data, { mode: 0o600 });
     } catch {
-      if (!parent?.isDestroyed()) dialog.showErrorBox('OpenDesign TV', cn ? '无法保存诊断包。' : 'Unable to save diagnostics.');
+      if (!parent?.isDestroyed()) dialog.showErrorBox('OpenDesign TV', t.saveDiagnosticsFailed);
     } finally { exporting = false; }
   }
 
   async function openLogs() {
     if (await shell.openPath(logs).catch(() => 'failed')) {
-      dialog.showErrorBox('OpenDesign TV', zh() ? '无法打开日志文件夹。' : 'Unable to open the logs folder.');
+      dialog.showErrorBox('OpenDesign TV', nativeStrings[locale()].openLogsFailed);
     }
   }
 
   async function showStartupFailure() {
-    const cn = zh();
+    const t = nativeStrings[locale()];
     const result = await showMessage({
       type: 'info', title: 'OpenDesign TV',
-      message: cn ? '无法启动 OpenDesign TV' : 'Unable to start OpenDesign TV',
-      detail: (cn ? '诊断编号 ' : 'Incident ID ') + id,
-      buttons: cn ? ['关闭', '导出诊断包…', '打开日志文件夹'] : ['Close', 'Export Diagnostics…', 'Open Logs Folder'],
+      message: t.startFailed,
+      detail: t.incidentId + ' ' + id,
+      buttons: [t.quit, t.exportDiagnostics + '…', t.openLogs],
       defaultId: 0, cancelId: 0,
     });
     if (result.response === 1) await exportArchive();

@@ -79,7 +79,7 @@ export const SUPPORTED_DROP_EXTENSIONS: readonly string[] = [
 export const ASSET_UPLOAD_ACCEPT =
   'image/*,video/*,audio/*,.txt,.md,.markdown,.srt,.vtt,.json,.csv,.fountain,.glb,.gltf,.obj,.stl,.3mf';
 
-export const HOME_IMPORT_ACCEPT = `${ASSET_UPLOAD_ACCEPT},.zip,.opendesign-tv.zip,.opentv.zip`;
+export const HOME_IMPORT_ACCEPT = `${ASSET_UPLOAD_ACCEPT},.zip,.opendesign-tv.zip,.opentv.zip,.odtv`;
 
 function extractExt(filename: string): string {
   const base = filename.trim().split(/[\\/]/).pop() ?? '';
@@ -345,7 +345,7 @@ export function isNodeAssetUploading(
 }
 
 export function isZipArchiveFile(filename: string): boolean {
-  return extractExt(filename) === '.zip';
+  return ['.zip', '.odtv'].includes(extractExt(filename));
 }
 
 export function partitionHomeImportFiles<T extends { name: string; type?: string }>(

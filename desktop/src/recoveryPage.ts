@@ -1,3 +1,4 @@
+import { nativeStrings, type NativeLocale } from './i18n.ts';
 import type { BrowserWindow, dialog } from 'electron';
 import type { startDiagnostics } from './observability.ts';
 
@@ -18,19 +19,16 @@ const exportUrl = 'https://recovery.invalid/export';
 // the service is offline. No action needs an IPC endpoint or a live server.
 export function showRecoveryPage(
   Window: typeof BrowserWindow, dialogs: typeof dialog, parent: BrowserWindow,
-  diagnostics: Diagnostics, incident: Incident, zh: boolean,
+  diagnostics: Diagnostics, incident: Incident, locale: NativeLocale,
   retry: () => Promise<void>, onDismiss: () => void,
 ) {
   const service = incident.type === 'Sidecar';
-  const title = service
-    ? (zh ? '本地服务无法连接' : 'Local service unavailable')
-    : (zh ? '无法显示工作区' : 'Workspace unavailable');
-  const detail = incident.reason === 'oom' || incident.reason === 'memory-eviction'
-    ? (zh ? '内存不足。请关闭其他应用后重试。' : 'Memory ran low. Close other apps and try again.')
-    : (zh ? '自动恢复已暂停。可以手动重试，或导出诊断包以便排查。' : 'Automatic recovery paused. Try again or export diagnostics for support.');
-  const button = service ? (zh ? '重启本地服务' : 'Restart service') : (zh ? '重新加载' : 'Reload workspace');
-  const exportLabel = zh ? '导出诊断包' : 'Export diagnostics';
-  const logsLabel = zh ? '打开日志文件夹' : 'Open logs folder';
+  const t = nativeStrings[locale];
+  const title = service ? t.serviceUnavailable : t.workspaceUnavailable;
+  const detail = incident.reason === 'oom' || incident.reason === 'memory-eviction' ? t.lowMemory : t.recoveryPaused;
+  const button = service ? t.restartService : t.reloadWorkspace;
+  const exportLabel = t.exportDiagnostics;
+  const logsLabel = t.openLogs;
   const page = new Window({
     parent, modal: true, width: 560, height: 360, title: 'OpenDesign TV', show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -50,7 +48,7 @@ export function showRecoveryPage(
       }
     } catch {
       if (!parent.isDestroyed() && !page.isDestroyed()) {
-        dialogs.showErrorBox('OpenDesign TV', zh ? '操作失败，请重试。' : 'Action failed. Please try again.');
+        dialogs.showErrorBox('OpenDesign TV', t.actionFailed);
       }
     } finally {
       busy = false;
@@ -69,7 +67,7 @@ export function showRecoveryPage(
     page.destroy();
     const result = await dialogs.showMessageBox(parent, {
       type: 'info', message: title, detail: detail + '\n' + diagnostics.incidentId,
-      buttons: [zh ? '取消' : 'Cancel', button, exportLabel, logsLabel], defaultId: 1, cancelId: 0,
+      buttons: [t.cancel, button, exportLabel, logsLabel], defaultId: 1, cancelId: 0,
     }).catch(() => ({ response: 0 }));
     if (parent.isDestroyed()) return;
     if (result.response === 1) await retry();
@@ -81,7 +79,7 @@ export function showRecoveryPage(
   };
   page.webContents.on('render-process-gone', () => void fallback());
   const reason = incident.reason.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-  const html = `<!doctype html><html lang="${zh ? 'zh-CN' : 'en'}"><meta charset="utf-8">
+  const html = `<!doctype html><html lang="${locale}"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <title>OpenDesign TV</title><style>
     body{color-scheme:light dark;font:15px/1.5 system-ui;margin:32px;color:CanvasText;background:Canvas}
