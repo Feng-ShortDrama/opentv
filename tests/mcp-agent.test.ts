@@ -199,12 +199,12 @@ describe('OpenTV Stage C MCP, Local Agent & Stitch Gate', () => {
     t.mock.method(deps.executor, 'runNode', async () => {
       throw new MissingProviderCredentialsError(failure);
     });
-    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+    const run = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
     assert.equal(run.isError, true);
     assert.match(run.content[0].text, /opentv_account_login/);
     for (const provider of ['fal', 'AtlasCloud', 'WaveSpeed']) {
       failure = `${provider} API key is missing. token=private-value`;
-      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', nodeId: 'n' }, deps);
+      const result = await callOpenTvMcpTool('opentv_run_node', { projectId: 'p', canvasId: 'c', nodeId: 'n' }, deps);
       assert.equal(result.isError, true);
       assert.ok(result.content[0].text.includes(`${provider} API key is missing`));
       assert.doesNotMatch(JSON.stringify(result), /private-value/);

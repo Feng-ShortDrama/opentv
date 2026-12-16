@@ -88,6 +88,7 @@ import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
+import { CanvasContinuation, type CanvasTask } from './CanvasContinuation';
 import agentPanelCss from './agent-panel.css?inline';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
@@ -182,6 +183,13 @@ export const AgentPanel: React.FC = () => {
 
   const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined);
   const [input, setInput] = useCanvasDraftField<string>(composerKey, '');
+  const [tasks, setTasks] = useState<Record<string, CanvasTask | undefined>>({});
+  const setTask = useCallback((key: string, task?: CanvasTask) => {
+    setTasks(current => ({ ...current, [key]: task }));
+  }, []);
+  const taskKey = activeProjectId && activeCanvasId ? canvasKey(activeProjectId, activeCanvasId) : '';
+  const task = tasks[taskKey];
+  const createdByAgent = !!activeProject?.canvases.find(ref => ref.id === activeCanvasId)?.agentSourceCanvasId;
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, []);
@@ -317,8 +325,8 @@ export const AgentPanel: React.FC = () => {
     setDrawerOpen(false);
     setEditingQueueId(null);
     setEditingQueueText('');
-    setDraftMode('auto');
-  }, [activeProjectId, activeCanvasId]);
+    setDraftMode(createdByAgent ? 'canvas-only' : 'auto');
+  }, [activeProjectId, activeCanvasId, createdByAgent]);
 
   const scheduleScrollToBottom = useCallback((force = false) => {
     if (force) isNearBottomRef.current = true;
@@ -607,6 +615,10 @@ export const AgentPanel: React.FC = () => {
     permissionMode?: AgentPermissionMode;
   }) => {
     if (!activeProjectId || !activeCanvasId || updating || sending) return;
+    if (patch.mode === 'auto' && currentMode !== 'auto' && createdByAgent &&
+      !window.confirm(isZh
+        ? `允许在「${canvas?.name}」生成媒体？整图运行仍需另行选择。`
+        : `Allow media generation in ${canvas?.name}? Running the whole canvas still requires a separate choice.`)) return;
     const values = { ...choices };
     if (patch.mode) {
       values.mode = patch.mode;
@@ -645,6 +657,8 @@ export const AgentPanel: React.FC = () => {
     selectedNodes,
     mediaSources,
     draftKey,
+    taskKey,
+    task,
     setInput,
     setMentions,
     setAttachments,
@@ -671,6 +685,8 @@ export const AgentPanel: React.FC = () => {
     selectedNodes,
     mediaSources,
     draftKey,
+    taskKey,
+    task,
     setInput,
     setMentions,
     setAttachments,
@@ -955,6 +971,7 @@ export const AgentPanel: React.FC = () => {
       const clearDraft = () => {
         setSelection((prev) => (prev?.key === ctx.draftKey ? undefined : prev));
         if (extra?.clearInput === false) return;
+        if (ctx.task) setTask(ctx.taskKey);
         ctx.setInput((value) => (value === textToSend ? '' : value));
         ctx.setMentions((value) => (value === ctx.mentions ? [] : value));
         ctx.setAttachments([]);
@@ -989,7 +1006,7 @@ export const AgentPanel: React.FC = () => {
             choiceCardResponse: finalChoiceResponse,
             canvasId: ctx.activeCanvasId,
           },
-          { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft },
+          { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft, resumeRevision: ctx.task?.filled ? ctx.task.revision : undefined },
         );
         if (accepted) clearDraft();
         return accepted;
@@ -998,7 +1015,7 @@ export const AgentPanel: React.FC = () => {
         setSending(false);
       }
     },
-    [startAgentTurn, scheduleScrollToBottom],
+    [startAgentTurn, scheduleScrollToBottom, setTask],
   );
 
   const handleCopyText = useCallback(
@@ -1418,6 +1435,16 @@ export const AgentPanel: React.FC = () => {
 
       {/* Composer */}
       <div ref={composerRef} className="otv-agent-composer">
+        {canvas && (
+          <CanvasContinuation
+            canvas={canvas}
+            session={activeSession}
+            task={task}
+            setTask={setTask}
+            fill={text => setInput(prev => prev ? prev + '\n' + text : text)}
+            zh={isZh}
+          />
+        )}
         {/* Collapsible Queued Follow-ups Panel */}
         {queuedMessages.length > 0 && activeSession && (
           <div className="otv-queue-panel">
@@ -1876,6 +1903,15 @@ export const AgentPanel: React.FC = () => {
           </div>
         )}
 
+        {canvas && (
+          <div className="otv-subtle otv-truncate" data-testid="agent-canvas-scope" title={canvas.id}>
+            {canvas.name} · {currentMode === 'canvas-only' ? (isZh ? '仅修改画布' : 'Canvas only')
+              : currentMode === 'plan' ? (isZh ? '仅做规划' : 'Plan only')
+              : choices.executionScope === 'all' ? (isZh ? '可运行整图' : 'Whole canvas')
+              : choices.executionScope === 'selected' ? (isZh ? '仅运行选中节点' : 'Selected nodes only')
+              : (isZh ? '可运行任务指定节点' : 'Task-specific nodes')}
+          </div>
+        )}
         <div className="otv-agent-header-row">
           <SelectDropdown
             size="sm"

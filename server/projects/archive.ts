@@ -422,7 +422,7 @@ export async function importCanvasFromZip(
   store: ProjectStore,
   projectId: string,
   zipBuffer: Buffer,
-  opts: { name?: string } = {},
+  opts: { name?: string; agentSource?: { canvasId: string; revision: string } } = {},
 ): Promise<CanvasDocument> {
   const project = await store.getProject(projectId);
   const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
@@ -489,6 +489,6 @@ export async function importCanvasFromZip(
     name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
     nodes: remappedNodes,
     edges: remappedEdges,
-    activate: true,
+    agentSource: opts.agentSource,
   });
 }
