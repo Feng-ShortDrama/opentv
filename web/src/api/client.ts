@@ -695,13 +695,33 @@ export const api = {
     });
   },
 
-  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+  async listTemplatesWithStatus(opts?: {
+    locale?: string;
+    refresh?: boolean;
+  }): Promise<{ templates: WorkflowTemplate[]; syncError?: string }> {
     const params = new URLSearchParams();
     if (opts?.locale) params.set('locale', opts.locale);
     if (opts?.refresh) params.set('refresh', '1');
     const qs = params.toString();
-    const data = await request<unknown>(qs ? `/templates?${qs}` : '/templates');
-    return unwrap<WorkflowTemplate[]>(data, 'templates');
+    const data = await request<unknown>(
+      qs ? `/templates?${qs}` : '/templates',
+      opts?.refresh ? { cache: 'no-store' } : undefined,
+    );
+    const templates = unwrap<WorkflowTemplate[]>(data, 'templates');
+    const syncError =
+      data &&
+      typeof data === 'object' &&
+      'syncError' in data &&
+      typeof data.syncError === 'string' &&
+      data.syncError.trim()
+        ? data.syncError.trim()
+        : undefined;
+    return { templates, syncError };
+  },
+
+  async listTemplates(opts?: { locale?: string; refresh?: boolean }): Promise<WorkflowTemplate[]> {
+    const { templates } = await this.listTemplatesWithStatus(opts);
+    return templates;
   },
 
   async saveTemplate(input: {

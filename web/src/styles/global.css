@@ -2478,6 +2478,19 @@ select optgroup {
   }
 }
 
+/* Keep featured templates toasts clear of the page header, refresh action, and help button. */
+.otv-app:has(.otv-featured-page-header):not(:has(.otv-sc)) > .otv-toast-stack {
+  top: auto;
+  bottom: var(--od-space-20);
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .otv-app:has(.otv-featured-page-header):not(:has(.otv-sc)) > .otv-toast-stack {
+    bottom: calc(var(--od-space-48) + var(--od-space-12));
+  }
+}
+
 .otv-toast-stack .otv-toast {
   --toast-icon: var(--otv-text-2);
   flex: none;

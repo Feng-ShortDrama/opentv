@@ -206,6 +206,15 @@ export type ModalState =
   | { kind: 'video-editor'; nodeId: string }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
 
+export interface RefreshTemplatesResult {
+  ok: boolean;
+  count: number;
+  syncError?: string;
+  error?: string;
+  stale?: boolean;
+  aborted?: boolean;
+}
+
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'warning' | 'error';
@@ -941,7 +950,7 @@ export interface AppState {
     silentToast?: boolean;
   }) => Promise<AssetItem | undefined>;
 
-  refreshTemplates: () => Promise<void>;
+  refreshTemplates: () => Promise<RefreshTemplatesResult>;
   saveTemplate: (input: {
     name: string;
     description?: string;
@@ -1424,6 +1433,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
+  let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
   const mediaHealthSeq = new Map<string, number>();
   const hasCanvasMediaRef = (doc?: CanvasDocument) =>
@@ -1635,6 +1645,7 @@ function createAppStore(
     accountRequest++;
     billingVersion++;
     modelRequest++;
+    templatesRequest++;
     for (const off of unsubscribe.splice(0)) off();
     cancelCloudBalanceRefresh();
     cancelCheckout();
@@ -1806,6 +1817,7 @@ function createAppStore(
       });
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
+      const bootTemplatesSeq = templatesRequest === 0 ? ++templatesRequest : -1;
       void Promise.allSettled([
         get().refreshModels(),
         get().refreshAgents(),
@@ -1813,9 +1825,13 @@ function createAppStore(
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
-        api.listTemplates({ locale: get().locale }).then((templates) => {
-          set({ templates });
-        }).catch(() => undefined),
+        bootTemplatesSeq > 0
+          ? api.listTemplates({ locale: get().locale }).then((templates) => {
+              if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
+                set({ templates });
+              }
+            }).catch(() => undefined)
+          : Promise.resolve(),
       ]);
 
       await Promise.allSettled([projectsPromise, fastPromise]);
@@ -3991,11 +4007,35 @@ function createAppStore(
   },
 
   refreshTemplates: async () => {
+    const seq = ++templatesRequest;
     try {
-      const templates = await api.listTemplates({ locale: get().locale, refresh: true });
+      const { templates, syncError } = await api.listTemplatesWithStatus({
+        locale: get().locale,
+        refresh: true,
+      });
+      if (signal.aborted) {
+        return { ok: false, count: get().templates.length, aborted: true };
+      }
+      if (seq !== templatesRequest) {
+        return { ok: false, count: get().templates.length, stale: true };
+      }
       set({ templates });
-    } catch {
-      // ignore if backend initializing
+      if (syncError) {
+        return { ok: false, count: templates.length, syncError };
+      }
+      return { ok: true, count: templates.length };
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return { ok: false, count: get().templates.length, aborted: true };
+      }
+      if (seq !== templatesRequest) {
+        return { ok: false, count: get().templates.length, stale: true };
+      }
+      return {
+        ok: false,
+        count: get().templates.length,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   },
 

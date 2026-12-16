@@ -2286,8 +2286,14 @@ export async function createServer(
       undefined;
     const locale = c.req.query('locale') || undefined;
     const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
-    const templates = await templateStore.listTemplates(category, { locale, refresh });
-    return c.json({ templates });
+    const { templates, syncError } = await templateStore.captureListTemplatesSync(() =>
+      templateStore.listTemplates(category, { locale, refresh }),
+    );
+    return c.json(
+      refresh && syncError ? { templates, syncError } : { templates },
+      200,
+      refresh ? { 'Cache-Control': 'no-store' } : undefined,
+    );
   });
 
   api.get('/templates/status', async (c) => {

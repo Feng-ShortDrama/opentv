@@ -239,7 +239,8 @@ export class PrismTemplateCatalog {
   private lastError: string | null = null;
   private usingSnapshot = false;
   private failures = 0;
-  private inflight: Promise<void> | null = null;
+  private inflight: Promise<string | null> | null = null;
+  private inflightForce = false;
   private repoTemplatesCache: WorkflowTemplate[] | null = null;
 
   constructor(options: PrismTemplateCatalogOptions = {}) {
@@ -302,16 +303,23 @@ export class PrismTemplateCatalog {
   }
 
   async sync(force = false): Promise<void> {
-    if (this.mode === 'off') return;
+    await this.syncWithResult(force);
+  }
+
+  async syncWithResult(force = false): Promise<string | null> {
+    if (this.mode === 'off') return null;
+    while (this.inflight) {
+      if (!force || this.inflightForce) {
+        return this.inflight;
+      }
+      await this.inflight;
+    }
     const now = Date.now();
     if (!force && this.lastCheckedAt > 0 && now - this.lastCheckedAt < this.nextCheckDelayMs()) {
-      return;
-    }
-    if (this.inflight) {
-      return this.inflight;
+      return this.lastError;
     }
 
-    const run = (async () => {
+    const run = (async (): Promise<string | null> => {
       const env: PrismEnvironment = this.mode === 'dev' ? 'dev' : 'prod';
       this.lastCheckedAt = Date.now();
       if (!this.publication) {
@@ -350,7 +358,7 @@ export class PrismTemplateCatalog {
                 this.lastError = null;
                 this.usingSnapshot = false;
                 this.lastSyncedAt = new Date().toISOString();
-                return;
+                return null;
               }
               if (typeof manifest.mainUrl === 'string' && manifest.mainUrl.trim()) {
                 const base = new URL(manifestUrl);
@@ -386,18 +394,23 @@ export class PrismTemplateCatalog {
         this.usingSnapshot = false;
         this.lastSyncedAt = new Date().toISOString();
         await this.saveSnapshot(parsed).catch(() => undefined);
+        return null;
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         this.failures += 1;
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = message;
         if (this.publication) {
           this.usingSnapshot = true;
         }
+        return message;
       }
     })().finally(() => {
       this.inflight = null;
+      this.inflightForce = false;
     });
 
     this.inflight = run;
+    this.inflightForce = force;
     return run;
   }
 
@@ -407,11 +420,24 @@ export class PrismTemplateCatalog {
     return this.repoTemplatesCache;
   }
 
+  async listPrismTemplatesWithStatus(
+    preferredLocale = 'zh-CN',
+    forceRefresh = false,
+  ): Promise<{ templates: WorkflowTemplate[]; syncError: string | null }> {
+    if (this.mode === 'off') return { templates: [], syncError: null };
+    const syncError = await this.syncWithResult(forceRefresh);
+    if (!this.publication) return { templates: [], syncError };
+    return {
+      templates: filterTemplateLinks(
+        mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins),
+      ),
+      syncError,
+    };
+  }
+
   async listPrismTemplates(preferredLocale = 'zh-CN', forceRefresh = false): Promise<WorkflowTemplate[]> {
-    if (this.mode === 'off') return [];
-    await this.sync(forceRefresh);
-    if (!this.publication) return [];
-    return filterTemplateLinks(mapPrismPublicationToTemplates(this.publication, preferredLocale, this.extraAllowedOrigins));
+    const { templates } = await this.listPrismTemplatesWithStatus(preferredLocale, forceRefresh);
+    return templates;
   }
 
   async getStatus(): Promise<PrismTemplateCatalogStatus> {
