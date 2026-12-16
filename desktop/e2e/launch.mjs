@@ -2,6 +2,7 @@ import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import { cp } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { until } from './lifecycle.mjs';
 import { closePackagedApp } from './close.mjs';
 
 // Only the native shell specs mock Electron menus and dialogs. Load the same
@@ -48,6 +49,17 @@ export async function launchPackaged({ executablePath, args, env, timeout, chrom
         }
       });
     });
+    // Recovery creates the window before the sidecar is ready. A CDP session
+    // attached to that empty target can miss the first persistent-partition page.
+    const targets = new URL('/json/list', endpoint);
+    targets.protocol = 'http:';
+    await until(async () => {
+      const response = await fetch(targets, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+      const pages = await response.json();
+      if (!pages.some(p => p.type === 'page' && p.url.startsWith('http://127.0.0.1:'))) {
+        throw new Error('Waiting for the local workspace target');
+      }
+    }, 60_000);
     browser = await chromium.connectOverCDP(endpoint, { isLocal: true, timeout: 30_000 });
     const context = browser.contexts()[0];
     const page = context.pages()[0] ?? await context.waitForEvent('page', { timeout: 60_000 });

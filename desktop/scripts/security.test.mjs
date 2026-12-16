@@ -12,7 +12,7 @@ import { NtExecutable, NtExecutableResource } from 'resedit';
 import { readAsarHeader } from 'app-builder-lib/out/asar/asar.js';
 import { savePlistFile } from 'app-builder-lib/out/util/plist.js';
 import { rendererPolicy } from '../../server/renderer-policy.ts';
-import { secureWindow } from '../src/window-security.ts';
+import { guardNavigation, secureWindow } from '../src/window-security.ts';
 import { attachSecretBridge } from '../src/secret-bridge.ts';
 import { closePackagedApp } from '../e2e/close.mjs';
 import security from './security.cjs';
@@ -115,7 +115,9 @@ test('default and candidate sessions reject devices, foreign requests, redirects
     session: session(), setWindowOpenHandler(fn) { this.popup = fn; },
   });
   const opened = [];
-  secureWindow({ webContents }, origin, standard, async url => { opened.push(url); });
+  let current = origin;
+  guardNavigation({ webContents }, () => current);
+  secureWindow({ webContents }, () => current, standard, async url => { opened.push(url); });
   for (const ses of [standard, webContents.session]) {
     assert.equal(ses.device({}), false);
     for (const permission of ['media', 'notifications', 'clipboard-read', 'serial', 'hid', 'geolocation', 'unknown']) {
@@ -144,7 +146,14 @@ test('default and candidate sessions reject devices, foreign requests, redirects
     'file:///home', 'invalid']) {
     assert.deepEqual(webContents.popup({ url }), { action: 'deny' });
   }
+  current = null;
+  webContents.popup({ url: allowed[0] });
   assert.deepEqual(opened, allowed);
+  const check = url => standard.check(webContents, 'fullscreen', url, { isMainFrame: true });
+  assert.equal(check(origin), false);
+  current = 'http://127.0.0.1:50123/';
+  assert.equal(check(origin), false);
+  assert.equal(check(current), true);
 });
 
 test('a locked keychain never echoes input or native exceptions to the child', async () => {
