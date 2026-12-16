@@ -1560,7 +1560,7 @@ function createAppStore(
     if (signal.aborted || !store.getState().standalone || status.signedIn || status.error ||
         !status.connectorInstalled || stopLoginPoll?.isActive()) return;
     const { getState: get, setState: set } = store;
-    stopLoginPoll = pollBrowserLogin(() =>
+    stopLoginPoll = pollBrowserLogin(refresh =>
       checkBrowserLoginOnce({
         attempt,
         getLoginAttempt: () => loginAttempt,
@@ -1568,7 +1568,7 @@ function createAppStore(
         getAccountRequest: () => accountRequest,
         isSignedIn: () => Boolean(get().accountStatus?.signedIn),
         fetchStatus: async () => {
-          const result = await accountSnapshot(capabilities, true);
+          const result = await accountSnapshot(capabilities, refresh);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
         onIncomplete: ({ summary, ...status }) => {
@@ -5079,6 +5079,18 @@ function createAppStore(
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'account:updated') {
+      if (!state.standalone || state.accountStatus?.signedIn) return;
+      if (stopLoginPoll?.isActive()) {
+        // A focus check started before credentials landed may still be in flight.
+        ++accountRequest;
+        stopLoginPoll.onAccountUpdated();
+      } else {
+        // Authorization can complete before the login response or during bootstrap.
+        void state.refreshAccount(false, { skipModels: true });
+      }
+      return;
+    }
     if (event.type === 'connected') {
       void state.loadAgentTasks();
       if (!state.activeProjectId) return;
