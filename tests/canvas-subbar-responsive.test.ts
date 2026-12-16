@@ -185,6 +185,16 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
       });
 
       assert.ok(snapshot, `Snapshot should exist at ${width}px`);
+      const trailingActions = [
+        ...(width > 580 ? ['share-bundle-btn'] : []),
+        'export-settings-btn',
+        ...(snapshot.moreBtnVisible ? ['canvas-subbar-more-btn'] : []),
+      ];
+      assert.deepEqual(
+        snapshot.visibleRightControls.slice(-trailingActions.length).map(ctrl => ctrl.testId),
+        trailingActions,
+        `Expected Share next to Export and More at the far right at ${width}px`,
+      );
       assert.ok(
         snapshot.scrollWidth <= snapshot.clientWidth + 1,
         `SubBar overflowed horizontally at ${width}px: scrollWidth=${snapshot.scrollWidth}, clientWidth=${snapshot.clientWidth}`,

@@ -1212,6 +1212,19 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           </Button>
         )}
 
+        <Button
+          type="button"
+          variant="primary"
+          size={hostChrome ? 'xs' : 'sm'}
+          className="otv-subbar-export-btn"
+          onClick={() => openModal('export', 'video')}
+          title={t.workspace.exportSettings}
+          aria-label={t.workspace.exportSettings}
+          data-testid="export-settings-btn"
+        >
+          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
+        </Button>
+
         <Dropdown
           open={moreMenuOpen}
           onOpenChange={(open) => {
@@ -1368,19 +1381,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
           </DropdownContent>
         </Dropdown>
-
-        <Button
-          type="button"
-          variant="primary"
-          size={hostChrome ? 'xs' : 'sm'}
-          className="otv-subbar-export-btn"
-          onClick={() => openModal('export', 'video')}
-          title={t.workspace.exportSettings}
-          aria-label={t.workspace.exportSettings}
-          data-testid="export-settings-btn"
-        >
-          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
-        </Button>
       </div>
       </div>
 
