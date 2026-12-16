@@ -449,6 +449,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
         if (type === 'video' || type === 'image') {
+          // The card can be centered horizontally while the vertical fit is still animating.
+          await page.waitForFunction(() => document.querySelector<HTMLElement>('.otv-visual-dock')?.offsetHeight === 224,
+            { timeout: 5000 });
           await page.focus('.otv-dock-prompt-input');
           await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(20).slice(0, 588));
           const count = '.otv-dock-char-count';
