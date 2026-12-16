@@ -158,17 +158,17 @@ export function FeaturedTemplateWall({
       .filter((tpl) => tpl.source === 'prism')
       .map(toFeaturedCase);
 
-    const prismIds = new Set(mappedPrism.map((item) => item.serverTemplateId));
+    // When Prism returns published templates, keep the catalog authoritative without appending
+    // legacy repository or inline starter fallback cards (used only for offline/empty fallback).
+    if (mappedPrism.length > 0) {
+      return mappedPrism.sort((a, b) => rankTemplate(a) - rankTemplate(b));
+    }
+
     const mappedRepoNew: FeaturedCanvasCase[] = templates
-      .filter(
-        (tpl) =>
-          tpl.source === 'repository' && !prismIds.has(tpl.id) && !fallbackByServerId.has(tpl.id),
-      )
+      .filter((tpl) => tpl.source === 'repository' && !fallbackByServerId.has(tpl.id))
       .map(toFeaturedCase);
 
-    const fallbackItems = FEATURED_CANVAS_CASES.filter(
-      (item) => !item.serverTemplateId || !prismIds.has(item.serverTemplateId),
-    ).map((item): FeaturedCanvasCase => {
+    const fallbackItems = FEATURED_CANVAS_CASES.map((item): FeaturedCanvasCase => {
       const matched = item.serverTemplateId ? serverById.get(item.serverTemplateId) : undefined;
       if (!matched) return { ...item, isOfficial: true };
       const coverImage = matched.coverImageUrl ?? item.coverImage;
@@ -196,18 +196,21 @@ export function FeaturedTemplateWall({
       };
     });
 
-    return [...mappedPrism, ...mappedRepoNew, ...fallbackItems].sort((a, b) => {
+    return [...mappedRepoNew, ...fallbackItems].sort((a, b) => {
       const diff = rankTemplate(a) - rankTemplate(b);
       return diff !== 0 ? diff : 0;
     });
   }, [templates]);
 
-  const preview = useMemo(
-    () => (previewId
-      ? featuredItems.find((item) => item.id === previewId || item.serverTemplateId === previewId) ?? null
-      : null),
-    [featuredItems, previewId],
-  );
+  // Resolve explicit modal previews/deep links (?template=...) against the visible catalog first,
+  // then legacy inline cases so previously shared links still open while staying hidden from lists.
+  const preview = useMemo(() => {
+    if (!previewId) return null;
+    const direct = featuredItems.find((item) => item.id === previewId || item.serverTemplateId === previewId);
+    if (direct) return direct;
+    const legacy = FEATURED_CANVAS_CASES.find((item) => item.id === previewId || item.serverTemplateId === previewId);
+    return legacy ? { ...legacy, isOfficial: true } : null;
+  }, [featuredItems, previewId]);
 
   useEffect(() => {
     const catParam = new URLSearchParams(location.search).get('category');
@@ -221,7 +224,9 @@ export function FeaturedTemplateWall({
   useEffect(() => {
     const tplParam = new URLSearchParams(location.search).get('template');
     if (!tplParam || handledQueryTemplateRef.current === tplParam) return;
-    const found = featuredItems.find((item) => item.id === tplParam || item.serverTemplateId === tplParam);
+    const found =
+      featuredItems.find((item) => item.id === tplParam || item.serverTemplateId === tplParam) ??
+      FEATURED_CANVAS_CASES.find((item) => item.id === tplParam || item.serverTemplateId === tplParam);
     if (found) {
       handledQueryTemplateRef.current = tplParam;
       setPreviewId(found.id);

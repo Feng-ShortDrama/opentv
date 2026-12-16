@@ -564,18 +564,33 @@ export class TemplateStore {
     await writeJsonAtomic(this.templatesPath, list);
   }
 
+  private static builtinTemplates(): WorkflowTemplate[] {
+    return BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
+      ...t,
+      source: 'builtin' as const,
+      nodeCount: t.nodeCount ?? t.nodes.length,
+      canvasCount: t.canvasCount ?? 1,
+    }));
+  }
+
+  private readRepositoryTemplates(refresh?: boolean): Promise<WorkflowTemplate[]> {
+    // fail-open: unreadable repository templates fall back to built-in/empty catalog
+    return this.prismCatalog.getRepositoryTemplates(Boolean(refresh)).catch(() => []);
+  }
+
   async listTemplates(
     category?: WorkflowTemplate['category'],
     opts: ListTemplatesOptions = {},
   ): Promise<WorkflowTemplate[]> {
     const locale = opts.locale ?? 'zh-CN';
-    const [custom, prism, repository] = await Promise.all([
+    const [custom, prism] = await Promise.all([
       this.readCustomTemplates(),
       this.prismCatalog.listPrismTemplates(locale, Boolean(opts.refresh)).catch(() => []),
-      this.prismCatalog.getRepositoryTemplates(Boolean(opts.refresh)).catch(() => []),
     ]);
 
-    // Merge priority: user custom > Prism CMS published > repository templates > inline fallback
+    // Merge priority: user custom > Prism CMS published.
+    // Repository & inline built-in starters act strictly as offline fallbacks when Prism returns none,
+    // so legacy starter cards are not mixed into the published Prism catalog.
     const merged: WorkflowTemplate[] = [];
     const seen = new Set<string>();
     const add = (list: WorkflowTemplate[], shouldLocalize: boolean) => {
@@ -588,23 +603,28 @@ export class TemplateStore {
 
     add(custom, false);
     add(prism, false);
-    add(repository, true);
-    add(
-      BUILTIN_WORKFLOW_TEMPLATES.map((t) => ({
-        ...t,
-        source: 'builtin' as const,
-        nodeCount: t.nodeCount ?? t.nodes.length,
-        canvasCount: t.canvasCount ?? 1,
-      })),
-      true,
-    );
+    if (prism.length === 0) {
+      const repository = await this.readRepositoryTemplates(opts.refresh);
+      add(repository, true);
+      add(TemplateStore.builtinTemplates(), true);
+    }
 
     return category ? merged.filter((t) => t.category === category) : merged;
   }
 
   async getTemplate(id: string, opts: ListTemplatesOptions = {}): Promise<WorkflowTemplate | undefined> {
     const all = await this.listTemplates(undefined, opts);
-    return all.find((t) => t.id === id);
+    const direct = all.find((t) => t.id === id);
+    if (direct) return direct;
+
+    // Keep legacy repository/built-in starters resolvable by explicit ID (e.g. DSH deep links
+    // and existing project/template references) even when omitted from online catalog listings.
+    const locale = opts.locale ?? 'zh-CN';
+    const repository = await this.readRepositoryTemplates(opts.refresh);
+    const repoMatch = repository.find((t) => t.id === id);
+    if (repoMatch) return localizeTemplate(repoMatch, locale);
+    const builtinMatch = TemplateStore.builtinTemplates().find((t) => t.id === id);
+    return builtinMatch ? localizeTemplate(builtinMatch, locale) : undefined;
   }
 
   async getCatalogStatus(): Promise<PrismTemplateCatalogStatus> {

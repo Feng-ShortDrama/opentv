@@ -45,6 +45,7 @@ import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { addNodeStylePreset } from '@shared/node-presets';
 import {
   computeCompactAutoLayout,
+  computeNonOverlappingPosition,
   computeQuickSpawnPosition,
   findDownstreamNodeIds,
   getDefaultNodeDimensions,
@@ -463,6 +464,14 @@ const CanvasInner: React.FC = () => {
           y: Math.round(center.y - dim.height / 2 - dockShiftY),
         };
       }
+      const existingNodes = useAppStore.getState().getActiveCanvas()?.nodes ?? [];
+      pos = computeNonOverlappingPosition(
+        existingNodes,
+        pos,
+        nodeType,
+        measuredRef.current,
+        ar,
+      );
       const created = addNode(nodeType, { position: pos });
       if (created) {
         schedule(() => centerOnNode(created, { duration: 260 }), 40);

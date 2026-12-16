@@ -30,6 +30,7 @@ import {
 } from '../utils/agentSelectionMemory';
 import {
   computeAlignedPositions,
+  computeNonOverlappingPosition,
   findDownstreamNodeIds,
   getStaleNodeIds,
   markDownstreamStale,
@@ -1556,7 +1557,7 @@ function createAppStore(
     if (signal.aborted || !store.getState().standalone || status.signedIn || status.error ||
         !status.connectorInstalled || stopLoginPoll?.isActive()) return;
     const { getState: get, setState: set } = store;
-    stopLoginPoll = pollBrowserLogin(() =>
+    stopLoginPoll = pollBrowserLogin(refresh =>
       checkBrowserLoginOnce({
         attempt,
         getLoginAttempt: () => loginAttempt,
@@ -1564,7 +1565,7 @@ function createAppStore(
         getAccountRequest: () => accountRequest,
         isSignedIn: () => Boolean(get().accountStatus?.signedIn),
         fetchStatus: async () => {
-          const result = await accountSnapshot(capabilities, true);
+          const result = await accountSnapshot(capabilities, refresh);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
         onIncomplete: ({ summary, ...status }) => {
@@ -2486,15 +2487,22 @@ function createAppStore(
     const project = get().getActiveProject();
     const id = `node-${nodeType}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const count = current.nodes.length;
-    const position = opts?.position ?? {
-      x: 160 + (count % 4) * 320,
-      y: 120 + Math.floor(count / 4) * 260,
-    };
     const defaults = makeDefaultNodeData(
       nodeType,
       project?.aspectRatio ?? defaultAspectRatio,
       get(),
       opts?.data?.mode,
+    );
+    const resolvedAspectRatio = opts?.data?.aspectRatio ?? defaults.aspectRatio;
+    const position = opts?.position ?? computeNonOverlappingPosition(
+      current.nodes,
+      {
+        x: 160 + (count % 4) * 320,
+        y: 120 + Math.floor(count / 4) * 260,
+      },
+      nodeType,
+      {},
+      resolvedAspectRatio,
     );
     const newNode: CanvasNode = {
       id,
@@ -5062,6 +5070,18 @@ function createAppStore(
 
   handleAppEvent: (event) => {
     const state = get();
+    if (event.type === 'account:updated') {
+      if (!state.standalone || state.accountStatus?.signedIn) return;
+      if (stopLoginPoll?.isActive()) {
+        // A focus check started before credentials landed may still be in flight.
+        ++accountRequest;
+        stopLoginPoll.onAccountUpdated();
+      } else {
+        // Authorization can complete before the login response or during bootstrap.
+        void state.refreshAccount(false, { skipModels: true });
+      }
+      return;
+    }
     if (event.type === 'connected') {
       void state.loadAgentTasks();
       if (!state.activeProjectId) return;

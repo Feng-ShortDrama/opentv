@@ -22,6 +22,7 @@ declare module 'electron' {
     titleBarOverlay?: { color?: string; symbolColor?: string; height?: number } | boolean;
     webPreferences?: {
       preload?: string;
+      partition?: string;
       contextIsolation?: boolean;
       nodeIntegration?: boolean;
       sandbox?: boolean;
@@ -33,6 +34,7 @@ declare module 'electron' {
     constructor(options?: BrowserWindowConstructorOptions);
     static getFocusedWindow(): BrowserWindow | null;
     readonly webContents: {
+      mainFrame: unknown;
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
       focus?(): void;
@@ -79,6 +81,7 @@ declare module 'electron' {
     requestSingleInstanceLock(): boolean;
     isReady(): boolean;
     whenReady(): Promise<void>;
+    relaunch(): void;
     quit(): void;
     exit(exitCode?: number): void;
     hide(): void;
@@ -110,7 +113,7 @@ declare module 'electron' {
   export const ipcMain: {
     handle(
       channel: string,
-      listener: (event: unknown, ...args: any[]) => unknown,
+      listener: (event: { sender: BrowserWindow['webContents']; senderFrame: unknown }, ...args: any[]) => unknown,
     ): void;
     on(
       channel: string,

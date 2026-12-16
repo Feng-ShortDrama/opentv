@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { renameWithRetry } from '../rename-with-retry.ts';
-import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
+import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
 import { canvasPortMode } from '../../shared/canvas-ports.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
 import { lipsyncConflictIssue, NodeValidationError } from '../../shared/node-validation.ts';
@@ -184,6 +184,7 @@ export function inferAssetKindFromFilename(filename: string): AssetKind {
   if (['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.flac'].includes(ext)) {
     return 'audio';
   }
+  if (isSubtitlePath(filename)) return 'script';
   if (
     [
       '.txt',
@@ -191,11 +192,6 @@ export function inferAssetKindFromFilename(filename: string): AssetKind {
       '.markdown',
       '.csv',
       '.fountain',
-      '.srt',
-      '.vtt',
-      '.lrc',
-      '.ass',
-      '.ssa',
       '.json',
       '.yaml',
       '.yml',
@@ -1436,13 +1432,14 @@ export class ProjectStore {
     const items: AssetItem[] = [];
     for (const file of diskFiles) {
       const indexed = index[file.relativePath];
-      const kind = indexed?.kind ?? inferAssetKindFromFilename(file.relativePath);
+      const subtitle = isSubtitlePath(file.relativePath);
+      const kind = subtitle ? 'script' : indexed?.kind ?? inferAssetKindFromFilename(file.relativePath);
       const subdir = file.relativePath.split('/')[1];
       const inferredCategory: AssetCategory =
-        indexed?.category ??
+        (subtitle ? 'script' : indexed?.category) ??
         (subdir === 'characters'
           ? 'character'
-          : subdir === 'videos' && path.basename(file.relativePath).startsWith('final-')
+          : kind === 'video' && subdir === 'videos' && path.basename(file.relativePath).startsWith('final-')
             ? 'final'
             : kind === 'image'
               ? 'image'
@@ -1458,15 +1455,15 @@ export class ProjectStore {
       if (filter.category && inferredCategory !== filter.category) continue;
 
       items.push({
-        id: indexed?.id ?? `asset-${Buffer.from(file.relativePath).toString('base64url').slice(0, 12)}`,
+        id: indexed?.id ?? `asset-${createHash('sha256').update(file.relativePath).digest('hex').slice(0, 24)}`,
         projectId: project.id,
         projectName: project.name,
         relativePath: file.relativePath,
         url: isExternalAssetUrl(indexed?.url) ? indexed.url : buildAssetUrl(project.id, file.relativePath),
         kind,
         category: inferredCategory,
-        role: indexed?.role,
-        mimeType: indexed?.mimeType ?? mimeTypeFromFilename(file.relativePath),
+        role: subtitle && indexed?.role === 'final' ? undefined : indexed?.role,
+        mimeType: (subtitle ? undefined : indexed?.mimeType) ?? mimeTypeFromFilename(file.relativePath),
         name: indexed?.name ?? path.basename(file.relativePath),
         width: indexed?.width,
         height: indexed?.height,

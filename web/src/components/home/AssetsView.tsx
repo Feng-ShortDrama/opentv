@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
+import { use, useEffect, useState } from 'react';
+import { Dialog } from '@base-ui/react/dialog';
+import { isSubtitlePath } from '@shared/asset-urls';
+import type { AssetItem } from '@shared/types';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
@@ -7,12 +11,16 @@ import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
+import { PortalContainer } from '../../productRoot';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { LazyStyle } from '../common/LazyStyle';
+import assetsViewCss from './assets-view.css?inline';
 
 const WAVE_HEIGHTS = [12, 22, 16, 30, 20, 34, 18, 28, 14, 26, 20, 32, 16, 24, 12];
 
@@ -25,6 +33,8 @@ export function AssetsView() {
 
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'script'>('all');
   const [query, setQuery] = useState('');
+  const [preview] = useState(() => Dialog.createHandle<AssetItem>());
+  const portal = use(PortalContainer);
 
   useEffect(() => {
     void refreshAllAssets();
@@ -63,19 +73,21 @@ export function AssetsView() {
     );
   });
 
-  const badgeLabel = (kind: string, category?: string) => {
+  const badgeLabel = ({ kind, category, relativePath }: AssetItem) => {
+    if (isSubtitlePath(relativePath)) return t.assets.subtitles;
+    if (kind === 'video' && category === 'final') return t.assets.final;
     if (locale === 'zh-CN') {
-      if (category === 'final') return '成片';
       if (kind === 'image') return '图片';
       if (kind === 'video') return '视频';
       if (kind === 'audio') return '音频';
       if (kind === 'script') return '脚本';
     }
-    return category ?? kind;
+    return category && category !== 'final' ? category : kind;
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="assets-view">
+      <LazyStyle id="otv-assets-view" css={assetsViewCss} />
       <div className="otv-page-header">
         <div>
           <h1 className="otv-page-title">{t.app.assets}</h1>
@@ -137,17 +149,29 @@ export function AssetsView() {
       {filtered.length === 0 ? (
         <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
           <RiImageLine size={24} className="otv-subtle" />
-          <p className="otv-muted" style={{ margin: 0 }}>{t.assets.empty}</p>
+          <p className="otv-muted" style={{ margin: 0 }}>
+            {query.trim() || kindFilter !== 'all' ? t.assets.noMatches : t.assets.empty}
+          </p>
         </div>
       ) : (
         <div className="otv-grid-4">
           {filtered.map((asset) => {
             const mediaUrl = api.getAssetFileUrl(asset.projectId, asset);
             return (
-              <div key={`${asset.projectId}:${asset.id}`} className="otv-card">
+              <div key={`${asset.projectId}:${asset.relativePath}`} className="otv-card otv-asset-card">
                 <div className="otv-media-stage">
-                  {asset.kind === 'image' && <img src={mediaUrl} alt={asset.name} />}
-                  {asset.kind === 'video' && <video src={mediaUrl} controls preload="metadata" />}
+                  {(asset.kind === 'image' || asset.kind === 'video') && (
+                    <Dialog.Trigger
+                      handle={preview}
+                      payload={asset}
+                      className="otv-asset-preview"
+                      aria-label={`${t.assets.preview} ${asset.name}`}
+                    >
+                      {asset.kind === 'image'
+                        ? <img src={mediaUrl} alt={asset.name} />
+                        : <video src={mediaUrl} muted playsInline preload="metadata" />}
+                    </Dialog.Trigger>
+                  )}
                   {asset.kind === 'audio' && (
                     <div className="otv-audio-stage">
                       <div className="otv-audio-waves" aria-hidden="true">
@@ -176,7 +200,7 @@ export function AssetsView() {
                     {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (
                       <RiFileTextLine size={11} />
                     )}
-                    <span>{badgeLabel(asset.kind, asset.category)}</span>
+                    <span>{badgeLabel(asset)}</span>
                   </span>
                 </div>
 
@@ -224,6 +248,25 @@ export function AssetsView() {
           })}
         </div>
       )}
+      <Dialog.Root handle={preview}>
+        {({ payload }) => payload && (
+          <Dialog.Portal container={portal}>
+            <Dialog.Viewport className="otv-modal-backdrop">
+              <Dialog.Popup className="otv-modal otv-asset-dialog">
+                <div className="otv-modal-header">
+                  <Dialog.Title className="otv-modal-title" title={payload.name}>{payload.name}</Dialog.Title>
+                  <Dialog.Close render={
+                    <IconButton variant="ghost" size="sm" aria-label={t.app.close} icon={<RiCloseLine size={16} />} />
+                  } />
+                </div>
+                {payload.kind === 'video'
+                  ? <video src={api.getAssetFileUrl(payload.projectId, payload)} controls autoPlay playsInline />
+                  : <img src={api.getAssetFileUrl(payload.projectId, payload)} alt={payload.name} />}
+              </Dialog.Popup>
+            </Dialog.Viewport>
+          </Dialog.Portal>
+        )}
+      </Dialog.Root>
     </div>
   );
 }
