@@ -329,7 +329,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal((await handle.store.getCanvas(project.id, canvas.id)).nodes.length, 1);
   });
 
-  await t.test('timeout denies and an explicit approval executes once with a bare model id', async (t) => {
+  await t.test('timeout denies and an explicit approval executes once with an account model', async (t) => {
     const original = globalThis.setTimeout;
     let expire: (() => void) | undefined;
     const timer = t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
@@ -338,8 +338,8 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const confirmation = next('agent:confirm');
     const done = next('agent:done');
-    await selectModel('gpt-4o');
-    await post('messages?wait=0', { content: 'delete', modelId: 'gpt-4o' });
+    await selectModel('opendesign:gpt-4o');
+    await post('messages?wait=0', { content: 'delete', modelId: 'opendesign:gpt-4o' });
     const requestId = (await confirmation).payload?.requestId;
     assert.equal(requests.at(-1)?.model, 'gpt-4o');
     assert.ok(expire);
@@ -785,6 +785,26 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.deepEqual(local.models, ['gpt-4o', 'gpt-4o', 'no-credit']);
     assert.deepEqual(other.models, ['gpt-4o']);
     assert.ok(local.authorized() && other.authorized());
+    await t.test('native turns reject a bare ID offered by two enabled providers', async t => {
+      process.env.OPENTV_PI_AGENT = '0';
+      t.after(() => { delete process.env.OPENTV_PI_AGENT; });
+      await selectModel('gpt-4o');
+      const before = [local.models.length, other.models.length, requests.length];
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'private history' }),
+        { code: 'model_unavailable' });
+      assert.deepEqual([local.models.length, other.models.length, requests.length], before);
+    });
+    await t.test('native BYOK pins keep opendesign-prefixed local IDs on the selected provider', async t => {
+      process.env.OPENTV_PI_AGENT = '0';
+      t.after(() => { delete process.env.OPENTV_PI_AGENT; });
+      const before = requests.length;
+      await send(agentProviderModelId('openai-compatible', 'opendesign:private'), 'openai-compatible');
+      assert.equal(compat.models.at(-1), 'opendesign:private');
+      await selectModel(agentProviderModelId('openai-compatible', 'opendesign:gpt-4o'));
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'private history' }),
+        { code: 'model_unavailable' });
+      assert.equal(requests.length, before);
+    });
     await handle.providers.upsertProvider({ id: 'local:one', enabled: false });
     await t.test('compaction stays local when only another provider offers the pinned model', async () => {
       await selectModel(localModel);
@@ -794,8 +814,15 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
       assert.match(compacted?.compactedSummary ?? '', /hello/);
       assert.equal(other.models.length, before);
     });
-    await selectModel('opendesign:director');
     await handle.providers.upsertProvider({ id: 'other', enabled: false });
+    await t.test('Pi rejects a stale bare ID even when the account offers the same name', async () => {
+      await selectModel('gpt-4o');
+      const before = workspaceRequests.length;
+      await assert.rejects(handle.agentRuntime.sendMessage(project.id, session.id, { content: 'private history' }),
+        { code: 'model_unavailable' });
+      assert.equal(workspaceRequests.length, before);
+    });
+    await selectModel('opendesign:director');
     const { selectAgentModel } = await import('../server/agents/pi-models.ts');
     const original = handle.providers.listModels.bind(handle.providers);
     const offline = t.mock.method(handle.providers, 'listModels', async (opts: { providerId?: string }) => {
@@ -804,7 +831,8 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     const select = (model: string) => selectAgentModel(handle.providers, model, new AbortController().signal);
     assert.equal((await select('byok')).source.providerId, 'openai-compatible');
-    assert.equal((await select('director')).source.id, 'opentv-vela');
+    await assert.rejects(select('director'), { code: 'model_unavailable' });
+    assert.equal((await select('opendesign:director')).source.id, 'opentv-vela');
     await assert.rejects(select(agentProviderModelId('atlascloud', 'atlas-text')), { code: 'model_unavailable' });
     offline.mock.restore();
     const controller = new AbortController();

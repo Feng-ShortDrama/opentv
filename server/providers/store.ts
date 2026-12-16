@@ -1551,7 +1551,10 @@ export class ProviderService {
       !providerNeedsApiKey(p) &&
       (!text || p.kind !== 'opendesign-account'),
     );
-    const allModels = resolvedId.startsWith('opendesign:')
+    // An explicit BYOK session can use a local ID with the account prefix.
+    const accountModel = resolvedId.startsWith('opendesign:') &&
+      (!context?.requireTextModel || !explicitProviderId || requestedOpenDesign);
+    const allModels = accountModel
       ? []
       : await this.collectModels(candidates, { modality: fallbackModality });
 
@@ -1562,10 +1565,13 @@ export class ProviderService {
       }
       return true;
     };
-    const exact =
-      allModels.find((m) => m.id === resolvedId && matchesExplicitScope(m)) ??
-      allModels.find((m) => m.id === rawId && matchesExplicitScope(m)) ??
-      allModels.find((m) => matchesExplicitScope(m) && m.aliases?.some((a) => a.toLowerCase() === rawId.toLowerCase()));
+    const matches = allModels.filter(m => matchesExplicitScope(m) && (
+      m.id === resolvedId || m.id === rawId || m.aliases?.some(a => a.toLowerCase() === rawId.toLowerCase())
+    ));
+    if (context?.requireTextModel && !explicitProviderId && new Set(matches.map(m => m.providerId)).size > 1) {
+      throw new UnavailableSessionModelError(rawId);
+    }
+    const exact = matches.find(m => m.id === resolvedId) ?? matches.find(m => m.id === rawId) ?? matches[0];
 
     if (exact) {
       if (!isModelAvailable(exact)) {
@@ -1586,8 +1592,7 @@ export class ProviderService {
 
     // Session history must never follow a synthetic model or a provider default
     // after a catalog miss. Account IDs have their own catalog check below.
-    if (context?.requireTextModel && !resolvedId.startsWith('opendesign:') &&
-        pinned?.defaultTextModel !== rawId) {
+    if (context?.requireTextModel && !accountModel && pinned?.defaultTextModel !== rawId) {
       throw new UnavailableSessionModelError(rawId);
     }
 
@@ -1601,7 +1606,7 @@ export class ProviderService {
     }
 
     // Explicit provider prefix routing (e.g. `fal:...`, `wavespeed:...`, `opendesign:...`).
-    if (resolvedId.startsWith('opendesign:')) {
+    if (accountModel) {
       const provider = pickProvider('opendesign-account', 'opendesign-account');
       if (!provider) {
         throw new MissingProviderCredentialsError(
