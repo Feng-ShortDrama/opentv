@@ -1069,8 +1069,20 @@ const CanvasInner: React.FC = () => {
     const spaceBelow = bottomSafeEdge - (nodeBottomY + gap);
     const spaceAbove = nodeTopY - topClearance - 12;
 
-    if (spaceBelow < estimatedDockH && spaceAbove > spaceBelow && spaceAbove >= estimatedDockH) {
-      const clampedTop = Math.min(Math.max(nodeTopY - topClearance, estimatedDockH + 12), bottomSafeEdge);
+    const maxTop = Math.max(16, bottomSafeEdge - estimatedDockH);
+    // When neither side fits, keep the card clear and make room for the dock
+    // by panning only as far as the NodeActions toolbar permits (44px minimum).
+    const overlap = nodeBottomY - maxTop;
+    const panUp = overlap > 0 ? Math.min(overlap + 8, Math.max(0, nodeTopY - 44)) : 0;
+
+    // Manual pan/drag never triggers auto-pan. Use the space available now,
+    // including a scrollable top dock when a full dock fits on neither side.
+    const compactHeight = 40;
+    const bottomLimit = stageH - 60;
+    const roomBelow = bottomLimit - Math.ceil(nodeBottomY + 8);
+    const flipAbove = spaceAbove >= estimatedDockH && spaceBelow < estimatedDockH;
+    if (flipAbove || (roomBelow < compactHeight && spaceAbove >= compactHeight)) {
+      const clampedTop = Math.min(nodeTopY - topClearance, bottomSafeEdge);
       const dockTopEdge = clampedTop - estimatedDockH;
       const spaceBelowDock = stageH - clampedTop - 16;
       const spaceAboveDock = dockTopEdge - 12;
@@ -1080,29 +1092,27 @@ const CanvasInner: React.FC = () => {
       const popoverMaxHeight = Math.max(148, Math.min(280, Math.floor(availablePopoverSpace - 14)));
       return {
         placement: 'top',
+        // On resize/selection prefer a full bottom dock to a clipped top dock.
+        panUp: !flipAbove && roomBelow + panUp > spaceAbove ? panUp : 0,
         popoverDirection,
         style: {
           left: `${Math.round(clampedLeft)}px`,
           top: `${Math.round(clampedTop)}px`,
           bottom: 'auto',
           transform: 'translate(-50%, -100%)',
+          '--otv-dock-max-h': `${Math.floor(clampedTop - 8)}px`,
           '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
         } as React.CSSProperties,
       };
     }
 
-    const maxTop = Math.max(16, bottomSafeEdge - estimatedDockH);
-    // When neither side fits, keep the card clear and make room for the dock
-    // by panning only as far as the NodeActions toolbar permits (44px minimum).
-    const overlap = nodeBottomY - maxTop;
-    const panUp = overlap > 0 ? Math.min(overlap + 8, Math.max(0, nodeTopY - 44)) : 0;
-    const clampedTop = overlap > 0
+    const preferredTop = overlap > 0
       ? Math.ceil(nodeBottomY + 8)
       : Math.min(Math.max(nodeBottomY + gap, 16), maxTop);
-    const maxHeight = stageH - 60 - clampedTop;
+    const maxHeight = bottomLimit - preferredTop;
     // If even a compact prompt won't fit, use the wider side of the card.
     // Leave 24px for connection handles and 12px at the canvas edge.
-    if (maxHeight + panUp < 96 || maxHeight < 0) {
+    if (maxHeight + panUp < 96 || maxHeight < compactHeight) {
       const right = nodeCenterX <= stageW / 2;
       const halfCard = nodeWidth * viewport.zoom / 2;
       const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
@@ -1123,6 +1133,9 @@ const CanvasInner: React.FC = () => {
         };
       }
     }
+    // If the card fills the stage during a manual move, keep one scrollable
+    // row reachable until the next selection or resize can refit the card.
+    const clampedTop = Math.min(preferredTop, bottomLimit - compactHeight);
     const spaceAboveDock = clampedTop - 12;
     const spaceBelowDock = stageH - (clampedTop + estimatedDockH) - 16;
     const popoverDirection: 'up' | 'down' =
@@ -1133,14 +1146,14 @@ const CanvasInner: React.FC = () => {
       placement: 'bottom',
       panUp,
       // Only refit if neither panning nor a side dock leaves even one usable row.
-      fitBottom: maxHeight + panUp < 56 ? estimatedDockH + 76 : undefined,
+      fitBottom: maxHeight + panUp < compactHeight ? estimatedDockH + 76 : undefined,
       popoverDirection,
       style: {
         left: `${Math.round(clampedLeft)}px`,
         top: `${Math.round(clampedTop)}px`,
         bottom: 'auto',
         transform: 'translateX(-50%)',
-        '--otv-dock-max-h': `${Math.max(0, maxHeight)}px`,
+        '--otv-dock-max-h': `${Math.max(compactHeight, maxHeight)}px`,
         '--otv-dock-popover-max-h': `${popoverMaxHeight}px`,
       } as React.CSSProperties,
     };
