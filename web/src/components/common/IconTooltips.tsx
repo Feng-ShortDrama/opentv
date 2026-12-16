@@ -4,6 +4,8 @@ function iconControl(target: EventTarget | null) {
   if (!(target instanceof Element)) return null;
   const control = target.closest<HTMLElement>('button, a[href], [role="button"], [data-icon-tooltip]');
   if (!control || control.matches('[aria-expanded="true"], [role="switch"]')) return null;
+  // A labeled button can provide supplementary help for both keyboard and pointer users.
+  if (control.matches('button[aria-description]')) return control;
   if (control.matches('[data-odui-component="icon-button"], [data-odui-component="avatar"], .otv-github-stars')) return control;
   if (!control.hasAttribute('data-icon-tooltip') && !control.querySelector('svg')) return null;
   // Responsive labels can stay in the DOM while hidden. A visible count alone isn't a label.
@@ -38,7 +40,7 @@ export function IconTooltips() {
     function show(control: HTMLElement, delay: number) {
       if (control === active) return;
       hide();
-      const label = control.dataset.iconTooltip || control.title || control.getAttribute('aria-label');
+      const label = control.dataset.iconTooltip || control.getAttribute('aria-description') || control.title || control.getAttribute('aria-label');
       if (!label) return;
       active = control;
       nativeTitle = control.getAttribute('title');
