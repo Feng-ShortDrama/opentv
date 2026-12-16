@@ -22,7 +22,7 @@ import {
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
-import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
+import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
@@ -118,9 +118,10 @@ import type { ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
-import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
+import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import type { WorkflowErrors } from './runPreflight';
+import type { WorkflowActionContext } from './workflowActions';
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -1655,14 +1656,26 @@ function createAppStore(
   }
 
   // Polling also drives the jobs menu when SSE is disconnected. A delayed
-  // submission or progress response must never regress a terminal event.
+  // submission or progress response must never regress a terminal event or a
+  // newer monotonic executor sequence (including running -> queued re-queues).
   function updateJob(job: WorkflowJob, expired = false) {
     if (!job || typeof job.id !== 'string') return;
     store.setState(state => {
       if (expired) return { jobs: state.jobs.filter(j => j.id !== job.id) };
       const previous = state.jobs.find(j => j.id === job.id);
-      if (previous && (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt))) return state;
-      return { jobs: [job, ...state.jobs.filter(j => j.id !== job.id)].slice(0, 30) };
+      if (previous) {
+        const hasSeq = typeof job.seq === 'number' && typeof previous.seq === 'number';
+        if (hasSeq) {
+          if (job.seq! < previous.seq!) return state;
+          if (previous.finishedAt && !job.finishedAt) return state;
+        } else {
+          if (previous.finishedAt || (previous.progress > job.progress && !job.finishedAt)) return state;
+        }
+      }
+      const combined = [job, ...state.jobs.filter(j => j.id !== job.id)];
+      const active = combined.filter(j => !j.finishedAt);
+      const finished = combined.filter(j => Boolean(j.finishedAt)).slice(0, 30);
+      return { jobs: [...active, ...finished] };
     });
   }
 
@@ -3405,372 +3418,19 @@ function createAppStore(
   },
 
   runNode: async (nodeId, overrides) => {
-    const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, models, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
-    const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
-    const {
-      applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
-      confirmVideoSettings, evaluateNodesForRun,
-      classifyNodeError, unchangedOutput, videoOrderChecks,
-    } = await import('./runPreflight');
-    const { handlePendingVideo, regenerationWarning, confirmVideoRegeneration, confirmNewOrder } = videoOrderChecks(store, refreshRemoteCanvas);
-    if (!stillOnCanvas(currentCanvas)) return;
-    const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
-
-    // An accepted task can be retrieved even if the current draft or catalog
-    // no longer passes the preflight for a new paid generation.
-    const lastOrder = targetNode?.type === 'video' ? get().getActiveProject()?.videoOrders?.findLast(
-      o => o.canvasId === activeCanvasId && o.nodeId === nodeId) : undefined;
-    if (lastOrder?.waitTimedOut && (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
-      return get().recoverVideoOrder(lastOrder.id);
-    }
-
-    // Validate required inputs by nodeType + mode BEFORE provider setup modal,
-    // saving canvas, optimistic running state, or creating any job.
-    const activeEntities = get().getActiveProject()?.entities;
-    const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-    const needsReview = Boolean(currentCanvas && targetNode && !Object.keys(overrides ?? {}).length &&
-      reviewRow(currentCanvas, targetNode, models, new Set([nodeId])).state === 'blocked');
-    if (targetNode) {
-      const validationIssue = validateCanvasNodeInputs(currentCanvas, targetNode, {
-        overrides,
-        locale,
-        entities: activeEntities,
-        models,
-        mediaHealth,
-      });
-      if (validationIssue && !(needsReview && validationIssue.code === 'image_reference_model_conflict')) {
-        trackUiClick('canvas_run', 'run_blocked', {
-          option_value: validationIssue.code || 'validation',
-          trigger: 'run_node',
-          work_id: activeProjectId,
-        });
-        get().pushToast(validationIssue.message, 'warning');
-        return;
-      }
-    }
-
-    const requestedNode = targetNode ? applyNodeOverrides(targetNode, overrides) : targetNode;
-    const promptForProvider = (revision?: string, forceSetup = false, providerId?: string) => {
-      set({
-        modal: {
-          kind: 'provider-setup',
-          pendingAction: {
-            kind: 'run-node',
-            projectId: activeProjectId, canvasId: activeCanvasId, revision, forceSetup,
-            nodeId,
-            overrides,
-            providerName: providerId === 'volcengine-ark' ? 'Volcengine Ark' : setupProvider(requestedNode, providers),
-            nodeType: targetNode?.type,
-            nodeTitle:
-              typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
-                ? targetNode.data.title
-                : targetNode?.data.label,
-          },
-        },
-      });
-    };
-    if (needsProviderSetupForNode(requestedNode, accountStatus, providers, bootstrapped, models)) {
-      promptForProvider(currentCanvas?.revision);
-      return;
-    }
-
-    const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
-    if (requestedNode) {
-      const [{ availability }] = await evaluateNodesForRun(store, currentCanvas, [requestedNode], selectTextModels);
-      if (!stillOnCanvas(currentCanvas)) return;
-      if (!availability.ready) {
-        trackUiClick('canvas_run', 'run_blocked', {
-          option_value: 'model_unavailable',
-          trigger: 'run_node',
-          work_id: activeProjectId,
-        });
-        get().pushToast(availability.reason, 'warning');
-        return;
-      }
-      if (availability.videoSpec) {
-        expectedVideoSpecs[nodeId] = availability.videoSpec;
-        if (!needsReview && !confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN')) return;
-      }
-    }
-
-    const prevStatus = targetNode?.data.status ?? 'idle';
-    const prevErrorMessage = targetNode?.data.errorMessage;
-    const prevErrorCode = targetNode?.data.errorCode;
-    const prevStale = targetNode?.data.stale;
-    const prevStaleReason = targetNode?.data.staleReason;
-    const prevStaleSince = targetNode?.data.staleSince;
-
-    if (!stillOnCanvas(currentCanvas)) return;
-    // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
-    const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision || (!needsReview && targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
-    const confirmation = needsReview && currentCanvas
-      ? await reviewBeforeRun(
-          { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
-          expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
-    if (needsReview && !confirmation) return;
-    const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
-    if (lastOrder?.waitTimedOut) {
-      if (!confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
-      confirmations[1] = lastOrder.id;
-    }
-    const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
-    if (onTarget()) get().updateNode(
-      nodeId,
-      {
-        status: 'running',
-        errorMessage: undefined,
-        errorCode: undefined,
-        stale: false,
-        staleReason: undefined,
-        staleSince: undefined,
-      },
-      false,
-    );
-    try {
-      const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...confirmations);
-      if (res.canvas) {
-        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
-        const result = res.canvas.nodes.find(node => node.id === nodeId);
-        if (onTarget() && targetNode && result && res.job?.status === 'completed' &&
-            unchangedOutput(targetNode.data, result.data)) {
-          get().pushToast(locale === 'zh-CN' ? '已重新生成，内容无变化' : 'Regenerated. The content is unchanged.', 'info');
-        }
-      }
-      if (res.job) updateJob(res.job);
-      void get().refreshProjectAssets(activeProjectId);
-      void get().refreshProjects();
-    } catch (err) {
-      if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
-      const errorCode = classifyNodeError(err);
-      const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-      const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
-      const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
-      if (err instanceof JobCancelledError) {
-        if (canUpdate) {
-          get().updateNode(nodeId, { status: 'idle', errorMessage: undefined }, false);
-        }
-        return;
-      }
-      const detail =
-        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as {
-              code?: string;
-              reason?: string;
-              modality?: ModelDescriptor['modality'];
-              providerId?: string;
-              providerName?: string;
-              providerDisabled?: boolean;
-            })
-          : undefined;
-      const missing = detail?.code === 'no_account_model_for_modality' && detail.modality;
-      const isModelUnavailable =
-        detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality';
-      if (isModelUnavailable) void get().refreshModels({ refresh: true });
-      if (detail?.code === 'node_validation_error' && detail.reason?.startsWith('media_input_')) {
-        void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
-      }
-      const msg = missing
-        ? (await import('@shared/account-models')).missingAccountModelMessage(
-            missing,
-            locale === 'zh-CN',
-            detail?.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
-          )
-        : limit ?? (err instanceof Error ? err.message : 'Node execution failed');
-      const workspaceError = workspaceFailure(detail?.code, msg);
-      const isValidationError = detail?.code === 'node_validation_error' || workspaceError || isModelUnavailable;
-      if (isValidationError || detail?.code === 'missing_provider_credentials') {
-        if (canUpdate) get().updateNode(
-          nodeId,
-          {
-            status: prevStatus === 'running' || prevStatus === 'queued' ? 'idle' : prevStatus,
-            errorMessage: prevErrorMessage,
-            errorCode: prevErrorCode,
-            stale: prevStale,
-            staleReason: prevStaleReason,
-            staleSince: prevStaleSince,
-          },
-          false,
-        );
-        if (detail?.code === 'missing_provider_credentials' && onTarget()) {
-          promptForProvider(revision, true, detail.providerId);
-        }
-        get().pushToast(workspaceError ?? msg, 'warning');
-        return;
-      }
-      if (err instanceof ApiError && err.status === 409) {
-        refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
-        get().pushToast(msg, 'warning');
-        return;
-      }
-      if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
-      if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
-        set({ sessionExpired: true });
-      }
-      get().pushToast(msg, 'error', linkBilling(err));
-    }
+    const { runNode } = await import('./workflowActions');
+    if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
+    return runNode(workflowContext, nodeId, overrides);
   },
 
   runWorkflow: async (target) => {
-    const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
+    const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
-    get().dismissWorkflowErrors();
-    const canvas = get().getActiveCanvas();
-    const {
-      parseWorkflowScope, workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
-      confirmVideoSettings, evaluateNodesForRun,
-      classifyNodeError, unchangedOutput, videoOrderChecks,
-    } = await import('./runPreflight');
-    const { handlePendingVideo, regenerationWarning, confirmVideoRegeneration } = videoOrderChecks(store, refreshRemoteCanvas);
-    if (!canvas || !stillOnCanvas(canvas)) return;
-    let scope: WorkflowScope;
-    try {
-      scope = parseWorkflowScope(target);
-    } catch {
-      get().pushToast(get().locale === 'zh-CN' ? '请先选择要运行的节点。' : 'Select nodes to run.', 'warning');
-      return;
-    }
-    const activeNodes = canvas?.nodes ?? [];
-    const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
-    const activeEntities = get().getActiveProject()?.entities;
-    const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
-    const requestedIds = new Set(nodeIds ?? activeNodes.map(n => n.id));
-    const needsReview = canvas && activeNodes.some(n =>
-      requestedIds.has(n.id) && reviewRow(canvas, n, models, requestedIds).state === 'blocked');
-    const issues: WorkflowErrors['issues'] = [];
-    const reportBlockedWorkflow = (reason: string) => {
-      trackUiClick('canvas_run', 'run_blocked', {
-        option_value: reason,
-        trigger: 'run_workflow',
-        work_id: activeProjectId,
-      });
-      return showWorkflowErrors(store, canvas, issues);
-    };
-    let firstValidationCode: string | undefined;
-    for (const { issue } of workflowInputIssues(canvas, nodeIds, locale, activeEntities, models, mediaHealth)) {
-      if (needsReview && issue.code === 'image_reference_model_conflict') continue;
-      if (!issues.length) firstValidationCode = issue.code;
-      issues.push(issue);
-    }
-    if (issues.length) return reportBlockedWorkflow(firstValidationCode || 'validation');
-    const promptForProvider = (revision?: string, forceSetup = false, providerName?: string) => {
-      set({
-        modal: {
-          kind: 'provider-setup',
-          pendingAction: {
-            kind: 'run-workflow',
-            projectId: activeProjectId, canvasId: activeCanvasId, revision, forceSetup,
-            scope, providerName,
-          },
-        },
-      });
-    };
-    let providerName: string | undefined;
-    if (needsProviderSetupForWorkflow(activeNodes, nodeIds, accountStatus, providers, bootstrapped, models,
-      node => { providerName = setupProvider(node, providers); })) {
-      promptForProvider(canvas?.revision, false, providerName);
-      return;
-    }
-    const targetNodes = nodeIds?.length
-      ? activeNodes.filter((node) => nodeIds.includes(node.id))
-      : activeNodes;
-    const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
-    if (targetNodes.length > 0) {
-      const plannedNodeIds = new Set(targetNodes.map(node => node.id));
-      const results = await evaluateNodesForRun(store, canvas, targetNodes, selectTextModels, plannedNodeIds);
-      if (!stillOnCanvas(canvas)) return;
-      for (const { node: targetNode, availability } of results) {
-        if (!availability.ready) {
-          issues.push({ nodeId: targetNode.id, message: availability.reason });
-          continue;
-        }
-        if (availability.videoSpec) expectedVideoSpecs[targetNode.id] = availability.videoSpec;
-      }
-      if (issues.length) return reportBlockedWorkflow('model_unavailable');
-    }
-    if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
-    const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision || (!needsReview && !confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
-    const confirmation = needsReview
-      ? await reviewBeforeRun(
-          { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
-          expectedVideoSpecs, canvas, scope, revision) : undefined;
-    if (needsReview && !confirmation) return;
-    try {
-      const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
-      if (res.canvas) {
-        applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
-        if (res.job?.status === 'completed' && get().activeProjectId === activeProjectId &&
-            get().activeCanvasId === activeCanvasId) {
-          const results = new Map(res.canvas.nodes.map(node => [node.id, node.data]));
-          const count = targetNodes.filter(node => {
-            const result = results.get(node.id);
-            return result && result.lastJobId !== node.data.lastJobId && unchangedOutput(node.data, result);
-          }).length;
-          if (count) get().pushToast(locale === 'zh-CN'
-            ? `重新生成后，${count} 个节点的内容无变化`
-            : `Regenerated. Content unchanged for ${count} ${count === 1 ? 'node' : 'nodes'}.`, 'info');
-        }
-      }
-      if (res.job) updateJob(res.job);
-      if (res.job?.status === 'error' && res.job.error) get().pushToast(res.job.error, 'error');
-      void get().refreshProjectAssets(activeProjectId);
-      void get().refreshProjects();
-    } catch (err) {
-      if (err instanceof JobCancelledError) return;
-      if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
-      const errorCode = classifyNodeError(err);
-      const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-      const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
-      const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
-      const detail =
-        err instanceof ApiError && typeof err.body === 'object' && err.body !== null
-          ? (err.body as {
-              code?: string;
-              reason?: string;
-              modality?: ModelDescriptor['modality'];
-              providerId?: string;
-              providerName?: string;
-              providerDisabled?: boolean;
-            })
-          : undefined;
-      const workspaceError = workspaceFailure(detail?.code, msg);
-      if (workspaceError) return get().pushToast(workspaceError, 'warning');
-      if (err instanceof ApiError && err.status === 409) {
-        refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
-        get().pushToast(msg, 'warning');
-        return;
-      }
-      if (detail?.code === 'node_validation_error') {
-        if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
-          void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
-        }
-        get().pushToast(msg, 'warning');
-        return;
-      }
-      if (detail?.code === 'model_unavailable' || detail?.code === 'no_account_model_for_modality') {
-        void get().refreshModels({ refresh: true });
-        const workflowMsg =
-          detail.code === 'no_account_model_for_modality' && detail.modality
-            ? (await import('@shared/account-models')).missingAccountModelMessage(
-                detail.modality,
-                locale === 'zh-CN',
-                detail.providerName ? { name: detail.providerName, disabled: detail.providerDisabled } : undefined,
-              )
-            : msg;
-        get().pushToast(workflowMsg, 'warning');
-        return;
-      }
-      if (detail?.code === 'missing_provider_credentials') {
-        if (get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId) {
-          promptForProvider(revision, true, detail.providerId === 'volcengine-ark' ? 'Volcengine Ark' : undefined);
-        }
-        get().pushToast(msg, 'warning');
-        return;
-      }
-      get().pushToast(msg, 'error', linkBilling(err));
-    }
+    const { runWorkflow } = await import('./workflowActions');
+    if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
+    return runWorkflow(workflowContext, target);
   },
 
   runStaleNodes: async () => {
@@ -3826,54 +3486,13 @@ function createAppStore(
   },
 
   recoverVideoOrder: async (orderId) => {
-    const project = get().getActiveProject();
-    const order = project?.videoOrders?.find(o => o.id === orderId);
-    if (!project || !order || !await flushBeforeMutation(project.id, order.canvasId)) return;
-    const copy = (await import('../i18n/video-orders')).videoOrders[get().locale];
-    try {
-      const result = await api.recoverVideoOrder(project.id, orderId);
-      if (result.canvas) {
-        applyRemoteCanvas(project.id, order.canvasId, result.canvas);
-        void get().refreshProjectAssets(project.id);
-      }
-      if (result.status === 'pending') {
-        get().pushToast(copy.processing, 'info');
-      } else if (result.status === 'failed') {
-        get().pushToast(copy.failed, 'warning');
-      } else {
-        get().pushToast(copy.recovered, 'success');
-      }
-    } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : copy.recoveryError, 'error');
-    } finally {
-      void get().refreshProjects();
-    }
+    const { recoverVideoOrder } = await import('./workflowActions');
+    return recoverVideoOrder(workflowContext, orderId);
   },
 
   cancelJob: async (jobId) => {
-    try {
-      const job = get().jobs.find(j => j.id === jobId);
-      if (!job) return;
-      const res = await api.cancelJob(jobId, job.projectId);
-      if (res.job) {
-        set((state) => ({
-          jobs: state.jobs.map((j) => (j.id === jobId ? res.job! : j)),
-        }));
-      }
-      if (!res.ok) return;
-      const copy = (await import('../i18n/video-orders')).videoOrders[get().locale];
-      const task = res.job?.videoTask;
-      if (res.job?.videoDispatch?.status === 'stopped') {
-        get().pushToast(copy.stoppedDuringSubmit(res.job.videoDispatch.workspaceId || copy.original), 'warning');
-      } else if (task) {
-        get().pushToast(copy.stoppedToast(task.workspaceId || copy.original), 'warning');
-        void get().refreshProjects();
-      } else {
-        get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
-      }
-    } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
-    }
+    const { cancelJob } = await import('./workflowActions');
+    return cancelJob(workflowContext, jobId);
   },
 
   selectNodeTake: async (nodeId, index) => {
@@ -5536,6 +5155,18 @@ function createAppStore(
     return sendMessage(turnContext, projectId, canvasId, expected, pending, draft, delivery, options, revision);
   }
 
+  const workflowContext: WorkflowActionContext = {
+    store,
+    signal,
+    stillOnCanvas,
+    prepareCanvas,
+    applyRemoteCanvas,
+    refreshRemoteCanvas,
+    hasUnsavedChanges,
+    flushBeforeMutation,
+    updateJob,
+    workspaceFailure,
+  };
   const agentContext: AgentContext = {
     store, get signal() { return accountLifetime.signal; }, get setupSignal() { return setupLifetime.signal; },
     pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas, prepareCanvas,

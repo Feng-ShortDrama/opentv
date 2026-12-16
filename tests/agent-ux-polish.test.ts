@@ -7,9 +7,11 @@ import {
   classifyAgentTool,
   describeAgentApproval,
   formatAgentToolSummary,
+  formatConsumerAgentError,
   isInternalAgentToolName,
   localizeAgentToolLabel,
 } from '../shared/agent-utils.ts';
+import { mediaLimitMessage } from '../shared/media-limit.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -258,5 +260,40 @@ describe('UI copy, ordering, and cold-start regressions', () => {
       assert.ok(src.includes('正在加载模型…'), `${relPath} should show zh loading copy`);
       assert.ok(src.includes('Loading models…'), `${relPath} should show en loading copy`);
     }
+  });
+
+  it('sanitizes raw HTTP 429/409 errors and embedded JSON in agent summaries and uses plain canvas conflict copy (OPEND-7399, OPEND-7412)', async () => {
+    const raw429 = 'OpenDesign video submit HTTP 429: {"error":"video_concurrency_limit_exceeded"}';
+    const tool429 = formatAgentToolSummary({ tool: 'opentv_run_workflow', summary: raw429 }, true);
+    assert.ok(tool429 && !tool429.includes('HTTP 429') && !tool429.includes('video_concurrency_limit_exceeded'));
+    assert.match(tool429!, /视频并发已满.*未扣费/);
+
+    const err429 = formatConsumerAgentError(raw429, true);
+    assert.ok(!err429.summary.includes('HTTP 429'));
+    assert.equal(err429.detail, raw429);
+
+    const prefixedJson = 'Built workflow (6 nodes) {"canvas":{"schemaVersion":1,"nodes":[1,2,3,4,5,6],"edges":[1,2,3,4,5]}}';
+    assert.equal(
+      formatAgentToolSummary({ tool: 'opentv_batch_build_workflow', summary: prefixedJson }, true),
+      '6 个节点 · 5 条连线',
+    );
+    assert.equal(
+      formatAgentToolSummary(
+        { tool: 'opentv_batch_build_workflow', summary: 'Built workflow (6 nodes) {"canvas":{"schemaVersion":1' },
+        true,
+      ),
+      undefined,
+    );
+
+    const conflictZh = mediaLimitMessage('CANVAS_REVISION_CONFLICT', true)!;
+    const conflictEn = mediaLimitMessage('CANVAS_REVISION_CONFLICT', false)!;
+    assert.ok(!conflictZh.includes('后台任务更新'));
+    assert.match(conflictZh, /未生效.*最新画布.*再试一次/);
+    assert.ok(!conflictEn.toLowerCase().includes('background task'));
+    assert.match(conflictEn, /not applied.*latest canvas/i);
+
+    const runtimeSrc = await readFile(path.join(REPO_ROOT, 'server/agents/runtime.ts'), 'utf8');
+    assert.ok(runtimeSrc.includes('面向创作者沟通规范'));
+    assert.ok(!runtimeSrc.includes('简明汇报实际产物、节点 ID、媒体路径与下一步建议'));
   });
 });
