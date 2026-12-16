@@ -180,8 +180,10 @@ test('Windows permissions use the current SID and pass paths as literal argument
   await restrictWindows(file, run);
   assert.deepEqual(calls, [
     ['whoami.exe', '/user', '/fo', 'csv', '/nh'],
-    ['icacls.exe', file, '/inheritance:r', '/grant:r', '*S-1-5-21-123:F'],
-    ['icacls.exe', file, '/inheritance:r', '/grant:r', '*S-1-5-21-123:F'],
+    ['icacls.exe', file, '/grant:r', '*S-1-5-21-123:F'],
+    ['icacls.exe', file, '/inheritance:r'],
+    ['icacls.exe', file, '/grant:r', '*S-1-5-21-123:F'],
+    ['icacls.exe', file, '/inheritance:r'],
   ]);
 });
 

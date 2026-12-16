@@ -596,7 +596,11 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
+    const defaultSession = {
+      setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+    };
     const sender = Object.assign(new EventEmitter(), {
+      session: defaultSession,
       mainFrame: { url: 'http://localhost/projects/one' },
       getURL() { return this.mainFrame.url; },
       async executeJavaScript() { actions.push('save'); return true; },
@@ -624,6 +628,7 @@ describe('desktop update entry points', () => {
     }
     const names = [];
     const electron = {
+      session: { defaultSession },
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
         getGPUInfo: async () => ({}), getGPUFeatureStatus: () => ({}),
@@ -1308,7 +1313,9 @@ describe('desktop update entry points', () => {
       assert.equal(handler({ ...event, senderFrame: { ...event.senderFrame } }), undefined, channel);
       assert.equal(handler({ ...event, senderFrame: null }), undefined, channel);
     }
-    for (const url of ['http://localhost:9999', 'https://other.example', 'about:blank', 'file:///etc/passwd', 'app://localhost']) {
+    const credentialed = new URL(event.senderFrame.url);
+    credentialed.username = 'untrusted';
+    for (const url of [credentialed.href, 'https://recovery.invalid/export', 'http://localhost:9999', 'https://other.example', 'about:blank', 'file:///etc/passwd', 'app://localhost']) {
       event.senderFrame.url = url;
       for (const [channel, handler] of handlers) assert.equal(handler(event), undefined, channel);
     }
@@ -1705,7 +1712,8 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import { createServer } from 'node:http';
     createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
-      console.log('OpenTV server listening private-stdout');
+      process.send({ type: 'opentv:secret', id: '1', operation: 'seal', data: 'private-value' });
+      console.log('OpenTV server listening private-stdout access_token=private-value');
       console.error('ENOSPC private-stderr');
     });
     process.on('message', () => process.exit(0));
@@ -1722,10 +1730,13 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
   for (const packaged of [true, false]) {
     const manager = new DesktopSidecarManager({
       appRoot: root, projectsDir: root, preferredPort: 0, packaged,
-      diagnostics: { logger, ready() {}, message() {}, exited: assert.fail },
+      diagnostics: { logger, ready() {}, message: assert.fail, exited: assert.fail },
     });
     try { await manager.start(); } finally { await manager.stop(); }
-    assert.deepEqual(mirrored.sort(), packaged ? [] : ['ENOSPC private-stderr', 'OpenTV server listening private-stdout']);
+    assert.deepEqual(mirrored.sort(), packaged ? [] : [
+      '[opentv-sidecar:err] ENOSPC private-stderr',
+      '[opentv-sidecar] OpenTV server listening private-stdout access_token=[redacted]',
+    ]);
   }
   assert.equal(await readFile(path.join(root, 'sidecar.previous.log'), 'utf8'), 'prior launch');
   const log = await readFile(path.join(root, 'sidecar.log'), 'utf8');

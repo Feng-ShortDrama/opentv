@@ -5,14 +5,15 @@ import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { isUiUrl, secureWindow } from './window-security.ts';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
-import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
+import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
@@ -152,6 +153,7 @@ const diagnostics = startDiagnostics({
 });
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   diagnostics: diagnostics.sidecar,
+  storage: safeStorage,
   resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
   packaged: app.isPackaged,
@@ -261,6 +263,7 @@ app.on('quit', () => health?.end());
 const updateTracking = tracker && !candidate && updateChannel === 'stable'
   ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
   : undefined;
+let switchCandidate: (() => void) | undefined;
 const recovery = desktopRecovery({
   diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
   locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
@@ -272,11 +275,13 @@ const recovery = desktopRecovery({
   },
 });
 shutdown = createShutdown(
-  () => {
+  async () => {
     // Shutdown has been approved. Stopping the sidecar can reject startup
     // before Electron emits quit, while the final telemetry flush is pending.
     health?.cancelLaunch();
-    return recovery.stop();
+    await recovery.stop();
+    // No connector may still be writing to the outgoing candidate session.
+    switchCandidate?.();
   },
   () => app.quit(),
   reason => {
@@ -388,19 +393,13 @@ function checkForUpdates() {
 }
 
 function registerIpc(): void {
-  function isSidecarPage(url: string) {
-    const page = URL.parse(url);
-    return page && ['http:', 'https:'].includes(page.protocol) && sidecarAppUrl &&
-      page.origin === new URL(sidecarAppUrl).origin;
-  }
-
   function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
     ipcMain.handle(channel, (event, ...args: Args) => {
       const win = mainWindow;
       const frame = event.senderFrame;
       if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
           !frame || frame !== win.webContents.mainFrame) return;
-      if (!isSidecarPage(frame.url)) return;
+      if (!isUiUrl(frame.url, sidecarAppUrl)) return;
       return run(win, ...args);
     });
   }
@@ -409,7 +408,7 @@ function registerIpc(): void {
     const frame = win.webContents.mainFrame;
     // Recheck after asynchronous scans and the native confirmation dialog.
     const trusted = () => win === mainWindow && !win.isDestroyed() &&
-      frame === win.webContents.mainFrame && isSidecarPage(frame.url);
+      frame === win.webContents.mainFrame && isUiUrl(frame.url, sidecarAppUrl);
     if (command === 'scan') return inventory.scan();
     if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
     if (command === 'reveal') {
@@ -454,8 +453,10 @@ function registerIpc(): void {
       });
       if (response !== 1 || win !== mainWindow || shutdown.active) return;
       await afterCanvasSave('quit', () => {
-        candidate.saveSelection(next);
-        app.relaunch();
+        switchCandidate = () => {
+          candidate.saveSelection(next);
+          app.relaunch();
+        };
         win.hide();
         void shutdown.quit();
       });
@@ -677,6 +678,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   nativeTheme.themeSource = startupTheme.themeSource;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
+  secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url));
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
@@ -711,13 +713,6 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       mainWindow = null;
       health?.cancelLaunch();
     }
-  });
-
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedWebExternalUrl(url)) {
-      void shell.openExternal(url).catch(() => undefined);
-    }
-    return { action: 'deny' };
   });
 
   await recovery.open(win, afterCanvasSave, {

@@ -1,5 +1,6 @@
 import { sidecarArchive } from './diagnostics.ts';
 import type { DesktopLogger } from './logger.ts';
+import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-bridge.ts';
 import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
@@ -175,11 +176,7 @@ function resolveDesktopAppBundlePath(
 
 export class DesktopSidecarManager {
   private readonly diagnostics?: SidecarDiagnostics;
-
-  archive(client?: unknown) {
-    return sidecarArchive(this.child, client);
-  }
-
+  private readonly storage?: DesktopStorage;
   readonly appRoot: string;
   readonly packaged: boolean;
   readonly projectsDir: string;
@@ -196,8 +193,13 @@ export class DesktopSidecarManager {
   private _origin = '';
   private _appUrl = '';
 
+  archive(client?: unknown) {
+    return sidecarArchive(this.child, client);
+  }
+
   constructor(options: {
     diagnostics?: SidecarDiagnostics;
+    storage?: DesktopStorage;
     resolveProxy?: ResolveProxy;
     appRoot: string;
     packaged?: boolean;
@@ -208,6 +210,7 @@ export class DesktopSidecarManager {
     onFocusStudio?: (payload: FocusStudioMessage) => void;
   }) {
     this.diagnostics = options.diagnostics;
+    this.storage = options.storage;
     this.resolveProxy = options.resolveProxy;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
@@ -305,6 +308,7 @@ export class DesktopSidecarManager {
         OPENTV_CONFIG_PATH: path.join(desktopEnvironment.candidate.home, 'config.json'),
       } : {}),
       OPENTV_DESKTOP_APP: '1',
+      OPENTV_SAFE_STORAGE: this.storage ? '1' : undefined,
       OPENTV_DESKTOP_PACKAGED: this.packaged ? '1' : '0',
       ...(desktopAppPath ? { OPENTV_DESKTOP_APP_PATH: desktopAppPath } : {}),
       OPENTV_WRITE_RUNTIME_STATE: '1',
@@ -329,17 +333,20 @@ export class DesktopSidecarManager {
     watchSidecarGroups(child);
     this.child = child;
 
-    const log = this.diagnostics?.logger;
+    if (this.storage) attachSecretBridge(child, this.storage);
     if (!this.packaged) {
-      child.stdout?.pipe(process.stderr, { end: false });
-      child.stderr?.pipe(process.stderr, { end: false });
+      if (child.stdout) forwardLogs(child.stdout, '[opentv-sidecar] ');
+      if (child.stderr) forwardLogs(child.stderr, '[opentv-sidecar:err] ');
     }
+    const log = this.diagnostics?.logger;
     log?.log('sidecar', 'info', 'spawn');
     child.stdout?.on('data', chunk => log?.output('sidecar', 'info', chunk.toString('utf8')));
     child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
     child.on('message', (msg: unknown) => {
       if (this.child !== child || this.stopping) return;
-      this.diagnostics?.message(msg);
+      // Keep the credential bridge and archive replies out of diagnostic events.
+      if (msg === 'opentv:consent-changed' || (msg && typeof msg === 'object' && 'type' in msg &&
+          (msg.type === 'fault' || msg.type === 'diagnostic'))) this.diagnostics?.message(msg);
       if (
         msg &&
         typeof msg === 'object' &&

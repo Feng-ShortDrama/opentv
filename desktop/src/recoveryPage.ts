@@ -57,6 +57,8 @@ export function showRecoveryPage(
   // Programmatic destroy() on successful recovery does not emit close.
   page.once('close', () => page.once('closed', onDismiss));
   page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  page.webContents.on('will-redirect', event => event.preventDefault());
+  page.webContents.on('will-attach-webview', event => event.preventDefault());
   page.webContents.on('will-navigate', event => {
     event.preventDefault();
     void act(event.url);

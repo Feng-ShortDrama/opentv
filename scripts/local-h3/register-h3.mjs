@@ -16,11 +16,9 @@
  *     [--json]
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
 import { resolveOpenTvConfigPath } from '../../server/config-path.ts';
 import { withProviderConfigLock } from '../../server/providers/config-lock.ts';
-import { renameWithRetry } from '../../server/rename-with-retry.ts';
+import { readConfigBytes, writePrivateConfig } from '../../server/providers/private-config.ts';
 import path from 'node:path';
 
 const VALID_ENGINES = new Set(['freevideo', 'comfyui', 'sglang', 'h3c']);
@@ -94,14 +92,11 @@ function buildNotes({ engine, h3cBin, h3cModelDir }) {
 
 async function register(opts, assertLocked) {
   let current = {};
-  if (existsSync(opts.configPath)) {
-    const raw = readFileSync(opts.configPath, 'utf8').trim();
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        current = parsed;
-      } else throw new Error('Invalid configuration');
-    }
+  const raw = (await readConfigBytes(opts.configPath))?.toString('utf8').trim();
+  if (raw) {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid configuration');
+    current = parsed;
   }
 
   const existingProviders = Array.isArray(current.providers) ? [...current.providers] : [];
@@ -132,16 +127,10 @@ async function register(opts, assertLocked) {
     providers: existingProviders,
   };
 
-  const tmpPath = `${opts.configPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await writeFile(tmpPath, `${JSON.stringify(nextConfig, null, 2)}\n`, { mode: 0o600 });
-    await renameWithRetry(tmpPath, opts.configPath, { assertLocked });
-  } finally {
-    await rm(tmpPath, { force: true });
-  }
+  await writePrivateConfig(opts.configPath, `${JSON.stringify(nextConfig, null, 2)}\n`, false, assertLocked);
 
   if (opts.json) {
-    const { apiKey: _key, ...provider } = updatedProvider;
+    const { apiKey: _key, encryptedApiKey: _encryptedKey, ...provider } = updatedProvider;
     process.stdout.write(`${JSON.stringify({ ok: true, configPath: opts.configPath, provider }, null, 2)}\n`);
   } else {
     console.log(`Registered ${updatedProvider.name} (${opts.engine}) -> ${opts.baseUrl}`);

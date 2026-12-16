@@ -14,7 +14,7 @@
   },
   "scripts": {
     "test:updates": "node --experimental-strip-types --test scripts/updates.test.mjs",
-    "test:tools": "node --experimental-strip-types --test scripts/tools.test.mjs scripts/build.test.mjs scripts/sign-windows.test.mjs e2e/feed.test.mjs e2e/lifecycle.test.mjs",
+    "test:tools": "node --experimental-strip-types --test scripts/tools.test.mjs scripts/build.test.mjs scripts/sign-windows.test.mjs scripts/security.test.mjs e2e/feed.test.mjs e2e/lifecycle.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "npm run build && electron .",
     "media": "bash scripts/media.sh",
@@ -31,11 +31,13 @@
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
+    "@electron/fuses": "1.8.0",
     "@playwright/test": "1.66.0",
     "electron": "43.9.2",
     "electron-builder": "26.18.1",
     "esbuild": "0.25.12",
-    "playwright": "1.66.0"
+    "playwright": "1.66.0",
+    "resedit": "1.7.2"
   },
   "homepage": "https://github.com/nexu-io/opendesign-tv"
 }

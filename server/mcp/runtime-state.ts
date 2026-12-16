@@ -1,6 +1,7 @@
+import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import lockfile from 'proper-lockfile';
 import { resolveRuntimeStatePath } from './runtime-path.ts';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -8,7 +9,13 @@ import { renameWithRetry } from '../rename-with-retry.ts';
 
 export { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
+export function desktopProfileId(configPath: string) {
+  const inputs = [API_ENV, path.resolve(configPath), desktopEnvironment?.candidate?.velaHome ?? null];
+  return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+}
+
 export interface OpenTvRuntimeState {
+  desktop?: { profile: string; instance: string };
   pid: number;
   port: number;
   host: string;

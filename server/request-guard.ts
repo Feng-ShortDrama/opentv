@@ -42,7 +42,7 @@ function hostedOrigin(req: Request): string | undefined {
   return httpOrigin(proto + '://' + host);
 }
 
-function localRequestPort(req: Request, peer: Peer | undefined) {
+export function localRequestPort(req: Request, peer: Peer | undefined) {
   const port = loopbackPort(req.headers.get('host') ?? '');
   if (port && port === peer?.localPort && isLoopback(peer.remoteAddress)) return port;
 }

@@ -1,5 +1,4 @@
-import { mkdir } from 'node:fs/promises';
-import path from 'node:path';
+import { prepareConfigDirectory } from './private-config.ts';
 import lockfile from 'proper-lockfile';
 
 // The provider file can be shared by the desktop sidecar, stdio MCP and the
@@ -7,7 +6,7 @@ import lockfile from 'proper-lockfile';
 export async function withProviderConfigLock<T>(
   file: string, work: (assertLocked: () => void) => Promise<T>,
 ): Promise<T> {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await prepareConfigDirectory(file);
   let lost = false;
   const release = await lockfile.lock(file, {
     realpath: false, stale: 15_000,

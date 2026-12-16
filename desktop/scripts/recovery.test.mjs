@@ -253,11 +253,13 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
   recovery.reload();
   await settle();
   assert.deepEqual(trace.slice(-3), ['guard reload', url + '/projects/abc/canvas/def?panel=1', 'opentv:service-recovered']);
-  let blocked = 0;
-  for (const target of ['http://127.0.0.1:41730', url]) {
-    webContents.emit('will-navigate', { url: target, preventDefault() { blocked++; } });
+  for (const event of ['will-navigate', 'will-redirect']) {
+    for (const target of ['http://127.0.0.1:41730', url, 'invalid']) {
+      let blocked = false;
+      webContents.emit(event, { url: target, preventDefault() { blocked = true; } });
+      assert.equal(blocked, target !== url);
+    }
   }
-  assert.equal(blocked, 1);
   await recovery.stop();
 });
 
@@ -453,6 +455,13 @@ test('the offline page escapes details and only dispatches fixed actions', async
   const page = showRecoveryPage(f.Window, f.dialogs, f.win, f.diagnostics, entry, 'ja-JP', assert.fail, assert.fail);
   assert.match(decodeURIComponent(page.url), /lang="ja-JP".*診断情報をエクスポート.*ログフォルダを開く/s);
   assert.match(decodeURIComponent(page.url), /bad &lt;tag&gt; &amp; example/);
+  assert.match(decodeURIComponent(page.url), /default-src 'none'/);
+  assert.deepEqual(page.openWindow(), { action: 'deny' });
+  for (const event of ['will-redirect', 'will-attach-webview']) {
+    const block = t.mock.fn();
+    page.webContents.emit(event, { url: 'https://recovery.invalid/export', preventDefault: block });
+    assert.equal(block.mock.callCount(), 1);
+  }
   page.click('other');
   page.click('export?path=other');
   assert.deepEqual(f.captured, []);
