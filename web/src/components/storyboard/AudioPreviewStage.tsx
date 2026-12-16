@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPauseLine from 'open-design-ui/icons/pause-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import type { NodeStatus } from '@shared/types';
+import { getQueueCopy } from '@/i18n/video-orders';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { formatAudioClock } from './storyboardItems';
 
@@ -53,7 +55,9 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
     });
 
   const progressRatio = effectiveDuration > 0 ? Math.min(1, Math.max(0, currentTime / effectiveDuration)) : 0;
-  const isBusy = status === 'running' || status === 'queued';
+  const isQueued = status === 'queued';
+  const isActive = status === 'running';
+  const qCopy = getQueueCopy(isZh);
 
   const togglePlay = () => {
     const el = audioRef.current;
@@ -69,10 +73,15 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
     return (
       <div className="otv-sb-audio-stage" aria-label={title}>
         <div className="otv-sb-audio-empty">
-          {isBusy ? (
+          {isActive ? (
             <>
               <RiLoader4Line size={22} className="otv-spin" aria-hidden="true" />
               <span>{isZh ? '正在生成音频…' : 'Generating audio…'}</span>
+            </>
+          ) : isQueued ? (
+            <>
+              <RiTimeLine size={22} className="otv-subtle" aria-hidden="true" />
+              <span>{qCopy.audioQueued}</span>
             </>
           ) : (
             <>

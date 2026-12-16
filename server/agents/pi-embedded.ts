@@ -193,8 +193,8 @@ async function responseError(response: Response, account: boolean): Promise<Agen
   return new AgentTurnError('model_unavailable', 'Model request failed (HTTP ' + response.status + ').');
 }
 
-function summary(result: { content?: Array<{ type: string; text?: string }> }): string {
-  return result?.content?.filter((part) => part.type === 'text').map((part) => part.text).join('\n').slice(0, 400) ?? '';
+function summary(result: { content?: Array<{ type: string; text?: string }> }, maxLen = 400): string {
+  return result?.content?.filter((part) => part.type === 'text').map((part) => part.text).join('\n').slice(0, maxLen) ?? '';
 }
 
 export async function runPiTurn(turn: PiTurn): Promise<void> {
@@ -358,8 +358,10 @@ async function executeTurn(turn: PiTurn): Promise<void> {
         };
         calls.push(call);
       }
+      let rawOutputPreview: string | undefined;
       if (event.type === 'tool_execution_update') call.resultSummary = summary(event.partialResult);
       if (event.type === 'tool_execution_end') {
+        rawOutputPreview = summary(event.result, 2400) || undefined;
         call.status = event.isError ? 'error' : 'completed';
         if (event.isError) {
           call.error = summary(event.result);
@@ -368,8 +370,14 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       }
       const args = call.arguments ?? {};
       const classified = classifyAgentTool(normalizeOpenTvToolName(call.name), args);
-      const ev = { ...classified, callId: call.id, tool: call.name, startedAt: Date.now(),
-        summary: call.error || call.resultSummary || classified.summary };
+      const ev = {
+        ...classified,
+        callId: call.id,
+        tool: call.name,
+        startedAt: Date.now(),
+        summary: call.error || call.resultSummary || classified.summary,
+        ...(rawOutputPreview ? { outputPreview: rawOutputPreview } : {}),
+      };
       if (event.type === 'tool_execution_start') {
         if (assistantMsg.content.trim()) needsSeparatorAfterTool = true;
         report(() => callbacks.onStatus('tool', ev.label, call!.name));

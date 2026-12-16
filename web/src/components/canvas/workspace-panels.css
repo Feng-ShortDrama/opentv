@@ -723,6 +723,17 @@
   box-shadow: 0 0 0 1px var(--otv-cyan), var(--otv-shadow-md);
 }
 
+.otv-node.queued .otv-node-surface {
+  border: 1px dashed var(--otv-border);
+  box-shadow: var(--otv-shadow-sm);
+  min-height: 128px;
+}
+
+.otv-node.selected.queued .otv-node-surface {
+  border-color: var(--otv-node-selected);
+  box-shadow: var(--otv-shadow-sm);
+}
+
 .otv-node.error .otv-node-surface {
   border-color: var(--otv-danger);
 }

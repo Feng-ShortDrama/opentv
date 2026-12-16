@@ -25,8 +25,16 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   if (!message) return undefined;
 
-  if (/\bHTTP\s*429\b|rate\s*limit/i.test(message)) return 'rate_limited';
   if (/\bHTTP\s*5\d\d\b|service\s*unavailable/i.test(message)) return undefined;
+  const limitMatch =
+    /(video[_\s]*concurrency[_\s]*limit[_\s]*exceeded)|(tier[_\s]*limit[_\s]*exceeded)|\bHTTP\s*429\b|rate\s*limit/i.exec(
+      message,
+    );
+  if (limitMatch) {
+    if (limitMatch[1]) return 'video_concurrency_limit_exceeded';
+    if (limitMatch[2]) return 'tier_limit_exceeded';
+    return 'rate_limited';
+  }
   if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(message)) {
     return 'insufficient_balance';
   }
