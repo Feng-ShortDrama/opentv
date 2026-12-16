@@ -192,7 +192,7 @@ async function waitForCondition(
   assert.ok(predicate(), `Condition not met within ${timeoutMs}ms`);
 }
 
-describe('OpenTV Tracert Tracking Integration Tests', () => {
+describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -309,7 +309,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     assert.equal(runtimeCfg?.tracert?.spmA, 9);
 
     const injected = injectTrackingRuntimeConfigIntoHtml(
-      '<!doctype html><html><head><title>OpenTV</title></head><body></body></html>',
+      '<!doctype html><html><head><title>OpenDesign TV</title></head><body></body></html>',
       runtimeCfg!,
     );
     assert.ok(injected.includes('id="opentv-tracking-config"'));

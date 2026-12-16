@@ -1157,7 +1157,7 @@ function productLocale(locale: string): Locale {
 let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
-  if (!activeStore) throw new Error('OpenTV is not mounted');
+  if (!activeStore) throw new Error('OpenDesign TV is not mounted');
   return activeStore;
 }
 
@@ -1493,7 +1493,7 @@ function createAppStore(
       );
 
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error('Mounted OpenTV requires host capabilities');
+  if (!provided) throw new Error('Mounted OpenDesign TV requires host capabilities');
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];

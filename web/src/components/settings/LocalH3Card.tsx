@@ -429,8 +429,8 @@ export function LocalH3Card() {
             {isLowDiskForWeights ? (
               <>
                 {isZh
-                  ? `FL2VA 权重约 135 GB，已缓存 ${h3cService?.cachedGb ?? 0} GB。请预留 140 GB（含缓存）后重试。若完整权重已在外接盘，请替换盘名后在 OpenTV 目录执行以下命令。`
-                  : `FL2VA needs about 135 GB. Allow 140 GB including ${h3cService?.cachedGb ?? 0} GB cached. For existing weights on an external drive, replace SSD with the drive name and run from OpenTV.`}
+                  ? `FL2VA 权重约 135 GB，已缓存 ${h3cService?.cachedGb ?? 0} GB。请预留 140 GB（含缓存）后重试。若完整权重已在外接盘，请替换盘名后在 OpenDesign TV 目录执行以下命令。`
+                  : `FL2VA needs about 135 GB. Allow 140 GB including ${h3cService?.cachedGb ?? 0} GB cached. For existing weights on an external drive, replace SSD with the drive name and run from OpenDesign TV.`}
                 <br />
                 <code>bash scripts/local-h3/setup-h3.sh --engine h3c --offline-dir "/Volumes/SSD/MiniMax-H3"</code>
               </>

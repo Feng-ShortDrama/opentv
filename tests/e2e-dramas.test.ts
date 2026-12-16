@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import type { CanvasDocument, ProjectMetadata } from '../shared/types.ts';
 import { probeMedia } from '../server/media/ffmpeg.ts';
 
-describe('OpenTV Stage D E2E Drama Deliverables', () => {
+describe('OpenDesign TV Stage D E2E Drama Deliverables', () => {
   it('verifies Case 1: Short Drama (examples/short-drama-neon-rain) 9:16 final.mp4 + cost-report.json + thumbnails', async () => {
     const dir = path.resolve('examples', 'short-drama-neon-rain');
     assert.ok(existsSync(path.join(dir, 'project.json')), 'missing project.json');

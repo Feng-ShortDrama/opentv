@@ -29,7 +29,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-describe('OpenTV Stage B Unit Tests', () => {
+describe('OpenDesign TV Stage B Unit Tests', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {
@@ -312,7 +312,7 @@ describe('OpenTV Stage B Unit Tests', () => {
     );
   });
 
-  it('links an external local folder as an OpenTV project', async () => {
+  it('links an external local folder as an OpenDesign TV project', async () => {
     const root = await makeTempDir('opentv-unit-root-');
     const externalDir = await makeTempDir('opentv-external-folder-');
     await writeFile(path.join(externalDir, 'script.txt'), 'Cyber ChangAn Episode 1', 'utf8');

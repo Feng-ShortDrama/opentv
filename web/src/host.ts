@@ -190,7 +190,7 @@ let current: ProductHost | undefined;
 export function getHost(): ProductHost {
   if (!current) {
     if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) {
-      throw new Error('OpenTV host is not bound');
+      throw new Error('OpenDesign TV host is not bound');
     }
     try {
       current = createStandaloneHost(typeof window === 'undefined' ? undefined : window as HostWindow);

@@ -83,4 +83,4 @@ jobs:
           if [[ -n "$NOTES_PATH" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
             --repo "$GITHUB_REPOSITORY" --draft --target "$CANDIDATE_SHA" \
-            --title "OpenTV $RELEASE_TAG" --prerelease="$PRERELEASE" "${notes[@]}"
+            --title "OpenDesign TV $RELEASE_TAG" --prerelease="$PRERELEASE" "${notes[@]}"

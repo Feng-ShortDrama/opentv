@@ -51,10 +51,10 @@ Set the variable in the shell before starting either command.
 | Prism templates | r.open-design.ai | r.powerformer.net |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
-| OpenTV Tracert | tracert-analytics.com | Disabled |
+| OpenDesign TV Tracert | tracert-analytics.com | Disabled |
 
 Test has no configured R2 release mirror. Templates that depend on
-production-only downloads may be unavailable. OpenTV does not substitute
+production-only downloads may be unavailable. OpenDesign TV does not substitute
 production links when a Test service is unavailable.
 
 ## OpenDesign Cloud connector
@@ -97,7 +97,7 @@ a directory and temporary path without spaces. Installed paths can contain space
 
 In resources/app-server/media see MEDIA.txt, SOURCES.txt, the license
 texts, and sources/ with corresponding build sources and build script.
-OpenTV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
+OpenDesign TV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
 Keep all notices and sources in distributed packages. Review H.264/AAC
 patent licensing before distribution. [Cisco's binary program](https://www.openh264.org/faq.html)
 does not cover our self-built OpenH264. Inventory the exact artifacts
@@ -169,7 +169,7 @@ are silent. Development and test-environment builds never check the feed.
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Closing the last Mac window leaves the
   app running, so use **Quit** to install.
-- OpenTV checks the running Mac app with `codesign` and waits for Squirrel
+- OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
   to stage the update. Unsigned and ad-hoc Mac builds skip checks.
 - The per-user Windows installer runs silently on exit. Until publisher
   verification is configured, Windows trusts the stable HTTPS feed and

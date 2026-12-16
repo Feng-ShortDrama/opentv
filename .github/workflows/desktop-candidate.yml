@@ -528,6 +528,6 @@ jobs:
           ### 内部测试包首次打开说明
           macOS 包未经公证，仅供内部测试。请先确认安装包来自本次构建。
 
-          - macOS 首次打开 OpenTV 如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenTV 提示旁点「仍要打开」。
+          - macOS 首次打开 OpenDesign TV（OpenTV.app）如被拦截，请前往「系统设置 → 隐私与安全性」，在 OpenTV 提示旁点「仍要打开」。
           - Windows 安装包如未签名且被 SmartScreen 拦截，请点「更多信息 → 仍要运行」。
           EOF
