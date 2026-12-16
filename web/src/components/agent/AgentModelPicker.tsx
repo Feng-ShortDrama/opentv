@@ -1,3 +1,6 @@
+import type { Preferences } from '../../store/preferences';
+import { use } from 'react';
+import { PortalContainer } from '../../productRoot';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -20,11 +23,12 @@ import {
 } from '@shared/agent-utils';
 import type { AgentModelOption, LocalAgentInfo } from '@shared/types';
 import { isModelAvailable } from '@shared/model-capabilities';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
 
-const FAVORITES_KEY = 'opentv.agent.favorites.v1';
-const MEMORY_KEY = 'opentv.agent.memory.v1';
+const FAVORITES_KEY = 'agent.favorites.v1';
+const MEMORY_KEY = 'agent.memory.v1';
 
 interface FavoriteItem {
   agentId: string;
@@ -37,9 +41,9 @@ interface AgentMemory {
   reasoning?: string;
 }
 
-function readFavorites(): FavoriteItem[] {
+function readFavorites(preferences: Preferences): FavoriteItem[] {
   try {
-    const raw = localStorage.getItem(FAVORITES_KEY);
+    const raw = preferences.get(FAVORITES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -48,9 +52,9 @@ function readFavorites(): FavoriteItem[] {
   }
 }
 
-function readAgentMemory(): Record<string, AgentMemory> {
+function readAgentMemory(preferences: Preferences): Record<string, AgentMemory> {
   try {
-    const raw = localStorage.getItem(MEMORY_KEY);
+    const raw = preferences.get(MEMORY_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, AgentMemory>) : {};
@@ -67,6 +71,7 @@ export interface AgentModelPickerProps {
   align?: 'start' | 'end';
   disabled?: boolean;
   compact?: boolean;
+  emptyLabel?: string;
   isZh?: boolean;
 }
 
@@ -78,11 +83,12 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   align = 'end',
   disabled = false,
   compact = false,
+  emptyLabel,
   isZh = true,
 }) => {
   const localAgents = useAppStore((s) => s.localAgents);
-  const { textModels } = useAgentTextModels('opentv-native');
-  const unavailable = useMemo(() => new Set(textModels.filter(m => !isModelAvailable(m)).map(m => m.id)), [textModels]);
+  const { textModels } = useAgentTextModels('opentv-native', undefined, undefined, 'session');
+  const unavailable = useMemo(() => new Set(textModels.filter(m => !isModelAvailable(m) || textModels.some(other => other !== m && other.id === m.id)).map(m => m.id)), [textModels]);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
 
@@ -93,8 +99,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   const [search, setSearch] = useState('');
   const [showAllAgents, setShowAllAgents] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites());
-  const [memory, setMemory] = useState<Record<string, AgentMemory>>(() => readAgentMemory());
+  const preferences = useAppStore(s => s.preferences);
+  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites(preferences));
+  const [memory, setMemory] = useState<Record<string, AgentMemory>>(() => readAgentMemory(preferences));
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -169,7 +176,9 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   const nativeEntry: LocalAgentInfo = useMemo(() => {
     const items: AgentModelOption[] = textModels.map((m) => ({
       id: m.id,
-      label: m.displayName || m.name,
+      label: textModels.some(other => other !== m && (other.id === m.id || other.displayName === m.displayName))
+        ? `${m.displayName || m.name} (${m.providerId})`
+        : m.displayName || m.name,
       source: 'alias',
     }));
     return {
@@ -209,13 +218,16 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
     );
   }, [browsingAgent, search]);
 
+  // Position updates on scroll can recreate modelItems. Restore the selection
+  // only when opening, clearing search or changing the active row.
+  const activeIndex = browsingAgent.id === agentId ? modelItems.findIndex(item => item.id === modelId) : -1;
   useEffect(() => {
-    if (!open || search) return;
+    if (!open || search || activeIndex < 0) return;
     const frame = requestAnimationFrame(() => {
       popoverRef.current?.querySelector('.otv-picker-model-row.is-active')?.scrollIntoView({ block: 'nearest' });
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, modelItems, modelId, search]);
+  }, [open, browsingAgent.id, activeIndex, modelId, search]);
 
   const currentModelForBrowse = useMemo(() => {
     if (browsingAgent.id === agentId && modelId) {
@@ -251,7 +263,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
     };
     setMemory(nextMem);
     try {
-      localStorage.setItem(MEMORY_KEY, JSON.stringify(nextMem));
+      preferences.set(MEMORY_KEY, JSON.stringify(nextMem));
     } catch {
       // ignore
     }
@@ -270,7 +282,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
       : [{ agentId: targetAgentId, modelId: targetModelId, reasoning }, ...favorites].slice(0, 10);
     setFavorites(next);
     try {
-      localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
+      preferences.set(FAVORITES_KEY, JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -290,7 +302,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
   };
 
   const activeModelObj = getAgentModelItems(activeAgent).find((m) => m.id === modelId);
-  const triggerModelLabel = activeModelObj?.label || modelId || (isZh ? '暂无可用模型' : 'No models available');
+  const triggerModelLabel = activeModelObj?.label || modelId || emptyLabel || (isZh ? '暂无可用模型' : 'No models available');
   const visibleFavorites = favorites.flatMap(fav => {
     const ag = allAgents.find(a => a.id === fav.agentId);
     if (!ag?.installed || (ag.id === 'opentv-native' && unavailable.has(fav.modelId))) return [];
@@ -451,7 +463,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                     : (isZh ? '暂无可用模型' : 'No models available')}
                 </div>
               ) : (
-                modelItems.map((item) => {
+                modelItems.map((item, index) => {
                   const restricted = browsingAgent.id === 'opentv-native' && unavailable.has(item.id);
                   const isCurrent = agentId === browsingAgent.id && modelId === item.id;
                   const isFav = favorites.some(
@@ -459,7 +471,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
                   );
                   return (
                     <div
-                      key={item.id}
+                      key={`${item.id}:${index}`}
                       className={`otv-picker-model-row ${isCurrent ? 'is-active' : ''}`}
                     >
                       <Button variant="plain"
@@ -528,7 +540,7 @@ export const AgentModelPicker: React.FC<AgentModelPickerProps> = ({
             </div>
           )}
         </div>,
-        document.body,
+        use(PortalContainer) ?? document.body,
       )}
     </div>
   );

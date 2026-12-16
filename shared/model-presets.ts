@@ -1,4 +1,5 @@
-import type { CostTier, ModelDescriptor, ModelModality } from './types.ts';
+import { atlasUpscalerId } from './atlas-upscaler.ts';
+import type { CanvasNodeData, CostTier, ModelDescriptor, ModelModality, NodeType } from './types.ts';
 
 export const CURATED_MODELS: ModelDescriptor[] = [
   // ======================== TEXT / DIRECTOR / CODING ========================
@@ -674,6 +675,7 @@ export const CURATED_MODELS: ModelDescriptor[] = [
   },
   {
     id: 'atlascloud/image-upscaler',
+    capabilities: { outscales: [2, 3, 4] },
     name: 'AtlasCloud Image Upscaler',
     displayName: 'Image Upscaler · 图片超分',
     providerId: 'atlascloud',
@@ -692,13 +694,14 @@ export const CURATED_MODELS: ModelDescriptor[] = [
   },
   {
     id: 'atlascloud/video-upscaler',
+    capabilities: { resolutions: ['1080p', '2k'], defaultResolution: '1080p' },
     name: 'AtlasCloud Video Upscaler',
     displayName: 'Video Upscaler · 视频超分',
     providerId: 'atlascloud',
     providerKind: 'atlascloud',
     modality: 'video',
     categories: ['VIDEO-UPSCALE'],
-    description: 'Crisp temporal video upscaling to HD/4K ($0.018).',
+    description: 'Crisp temporal video upscaling to 1080p or 2K ($0.018).',
     costTier: 'budget-10x',
     priceUsd: 0.018,
     priceUnit: 'request',
@@ -915,14 +918,9 @@ export const CURATED_MODELS: ModelDescriptor[] = [
   },
 ];
 
-export const DEFAULT_MODEL_BY_MODALITY: Record<ModelModality, string> = {
-  text: 'deepseek-ai/deepseek-v4.1-flash',
-  image: 'google/nano-banana-3/text-to-image',
-  video: 'minimax/h3-developer/image-to-video',
-  audio: 'google/gemini-2.5-flash-tts',
-};
+export { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 
-export const MODEL_ALIASES: Record<string, string> = (() => {
+export const MODEL_ALIASES: Record<string, string> = /* @__PURE__ */ (() => {
   const map: Record<string, string> = {
     happywan: 'alibaba/happywan/image-to-video',
     h3: 'minimax/h3/image-to-video',
@@ -953,6 +951,17 @@ export const MODEL_ALIASES: Record<string, string> = (() => {
   return map;
 })();
 
+// Approximate pricing reference mapping for OpenDesign AMR / Link model IDs.
+const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
+  'doubao-seedance-2-5-260628': 'bytedance/seedance-2.5/image-to-video',
+  'doubao-seedance-2-5-flash-261115': 'bytedance/seedance-2.5-flash/image-to-video',
+  'kling-4.5-preview': 'kwaivgi/kling-v3.0-pro/image-to-video',
+  'seedream-5.0-flash': 'bytedance/seedream-v5.0-flash/text-to-image',
+  'seedream-5.0-pro': 'bytedance/seedream-v5.0-flash/text-to-image',
+  'seedream-5.5': 'bytedance/seedream-v5.0-flash/text-to-image',
+  'gpt-image-2': 'openai/gpt-image-2.6-flare/text-to-image',
+};
+
 export function resolveModelAlias(idOrAlias: string): string {
   const trimmed = idOrAlias.trim();
   if (!trimmed) return trimmed;
@@ -963,24 +972,139 @@ export function resolveModelAlias(idOrAlias: string): string {
 
 export function findCuratedModel(idOrAlias: string): ModelDescriptor | undefined {
   const resolved = resolveModelAlias(idOrAlias);
-  return CURATED_MODELS.find((m) => m.id === resolved);
+  return CURATED_MODELS.find((model) => model.id === resolved);
 }
 
-export function computeEstimatedCostUsd(
-  modelId: string,
-  opts: { durationSec?: number; count?: number } = {},
+export function atlasUpscalerForNode(
+  type: NodeType,
+  data: Pick<CanvasNodeData, 'model' | 'providerId' | 'mode'>,
+  models?: readonly ModelDescriptor[],
+) {
+  const id = atlasUpscalerId(type, data);
+  if (!id) return;
+  return models?.find(model => model.id === id && model.providerKind === 'atlascloud') ?? findCuratedModel(id);
+}
+
+export function validUpscaleSpec(model: ModelDescriptor, resolution: unknown, outscale?: unknown): boolean {
+  if (model.modality === 'image') {
+    return resolution === undefined && (model.capabilities?.outscales ?? []).some(scale => scale === (outscale ?? 2));
+  }
+  const target = resolution ?? '1080p';
+  return typeof target === 'string' && Boolean(model.capabilities?.resolutions?.some(
+    value => value.toLowerCase() === target.trim().toLowerCase(),
+  ));
+}
+
+export function findPricingModel(idOrAlias: string): ModelDescriptor | undefined {
+  const trimmed = idOrAlias.trim();
+  const bare = trimmed.startsWith('opendesign:') ? trimmed.slice('opendesign:'.length).trim() : trimmed;
+  const direct = findCuratedModel(bare);
+  if (direct) return direct;
+  const costMapped = OPENDESIGN_COST_MODEL_MAP[bare.toLowerCase()];
+  return costMapped ? CURATED_MODELS.find((m) => m.id === costMapped) : undefined;
+}
+
+function positiveFinite(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function isLiteModelId(id: string): boolean {
+  return /-lite(?:$|\/)/i.test(id.trim());
+}
+
+type GenerationQuantity = { durationSec?: number; count?: number; charCount?: number; totalTokens?: number; resolution?: string };
+type PricedModel = Pick<ModelDescriptor, 'modality' | 'priceUsd' | 'priceUnit' | 'priceUsdByResolution' | 'capabilities'> & { id?: string };
+
+export function audioPriceUnit(raw: string) {
+  const unit = raw.toLowerCase().replace(/[\s,_-]/g, '').replace(/^per/, '');
+  if (/^(?:1k|1000)char(?:acter)?s?$/.test(unit)) return '1k-chars';
+  if (/^char(?:acter)?s?$/.test(unit)) return 'character';
+  if (/^(?:s|sec(?:ond)?s?)$/.test(unit)) return 'second';
+  if (/^(?:audio)?min(?:ute)?s?$/.test(unit)) return 'minute';
+  if (/^(?:task|run|request)$/.test(unit)) return 'request';
+}
+
+export function audioPrice(priceUsd: number, unit: string): Pick<ModelDescriptor, 'priceUsd' | 'priceUnit'> {
+  const priceUnit = audioPriceUnit(unit);
+  if (!priceUnit || !Number.isFinite(priceUsd) || priceUsd <= 0) return {};
+  return priceUnit === 'minute' ? { priceUsd: priceUsd / 60, priceUnit: 'second' } : { priceUsd, priceUnit };
+}
+
+export function quoteModelGenerationCostUsd(
+  model: PricedModel,
+  opts: GenerationQuantity = {},
+): number | undefined {
+  const { priceUnit, modality, priceUsdByResolution, capabilities } = model;
+  const resolution = (opts.resolution ?? capabilities?.defaultResolution)?.trim().toLowerCase();
+  const checkSpec = priceUsdByResolution || (model.id && isLiteModelId(model.id));
+  if (checkSpec && resolution && capabilities?.resolutions?.length &&
+      !capabilities.resolutions.some(value => value.toLowerCase() === resolution)) return;
+  const priceUsd = priceUsdByResolution && resolution ? priceUsdByResolution[resolution] : model.priceUsd;
+  if (priceUsd === undefined || !Number.isFinite(priceUsd) || priceUsd <= 0) return;
+  const count = Math.max(1, positiveFinite(opts.count, 1));
+  let quantity = count;
+  switch (priceUnit) {
+    case 'character':
+    case '1k-chars':
+      if (opts.charCount === undefined || !Number.isSafeInteger(opts.charCount) || opts.charCount <= 0) return;
+      quantity *= opts.charCount / (priceUnit === '1k-chars' ? 1000 : 1);
+      break;
+    case 'second':
+      if (checkSpec && capabilities?.durations?.length && opts.durationSec !== undefined &&
+          !capabilities.durations.includes(opts.durationSec)) return;
+      quantity *= positiveFinite(opts.durationSec, modality === 'video' ? capabilities?.defaultDuration ?? 5 : 0);
+      break;
+    case '1m-tokens':
+      if (modality !== 'text') return;
+      quantity *= Math.max(500, positiveFinite(opts.totalTokens, 2000)) / 1_000_000;
+      break;
+    case 'image':
+      if (modality !== 'image') return;
+      break;
+    case 'request':
+      break;
+    default:
+      return;
+  }
+  const cost = priceUsd * quantity;
+  if (!Number.isFinite(cost) || cost <= 0) return;
+  if (modality === 'audio') return Number(cost.toPrecision(12));
+  return Number(cost.toFixed(priceUnit === '1m-tokens' ? 5 : 4));
+}
+
+export function computeEstimatedCostUsd(modelId: string, opts: GenerationQuantity = {}): number {
+  const model = findPricingModel(modelId);
+  return model ? quoteModelGenerationCostUsd(model, opts) ?? 0 : 0;
+}
+
+export function estimateModelGenerationCostUsd(
+  model: PricedModel & Pick<ModelDescriptor, 'id' | 'providerKind'>,
+  opts: GenerationQuantity & { actualCostUsd?: number } = {},
 ): number {
-  const model = findCuratedModel(modelId);
-  if (!model || model.priceUsd === undefined) return 0;
-  const count = opts.count ?? 1;
-  if (model.priceUnit === 'second') {
-    return Number((model.priceUsd * (opts.durationSec ?? 5) * count).toFixed(4));
+  if (typeof opts.actualCostUsd === 'number' && Number.isFinite(opts.actualCostUsd) && opts.actualCostUsd > 0) {
+    return Number(opts.actualCostUsd.toFixed(5));
   }
-  if (model.priceUnit === '1m-tokens') {
-    // Approximate 2k tokens per director/chat turn
-    return Number(((model.priceUsd / 1000) * 2 * count).toFixed(5));
+  if (model.modality === 'audio' || model.priceUsd !== undefined || model.priceUnit !== undefined || isLiteModelId(model.id)) {
+    return quoteModelGenerationCostUsd(model, opts) ?? 0;
   }
-  return Number((model.priceUsd * count).toFixed(4));
+
+  const fromCurated = computeEstimatedCostUsd(model.id, opts);
+  if (fromCurated > 0) return fromCurated;
+
+  if (model.providerKind === 'opendesign-account') {
+    const count = Math.max(1, positiveFinite(opts.count, 1));
+    switch (model.modality) {
+      case 'video':
+        return Number((0.045 * positiveFinite(opts.durationSec, 5) * count).toFixed(4));
+      case 'image':
+        return Number((0.02 * count).toFixed(4));
+      case 'text': {
+        const tokens = Math.max(500, positiveFinite(opts.totalTokens, 2000));
+        return Number(((0.5 / 1_000_000) * tokens * count).toFixed(5));
+      }
+    }
+  }
+  return 0;
 }
 
 export const FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC = 0.125; // Seedance 2.5 baseline

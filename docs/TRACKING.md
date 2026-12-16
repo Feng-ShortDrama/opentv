@@ -9,6 +9,7 @@
 - **SDK**：`@powerformer/lens@^0.1.7`（统一埋点 Facade，内部托管 `@powerformer/tracert@^0.10.1`）
   - 浏览器 / Electron Renderer：`@powerformer/lens/web`（`createWebLens`，独立懒加载分包 `vendor-tracking`；未配置 `spmA` 时零下载、零初始化；显式关闭 `fallbackSession` 与全量 DOM `autoClick`/`autoExpo`/`autoSubmit`/`autoChange`/`autoDeadClick` 以及 `webPerformance.resources`，通过 `tracker.extraConfig.beforeSend` 保障全事件 UTM 注入与脱敏兜底）
   - Node 服务端 / HTTP MCP / Stdio MCP：`@powerformer/lens/plugins/tracert/node`（`TracertNode`，避免污染 MCP stdio `stdout` 并完整保留 `context.attribution`）
+  - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数，挂载包不包含 SDK，也不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
 
@@ -41,7 +42,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
-- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除 `/api/events` SSE 与 `/api/tracking/config`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_clicked` 与后端 `work_created` / `generation_finished` / `export_finished` / `account_sign_in_result` 共享同一会话与归因链路。
+- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_clicked` 与后端 `work_created` / `generation_finished` / `export_finished` / `account_sign_in_result` 共享同一会话与归因链路。
 
 ### 隐私开关与防漏门禁
 
@@ -68,7 +69,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `work_created` | 业务事实 | Node 服务端 | 项目创建、模板实例化、本地目录关联或 `.opentv.zip` 导入成功 | [`server/index.ts`](../server/index.ts) | 发起创作数、入口来源分布、模板复用率 |
 | `generation_finished` | 业务事实 | Node 服务端 | 单个画布节点执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../nodes/:nid/run`） | 节点生成成功率、模型分布、耗时与估算成本 |
 | `workflow_run_finished` | 业务事实 | Node 服务端 | 画布整条工作流批量执行到达终态（`success` / `failure` / `cancelled`） | [`server/index.ts`](../server/index.ts)（`POST .../canvases/:cid/run`） | 端到端批量出片成功率与耗时 |
-| `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `GET .../export`） | 成片导出成功率与交付转化 |
+| `export_finished` | 业务事实 | Node 服务端 | FFmpeg 成片拼接（`video_stitch`）或项目归档导出（`project_zip`）到达终态 | [`server/index.ts`](../server/index.ts)（`POST .../stitch`, `POST .../export 或 GET .../export?wait=1`） | 成片导出成功率与交付转化 |
 | `turn_finished` | 业务事实 | Node 服务端 | Agent 会话单轮对话到达终态（`success` / `failure`） | [`server/index.ts`](../server/index.ts)（`POST .../agent/sessions/:sid/messages`） | Agent 对话成功率与各 Agent/模式占比 |
 | `tool_call_finished` | 业务事实 | Node 服务端 / Stdio MCP | 全部 MCP 工具任意一次调用返回（`success` / `failure`） | [`server/mcp/tools.ts`](../server/mcp/tools.ts)（`callOpenTvMcpTool`） | MCP 工具调用分布、成功率与外部 Agent 生态渗透 |
 
@@ -101,6 +102,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `account` | `signout_click` | — | 点击退出登录 |
 | `pricing_modal` | `open_pricing` / `open_upgrade` / `open_recharge` | `target`、`source_product`（`'opentv'`）、`hook_id`、`entry_id`、`entry_occurred_at`、`od_entry_source`、`outbound_utm_source`、`outbound_utm_medium`、`outbound_utm_campaign` | Pricing 弹窗跳转官网套餐 / 升级订阅 / 积分充值 |
 | `settings_account` | `open_go` / `open_console` | 同上 | 设置中心 → 账号页跳转 OpenDesign Go / 账号账单控制台 |
+| `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
 | `settings_usage` | `manage_subscription` / `open_recharge` | 同上 | 设置中心 → 订阅与用量页跳转官网套餐 / 订阅管理 / 积分充值 |
 
 ### 4.3 服务端与 MCP 终态事件私参
@@ -135,7 +137,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 - **`export_finished`**
   - `export_kind`: `'video_stitch' | 'project_zip'`（必填）
   - `duration_ms`: `number`（必填）
-  - `outcome`: `'success' | 'failure'`（必填）
+  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）
   - `clip_count`: `number`（可选，仅 `video_stitch`）
   - `has_subtitles`: `boolean`（可选，仅 `video_stitch`）
   - `error_category`: `string`（可选，同上）
@@ -217,6 +219,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 - **隐私退化规则**：当用户关闭遥测开关、开启 DNT/GPC、或环境强制关闭遥测时，`AttributedOutboundLink` 响应退化为干净目标 URL（不附带任何 `od_*` / `utm_*` 追踪参数），且点击不发送任何埋点。
 - **闭集 `OPENTV_HOOK_IDS` 清单**：
   - 定价入口：`home_banner_pricing`、`sidebar_pricing`、`canvas_header_pricing`、`settings_usage_pricing`
+  - 内置 Agent 计费错误：`agent_topup`、`agent_upgrade`。只接受校验通过的 OpenDesign HTTPS 地址，清除原有归因参数后再按用户授权生成链接。
   - 定价弹窗转化：`pricing_modal_plans`、`pricing_modal_upgrade`、`pricing_modal_recharge`、`pricing_modal_signin`
   - 设置中心账号与订阅：`settings_account_signin`、`settings_account_console`、`settings_subscription_manage`、`settings_subscription_recharge`
   - MCP 登录入口：`mcp_account_signin`（`surface=external_mcp`）。`opentv_account_login` 和 `opentv_account_status` 每次调用各记录一次 `tool_call_finished`。仅发起登录的调用绑定 `account_sign_in_result`，已登录、复用流程及轮询不重复计数。授权链接、凭据和 vela 输出不得上报。
@@ -253,6 +256,7 @@ node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracki
 4. 服务端 & MCP 上报、跨端 `X-Tracert-*` + `X-OpenTV-Utm-*` 透传、DNT 请求头拦截、`account_sign_in_result` `entry_id` 串联与 `/api/settings` 开关动态启停；
 5. 出站 Pricing / Go / 升级 / 充值链接归因参数、关闭遥测退化为干净 URL、以及 `README.md` / `README.zh-CN.md` / `install.md` 外链规范检查；
 6. Headless Chrome 实测未配置时零加载 `vendor-tracking` chunk、入站 UTM 落盘与二次访问 `first_touch` 保持不变、Pricing 链接 `od_entry_id` 与 `element_clicked.entry_id` 严格一致并自动轮换、关闭开关后清除 UTM 存储且链接退化为干净 URL。
+7. Headless Chrome 拦截并延迟加载 `vendor-tracking`，确认加载期间的点击在 SDK 就绪后只上报一次。等待授权时最多缓存 50 条已脱敏事件，授权通过后的 SDK 加载期间按顺序缓存并回放。禁用、撤回授权或初始化失败时清空缓存。
 
 ### 手动联调（使用默认 `spmA=9`）
 

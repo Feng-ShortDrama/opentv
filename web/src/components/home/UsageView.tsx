@@ -1,10 +1,19 @@
-import { useEffect, useMemo } from 'react';
-import { ArrowRight, ChevronRight, Crown, Gem, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Building2, ChevronRight, Crown, Gem, RefreshCw, Wallet } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { CURATED_MODELS } from '@shared/model-presets';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { Button } from 'open-design-ui/button';
+import { HostedBillingSummary } from '../common/HostedBillingSummary';
+import { SelectDropdown } from '../common/SelectDropdown';
+import {
+  formatPlanTierLabel,
+  formatUsd,
+  formatWorkspaceOptionLabel,
+  formatWorkspaceScope,
+} from '../../utils/accountBilling';
 
 const MODALITY_VIZ_COLORS = [
   'var(--otv-viz-1)',
@@ -59,7 +68,11 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const projects = useAppStore((s) => s.projects);
   const models = useAppStore((s) => s.models);
   const refreshUsageAnalytics = useAppStore((s) => s.refreshUsageAnalytics);
+  const refreshAccount = useAppStore((s) => s.refreshAccount);
+  const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
+  const pushToast = useAppStore((s) => s.pushToast);
   const openModal = useAppStore((s) => s.openModal);
+  const [cloudBusy, setCloudBusy] = useState(false);
 
   useEffect(() => {
     void refreshUsageAnalytics();
@@ -103,11 +116,33 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const topModels = summary.byModel.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
 
-  const tierLabel = accountStatus?.signedIn
-    ? 'OpenDesign Cloud'
+  const pricing = useAppStore(showPricing);
+  const scope = formatWorkspaceScope(accountStatus, isZh);
+  const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
+  const billing = accountStatus?.billing;
+  const workspaces = accountStatus?.workspaces ?? [];
+  const activeWorkspaceId =
+    accountStatus?.workspaceId ??
+    accountStatus?.activeWorkspace?.workspaceId ??
+    workspaces[0]?.workspaceId ??
+    '';
+
+  const plan = useAppStore(selectPlan);
+  const standalone = useAppStore(s => s.standalone);
+  const tierLabel = !standalone ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter : accountStatus?.signedIn
+    ? `${planLabel ? `OpenDesign ${planLabel}` : 'OpenDesign Cloud'} · ${scope.shortBadge}`
     : isZh
       ? '开源本地版'
       : 'Local Studio';
+
+  const handleRefreshAll = async () => {
+    setCloudBusy(true);
+    await Promise.all([
+      refreshUsageAnalytics(),
+      accountStatus?.signedIn ? refreshAccount(true) : Promise.resolve(null),
+    ]);
+    setCloudBusy(false);
+  };
 
   return (
     <div className="otv-usage-root" data-testid="usage-view">
@@ -118,18 +153,19 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <p className="otv-page-subtitle">{t.usage.subtitle}</p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-btn otv-btn-gold"
               onClick={() => openModal('pricing')}
             >
               <Gem size={13} />
               <span>{t.app.memberCenter}</span>
-            </Button>
+            </Button>)}
             <Button variant="plain"
               type="button"
               className="otv-btn"
-              onClick={() => void refreshUsageAnalytics()}
+              disabled={cloudBusy}
+              onClick={() => void handleRefreshAll()}
             >
               <RefreshCw size={13} />
               <span>{t.app.refresh}</span>
@@ -138,14 +174,171 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
         </div>
       )}
 
+      {/* OpenDesign Cloud Workspace & Live Balance (Separate from Local Project Estimates) */}
+      {!standalone && accountStatus?.signedIn && pricing && (
+        <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
+          <HostedBillingSummary balanceTestId="usage-cloud-balance" />
+        </section>
+      )}
+      {standalone && accountStatus?.signedIn && (
+        <section className="otv-modality-panel" data-testid="usage-cloud-billing-card">
+          <div
+            className="otv-section-head"
+            style={{ flexWrap: 'wrap', gap: 'var(--od-space-10)' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+              <h2 className="otv-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                <Wallet size={14} aria-hidden="true" />
+                <span>{isZh ? 'OpenDesign 云端工作区与余额' : 'OpenDesign Cloud Workspace & Balance'}</span>
+              </h2>
+              <span
+                className={scope.isTeam ? 'otv-badge otv-badge-accent' : 'otv-badge'}
+                data-testid="usage-workspace-badge"
+              >
+                <Building2 size={11} aria-hidden="true" />
+                <span>
+                  {scope.isTeam
+                    ? isZh
+                      ? `团队 · ${scope.displayName}`
+                      : `Team · ${scope.displayName}`
+                    : scope.kindLabel}
+                </span>
+              </span>
+              {planLabel && <span className="otv-badge">{planLabel}</span>}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+              {workspaces.length > 0 && (
+                <SelectDropdown
+                  size="md"
+                  placement="bottom-end"
+                  disabled={cloudBusy}
+                  style={{ minWidth: 190, maxWidth: 260 }}
+                  value={activeWorkspaceId}
+                  testId="usage-workspace-select"
+                  ariaLabel={isZh ? '切换计费工作区' : 'Switch billing workspace'}
+                  onValueChange={async (nextWorkspaceId) => {
+                    if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
+                    setCloudBusy(true);
+                    const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
+                    setCloudBusy(false);
+                    if (updated) {
+                      const nextScope = formatWorkspaceScope(updated, isZh);
+                      const balText = updated.billing
+                        ? ` (${formatUsd(updated.billing.balanceUsd)})`
+                        : '';
+                      pushToast(
+                        isZh
+                          ? `已切换至${nextScope.kindLabel}「${nextScope.displayName}」${balText}`
+                          : `Switched to ${nextScope.kindLabel}: ${nextScope.displayName}${balText}`,
+                        'success',
+                      );
+                    }
+                  }}
+                  options={workspaces.map((ws) => ({
+                    value: ws.workspaceId,
+                    label: formatWorkspaceOptionLabel(ws, isZh),
+                  }))}
+                />
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                loading={cloudBusy}
+                data-testid="usage-refresh-cloud-btn"
+                icon={cloudBusy ? undefined : <RefreshCw size={12} aria-hidden="true" />}
+                onClick={() => void handleRefreshAll()}
+              >
+                <span>{isZh ? '刷新余额' : 'Refresh balance'}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="otv-kpi-strip">
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">
+                {scope.isTeam
+                  ? isZh
+                    ? `云端可用余额（${scope.displayName}）`
+                    : `Cloud Balance (${scope.displayName})`
+                  : isZh
+                    ? '云端可用余额（个人空间）'
+                    : 'Cloud Balance (Personal)'}
+              </span>
+              <div className="otv-kpi-value" data-testid="usage-cloud-balance">
+                {billing ? formatUsd(billing.balanceUsd) : '—'}
+              </div>
+              <span className="otv-kpi-sub">
+                {billing
+                  ? isZh
+                    ? 'OpenDesign 云端实时可用余额（独立于本地估算）'
+                    : 'Live OpenDesign cloud balance (separate from local estimates)'
+                  : accountStatus.billingSyncWarning
+                    ? isZh
+                      ? '云端余额暂未同步，请点击「刷新余额」重试'
+                      : 'Balance sync failed — click Refresh balance'
+                    : isZh
+                      ? '点击「刷新余额」拉取实时额度'
+                      : 'Click Refresh balance to sync live quota'}
+              </span>
+            </div>
+
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">
+                {isZh ? '当前计费主体' : 'Active Billing Scope'}
+              </span>
+              <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
+                {scope.displayName}
+              </div>
+              <span className="otv-kpi-sub">
+                {scope.isTeam
+                  ? isZh
+                    ? `团队共享计费${accountStatus.workspaceRole ? ` · ${accountStatus.workspaceRole}` : ''}`
+                    : `Team billing${accountStatus.workspaceRole ? ` · ${accountStatus.workspaceRole}` : ''}`
+                  : isZh
+                    ? `个人账号 · ${accountStatus.email ?? 'OpenDesign'}`
+                    : `Personal · ${accountStatus.email ?? 'OpenDesign'}`}
+              </span>
+            </div>
+
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">
+                {isZh ? '套餐与积分构成' : 'Plan & Credit Breakdown'}
+              </span>
+              <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
+                {planLabel ?? (isZh ? '按量计费' : 'Pay-as-you-go')}
+              </div>
+              <span className="otv-kpi-sub">
+                {billing &&
+                (billing.subscriptionCreditsUsd !== undefined ||
+                  billing.rechargeCreditsUsd !== undefined)
+                  ? isZh
+                    ? `套餐 ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · 非订阅/充值 ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
+                    : `Plan ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · Credits ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
+                  : billing?.planStatus
+                    ? isZh
+                      ? `订阅状态：${billing.planStatus}${billing.billingInterval ? ` (${billing.billingInterval})` : ''}`
+                      : `Status: ${billing.planStatus}${billing.billingInterval ? ` (${billing.billingInterval})` : ''}`
+                    : isZh
+                      ? '按当前所选工作区权限计费'
+                      : 'Billed under active workspace permissions'}
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Top Executive KPI Strip + Black-Card Savings Pass */}
       <div className="otv-usage-top-grid">
         <div className="otv-kpi-strip">
           <div className="otv-kpi-cell">
             <span className="otv-kpi-label">{t.usage.totalSpend}</span>
-            <div className="otv-kpi-value">${summary.totalCostUsd.toFixed(4)}</div>
+            <div className="otv-kpi-value" data-testid="usage-local-spend">
+              ${summary.totalCostUsd.toFixed(4)}
+            </div>
             <span className="otv-kpi-sub">
-              {isZh ? '本地项目实时累计' : 'Across all local projects'}
+              {isZh ? '本地画布估算累计（非云端余额）' : 'Estimated local spend (not cloud balance)'}
             </span>
           </div>
 
@@ -193,14 +386,14 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
           <div className="otv-savings-pass-foot">
             <span>{tierLabel}</span>
-            <Button variant="plain"
+            {pricing && (<Button variant="plain"
               type="button"
               className="otv-savings-pass-link"
               onClick={() => openModal('pricing')}
             >
               <span>{isZh ? '查看会员权益' : 'View privileges'}</span>
               <ArrowRight size={12} />
-            </Button>
+            </Button>)}
           </div>
         </div>
       </div>

@@ -1,48 +1,111 @@
-import { useRef, type ReactElement } from 'react';
+import { Fragment, use, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { Check, Search, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useI18n } from '../../store/useAppStore';
+import { PortalContainer } from '../../productRoot';
+import { useI18n } from '../../store/useI18n';
 import type { SelectDropdownOption, SelectDropdownProps } from './SelectDropdown';
 
 interface ModelPickerProps extends SelectDropdownProps {
   trigger: ReactElement;
+  defaultId: string;
+  historyKey: string;
 }
 
-function matchesModel(model: SelectDropdownOption, query: string) {
-  const term = query.trim().toLowerCase();
-  return model.label.toLowerCase().includes(term) || model.value.toLowerCase().includes(term);
+// Each mount owns a fresh portal. Keep history across page changes without
+// persisting account-specific choices or sharing them with another mount.
+const hostedHistory = new WeakMap<HTMLElement, Map<string, string[]>>();
+
+function readRecent(key: string): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(ids) ? ids.filter(id => typeof id === 'string').slice(0, 3) : [];
+  } catch {
+    return [];
+  }
 }
 
-export function ModelPicker({ trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled }: ModelPickerProps) {
-  const t = useI18n();
+export function ModelPicker({
+  trigger, options, value, onValueChange, placement, ariaLabel, testId, disabled, defaultId, historyKey,
+}: ModelPickerProps) {
+  const t = useI18n().home;
+  const portal = use(PortalContainer);
   const input = useRef<HTMLInputElement>(null);
-  const results = useRef<HTMLDivElement>(null);
+  const [recent, setRecent] = useState<string[]>(() => portal
+    ? hostedHistory.get(portal)?.get(historyKey) ?? []
+    : readRecent(historyKey));
+  const [provider, setProvider] = useState<string>();
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
   const selected = options.find(item => item.value === value) ?? null;
+  const defaultModel = options.find(item => item.value === defaultId && !item.disabled);
+  const shortcuts = [defaultModel, ...recent.filter(id => id !== defaultId)
+    .map(id => options.find(item => item.value === id && !item.disabled))]
+    .filter((item): item is SelectDropdownOption => !!item);
+  const overview = !term && !provider;
+  // Keep small catalogs directly selectable without a second navigation step.
+  const grouped = options.length > 6;
+  const groups = useMemo(() => {
+    const byProvider = new Map<string, SelectDropdownOption[]>();
+    for (const item of options) {
+      const name = item.provider || t.allModels;
+      const group = byProvider.get(name);
+      if (group) group.push(item);
+      else byProvider.set(name, [item]);
+    }
+    return byProvider;
+  }, [options, t.allModels]);
+
+  // Search always covers the entire catalog, even when browsing one provider.
+  const items = term
+    ? options.filter(item => item.label.toLowerCase().includes(term) || item.value.toLowerCase().includes(term)
+      || item.provider?.toLowerCase().includes(term))
+    : provider ? groups.get(provider) ?? []
+    : grouped ? shortcuts : [...shortcuts, ...options.filter(item => !shortcuts.includes(item))];
+
+  function browse(name?: string) {
+    setProvider(name);
+    input.current?.focus();
+  }
+
+  function select(item: SelectDropdownOption | null) {
+    if (!item || item.disabled || item.value === value) return;
+    if (item.value !== defaultId) {
+      const next = [item.value, ...recent.filter(id => id !== item.value)].slice(0, 3);
+      setRecent(next);
+      if (portal) {
+        const history = hostedHistory.get(portal) ?? new Map<string, string[]>();
+        history.set(historyKey, next);
+        hostedHistory.set(portal, history);
+      } else {
+        try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
+      }
+    }
+    onValueChange(item.value);
+  }
+
   return (
     <Combobox.Root<SelectDropdownOption>
-      items={options}
+      items={items}
       value={selected}
       disabled={disabled}
-      filter={matchesModel}
-      onOpenChangeComplete={open => {
-        const list = results.current;
-        if (!open || !list || input.current?.value) return;
-        const row = list.querySelector<HTMLElement>('[data-selected]');
-        if (row) {
-          const offset = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
-          list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
+      filter={null}
+      inputValue={query}
+      onInputValueChange={setQuery}
+      onOpenChange={open => {
+        if (!open) {
+          setProvider(undefined);
+          setQuery('');
         }
       }}
       isItemEqualToValue={(a, b) => a.value === b.value}
       itemToStringLabel={item => item.label}
       itemToStringValue={item => item.value}
-      onValueChange={item => {
-        if (item && item.value !== value) onValueChange(item.value);
-      }}
+      onValueChange={select}
     >
       <Combobox.Trigger render={trigger} />
-      <Combobox.Portal>
+      <Combobox.Portal container={portal}>
         <Combobox.Positioner
           className="otv-od-positioner" sideOffset={6} collisionPadding={8}
           align={placement === 'bottom-end' ? 'end' : 'start'}
@@ -55,26 +118,57 @@ export function ModelPicker({ trigger, options, value, onValueChange, placement,
           >
             <div className="otv-search-wrap">
               <Search size={15} aria-hidden="true" />
-              <Combobox.Input ref={input} placeholder={t.home.searchModels} aria-label={t.home.searchModels} />
+              <Combobox.Input ref={input} placeholder={t.searchModels} aria-label={t.searchModels} />
               <Combobox.Clear render={
                 <IconButton type="button" variant="ghost" size="xs"
-                  aria-label={t.home.clearSearch} icon={<X size={14} aria-hidden="true" />} />
+                  aria-label={t.clearSearch} icon={<X size={14} aria-hidden="true" />} />
               } />
             </div>
-            <Combobox.Empty className="otv-model-empty">{t.home.noModelsFound}</Combobox.Empty>
-            <Combobox.List ref={results} className="otv-model-results" aria-label={ariaLabel}>
-              {(item: SelectDropdownOption, index) => (
-                <Combobox.Item
-                  key={item.value} value={item} index={index} disabled={item.disabled}
-                  className="otv-model-option"
-                  data-testid={testId ? `${testId}-option-${item.value}` : undefined}
-                  title={item.label}
-                >
-                  <span className="otv-select-option-label">{item.label}</span>
-                  <Combobox.ItemIndicator><Check size={14} aria-hidden="true" /></Combobox.ItemIndicator>
-                </Combobox.Item>
+            {provider && !term && (
+              <Button type="button" variant="ghost" size="sm" className="otv-model-provider"
+                onClick={() => browse()} aria-label={t.backToModels}>
+                <ChevronLeft size={14} aria-hidden="true" />{provider}
+              </Button>
+            )}
+            <div className="otv-model-scroll" key={term ? 'search' : provider ?? 'overview'}>
+              <Combobox.Empty className="otv-model-empty">{t.noModelsFound}</Combobox.Empty>
+              <Combobox.List className="otv-model-results" aria-label={ariaLabel}>
+                {(item: SelectDropdownOption, index) => (
+                  <Fragment key={item.value}>
+                    {overview && index === 1 && shortcuts.length > 1 && <div className="otv-model-heading">{t.recentModels}</div>}
+                    {overview && index === shortcuts.length && <div className="otv-model-heading">{t.allModels}</div>}
+                    <Combobox.Item
+                      value={item} index={index} disabled={item.disabled}
+                      className="otv-model-option"
+                      data-testid={testId ? `${testId}-option-${item.value}` : undefined}
+                      title={item.label}
+                    >
+                      <span className="otv-select-option-label">{item.label}</span>
+                      {overview && item === defaultModel && <span className="otv-model-default">{t.defaultModel}</span>}
+                      {term && groups.size > 1 && (
+                        <span className="otv-model-source">{item.provider}</span>
+                      )}
+                      <Combobox.ItemIndicator>
+                        <Check size={13} aria-hidden="true" className="otv-select-option-check" />
+                      </Combobox.ItemIndicator>
+                    </Combobox.Item>
+                  </Fragment>
+                )}
+              </Combobox.List>
+              {overview && grouped && (
+                <>
+                  <div className="otv-model-heading">{t.allModels} · {options.length}</div>
+                  {Array.from(groups, ([name, models]) => (
+                    <Button type="button" key={name} variant="ghost" size="sm" className="otv-model-provider"
+                      onClick={() => browse(name)}>
+                      <span className="otv-select-option-label">{name}</span>
+                      <span className="otv-model-count">{models.length}</span>
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </Button>
+                  ))}
+                </>
               )}
-            </Combobox.List>
+            </div>
           </Combobox.Popup>
         </Combobox.Positioner>
       </Combobox.Portal>

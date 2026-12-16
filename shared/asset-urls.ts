@@ -1,3 +1,4 @@
+import { standaloneApiPrefix } from './api-prefix.ts';
 import type { AssetRef } from './types.ts';
 
 type AssetLocation = Pick<AssetRef, 'relativePath' | 'url' | 'sourceProjectId'>;
@@ -39,7 +40,7 @@ export function localAssetLocation(asset: AssetLocation) {
 export function buildAssetUrl(
   projectId: string | null | undefined,
   asset: AssetLocation | string,
-  apiBase = '/api',
+  apiBase = standaloneApiPrefix,
 ): string {
   if (typeof asset === 'string' && isExternalAssetUrl(asset)) return asset;
   const ref = typeof asset === 'string' ? { relativePath: asset } : asset;

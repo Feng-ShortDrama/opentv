@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { Button, type ButtonSize } from 'open-design-ui/button';
 import { ModelPicker } from './ModelPicker';
@@ -15,11 +16,12 @@ export interface SelectDropdownOption {
   value: string;
   label: string;
   shortLabel?: string;
+  provider?: string;
   disabled?: boolean;
 }
 
 export interface SelectDropdownProps {
-  searchableModel?: boolean;
+  searchableModel?: { defaultId: string; historyKey: string };
   onOpen?: () => void;
   value: string;
   options: ReadonlyArray<SelectDropdownOption>;
@@ -76,12 +78,13 @@ export function SelectDropdown(props: SelectDropdownProps) {
     </Button>
   );
 
-  if (props.searchableModel) return <ModelPicker {...props} trigger={trigger} />;
+  if (props.searchableModel) return <ModelPicker key={props.searchableModel.historyKey} {...props} {...props.searchableModel} trigger={trigger} />;
 
   return (
     <Dropdown onOpenChange={open => { if (open) props.onOpen?.(); }}>
       <DropdownTrigger render={trigger} />
       <DropdownContent
+        container={use(PortalContainer)}
         placement={placement}
         sideOffset={4}
         positionerClassName="otv-od-positioner"

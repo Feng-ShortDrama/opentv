@@ -18,6 +18,7 @@ import {
   alignSequentialAudioTracks,
   probeMedia,
   resolveMediaBinaries,
+  videoEncoderArgs,
   stitchClips,
 } from '../server/media/ffmpeg.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
@@ -147,7 +148,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     const wav1 = path.join(tmp, 'a1.wav');
     await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#112233:s=256x256:d=0.1', '-frames:v', '1', png1]);
     await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#332211:s=256x256:d=0.1', '-frames:v', '1', png2]);
-    await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#223344:s=256x256:d=1.0:r=24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', vid1]);
+    await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=#223344:s=256x256:d=1.0:r=24', ...await videoEncoderArgs(ffmpeg, 256, 256, 24), '-pix_fmt', 'yuv420p', vid1]);
     await execFileAsync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.0', wav1]);
 
     const refAsset1 = await store.saveAssetBuffer(project.id, {
@@ -281,7 +282,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: srcAudNode.id, target: lipsyncNode.id });
     await executor.runNode(project.id, 'canvas-1', lipsyncNode.id);
     const lipCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
-    assert.equal(lipCall.payload.model, 'veed/lipsync');
+    assert.equal(lipCall.payload.model, undefined);
+    assert.equal(lipCall.payload.mode, 'lipsync');
     assert.ok(lipCall.payload.videoPath);
     assert.ok(lipCall.payload.audioPath);
 
@@ -292,7 +294,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: imgNode.id, target: upscaleNode.id });
     await executor.runNode(project.id, 'canvas-1', upscaleNode.id);
     const upCall = recordedCalls.filter((c) => c.op === 'image').pop()!;
-    assert.equal(upCall.payload.model, 'atlascloud/image-upscaler');
+    assert.equal(upCall.payload.model, undefined);
+    assert.equal(upCall.payload.mode, 'upscale');
 
     const { node: extendNode } = await store.addNode(project.id, 'canvas-1', {
       type: 'video',
@@ -301,7 +304,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: srcVidNode.id, target: extendNode.id });
     await executor.runNode(project.id, 'canvas-1', extendNode.id);
     const extCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
-    assert.equal(extCall.payload.model, 'alibaba/happywan/video-extend');
+    assert.equal(extCall.payload.model, undefined);
+    assert.equal(extCall.payload.mode, 'video-extend');
     assert.ok(extCall.payload.videoPath);
 
     const { node: imgEndNode } = await store.addNode(project.id, 'canvas-1', {
@@ -316,9 +320,18 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     await store.connectNodes(project.id, 'canvas-1', { source: imgEndNode.id, target: flfNode.id });
     await executor.runNode(project.id, 'canvas-1', flfNode.id);
     const flfCall = recordedCalls.filter((c) => c.op === 'video').pop()!;
-    assert.equal(flfCall.payload.model, 'black-forest-labs/flux-3/first-last-frame-to-video');
+    assert.equal(flfCall.payload.model, undefined);
+    assert.equal(flfCall.payload.mode, 'first-last-frame');
     assert.ok(flfCall.payload.firstFramePath);
     assert.ok(flfCall.payload.lastFramePath);
+
+    // ProviderService.resolveModel selects mode-specific AtlasCloud defaults when AtlasCloud BYOK is configured
+    const modeProviders = new ProviderService(path.join(tmp, 'mode-providers.json'));
+    await modeProviders.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: 'test-atlas-key' });
+    assert.equal((await modeProviders.resolveModel(undefined, 'video', undefined, undefined, { mode: 'lipsync' })).model.id, 'veed/lipsync');
+    assert.equal((await modeProviders.resolveModel(undefined, 'image', undefined, undefined, { mode: 'upscale' })).model.id, 'atlascloud/image-upscaler');
+    assert.equal((await modeProviders.resolveModel(undefined, 'video', undefined, undefined, { mode: 'extend' })).model.id, 'alibaba/happywan/video-extend');
+    assert.equal((await modeProviders.resolveModel(undefined, 'video', undefined, undefined, { mode: 'first_last_frame', hasFirstFrame: true, hasLastFrame: true })).model.id, 'black-forest-labs/flux-3/first-last-frame-to-video');
 
     // AbortController job cancellation
     const { node: cancelNode } = await store.addNode(project.id, 'canvas-1', {
@@ -388,7 +401,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
       };
       assert.ok(tplList.templates.length >= 4, 'Expected >=4 built-in templates');
 
-      const tplProjRes = await fetch(`${baseUrl}/api/projects/from-template`, {
+      const tplProjRes = await fetch(`${baseUrl}/api/projects/from-template?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ templateId: 'tpl-short-drama-9x16', name: 'Template Drama' }),
@@ -416,7 +429,7 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
       assert.equal(delTplRes.status, 200);
 
       // SC-02 live extract-entities endpoint
-      const extRes = await fetch(`${baseUrl}/api/projects/${tplProj.project.id}/extract-entities`, {
+      const extRes = await fetch(`${baseUrl}/api/projects/${tplProj.project.id}/extract-entities?wait=1`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

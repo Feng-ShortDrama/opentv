@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { PortalContainer } from "../../productRoot";
+import { getHost, titleBar } from '../../host';
+import { use, useEffect, useState } from 'react';
 import {
   ArrowRight,
+  ChevronDown,
   GitBranch,
   Home,
   MessageSquare,
@@ -9,12 +12,14 @@ import {
 } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
+import { ProjectSwitcher } from '@/components/chrome/ProjectSwitcherEntry';
 import { IconButton } from 'open-design-ui/icon-button';
 import GitHubIcon from 'open-design-ui/icons/github-fill';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath, pathToHomeTab } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
-import { ProjectSwitcher, useProjectActions } from './ProjectSwitcher';
+import { confirmCanvasLeave, showPricing, useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { useProjectActions } from './ProjectActions';
 
 // Private builds can provide a count without exposing a GitHub token.
 const starSnapshot = import.meta.env.VITE_OPENTV_GITHUB_STARS;
@@ -37,17 +42,19 @@ function getGitHubStars() {
 }
 
 function GitHubStarLink() {
+  const mounted = use(PortalContainer) !== undefined;
   const locale = useAppStore((s) => s.locale);
   const [stars, setStars] = useState<number | undefined>(
     /^\d+$/.test(starSnapshot) ? Number(starSnapshot) : undefined,
   );
   useEffect(() => {
+    if (mounted) return;
     let active = true;
     void getGitHubStars().then(count => {
       if (active && count !== undefined) setStars(count);
     });
     return () => { active = false; };
-  }, []);
+  }, [mounted]);
 
   const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenTV 点 Star' : 'Star OpenTV on GitHub';
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
@@ -67,11 +74,6 @@ function GitHubStarLink() {
   );
 }
 
-interface DesktopHint {
-  platform?: 'darwin' | 'win32' | 'linux';
-  insetLeft?: number;
-}
-
 export function ProjectTabBar() {
   const t = useI18n();
   const location = useLocation();
@@ -86,20 +88,14 @@ export function ProjectTabBar() {
   const openProjectIds = useAppStore((s) => s.openProjectIds);
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
 
-  const desktop = (window as unknown as { __OPENTV_DESKTOP__?: DesktopHint }).__OPENTV_DESKTOP__;
   const parsedWorkspace = parseWorkspacePath(location.pathname);
-  const isElectron =
-    Boolean(desktop) ||
-    (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('electron'));
+  const host = getHost();
+  const windowInsets = host.available(titleBar) ? host.insets : undefined;
 
-  const windowInsets: React.CSSProperties | undefined = isElectron
-    ? desktop?.platform === 'win32'
-      ? { paddingRight: 138 }
-      : { paddingLeft: desktop?.insetLeft ?? 76 }
-    : undefined;
-
-  const handleCloseTab = (pid: string) => {
+  const handleCloseTab = async (pid: string) => {
+    if (useAppStore.getState().activeProjectId === pid && !await confirmCanvasLeave()) return;
     const result = closeProjectTab(pid);
     if (!result.wasActive) return;
     if (result.nextProjectId) {
@@ -110,7 +106,7 @@ export function ProjectTabBar() {
   };
 
   // Keep space for window controls when the desktop title bar has no announcement.
-  const sidebarOnly = homeTab && !isHome && (!isElectron || showAnnouncement)
+  const sidebarOnly = homeTab && !isHome && (!windowInsets || showAnnouncement)
     && !projects.some(project => openProjectIds.includes(project.id));
 
   const tabBar = (
@@ -194,7 +190,24 @@ export function ProjectTabBar() {
       </div>
 
       <div className="otv-row1-right">
-        {!homeTab && <ProjectSwitcher />}
+        {!homeTab && (
+        <ProjectSwitcher
+          creating={busy}
+          handleQuickNew={handleQuickNew}
+          navigateToProject={navigateToProject}
+          trigger={
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              title={t.app.projectSwitcher}
+              aria-label={t.app.projectSwitcher}
+              icon={<ChevronDown size={14} strokeWidth={1.7} aria-hidden="true" />}
+              data-testid="tab-switcher-btn"
+            />
+          }
+        />
+        )}
         {isHome && <GitHubStarLink />}
 
         {parsedWorkspace && (
@@ -220,7 +233,14 @@ export function ProjectTabBar() {
         <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
             <span className="otv-announcement-copy">{t.home.announcement}</span>
-            <Button type="button" variant="ghost" size="xs" onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={!pricing}
+              title={pricing ? undefined : t.app.hostBillingUnavailable}
+              onClick={() => openModal('pricing', undefined, 'home_banner_pricing')}
+            >
               {t.home.viewModels}
               <ArrowRight size={13} aria-hidden="true" />
             </Button>

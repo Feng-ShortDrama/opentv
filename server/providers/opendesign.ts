@@ -22,15 +22,22 @@ import type {
   ModelModality,
   ModelOutputProfile,
   ModelParamSpec,
+  OpenDesignBillingOverview,
+  OpenDesignWorkspaceSummary,
+  OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
+import { audioPrice, audioPriceUnit, isLiteModelId } from '../../shared/model-presets.ts';
 import {
+  canonicalizeVideoMode,
   findResolutionMatch,
   getActiveImageProfiles,
   getAllowedDurations,
   getAllowedResolutions,
   isVideoResolution,
   normalizeImageResolution,
+  openDesignModelSupportsRequest,
   pickClosestDuration,
+  resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
 import { videoFrameReferenceError } from '../../shared/node-validation.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
@@ -46,10 +53,20 @@ import { mimeTypeFromPath } from './atlascloud.ts';
 const execFileAsync = promisify(execFile);
 
 export const OPENDESIGN_API_URL = 'https://amr-api.open-design.ai';
-export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true';
+export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
+export const OPENDESIGN_WORKSPACES_PATH = '/api/v1/workspaces';
+export const OPENDESIGN_BILLING_SUMMARY_PATH = '/api/v1/billing/summary';
+export const OPENDESIGN_WORKSPACE_HEADER = 'x-vela-workspace-id';
 
 const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
+const CREDITS_PER_USD = 10_000;
+const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
+
+export interface GetAccountStatusOptions {
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
+}
 
 interface VelaProfile {
   linkUrl?: string;
@@ -89,6 +106,7 @@ export interface StartLoginOptions {
   readonly requireAuthUrl?: boolean;
   readonly attribution?: AccountLoginAttribution;
   readonly onFinish?: (record: AccountLoginFinishRecord) => void;
+  readonly accountScope?: GetAccountStatusOptions;
 }
 
 interface PendingLoginState {
@@ -97,20 +115,466 @@ interface PendingLoginState {
   stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url') => void;
 }
 
-let cachedStatus: { fetchedAt: number; status: AccountStatus; token?: string; apiUrl: string } | null = null;
+let cachedStatus: {
+  fetchedAt: number;
+  status: AccountStatus;
+  token?: string;
+  tokenHash?: string;
+  apiUrl: string;
+  selectionKey: string;
+} | null = null;
 let cachedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 let pendingBalance: { account: AccountStatus; result: Promise<number | null> } | null = null;
 let cacheEpoch = 0;
+let statusRequest = 0;
+let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
 
 let loadCatalog = createLinkCatalog();
 
 export function clearOpenDesignCaches(): void {
+  appliedStatusRequest = ++statusRequest;
   cacheEpoch += 1;
   cachedStatus = null;
   cachedModels = null;
   pendingBalance = null;
   loadCatalog = createLinkCatalog();
+}
+
+export function invalidateOpenDesignStatusCache(): void {
+  if (cachedStatus) {
+    cachedStatus = { ...cachedStatus, fetchedAt: 0 };
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function readEnvWorkspaceId(): string | undefined {
+  const raw =
+    nonEmptyString(process.env.OPENTV_OPENDESIGN_WORKSPACE_ID) ||
+    nonEmptyString(process.env.VELA_WORKSPACE_ID) ||
+    nonEmptyString(process.env.OPEN_DESIGN_WORKSPACE_ID);
+  return raw;
+}
+
+export function buildOpenDesignWorkspaceHeaders(workspaceId?: string): Record<string, string> {
+  const trimmed = workspaceId?.trim();
+  return trimmed ? { [OPENDESIGN_WORKSPACE_HEADER]: trimmed } : {};
+}
+
+function parseFiniteUsd(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Number(value.toFixed(6));
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Number(parsed.toFixed(6));
+    }
+  }
+  return undefined;
+}
+
+export function extractUpstreamCostUsd(payload: unknown): number | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const obj = payload as Record<string, unknown>;
+  const direct =
+    parseFiniteUsd(obj.actual_cost_usd) ??
+    parseFiniteUsd(obj.actualCostUsd) ??
+    parseFiniteUsd(obj.billed_usd) ??
+    parseFiniteUsd(obj.billedUsd) ??
+    parseFiniteUsd(obj.cost_usd) ??
+    parseFiniteUsd(obj.costUsd) ??
+    parseFiniteUsd(obj.total_cost_usd) ??
+    parseFiniteUsd(obj.totalCostUsd);
+  if (direct !== undefined && direct > 0) return direct;
+
+  const usage =
+    obj.usage && typeof obj.usage === 'object' ? (obj.usage as Record<string, unknown>) : undefined;
+  if (usage) {
+    const usageCost =
+      parseFiniteUsd(usage.cost_usd) ??
+      parseFiniteUsd(usage.costUsd) ??
+      parseFiniteUsd(usage.total_cost) ??
+      parseFiniteUsd(usage.cost);
+    if (usageCost !== undefined && usageCost > 0) return usageCost;
+    const creditsUsed = parseFiniteUsd(usage.credits_used) ?? parseFiniteUsd(usage.creditsUsed);
+    const creditsPerUsd =
+      parseFiniteUsd(usage.credits_per_usd) ?? parseFiniteUsd(usage.creditsPerUsd) ?? CREDITS_PER_USD;
+    if (creditsUsed !== undefined && creditsUsed > 0 && creditsPerUsd > 0) {
+      return Number((creditsUsed / creditsPerUsd).toFixed(6));
+    }
+  }
+  return undefined;
+}
+
+export function parseOpenDesignWorkspacesPayload(payload: unknown): OpenDesignWorkspaceSummary[] {
+  const rawItems = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown[] }).items)
+      ? (payload as { items: unknown[] }).items
+      : payload && typeof payload === 'object' && Array.isArray((payload as { workspaces?: unknown[] }).workspaces)
+        ? (payload as { workspaces: unknown[] }).workspaces
+        : [];
+
+  const seen = new Set<string>();
+  const workspaces: OpenDesignWorkspaceSummary[] = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const workspaceId =
+      (typeof rec.workspaceId === 'string' && rec.workspaceId.trim()) ||
+      (typeof rec.workspace_id === 'string' && rec.workspace_id.trim()) ||
+      (typeof rec.id === 'string' && rec.id.trim()) ||
+      '';
+    if (!workspaceId || seen.has(workspaceId)) continue;
+
+    const lifecycleState =
+      typeof rec.lifecycleState === 'string'
+        ? rec.lifecycleState.trim().toLowerCase()
+        : typeof rec.lifecycle_state === 'string'
+          ? rec.lifecycle_state.trim().toLowerCase()
+          : undefined;
+    const memberStatus =
+      typeof rec.memberStatus === 'string'
+        ? rec.memberStatus.trim().toLowerCase()
+        : typeof rec.member_status === 'string'
+          ? rec.member_status.trim().toLowerCase()
+          : undefined;
+    if (
+      lifecycleState &&
+      ['deleted', 'archived', 'disabled', 'inactive'].includes(lifecycleState)
+    ) {
+      continue;
+    }
+    if (memberStatus && ['removed', 'suspended', 'inactive', 'revoked'].includes(memberStatus)) {
+      continue;
+    }
+
+    const rawType =
+      (typeof rec.workspaceType === 'string' && rec.workspaceType.trim().toLowerCase()) ||
+      (typeof rec.workspace_type === 'string' && rec.workspace_type.trim().toLowerCase()) ||
+      (typeof rec.type === 'string' && rec.type.trim().toLowerCase()) ||
+      'personal';
+    const workspaceType: OpenDesignWorkspaceType = rawType === 'team' ? 'team' : 'personal';
+    const workspaceName =
+      (typeof rec.workspaceName === 'string' && rec.workspaceName.trim()) ||
+      (typeof rec.workspace_name === 'string' && rec.workspace_name.trim()) ||
+      (typeof rec.name === 'string' && rec.name.trim()) ||
+      (workspaceType === 'team' ? workspaceId : 'Personal Workspace');
+    const role = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : undefined;
+    const isDefault = rec.isDefault === true || rec.is_default === true;
+    const memberCount =
+      typeof rec.memberCount === 'number' && Number.isFinite(rec.memberCount)
+        ? rec.memberCount
+        : typeof rec.member_count === 'number' && Number.isFinite(rec.member_count)
+          ? rec.member_count
+          : undefined;
+
+    seen.add(workspaceId);
+    workspaces.push({
+      workspaceId,
+      workspaceName,
+      workspaceType,
+      ...(role ? { role } : {}),
+      ...(isDefault ? { isDefault: true } : {}),
+      ...(memberCount !== undefined ? { memberCount } : {}),
+      ...(lifecycleState ? { lifecycleState } : {}),
+      ...(memberStatus ? { memberStatus } : {}),
+    });
+  }
+
+  return workspaces.sort((a, b) => {
+    const aPrimary = a.isDefault ? 0 : a.workspaceType === 'personal' ? 1 : 2;
+    const bPrimary = b.isDefault ? 0 : b.workspaceType === 'personal' ? 1 : 2;
+    if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+    return a.workspaceName.localeCompare(b.workspaceName);
+  });
+}
+
+export function parseOpenDesignBillingSnapshot(payload: unknown): OpenDesignBillingOverview | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const wallet = obj.wallet && typeof obj.wallet === 'object' ? (obj.wallet as Record<string, unknown>) : undefined;
+  const plan = obj.plan && typeof obj.plan === 'object' ? (obj.plan as Record<string, unknown>) : undefined;
+  const billing = obj.billing && typeof obj.billing === 'object' ? (obj.billing as Record<string, unknown>) : undefined;
+
+  const balanceUsd = parseFiniteUsd(wallet?.balanceUsd ?? obj.balanceUsd);
+  if (balanceUsd === undefined) return null;
+
+  let subscriptionCreditsUsd: number | undefined;
+  let rechargeCreditsUsd: number | undefined;
+  if (Array.isArray(obj.walletBreakdown)) {
+    let subTotal = 0;
+    let nonSubTotal = 0;
+    let sawBreakdown = false;
+    for (const item of obj.walletBreakdown) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const amount = parseFiniteUsd(entry.amountUsd);
+      if (amount === undefined) continue;
+      sawBreakdown = true;
+      const kind = typeof entry.kind === 'string' ? entry.kind.trim().toLowerCase() : '';
+      if (kind.includes('plan') || kind.includes('subscription')) {
+        subTotal += amount;
+      } else {
+        nonSubTotal += amount;
+      }
+    }
+    if (sawBreakdown) {
+      subscriptionCreditsUsd = Number(subTotal.toFixed(6));
+      rechargeCreditsUsd = Number(nonSubTotal.toFixed(6));
+    }
+  }
+
+  const planTier =
+    (typeof plan?.tier === 'string' && plan.tier.trim()) ||
+    (typeof billing?.planId === 'string' && billing.planId.trim()) ||
+    undefined;
+  const planStatus =
+    (typeof plan?.status === 'string' && plan.status.trim()) ||
+    (typeof billing?.billingState === 'string' && billing.billingState.trim()) ||
+    undefined;
+  const billingInterval =
+    typeof plan?.interval === 'string' && plan.interval.trim() ? plan.interval.trim() : undefined;
+  const billingMode =
+    typeof obj.billingMode === 'string' && obj.billingMode.trim() ? obj.billingMode.trim() : undefined;
+  const expiresAt =
+    (typeof wallet?.expiresAt === 'string' && wallet.expiresAt.trim()) ||
+    (typeof plan?.currentPeriodEnd === 'string' && plan.currentPeriodEnd.trim()) ||
+    undefined;
+  const updatedAt =
+    (typeof wallet?.updatedAt === 'string' && wallet.updatedAt.trim()) ||
+    (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) ||
+    undefined;
+
+  return {
+    balanceUsd,
+    ...(subscriptionCreditsUsd !== undefined ? { subscriptionCreditsUsd } : {}),
+    ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
+    ...(planTier ? { planTier } : {}),
+    ...(planStatus ? { planStatus } : {}),
+    ...(billingInterval ? { billingInterval } : {}),
+    ...(billingMode ? { billingMode } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    source: 'workspace_snapshot',
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export function parseOpenDesignBillingSummary(payload: unknown): OpenDesignBillingOverview | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const balanceUsd = parseFiniteUsd(obj.totalAvailableCreditsUsd ?? obj.balanceUsd);
+  if (balanceUsd === undefined) return null;
+
+  const subscriptionCreditsUsd = parseFiniteUsd(obj.subscriptionCreditsUsd);
+  const rechargeCreditsUsd = parseFiniteUsd(obj.rechargeCreditsUsd);
+  const totalConsumedUsd = parseFiniteUsd(obj.totalConsumedUsd);
+  const todayConsumedUsd = parseFiniteUsd(obj.todayConsumedUsd);
+  const planTier =
+    (typeof obj.membershipTier === 'string' && obj.membershipTier.trim()) ||
+    (typeof obj.plan === 'string' && obj.plan.trim()) ||
+    undefined;
+  const planStatus =
+    (typeof obj.subscriptionEntitlementStatus === 'string' && obj.subscriptionEntitlementStatus.trim()) ||
+    (typeof obj.subscriptionStatus === 'string' && obj.subscriptionStatus.trim()) ||
+    undefined;
+  const billingInterval =
+    typeof obj.billingInterval === 'string' && obj.billingInterval.trim()
+      ? obj.billingInterval.trim()
+      : undefined;
+  const expiresAt =
+    typeof obj.subscriptionCurrentPeriodEnd === 'string' && obj.subscriptionCurrentPeriodEnd.trim()
+      ? obj.subscriptionCurrentPeriodEnd.trim()
+      : undefined;
+  const updatedAt =
+    typeof obj.updatedAt === 'string' && obj.updatedAt.trim() ? obj.updatedAt.trim() : undefined;
+
+  return {
+    balanceUsd,
+    ...(subscriptionCreditsUsd !== undefined ? { subscriptionCreditsUsd } : {}),
+    ...(rechargeCreditsUsd !== undefined ? { rechargeCreditsUsd } : {}),
+    ...(planTier ? { planTier } : {}),
+    ...(planStatus ? { planStatus } : {}),
+    ...(billingInterval ? { billingInterval } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(totalConsumedUsd !== undefined ? { totalConsumedUsd } : {}),
+    ...(todayConsumedUsd !== undefined ? { todayConsumedUsd } : {}),
+    source: 'personal_summary',
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+function hashToken(token: string | undefined): string | undefined {
+  return token ? createHash('sha256').update(token).digest('hex').slice(0, 16) : undefined;
+}
+
+function resolvePreferredWorkspaceId(
+  userId: string | undefined,
+  options?: GetAccountStatusOptions,
+): string | undefined {
+  const explicit = nonEmptyString(options?.workspaceId);
+  if (explicit) return explicit;
+  const persisted = userId ? nonEmptyString(options?.workspaceByUser?.[userId]) : undefined;
+  if (persisted) return persisted;
+  return readEnvWorkspaceId();
+}
+
+function buildSelectionKey(options?: GetAccountStatusOptions): string {
+  const safeMap: Record<string, string> = {};
+  if (options?.workspaceByUser && typeof options.workspaceByUser === 'object' && !Array.isArray(options.workspaceByUser)) {
+    for (const [k, v] of Object.entries(options.workspaceByUser)) {
+      const cleanKey = nonEmptyString(k);
+      const cleanVal = nonEmptyString(v);
+      if (cleanKey && cleanVal) safeMap[cleanKey] = cleanVal;
+    }
+  }
+  return JSON.stringify([
+    nonEmptyString(options?.workspaceId) ?? '',
+    Object.keys(safeMap).length > 0 ? safeMap : null,
+    readEnvWorkspaceId() ?? '',
+  ]);
+}
+
+async function fetchOpenDesignJson(
+  url: string,
+  token: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...extraHeaders,
+      },
+      signal: AbortSignal.timeout(ACCOUNT_REMOTE_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status };
+    }
+    const data = await res.json().catch(() => undefined);
+    return { ok: true, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, networkError: true };
+  }
+}
+
+async function fetchWorkspaceAndBillingState(params: {
+  apiUrl: string;
+  token: string;
+  preferredWorkspaceId?: string;
+}): Promise<{
+  workspaces?: OpenDesignWorkspaceSummary[];
+  activeWorkspace?: OpenDesignWorkspaceSummary;
+  workspaceId?: string;
+  billing?: OpenDesignBillingOverview;
+  billingSyncWarning?: string;
+}> {
+  const { apiUrl, token, preferredWorkspaceId } = params;
+
+  const wsRes = await fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_WORKSPACES_PATH}`, token);
+  const workspaces = wsRes.ok ? parseOpenDesignWorkspacesPayload(wsRes.data) : [];
+
+  let activeWorkspace: OpenDesignWorkspaceSummary | undefined;
+  if (workspaces.length > 0) {
+    if (preferredWorkspaceId) {
+      activeWorkspace = workspaces.find((w) => w.workspaceId === preferredWorkspaceId);
+    }
+    if (!activeWorkspace) {
+      activeWorkspace =
+        workspaces.find((w) => w.isDefault) ??
+        workspaces.find((w) => w.workspaceType === 'personal') ??
+        workspaces[0];
+    }
+  }
+
+  const effectiveWorkspaceId = activeWorkspace?.workspaceId ?? preferredWorkspaceId;
+  // Only treat billing scope as personal when `/api/v1/workspaces` confirmed it is personal.
+  // If a preferred workspace is set while `/api/v1/workspaces` failed or omitted it, fail closed
+  // on the workspace billing snapshot so personal credits never leak into a team workspace.
+  const isConfirmedPersonal = activeWorkspace?.workspaceType === 'personal';
+  const isTeamWorkspace = activeWorkspace?.workspaceType === 'team';
+  const isSyncErrorStatus = (status: number) =>
+    status === 401 || status === 403 || status === 429 || status >= 500;
+
+  let billing: OpenDesignBillingOverview | undefined;
+  let billingSyncWarning: string | undefined;
+
+  if (effectiveWorkspaceId) {
+    const snapshotPath = `/api/v1/workspaces/${encodeURIComponent(effectiveWorkspaceId)}/billing/snapshot`;
+    const [snapshotRes, summaryRes] = await Promise.all([
+      fetchOpenDesignJson(`${apiUrl}${snapshotPath}`, token),
+      // Only query personal billing summary when the active workspace is confirmed personal.
+      isConfirmedPersonal
+        ? fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token)
+        : Promise.resolve<{ ok: boolean; status: number; data?: unknown; networkError?: boolean } | null>(null),
+    ]);
+
+    const snapshot = snapshotRes.ok ? parseOpenDesignBillingSnapshot(snapshotRes.data) : null;
+    const summary = summaryRes?.ok ? parseOpenDesignBillingSummary(summaryRes.data) : null;
+
+    if (snapshot) {
+      billing = {
+        ...snapshot,
+        ...(summary?.subscriptionCreditsUsd !== undefined && snapshot.subscriptionCreditsUsd === undefined
+          ? { subscriptionCreditsUsd: summary.subscriptionCreditsUsd }
+          : {}),
+        ...(summary?.rechargeCreditsUsd !== undefined && snapshot.rechargeCreditsUsd === undefined
+          ? { rechargeCreditsUsd: summary.rechargeCreditsUsd }
+          : {}),
+        ...(summary?.totalConsumedUsd !== undefined ? { totalConsumedUsd: summary.totalConsumedUsd } : {}),
+        ...(summary?.todayConsumedUsd !== undefined ? { todayConsumedUsd: summary.todayConsumedUsd } : {}),
+        ...(summary?.billingInterval && !snapshot.billingInterval
+          ? { billingInterval: summary.billingInterval }
+          : {}),
+      };
+    } else if (isConfirmedPersonal && summary) {
+      billing = summary;
+    } else if (
+      snapshotRes.networkError ||
+      isSyncErrorStatus(snapshotRes.status) ||
+      snapshotRes.status === 404
+    ) {
+      billingSyncWarning = isTeamWorkspace
+        ? 'Failed to sync team workspace balance from OpenDesign.'
+        : !isConfirmedPersonal
+          ? 'Failed to sync selected workspace balance from OpenDesign.'
+          : 'Failed to sync OpenDesign cloud balance.';
+    }
+  } else if (!wsRes.ok) {
+    // Never query the personal billing summary when `/api/v1/workspaces` failed to confirm the
+    // workspace scope. Legacy/mock servers that return 404 for `/api/v1/workspaces` keep billing
+    // unavailable without a warning so the CLI balance fallback still works.
+    if (wsRes.status !== 404) {
+      billingSyncWarning = 'Failed to sync OpenDesign workspaces and cloud balance.';
+    }
+  } else {
+    const summaryRes = await fetchOpenDesignJson(`${apiUrl}${OPENDESIGN_BILLING_SUMMARY_PATH}`, token);
+    const summary = summaryRes.ok ? parseOpenDesignBillingSummary(summaryRes.data) : null;
+    if (summary) {
+      billing = summary;
+    } else if (
+      summaryRes.networkError ||
+      isSyncErrorStatus(summaryRes.status)
+    ) {
+      billingSyncWarning = 'Failed to sync OpenDesign cloud balance.';
+    }
+  }
+
+  return {
+    ...(workspaces.length > 0 ? { workspaces } : {}),
+    ...(activeWorkspace ? { activeWorkspace } : {}),
+    ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : {}),
+    ...(billing ? { billing } : {}),
+    ...(billingSyncWarning ? { billingSyncWarning } : {}),
+  };
 }
 
 export function getCachedAccountUserId(): string | null {
@@ -155,9 +619,12 @@ export async function resolveVelaBinary(): Promise<string | null> {
 async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
   try {
     const raw = await readFile(path.join(dir, 'config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as VelaConfigFile;
-    const prod = parsed?.profiles?.prod;
-    if (!prod || typeof prod !== 'object') return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const profiles = (parsed as VelaConfigFile).profiles;
+    if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
+    const prod = profiles.prod;
+    if (!prod || typeof prod !== 'object' || Array.isArray(prod)) return null;
     return prod;
   } catch {
     return null;
@@ -170,13 +637,13 @@ async function resolveActiveCredentials(): Promise<{
 }> {
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
   const defaultProfile = await readVelaConfigAt(defaultAmrDir);
-  if (defaultProfile?.controlKey && !defaultProfile.pendingLogin) {
+  if (nonEmptyString(defaultProfile?.controlKey) && !defaultProfile?.pendingLogin) {
     return { amrHome: process.env.AMR_HOME ? defaultAmrDir : undefined, profile: defaultProfile };
   }
 
   const sharedDir = sharedOpenDesignCredentialsDir();
   const sharedProfile = await readVelaConfigAt(sharedDir);
-  if (sharedProfile?.controlKey && !sharedProfile.pendingLogin) {
+  if (nonEmptyString(sharedProfile?.controlKey) && !sharedProfile?.pendingLogin) {
     return { amrHome: sharedDir, profile: sharedProfile };
   }
 
@@ -184,12 +651,45 @@ async function resolveActiveCredentials(): Promise<{
 }
 
 // Read the active profile again on enable so rotation invalidates old previews.
-export async function getAgentLinkProfile() {
+export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   const { profile } = await resolveActiveCredentials();
-  if (!profile?.controlKey || profile.pendingLogin) return null;
+  const controlKey = nonEmptyString(profile?.controlKey);
+  if (!controlKey || profile?.pendingLogin) return null;
+  const tokenHash = hashToken(controlKey);
+  const userId = nonEmptyString(profile?.user?.id);
+  const selectionKey = buildSelectionKey(options);
+  const sameTokenCachedStatus =
+    cachedStatus?.status.signedIn && cachedStatus.tokenHash === tokenHash
+      ? cachedStatus
+      : undefined;
+  const cacheFresh =
+    Boolean(sameTokenCachedStatus) &&
+    sameTokenCachedStatus!.selectionKey === selectionKey &&
+    Date.now() - sameTokenCachedStatus!.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
+    !pendingLogin;
+  let workspaceId: string | undefined;
+  if (cacheFresh) {
+    // Only emit the workspace validated against `/api/v1/workspaces` on the last sync.
+    workspaceId = sameTokenCachedStatus!.status.activeWorkspace?.workspaceId;
+  } else {
+    const preferredWorkspaceId = resolvePreferredWorkspaceId(userId, options);
+    const previouslyValidatedWorkspaceId =
+      sameTokenCachedStatus?.status.activeWorkspace?.workspaceId;
+    // Reconcile/validate a preferred or previously cached workspace on cold/expired cache.
+    // When neither exists, avoid an unnecessary outbound call to the AMR API.
+    if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
+      const validatedStatus = await getAccountStatus(true, options);
+      if (!cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
+      workspaceId = validatedStatus.activeWorkspace?.workspaceId;
+    }
+  }
   return {
-    runtimeKey: profile.runtimeKey?.trim(),
-    linkBaseUrl: profile.linkBaseUrl?.trim() || profile.linkUrl?.trim() || 'https://amr-link.open-design.ai',
+    runtimeKey: nonEmptyString(profile?.runtimeKey),
+    linkBaseUrl:
+      nonEmptyString(profile?.linkBaseUrl) ||
+      nonEmptyString(profile?.linkUrl) ||
+      'https://amr-link.open-design.ai',
+    ...(workspaceId ? { workspaceId } : {}),
   };
 }
 
@@ -237,12 +737,22 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
     const bin = await resolveVelaBinary();
     if (!bin) return null;
     const { amrHome, profile } = await resolveActiveCredentials();
+    if (nonEmptyString(profile?.controlKey) !== cachedStatus?.token) return null;
     if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
+    const matchesCli = async () => {
+      if (profile?.controlKey) return true;
+      const identity = await runVelaWhoami(bin, amrHome);
+      return identity.ok && identity.userId === account.userId && identity.email === account.email;
+    };
+    if (!(await matchesCli())) return null;
     const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
       env: amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env,
       timeout: 5_000,
       windowsHide: true,
     });
+    const current = await resolveActiveCredentials();
+    if (profile?.controlKey !== current.profile?.controlKey || amrHome !== current.amrHome) return null;
+    if (!(await matchesCli())) return null;
     const value: unknown = JSON.parse(stdout)?.totalAvailableCreditsUsd;
     if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
     const amount = Number(value);
@@ -252,16 +762,33 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
   }
 }
 
-export async function getAccountBalanceUsd(): Promise<number | null> {
-  const account = await getAccountStatus();
-  if (!account.signedIn || !account.connectorInstalled) return null;
+export async function getAccountBalanceUsd(
+  options?: GetAccountStatusOptions,
+  expectedScope?: string,
+): Promise<number | null> {
+  const account = await getAccountStatus(false, options);
+  if (!account.signedIn) return null;
+  if (expectedScope !== undefined && account.accountScope !== expectedScope) return null;
+  if (
+    account.billing &&
+    typeof account.billing.balanceUsd === 'number' &&
+    Number.isFinite(account.billing.balanceUsd) &&
+    account.billing.balanceUsd >= 0
+  ) {
+    return account.billing.balanceUsd;
+  }
+  // Never fall back to personal CLI summary when scoped to a team or unverified preferred workspace.
+  if (account.workspaceId && account.workspaceType !== 'personal') {
+    return null;
+  }
+  if (!account.connectorInstalled) return null;
   if (pendingBalance?.account !== account) {
     pendingBalance = { account, result: readAvailableBalance(account) };
   }
   const request = pendingBalance;
   const amount = await request.result;
   if (pendingBalance === request) pendingBalance = null;
-  return cachedStatus?.status === account ? amount : null;
+  return account.accountScope && cachedStatus?.status.accountScope === account.accountScope ? amount : null;
 }
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
@@ -276,63 +803,102 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
   }
 }
 
-export async function getOpenDesignBearer(): Promise<{
+export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string): Promise<{
   token: string;
   apiUrl: string;
   email?: string;
   userId?: string;
+  workspaceId?: string;
 } | null> {
-  const status = await getAccountStatus(false);
-  if (!status.signedIn || !cachedStatus?.token) return null;
+  const status = await getAccountStatus(false, options);
+  if (!status.signedIn || !cachedStatus?.token || cachedStatus.status !== status) return null;
+  if (expectedScope && status.accountScope !== expectedScope) return null;
   return {
     token: cachedStatus.token,
     apiUrl: cachedStatus.apiUrl,
     email: status.email,
     userId: status.userId,
+    ...(status.workspaceId ? { workspaceId: status.workspaceId } : {}),
   };
 }
 
-export async function getAccountStatus(forceRefresh = false): Promise<AccountStatus> {
-  if (!forceRefresh && cachedStatus && Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS && !pendingLogin) {
-    return cachedStatus.status;
+export async function getAccountStatus(
+  forceRefresh = false,
+  options?: GetAccountStatusOptions,
+): Promise<AccountStatus> {
+  const selectionKey = buildSelectionKey(options);
+  if (
+    !forceRefresh &&
+    cachedStatus &&
+    (!cachedStatus.status.signedIn || cachedStatus.token) &&
+    cachedStatus.selectionKey === selectionKey &&
+    Date.now() - cachedStatus.fetchedAt < ACCOUNT_CACHE_TTL_MS &&
+    !pendingLogin
+  ) {
+    const cached = cachedStatus;
+    const { profile } = await resolveActiveCredentials();
+    if (cached === cachedStatus && cached.token === nonEmptyString(profile?.controlKey) && !profile?.pendingLogin) {
+      return cached.status;
+    }
   }
 
+  const request = ++statusRequest;
   const bin = await resolveVelaBinary();
   const checkedAt = new Date().toISOString();
 
+  let signedIn = false;
+  let email: string | undefined;
+  let userId: string | undefined;
+  let displayName: string | undefined;
+  let connectorInstalled = false;
+  let connectorVersion: string | undefined;
+  let token: string | undefined;
+  let apiUrl = OPENDESIGN_API_URL;
+
   if (!bin) {
     const { profile } = await resolveActiveCredentials();
-    const signedIn = Boolean(profile?.controlKey && !profile.pendingLogin);
-    const status: AccountStatus = {
-      mode: signedIn ? 'hybrid' : 'byok',
-      signedIn,
-      email: profile?.user?.email,
-      userId: profile?.user?.id,
-      displayName: profile?.user?.name,
-      connectorInstalled: false,
-      ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
-      checkedAt,
-    };
-    cachedStatus = {
-      fetchedAt: Date.now(),
-      status,
-      token: signedIn ? profile?.controlKey : undefined,
-      apiUrl: (profile?.apiUrl || OPENDESIGN_API_URL).replace(/\/$/, ''),
-    };
-    return status;
+    const controlKey = nonEmptyString(profile?.controlKey);
+    signedIn = Boolean(controlKey && !profile?.pendingLogin);
+    email = nonEmptyString(profile?.user?.email);
+    userId = nonEmptyString(profile?.user?.id);
+    displayName = nonEmptyString(profile?.user?.name);
+    token = signedIn ? controlKey : undefined;
+    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
+  } else {
+    connectorInstalled = true;
+    const [{ amrHome, profile }, version] = await Promise.all([
+      resolveActiveCredentials(),
+      readVelaVersion(bin),
+    ]);
+    connectorVersion = version;
+    const controlKey = nonEmptyString(profile?.controlKey);
+    const whoami = await runVelaWhoami(bin, amrHome);
+    const profileEmail = nonEmptyString(profile?.user?.email);
+    if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
+        (whoami.email && profileEmail && whoami.email.toLowerCase() !== profileEmail.toLowerCase())) {
+      throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+    }
+    signedIn = Boolean(whoami.ok || (controlKey && !profile?.pendingLogin));
+    email = whoami.email || profileEmail;
+    userId = whoami.userId || nonEmptyString(profile?.user?.id);
+    displayName = nonEmptyString(profile?.user?.name);
+    token = signedIn ? controlKey : undefined;
+    apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
   }
 
-  const [{ amrHome, profile }, connectorVersion] = await Promise.all([
-    resolveActiveCredentials(),
-    readVelaVersion(bin),
-  ]);
+  const preferredWorkspaceId = signedIn ? resolvePreferredWorkspaceId(userId, options) : undefined;
+  const remoteState =
+    signedIn && token
+      ? await fetchWorkspaceAndBillingState({
+          apiUrl,
+          token,
+          preferredWorkspaceId,
+        })
+      : {};
 
-  const whoami = await runVelaWhoami(bin, amrHome);
-  const signedIn = Boolean(whoami.ok || (profile?.controlKey && !profile.pendingLogin));
-  const email = whoami.email || profile?.user?.email;
-  const userId = whoami.userId || profile?.user?.id;
-  const displayName = profile?.user?.name;
-  const apiUrl = (profile?.apiUrl || OPENDESIGN_API_URL).replace(/\/$/, '');
+  const activeWorkspace = remoteState.activeWorkspace;
+  const resolvedWorkspaceId = activeWorkspace?.workspaceId ?? remoteState.workspaceId;
+  const resolvedPlan = remoteState.billing?.planTier;
 
   const status: AccountStatus = {
     mode: signedIn ? 'hybrid' : 'byok',
@@ -340,18 +906,58 @@ export async function getAccountStatus(forceRefresh = false): Promise<AccountSta
     ...(email ? { email } : {}),
     ...(userId ? { userId } : {}),
     ...(displayName ? { displayName } : {}),
-    connectorInstalled: true,
+    ...(resolvedPlan ? { plan: resolvedPlan } : {}),
+    ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
+    ...(activeWorkspace?.workspaceName ? { workspaceName: activeWorkspace.workspaceName } : {}),
+    ...(activeWorkspace?.workspaceType ? { workspaceType: activeWorkspace.workspaceType } : {}),
+    ...(activeWorkspace?.role ? { workspaceRole: activeWorkspace.role } : {}),
+    ...(activeWorkspace ? { activeWorkspace } : {}),
+    ...(remoteState.workspaces?.length ? { workspaces: remoteState.workspaces } : {}),
+    ...(remoteState.billing ? { billing: remoteState.billing } : {}),
+    ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
+    connectorInstalled,
     ...(connectorVersion ? { connectorVersion } : {}),
     ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
     ...(pendingLogin?.error ? { error: pendingLogin.error } : {}),
     checkedAt,
   };
 
+  const current = await resolveActiveCredentials();
+  const nextTokenHash = hashToken(token);
+  const prevStatus = cachedStatus;
+  if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
+    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+  }
+  if (request < appliedStatusRequest) {
+    if (prevStatus && prevStatus.selectionKey === selectionKey && prevStatus.tokenHash === nextTokenHash) {
+      return prevStatus.status;
+    }
+    throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
+  }
+  appliedStatusRequest = request;
+  const identityOrScopeChanged =
+    Boolean(prevStatus) &&
+    (prevStatus?.status.userId !== status.userId ||
+      prevStatus?.status.email !== status.email ||
+      prevStatus?.status.signedIn !== status.signedIn ||
+      prevStatus?.tokenHash !== nextTokenHash ||
+      prevStatus?.status.workspaceId !== status.workspaceId);
+  if (signedIn) {
+    status.accountScope = identityOrScopeChanged ? randomUUID() : prevStatus?.status.accountScope ?? randomUUID();
+  }
+  if (identityOrScopeChanged) {
+    cacheEpoch += 1;
+    cachedModels = null;
+    loadCatalog = createLinkCatalog();
+  }
+
   cachedStatus = {
     fetchedAt: Date.now(),
     status,
-    token: signedIn ? profile?.controlKey : undefined,
+    token,
+    tokenHash: nextTokenHash,
     apiUrl,
+    selectionKey,
   };
   return status;
 }
@@ -435,7 +1041,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
-  const current = await getAccountStatus(true);
+  const current = await getAccountStatus(true, options?.accountScope);
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
@@ -517,7 +1123,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       state.error = `vela login exited with status ${code ?? 'unknown'}`;
     }
     if (code === 0) {
-      void getAccountStatus(true)
+      void getAccountStatus(true, options?.accountScope)
         .then((after) => {
           if (after.signedIn) {
             finishOnce('success');
@@ -554,7 +1160,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
   if (state.error) return { ...current, error: state.error };
-  const refreshed = await getAccountStatus(true);
+  const refreshed = await getAccountStatus(true, options?.accountScope);
   return {
     ...refreshed,
     ...(state.authUrl ? { authUrl: state.authUrl } : {}),
@@ -606,15 +1212,54 @@ function parseProfileGroup(group: unknown): {
   return { profiles, defaultProfile };
 }
 
+function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<string, unknown>): ModelCapabilities {
+  const schema = row.input_schema as {
+    required?: unknown;
+    properties?: { voice?: { enum?: unknown; default?: unknown }; parameters?: { properties?: { text?: { maxLength?: number } } } };
+  } | undefined;
+  const voice = schema?.properties?.voice;
+  const group = caps.voices as { values?: unknown; default?: unknown } | undefined;
+  const choices = Array.isArray(voice?.enum) ? voice.enum : Array.isArray(caps.voices) ? caps.voices : group?.values;
+  const preferred = voice?.default ?? caps.default_voice ?? group?.default;
+  const ids = (Array.isArray(choices) ? choices : []).map(item =>
+    typeof item === 'string' ? item : item?.id,
+  );
+  const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
+  const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
+  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : voices[0];
+  const max = schema?.properties?.parameters?.properties?.text?.maxLength
+    ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
+  return {
+    ...(voices.length ? { voices } : {}),
+    ...(defaultVoice ? { defaultVoice } : {}),
+    ...(Array.isArray(schema?.required) && schema.required.includes('voice') ? { voiceRequired: true } : {}),
+    ...(typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? { maxTextLength: max } : {}),
+  };
+}
+
 function parseOpenDesignCapabilities(
   caps: Record<string, unknown>,
   modality: ModelModality,
+  row: Record<string, unknown>,
 ): { capabilities?: ModelCapabilities; defaultParams?: Record<string, string | number | boolean> } {
   const result: ModelCapabilities = {};
   const defaults: Record<string, string | number | boolean> = {};
 
-  if (modality === 'video' && typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
-    result.maxInputImages = caps.max_input_images;
+  if (row.kind === 'audio_speech' || row.kind === 'audio') {
+    Object.assign(result, parseSpeechCapabilities(row, caps));
+    if (result.defaultVoice) defaults.voice = result.defaultVoice;
+  }
+
+  if (modality === 'video') {
+    if (typeof caps.max_input_images === 'number' && caps.max_input_images >= 0) {
+      result.maxInputImages = caps.max_input_images;
+    }
+    const schema = row.input_schema as { properties?: { omni_reference_task_type?: { enum?: unknown } } } | undefined;
+    const taskTypes = schema?.properties?.omni_reference_task_type?.enum;
+    if (typeof caps.max_input_videos === 'number' && caps.max_input_videos > 0 &&
+      Array.isArray(taskTypes) && taskTypes.includes('extend')) {
+      result.supportsOmniReferenceExtend = true;
+    }
   }
 
   if (caps.durations && typeof caps.durations === 'object') {
@@ -761,7 +1406,11 @@ function buildOpenDesignParamSpecs(
               'Mapped to AMR "ratio" for text-to-video. When a first_frame/last_frame image is provided, output follows the input image ratio ("adaptive").',
           }
         : modality === 'video'
-          ? { description: 'Mapped to AMR "ratio" parameter.' }
+          ? {
+              description: capabilities.supportsOmniReferenceExtend
+                ? 'Video extension follows the source video aspect ratio. Other modes use the selected ratio.'
+                : 'Mapped to AMR "ratio" parameter.',
+            }
           : {}),
     });
   }
@@ -805,7 +1454,8 @@ function buildOpenDesignParamSpecs(
     specs.push({
       key: 'voice',
       label: 'Voice ID',
-      type: 'string',
+      type: capabilities?.voices?.length ? 'select' : 'string',
+      ...(capabilities?.voices?.length ? { options: capabilities.voices, defaultValue: capabilities.defaultVoice } : {}),
       description: 'Provider voice identifier for text-to-speech synthesis.',
     });
   } else if (kind === 'audio_music') {
@@ -820,6 +1470,86 @@ function buildOpenDesignParamSpecs(
   }
 
   return specs;
+}
+
+type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit' | 'priceUsdByResolution'>;
+
+function audioDescriptionPrice(description: string, expectedUnit?: string): CatalogPrice {
+  if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
+  const match = /\$(\d+(?:\.\d+)?)\s*(?:\/\s*(?:per\s+)?|\bper\s+)((?:(?:1k|1,?000)\s*)?[a-z]+)\b/i.exec(description);
+  if (!match || (expectedUnit !== undefined && audioPriceUnit(match[2]) !== audioPriceUnit(expectedUnit))) return {};
+  return audioPrice(Number(match[1]), match[2]);
+}
+
+function parseAudioPrice(pricing: unknown): CatalogPrice {
+  if (!pricing || typeof pricing !== 'object') return {};
+  const { unit, display, tiers } = pricing as Record<string, unknown>;
+  if (typeof unit !== 'string' || typeof display !== 'string') return {};
+  if (tiers !== undefined && (!Array.isArray(tiers) || tiers.length)) return {};
+  return audioDescriptionPrice(display, unit);
+}
+
+export function parseOpenDesignDescriptionPrice(
+  description: string | undefined,
+  modality: ModelModality,
+): CatalogPrice {
+  if (!description) return {};
+  if (modality === 'audio') return audioDescriptionPrice(description);
+  if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
+  const match = /\$(\d+(?:\.\d+)?)\s*\/\s*(s|sec|second|min|minute|img|image|task)\b/i.exec(description);
+  if (!match) return {};
+  const priceUsd = Number(match[1]);
+  if (!Number.isFinite(priceUsd) || priceUsd <= 0) return {};
+  const unit = match[2].toLowerCase();
+  if (unit.startsWith('min')) return { priceUsd: Number((priceUsd / 60).toFixed(5)), priceUnit: 'second' };
+  if (unit === 'task') return { priceUsd, priceUnit: modality === 'image' ? 'image' : 'request' };
+  return { priceUsd, priceUnit: unit.startsWith('s') ? 'second' : 'image' };
+}
+
+function parseMediaPrice(pricing: unknown, modality: ModelModality, resolutions?: string[]): CatalogPrice {
+  if (!pricing || typeof pricing !== 'object') return {};
+  const { unit, display, tiers = [] } = pricing as Record<string, unknown>;
+  const priceUnit = modality === 'image' ? 'image' : 'second';
+  if (unit !== `per_${priceUnit}` || !Array.isArray(tiers)) return {};
+  if (Object.keys(pricing).some(key => !['unit', 'display', 'tiers'].includes(key))) return {};
+  if (!tiers.length) {
+    if (typeof display !== 'string' || !/^\s*\$\d+(?:\.\d+)?\s*\/\s*(?:image|img|s|sec|second)\s*$/i.test(display)) return {};
+    const parsed = parseOpenDesignDescriptionPrice(display, modality);
+    return parsed.priceUnit === priceUnit ? parsed : {};
+  }
+  const priceUsdByResolution: Record<string, number> = {};
+  for (const tier of tiers) {
+    const label = typeof tier?.label === 'string' ? tier.label.trim().toLowerCase() : '';
+    if (!/^\d+(?:\.\d+)?[kp]$/.test(label) || !Number.isFinite(tier.rate_usd) || tier.rate_usd <= 0) return {};
+    if (resolutions?.length && !findResolutionMatch(resolutions, label)) continue;
+    if (label in priceUsdByResolution) return {};
+    priceUsdByResolution[label] = tier.rate_usd;
+  }
+  const allowed = resolutions?.map(value => value.toLowerCase()) ?? Object.keys(priceUsdByResolution);
+  const rates = allowed.map(label => priceUsdByResolution[label]);
+  if (!rates.some(rate => rate !== undefined)) return {};
+  return {
+    priceUnit, priceUsdByResolution,
+    ...(rates.every(rate => rate === rates[0]) ? { priceUsd: rates[0] } : {}),
+  };
+}
+
+function hasCatalogPricing(pricing: unknown): boolean {
+  return pricing != null && (typeof pricing !== 'object' || Object.keys(pricing).length > 0);
+}
+
+function catalogPrice(
+  modelId: string, modality: ModelModality, pricing: unknown, description?: string, resolutions?: string[],
+): CatalogPrice {
+  if (modality === 'audio' && pricing !== undefined) return parseAudioPrice(pricing);
+  if (hasCatalogPricing(pricing)) return parseMediaPrice(pricing, modality, resolutions);
+  if (modelId === 'magi-2' || modelId === 'gpt-image-2') return {};
+  const parsed = parseOpenDesignDescriptionPrice(description, modality);
+  if (modality === 'audio') return parsed;
+  if (isLiteModelId(modelId)) {
+    return parsed.priceUnit === (modality === 'image' ? 'image' : 'second') ? parsed : {};
+  }
+  return parsed;
 }
 
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
@@ -850,7 +1580,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const caps = row.capabilities && typeof row.capabilities === 'object' ? (row.capabilities as Record<string, unknown>) : {};
-  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality);
+  const { capabilities, defaultParams } = parseOpenDesignCapabilities(caps, modality, row);
   const recommended = Array.isArray(row.recommended_capabilities)
     ? row.recommended_capabilities.filter((v): v is string => typeof v === 'string')
     : [];
@@ -880,6 +1610,7 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     if (supportsReferenceImages) supportedModes.push('image-to-video');
     if (supportsFirstLastFrame) supportedModes.push('first-last-frame-to-video');
     if (supportsVideoInput) supportedModes.push('video-to-video');
+    if (capabilities?.supportsOmniReferenceExtend) supportedModes.push('video-extend');
     if (supportsVideoInput || recommended.some((value) => value.toLowerCase() === 'multi_reference')) {
       supportedModes.push('reference-to-video');
     }
@@ -892,6 +1623,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
+  const price = catalogPrice(modelId, modality, row.pricing, description, capabilities?.resolutions);
+  const summary = isLiteModelId(modelId) && modality !== 'audio' && description?.includes('$')
+    ? description.replace(/\s*\([^()]*\$[^()]*\)/g, '').split('$')[0].trim()
+    : description;
 
   return {
     id: `opendesign:${modelId}`,
@@ -901,9 +1636,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     providerKind: 'opendesign-account',
     modality,
     categories: [...new Set([...categories, ...recommended.map((r) => r.toUpperCase())])],
-    ...(description ? { description: description.slice(0, 500) } : {}),
+    ...(summary ? { description: summary.slice(0, 500) } : {}),
     costTier: 'standard',
-    priceLabel: 'OpenDesign Cloud',
+    ...price,
+    priceLabel: modality !== 'audio' && !price.priceUnit ? 'TBD' : 'OpenDesign Cloud',
     supportedModes,
     ...(capabilities ? { capabilities } : {}),
     ...(defaultParams ? { defaultParams } : {}),
@@ -915,8 +1651,8 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   };
 }
 
-async function requireLinkProfile() {
-  const profile = await getAgentLinkProfile();
+async function requireLinkProfile(options?: GetAccountStatusOptions) {
+  const profile = await getAgentLinkProfile(options);
   if (!profile?.runtimeKey) throw new LinkError(401);
   return { ...profile, runtimeKey: profile.runtimeKey };
 }
@@ -961,16 +1697,25 @@ function buildOpenDesignTextModels(
 export async function listOpenDesignTextModels(
   refresh = false,
   signal?: AbortSignal,
-  options?: { excludeModelIds?: ReadonlySet<string>; failClosedUntyped?: boolean },
+  options?: {
+    excludeModelIds?: ReadonlySet<string>;
+    failClosedUntyped?: boolean;
+    workspaceId?: string;
+    workspaceByUser?: Record<string, string>;
+  },
 ): Promise<ModelDescriptor[]> {
-  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    options?.workspaceId || options?.workspaceByUser
+      ? { workspaceId: options.workspaceId, workspaceByUser: options.workspaceByUser }
+      : undefined;
+  const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts);
   try {
-    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal });
+    const { data } = await loadCatalog(linkBaseUrl, runtimeKey, { refresh, signal, workspaceId });
     let excludeModelIds = options?.excludeModelIds;
     let failClosedUntyped = Boolean(options?.failClosedUntyped);
     const hasUntypedEntry = data.some((item) => !item.architecture?.output_modalities?.length);
     if (!excludeModelIds && hasUntypedEntry) {
-      const mediaResult = await listOpenDesignMediaModelsDetailed(false);
+      const mediaResult = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
       if (mediaResult.warning) {
         failClosedUntyped = true;
       } else if (mediaResult.models.length > 0) {
@@ -987,14 +1732,20 @@ export async function listOpenDesignTextModels(
 export async function listOpenDesignModelsWithWarnings(
   forceRefresh = false,
   modality?: ModelModality,
+  options?: GetAccountStatusOptions,
+  signal?: AbortSignal,
 ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
   const warnings: ModelCatalogWarning[] = [];
   const wantsText = !modality || modality === 'text';
 
-  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh);
+  // Warm validated account & active workspace before running media + Link fetches in parallel
+  // so Link `/v1/models` receives the reconciled `x-vela-workspace-id` even on cold start.
+  await getAccountStatus(false, options);
+
+  const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh, options);
   const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
     ? (async () => {
-        const profile = await getAgentLinkProfile();
+        const profile = await getAgentLinkProfile(options);
         if (!profile) return null;
         if (!profile.runtimeKey) {
           warnings.push({
@@ -1006,9 +1757,13 @@ export async function listOpenDesignModelsWithWarnings(
           return null;
         }
         try {
-          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, { refresh: forceRefresh });
+          const { data } = await loadCatalog(profile.linkBaseUrl, profile.runtimeKey, {
+            refresh: forceRefresh, signal,
+            workspaceId: profile.workspaceId,
+          });
           return data;
         } catch (error) {
+          signal?.throwIfAborted();
           warnings.push({
             providerId: 'opendesign-account',
             modality: 'text',
@@ -1041,23 +1796,98 @@ export async function listOpenDesignModelsWithWarnings(
   return { models: combined, warnings };
 }
 
-export async function listOpenDesignModels(forceRefresh = false, modality?: ModelModality): Promise<ModelDescriptor[]> {
-  const { models } = await listOpenDesignModelsWithWarnings(forceRefresh, modality);
+export async function listOpenDesignModels(
+  forceRefresh = false,
+  modality?: ModelModality,
+  options?: GetAccountStatusOptions,
+): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignModelsWithWarnings(forceRefresh, modality, options);
   return models;
+}
+
+const FIXED_LITE_MODELS = new Map([
+  ['opendesign:happywan-lite', 'video'],
+  ['opendesign:nano-banana-3-lite', 'image'],
+  ['opendesign:nano-banana-2-lite', 'image'],
+]);
+
+function withoutPrice(model: ModelDescriptor): ModelDescriptor {
+  const { priceUsd, priceUnit, priceUsdByResolution, ...rest } = model;
+  return { ...rest, priceLabel: 'TBD' };
+}
+
+async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string; token: string; workspaceId?: string }) {
+  const { resolutions, durations } = model.capabilities ?? {};
+  if (!auth.workspaceId || resolutions?.length !== 1) return;
+  const resolution = resolutions[0];
+  const video = model.modality === 'video';
+  const duration = video ? durations?.[0] : 1;
+  if (!duration || (video && durations?.length !== 1)) return;
+  const cost = await fetchExactMediaUsd(auth, {
+    model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
+  });
+  if (!cost) return;
+  model.priceUsd = cost / duration;
+  model.priceUnit = video ? 'second' : 'image';
+  model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
+  model.priceLabel = 'OpenDesign Cloud';
+}
+
+export async function fetchExactMediaUsd(
+  auth: { apiUrl: string; token: string; workspaceId?: string },
+  spec: { model: string; resolution: string } & Record<string, unknown>,
+  expectedScope?: string,
+) {
+  if (!auth.workspaceId || (expectedScope && cachedStatus?.status.accountScope !== expectedScope)) return;
+  try {
+    const response = await fetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.token}`,
+        'Content-Type': 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+      },
+      body: JSON.stringify({ ...spec, mode: 'exact' }),
+      redirect: 'error', signal: AbortSignal.timeout(3_000),
+    });
+    if (response.status !== 200) return;
+    const { exact, credits, range } = await response.json();
+    if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
+    if (!expectedScope || cachedStatus?.status.accountScope === expectedScope) return credits / CREDITS_PER_USD;
+  } catch {
+    return;
+  }
 }
 
 async function listOpenDesignMediaModelsDetailed(
   forceRefresh: boolean,
-): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning }> {
-  const epoch = cacheEpoch;
-  const auth = await getOpenDesignBearer();
+  options?: GetAccountStatusOptions,
+): Promise<{ models: ModelDescriptor[]; warning?: ModelCatalogWarning; status?: number }> {
+  const auth = await getOpenDesignBearer(options);
   if (!auth) return { models: [] };
+  const epoch = cacheEpoch;
 
-  const key = createHash('sha256').update(JSON.stringify([auth.apiUrl, auth.token])).digest('hex');
+  const key = createHash('sha256')
+    .update(JSON.stringify([auth.apiUrl, auth.token, auth.workspaceId ?? '']))
+    .digest('hex');
   const matchingCache = cachedModels && cachedModels.key === key ? cachedModels : null;
   if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
     return { models: matchingCache.models };
   }
+  const staleModels = () => {
+    if (!matchingCache) return [];
+    const models = matchingCache.models.map(model => {
+      const stale = isLiteModelId(model.id) ? withoutPrice(model) : model;
+      if (!stale.capabilities?.supportsOmniReferenceExtend) return stale;
+      return {
+        ...stale,
+        capabilities: { ...stale.capabilities, supportsOmniReferenceExtend: false },
+        supportedModes: stale.supportedModes?.filter(mode => mode !== 'video-extend'),
+      };
+    });
+    if (cachedModels === matchingCache) cachedModels = { ...matchingCache, models };
+    return models;
+  };
 
   try {
     const res = await fetch(`${auth.apiUrl}${OPENDESIGN_MODELS_PATH}`, {
@@ -1065,12 +1895,14 @@ async function listOpenDesignMediaModelsDetailed(
       headers: {
         Authorization: `Bearer ${auth.token}`,
         Accept: 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
       },
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) {
       return {
-        models: matchingCache?.models ?? [],
+        models: staleModels(),
+        status: res.status,
         warning: {
           providerId: 'opendesign-account',
           code: 'media_catalog_failed',
@@ -1082,13 +1914,23 @@ async function listOpenDesignMediaModelsDetailed(
     const rows = Array.isArray(json?.models) ? json.models : [];
     const seen = new Set<string>();
     const models: ModelDescriptor[] = [];
+    const missingPrices: ModelDescriptor[] = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
-      const normalized = normalizeOpenDesignRow(row as Record<string, unknown>);
+      const entry = row as Record<string, unknown>;
+      const normalized = normalizeOpenDesignRow(entry);
       if (!normalized || seen.has(normalized.id)) continue;
       seen.add(normalized.id);
-      models.push(normalized);
+      if (normalized.available !== false && FIXED_LITE_MODELS.get(normalized.id) === normalized.modality &&
+          (!hasCatalogPricing(entry.pricing) || !normalized.priceUnit)) {
+        const pending = withoutPrice(normalized);
+        missingPrices.push(pending);
+        models.push(pending);
+      } else {
+        models.push(normalized);
+      }
     }
+    await Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth)));
 
     if (epoch === cacheEpoch) {
       cachedModels = { key, fetchedAt: Date.now(), models };
@@ -1096,7 +1938,7 @@ async function listOpenDesignMediaModelsDetailed(
     return { models };
   } catch {
     return {
-      models: matchingCache?.models ?? [],
+      models: staleModels(),
       warning: {
         providerId: 'opendesign-account',
         code: 'media_catalog_failed',
@@ -1106,8 +1948,11 @@ async function listOpenDesignMediaModelsDetailed(
   }
 }
 
-async function listOpenDesignMediaModels(forceRefresh: boolean): Promise<ModelDescriptor[]> {
-  const { models } = await listOpenDesignMediaModelsDetailed(forceRefresh);
+async function listOpenDesignMediaModels(
+  forceRefresh: boolean,
+  options?: GetAccountStatusOptions,
+): Promise<ModelDescriptor[]> {
+  const { models } = await listOpenDesignMediaModelsDetailed(forceRefresh, options);
   return models;
 }
 
@@ -1129,6 +1974,7 @@ async function uploadOpenDesignReference(
   signal?: AbortSignal,
   taskKey?: string,
   slot = 'upload',
+  workspaceId?: string,
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
@@ -1152,6 +1998,7 @@ async function uploadOpenDesignReference(
   const baseHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
+    ...buildOpenDesignWorkspaceHeaders(workspaceId),
   };
 
   const createRes = await fetch(`${apiBase}/api/v1/media/uploads`, {
@@ -1224,13 +2071,18 @@ async function pollOpenDesignTask(
   token: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  workspaceId?: string,
 ): Promise<Record<string, any>> {
   const deadline = Date.now() + timeoutMs;
+  const pollHeaders = {
+    Authorization: `Bearer ${token}`,
+    ...buildOpenDesignWorkspaceHeaders(workspaceId),
+  };
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     await delay(2_500, undefined, { signal });
     const res = await fetch(taskUrl, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: pollHeaders,
       signal: signal ?? AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
@@ -1255,7 +2107,7 @@ export function buildOpenDesignImagePayload(
     uploadedAssetIds?: string[];
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> {
+): Record<string, unknown> & { output?: { resolution: string; aspect_ratio: string }; size?: string } {
   const uploaded = opts.uploadedAssetIds ?? [];
   const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
   const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);
@@ -1326,9 +2178,15 @@ export async function generateOpenDesignImage(opts: {
   resolution?: string;
   referenceImages?: Array<string | Buffer>;
   idempotencyKey?: string;
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
+}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number; resolution?: string }> {
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const auth = await getOpenDesignBearer(scopeOpts);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
@@ -1336,18 +2194,27 @@ export async function generateOpenDesignImage(opts: {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': taskKey,
+    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
 
   const uploaded = opts.referenceImages?.length
     ? await Promise.all(
         opts.referenceImages.map((r, idx) =>
-          uploadOpenDesignReference(auth.apiUrl, auth.token, r, opts.signal, taskKey, `ref-${idx}`),
+          uploadOpenDesignReference(
+            auth.apiUrl,
+            auth.token,
+            r,
+            opts.signal,
+            taskKey,
+            `ref-${idx}`,
+            auth.workspaceId,
+          ),
         ),
       )
     : [];
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   const payload = buildOpenDesignImagePayload(
     {
@@ -1378,12 +2245,20 @@ export async function generateOpenDesignImage(opts: {
     auth.token,
     180_000,
     opts.signal,
+    auth.workspaceId,
   );
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign image task succeeded without assets');
-  return { urls, taskId: submitted.task_id };
+  invalidateOpenDesignStatusCache();
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  return {
+    urls,
+    taskId: submitted.task_id,
+    resolution: payload.output?.resolution ?? payload.size,
+    ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
+  };
 }
 
 function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
@@ -1400,6 +2275,7 @@ function checkVideoImages(modelId: string, frames: number, references: number, m
 export function buildOpenDesignVideoPayload(
   opts: {
     modelId: string;
+    mode?: string;
     prompt: string;
     images?: Array<{ asset_id: string; role: string }>;
     videos?: Array<{ asset_id: string; role: string }>;
@@ -1409,7 +2285,7 @@ export function buildOpenDesignVideoPayload(
     generateAudio?: boolean;
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> {
+): Record<string, unknown> & { resolution?: string; duration?: number } {
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
@@ -1436,14 +2312,13 @@ export function buildOpenDesignVideoPayload(
   }
 
   // AMR /api/v1/media/videos/tasks expects `ratio` (not `aspect_ratio`).
-  // For models whose first-frame geometry controls output dimensions, AMR enforces
-  // omitting `ratio` or sending `ratio: "adaptive"` when frame inputs are attached.
+  const isExtension = videos.length > 0 && caps?.supportsOmniReferenceExtend &&
+    canonicalizeVideoMode(opts.mode) === 'video-extend';
+  const followsFrame = frameCount > 0 && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId);
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
   const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
-  if (frameCount && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId)) {
-    effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
-  } else if (trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
+  if (isExtension || followsFrame || trimmedAspect === 'auto' || trimmedAspect === 'adaptive') {
     effectiveRatio = supportsAdaptive ? 'adaptive' : undefined;
   } else if (trimmedAspect) {
     if (!caps?.aspectRatios?.length || caps.aspectRatios.includes(trimmedAspect)) {
@@ -1471,6 +2346,7 @@ export function buildOpenDesignVideoPayload(
     prompt: opts.prompt,
     ...(images.length ? { images } : {}),
     ...(videos.length ? { videos } : {}),
+    ...(isExtension ? { omni_reference_task_type: 'extend' } : {}),
     ...(effectiveDuration ? { duration: effectiveDuration } : {}),
     ...(effectiveResolution ? { resolution: effectiveResolution } : {}),
     ...(effectiveRatio ? { ratio: effectiveRatio } : {}),
@@ -1501,6 +2377,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 
 export async function generateOpenDesignVideo(opts: {
   model: string;
+  mode?: string;
   prompt: string;
   image?: string | Buffer;
   lastImage?: string | Buffer;
@@ -1511,24 +2388,38 @@ export async function generateOpenDesignVideo(opts: {
   aspectRatio?: string;
   generateAudio?: boolean;
   idempotencyKey?: string;
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ buffers: Buffer[]; taskId: string }> {
+}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
+  const isExtension = canonicalizeVideoMode(opts.mode) === 'video-extend';
+  if (isExtension && !opts.video) {
+    throw new Error('OpenDesign video extension requires a source video.');
+  }
   const modelId = stripProviderPrefix(opts.model);
   const treatFirstImageAsStyleRef = Boolean(opts.video && !opts.lastImage);
   const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
   const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
   const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
   checkVideoImages(modelId, frameCount, referenceCount);
-  const auth = await getOpenDesignBearer();
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const auth = await getOpenDesignBearer(scopeOpts);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const catalog = await listOpenDesignMediaModels(false).catch(() => []);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  if (isExtension && (!modelDesc || !openDesignModelSupportsRequest(modelDesc, 'video', { mode: opts.mode }))) {
+    throw new Error(`Cannot confirm video-extend support for "${modelId}" in the OpenDesign catalog.`);
+  }
   checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': taskKey,
+    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
 
   const videos: Array<{ asset_id: string; role: string }> = [];
@@ -1540,6 +2431,7 @@ export async function generateOpenDesignVideo(opts: {
       opts.signal,
       taskKey,
       'video-ref',
+      auth.workspaceId,
     );
     videos.push({ asset_id: vidId, role: 'reference' });
   }
@@ -1555,6 +2447,7 @@ export async function generateOpenDesignVideo(opts: {
       opts.signal,
       taskKey,
       'first-frame',
+      auth.workspaceId,
     );
     images.push({ asset_id: id, role: treatFirstImageAsStyleRef ? 'reference' : 'first_frame' });
   }
@@ -1566,6 +2459,7 @@ export async function generateOpenDesignVideo(opts: {
       opts.signal,
       taskKey,
       'last-frame',
+      auth.workspaceId,
     );
     images.push({ asset_id: id, role: 'last_frame' });
   }
@@ -1575,7 +2469,15 @@ export async function generateOpenDesignVideo(opts: {
   if (uniqueRefs.length) {
     const refIds = await Promise.all(
       uniqueRefs.map((ref, idx) =>
-        uploadOpenDesignReference(auth.apiUrl, auth.token, ref, opts.signal, taskKey, `ref-${idx}`),
+        uploadOpenDesignReference(
+          auth.apiUrl,
+          auth.token,
+          ref,
+          opts.signal,
+          taskKey,
+          `ref-${idx}`,
+          auth.workspaceId,
+        ),
       ),
     );
     for (const id of refIds) {
@@ -1586,6 +2488,7 @@ export async function generateOpenDesignVideo(opts: {
   const payload = buildOpenDesignVideoPayload(
     {
       modelId,
+      mode: opts.mode,
       prompt: opts.prompt,
       images,
       videos,
@@ -1611,10 +2514,13 @@ export async function generateOpenDesignVideo(opts: {
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
   const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
-  await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal);
+  const task = await pollOpenDesignTask(taskUrl, auth.token, 600_000, opts.signal, auth.workspaceId);
 
   const contentRes = await fetch(`${taskUrl}/content`, {
-    headers: { Authorization: `Bearer ${auth.token}` },
+    headers: {
+      Authorization: `Bearer ${auth.token}`,
+      ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+    },
     redirect: 'follow',
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
@@ -1622,7 +2528,15 @@ export async function generateOpenDesignVideo(opts: {
     throw new Error(`OpenDesign video download HTTP ${contentRes.status}`);
   }
   const buf = Buffer.from(await contentRes.arrayBuffer());
-  return { buffers: [buf], taskId: submitted.task_id };
+  invalidateOpenDesignStatusCache();
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  return {
+    buffers: [buf],
+    taskId: submitted.task_id,
+    resolution: payload.resolution,
+    duration: payload.duration,
+    ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
+  };
 }
 
 export async function generateOpenDesignAudio(opts: {
@@ -1632,18 +2546,25 @@ export async function generateOpenDesignAudio(opts: {
   duration?: number;
   categories?: string[];
   idempotencyKey?: string;
+  workspaceId?: string;
+  workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string }> {
-  const auth = await getOpenDesignBearer();
+}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const auth = await getOpenDesignBearer(scopeOpts);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(opts.model);
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': opts.idempotencyKey?.trim() || randomUUID(),
+    ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
   const cats = (opts.categories ?? []).join(' ').toLowerCase();
-  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects');
+  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects') || modelId === 'elevenlabs-sound-v3';
   const isMusic = cats.includes('music') || modelId.includes('music');
 
   const endpoint = isSfx
@@ -1652,6 +2573,40 @@ export async function generateOpenDesignAudio(opts: {
       ? '/api/v1/media/audio/music'
       : '/api/v1/media/audio/speech';
 
+  const text = opts.prompt.trim();
+  let voice: string | undefined;
+  if (!isSfx && !isMusic) {
+    if (!text) throw new Error('OpenDesign speech parameters.text must not be empty.');
+    const catalog = await listOpenDesignMediaModelsDetailed(false, scopeOpts);
+    if (catalog.warning && catalog.status && catalog.status < 500) throw new Error(catalog.warning.message);
+    const catalogModel = catalog.warning ? undefined : catalog.models.find(item => item.id === `opendesign:${modelId}`);
+    const requested = opts.voice?.trim();
+    const catalogDefault = catalogModel?.capabilities?.defaultVoice;
+    const canUseDefault = catalogDefault && (!requested || requested === catalogDefault);
+    let model = catalogModel;
+    if (catalog.warning || (model && !model.capabilities?.voices?.length && !canUseDefault)) {
+      const schemaUrl = `${auth.apiUrl}/api/v1/media/models/${encodeURIComponent(modelId)}/schema`;
+      const response = await fetch(schemaUrl, {
+        headers: { Authorization: headers.Authorization, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
+        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      });
+      const schema = response.ok ? await response.json().catch(() => null) : null;
+      if (!schema?.properties?.voice) {
+        throw new Error(`OpenDesign ${modelId}: voice schema unavailable (HTTP ${response.status}).`);
+      }
+      model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
+    }
+    voice = resolveSpeechVoice(model, requested, catalogDefault);
+    if (!voice && (!requested || requested === model?.capabilities?.defaultVoice)) voice = model?.capabilities?.defaultVoice;
+    const needsVoice = requested || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
+    if (!model || (needsVoice && !voice)) {
+      throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
+    }
+    const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
+    if (max && Array.from(text).length > max) {
+      throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);
+    }
+  }
   const payload = isSfx
     ? { model: modelId, parameters: { text: opts.prompt } }
     : isMusic
@@ -1664,8 +2619,8 @@ export async function generateOpenDesignAudio(opts: {
         }
       : {
           model: modelId,
-          ...(opts.voice ? { voice: opts.voice } : {}),
-          parameters: { text: opts.prompt },
+          ...(voice ? { voice } : {}),
+          parameters: { text },
         };
 
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
@@ -1676,7 +2631,9 @@ export async function generateOpenDesignAudio(opts: {
   });
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('audio', submitRes.status, errText);
+    const detail = !isSfx && !isMusic && submitRes.status === 400 && !errText.includes('"issues"')
+      ? `${modelId}: check voice and parameters.text. ${errText}` : errText;
+    throw new OpenDesignMediaError('audio', submitRes.status, detail);
   }
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
@@ -1686,27 +2643,47 @@ export async function generateOpenDesignAudio(opts: {
     auth.token,
     180_000,
     opts.signal,
+    auth.workspaceId,
   );
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign audio task succeeded without assets');
-  return { urls, taskId: submitted.task_id };
+  invalidateOpenDesignStatusCache();
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  return {
+    urls,
+    taskId: submitted.task_id,
+    ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
+  };
 }
 
 export async function generateOpenDesignText(
-  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'>,
+  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'> & {
+    workspaceId?: string;
+    workspaceByUser?: Record<string, string>;
+  },
 ) {
-  const { linkBaseUrl, runtimeKey } = await requireLinkProfile();
+  const scopeOpts: GetAccountStatusOptions | undefined =
+    opts.workspaceId || opts.workspaceByUser
+      ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
+      : undefined;
+  const { linkBaseUrl, runtimeKey, workspaceId } = await requireLinkProfile(scopeOpts);
   try {
-    return await generateCompatibleText({
+    const res = await generateCompatibleText({
       ...opts,
       baseUrl: linkRoot(linkBaseUrl) + '/v1',
       apiKey: runtimeKey,
+      headers: {
+        ...buildOpenDesignWorkspaceHeaders(workspaceId),
+        ...(opts.headers ?? {}),
+      },
       model: stripProviderPrefix(opts.model),
       redirect: 'error',
       httpError: (status, body) => new LinkError(status, body),
     });
+    invalidateOpenDesignStatusCache();
+    return res;
   } catch (error) {
     if (opts.signal?.aborted || error instanceof LinkError) throw error;
     throw new LinkError();

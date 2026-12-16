@@ -213,7 +213,7 @@ async function runCase1NeonRain(baseUrl: string, examplesDir: string, ffmpeg: st
 
   console.log('Running script node (deepseek-ai/deepseek-v4.1-flash)...');
   const scriptRun = await apiJson<{ node: CanvasNode; canvas: CanvasDocument }>(
-    `${baseUrl}/api/projects/${projId}/canvases/${cid}/nodes/neon-script/run`,
+    `${baseUrl}/api/projects/${projId}/canvases/${cid}/nodes/neon-script/run?wait=1`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
   );
 
@@ -345,7 +345,7 @@ async function runCase1NeonRain(baseUrl: string, examplesDir: string, ffmpeg: st
 
   console.log('Running Case 1 DAG (images -> H3-dev + HappyWan videos + TTS -> FFmpeg editor)...');
   const dagRes = await apiJson<{ job: { status: string; totalCostUsd?: number }; canvas: CanvasDocument }>(
-    `${baseUrl}/api/projects/${projId}/canvases/${cid}/run`,
+    `${baseUrl}/api/projects/${projId}/canvases/${cid}/run?wait=1`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -452,7 +452,7 @@ async function runCase2CyberChangan(baseUrl: string, examplesDir: string, ffmpeg
       id: string;
       messages: Array<{ role: string; content: string; toolCalls?: unknown[] }>;
     };
-  }>(`${baseUrl}/api/projects/${projId}/agent/sessions/${session.id}/messages`, {
+  }>(`${baseUrl}/api/projects/${projId}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -498,7 +498,7 @@ async function runCase2CyberChangan(baseUrl: string, examplesDir: string, ffmpeg
   const runnableIds = canvas.nodes.filter((n) => n.type !== 'text').map((n) => n.id);
   console.log('Running Codex-authored Case 2 DAG (GPT Image 2.5 + Nano Banana 3 -> H3 + MAGI-2 -> TTS -> FFmpeg)...');
   const dagRes = await apiJson<{ job: { status: string; totalCostUsd?: number }; canvas: CanvasDocument }>(
-    `${baseUrl}/api/projects/${projId}/canvases/${cid}/run`,
+    `${baseUrl}/api/projects/${projId}/canvases/${cid}/run?wait=1`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

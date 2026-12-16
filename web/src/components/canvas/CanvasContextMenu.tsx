@@ -17,8 +17,24 @@ import type { NodeType } from '@shared/types';
 import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
 
 export type CanvasContextMenuTarget =
-  | { kind: 'pane'; screenX: number; screenY: number; flowX: number; flowY: number }
-  | { kind: 'node'; screenX: number; screenY: number; nodeId: string; nodeLabel: string; isStale?: boolean }
+  | {
+      kind: 'pane';
+      screenX: number;
+      screenY: number;
+      flowX: number;
+      flowY: number;
+      runStaleDisabledReason?: string;
+    }
+  | {
+      kind: 'node';
+      screenX: number;
+      screenY: number;
+      nodeId: string;
+      nodeLabel: string;
+      isStale?: boolean;
+      runDisabledReason?: string;
+      runFromNodeDisabledReason?: string;
+    }
   | { kind: 'edge'; screenX: number; screenY: number; edgeId: string };
 
 export interface CanvasContextMenuProps {
@@ -200,6 +216,8 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
                 role="menuitem"
                 variant="plain"
                 className="otv-ctx-item warning"
+                disabled={Boolean(target.runStaleDisabledReason)}
+                title={target.runStaleDisabledReason}
                 onClick={() => runAndClose(onRunStale)}
               >
                 <span className="otv-ctx-item-main">
@@ -232,6 +250,8 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             role="menuitem"
             variant="plain"
             className="otv-ctx-item"
+            disabled={Boolean(target.runDisabledReason)}
+            title={target.runDisabledReason}
             onClick={() => runAndClose(() => onRunNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
@@ -245,6 +265,8 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             role="menuitem"
             variant="plain"
             className="otv-ctx-item"
+            disabled={Boolean(target.runFromNodeDisabledReason)}
+            title={target.runFromNodeDisabledReason}
             onClick={() => runAndClose(() => onRunFromNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">

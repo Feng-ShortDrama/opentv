@@ -1,0 +1,62 @@
+import { createHmac } from 'node:crypto';
+import { platforms, type Manifest } from './manifest.ts';
+
+export function buildCard(manifest: Manifest, synced: boolean) {
+  const { version, tag, channel, publishedAt, files } = manifest;
+  const test = channel === 'test';
+  const title = test ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布';
+  const releases = 'https://github.com/nexu-io/opentv/releases';
+  const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
+  const markdown = (content: string) => ({ tag: 'markdown', content });
+  const mirrors: string[] = [];
+  const buttons = platforms.map(({ id, label }) => {
+    const file = files.find(f => f.platform === id)!;
+    const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
+    mirrors.push(`[${label}](${mirror}/${file.name})`);
+    return {
+      tag: 'button', text: { tag: 'plain_text', content: label },
+      type: id === 'mac-arm64' ? 'primary_filled' : 'default', width: 'fill',
+      icon: { tag: 'standard_icon', token: 'download_outlined' },
+      behaviors: [{ type: 'open_url', default_url: url, pc_url: url, ios_url: url, android_url: url }],
+    };
+  });
+  mirrors.push('[历史版本](https://ops.inner.nexu.space/mirror/search?q=opentv)');
+  const date = new Date(publishedAt).toISOString().slice(0, 16).replace('T', ' ');
+  return {
+    msg_type: 'interactive',
+    card: {
+      schema: '2.0',
+      config: { summary: { content: `${title} · v${version}` } },
+      header: { template: test ? 'blue' : 'green', title: { tag: 'plain_text', content: title } },
+      body: {
+        direction: 'vertical',
+        elements: [
+          markdown(`**版本**　v${version}\n**发布时间**　${date} UTC`),
+          ...buttons,
+          markdown(`**内网极速下载（Mirror）**\n${mirrors.join(' · ')}`),
+          { tag: 'hr' },
+          markdown('**安装提示**\nmacOS 已签名并公证，拖入「应用程序」后直接打开。\nWindows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。\nLinux 运行 `chmod +x OpenTV-*.AppImage` 后打开。'),
+          markdown(`[GitHub 发布页](${releases}/tag/${tag})${test ? " · <font color='grey'>测试版不自动更新，请手动下载新版本。</font>" : ''}`),
+        ],
+      },
+    },
+  };
+}
+
+export async function send(card: ReturnType<typeof buildCard>, webhook: string, secret?: string) {
+  if (!/^https:\/\/open\.(feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/[\w-]+$/.test(webhook)) {
+    throw new Error('Invalid Feishu webhook');
+  }
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = secret ? {
+    timestamp, sign: createHmac('sha256', `${timestamp}\n${secret}`).digest('base64'),
+  } : {};
+  const response = await fetch(webhook, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
+    body: JSON.stringify({ ...card, ...signature }), signal: AbortSignal.timeout(15_000),
+  }).catch(() => { throw new Error('Feishu request failed'); });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || (result?.code ?? result?.StatusCode) !== 0) {
+    throw new Error(`Feishu rejected card (HTTP ${response.status})`);
+  }
+}

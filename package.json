@@ -1,7 +1,7 @@
 {
   "name": "opentv",
   "version": "0.1.0",
-  "description": "Open-source alternative to Higgsfield & LibTV — cut AI film, short drama & motion comic production cost 10x to ship 1M-view viral hits and $100K dramas",
+  "description": "Open-source alternative to Higgsfield & LibTV — the best tool to make & watch hit short dramas and motion comics for ReelShort, DramaBox & PineDrama at 10x lower cost",
   "license": "Apache-2.0",
   "keywords": [
     "ai-film",
@@ -30,7 +30,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "dev": "concurrently -n server,web -c cyan,magenta \"node --experimental-strip-types server/index.ts\" \"vite --config web/vite.config.ts\"",
@@ -50,7 +50,7 @@
     "lint:ui:all": "odui-lint --all",
     "storage:check": "node --experimental-strip-types scripts/check-repository-storage.ts",
     "templates:check": "node --experimental-strip-types scripts/template-publication.ts --check-index",
-    "test": "node --experimental-strip-types --test tests/*.test.ts tests/agent-models/*.test.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts tests/agent-models/*.test.ts tests/agents/*.test.ts",
     "test:offline": "node scripts/test-offline.mjs",
     "test:e2e": "node --experimental-strip-types scripts/browser-e2e.mjs",
     "test:scenarios": "node --experimental-strip-types --test tests/reference-scenarios.test.ts",
@@ -60,11 +60,15 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@hono/node-server": "^2.1.12",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@opendesignai/contracts": "0.1.0-alpha.4",
+    "@opendesignai/shell-sdk": "0.1.0-alpha.4",
     "@powerformer/lens": "^0.1.7",
     "@powerformer/vela-cli": "0.1.14",
     "@xyflow/react": "^12.10.2",
+    "eventsource-parser": "3.1.1",
     "hono": "^5.0.3",
     "jsonc-parser": "^3.3.1",
     "jszip": "^3.10.2",
@@ -78,7 +82,7 @@
     "three": "^0.187.0",
     "toml-eslint-parser": "^1.0.3",
     "yaml": "^2.9.1",
-    "zod": "^3.25.76",
+    "zod": "^4.6.7",
     "zustand": "^5.0.11"
   },
   "devDependencies": {
@@ -92,6 +96,8 @@
     "concurrently": "^10.1.0",
     "open-design-ui-lint": "^2.0.0",
     "oxlint": "1.96.0",
+    "postcss": "^8.5.35",
+    "postcss-selector-parser": "^7.2.1",
     "puppeteer-core": "^26.1.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.5"

@@ -48,3 +48,24 @@ export function emitEvent(
 ): AppEvent {
   return eventBus.emit(event);
 }
+
+// A request can be cancelled while the route is still loading its initial
+// snapshot. Abort listeners do not fire retroactively in that case.
+export function closeEventStreamOnAbort(
+  client: AbortSignal,
+  shutdown: AbortSignal | undefined,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  cleanup: () => void,
+) {
+  const combined = shutdown ? AbortSignal.any([client, shutdown]) : client;
+  const close = () => {
+    cleanup();
+    try {
+      controller.close();
+    } catch {
+      // The HTTP client may have already cancelled the stream.
+    }
+  };
+  if (combined.aborted) return close();
+  combined.addEventListener('abort', close, { once: true });
+}

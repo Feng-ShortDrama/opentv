@@ -1,11 +1,13 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
+import { storagePrefix } from './src/store/preferences.ts';
 import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = __dirname;
+const apiDir = normalizePath(path.resolve(rootDir, 'src/api')) + '/';
 const sharedDir = path.resolve(__dirname, '../shared');
 
 const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
@@ -14,9 +16,19 @@ const apiOrigin = `http://127.0.0.1:${apiPort}`;
 export default defineConfig({
   root: rootDir,
   base: '/',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'opentv:theme-storage',
+      transformIndexHtml: (html) => html.replace('__OPENTV_STORAGE_PREFIX__', storagePrefix),
+    },
+  ],
   resolve: {
     alias: {
+      '@/data/examplePreviews': path.resolve(rootDir, 'src/data/standaloneExamplePreviews.ts'),
+      // Standalone retains synchronous registration for the stage and project menu.
+      '@/components/chrome/ProjectSwitcherEntry': path.resolve(rootDir, 'src/components/chrome/ProjectSwitcher.tsx'),
+      '@/components/canvas/nodes/Stage3DEntry': path.resolve(rootDir, 'src/components/canvas/nodes/Stage3DNode.tsx'),
       '@shared': sharedDir,
       '@': path.resolve(rootDir, 'src'),
     },
@@ -26,7 +38,7 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
-      '^/api/agent-models(?:/|$)': {
+      '^/api(?:/opentv)?/agent-models(?:/|$)': {
         target: apiOrigin,
         changeOrigin: false,
       },
@@ -52,6 +64,21 @@ export default defineConfig({
           // with internal dynamic imports (such as @powerformer/lens) never get eagerly preloaded.
           if (normalized.includes('vite/preload-helper')) {
             return 'vendor-react';
+          }
+          if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
+            return 'model-catalog';
+          }
+          // Keep the store's framework-independent canvas code out of the entry bundle.
+          if (
+            normalized.endsWith('/shared/canvas-graph.ts') ||
+            normalized.endsWith('/shared/canvas-ports.ts') ||
+            normalized.endsWith('/web/src/store/canvasSaves.ts') ||
+            normalized.endsWith('/web/src/store/reconcileCanvas.ts')
+          ) {
+            return 'canvas-core';
+          }
+          if (normalized.startsWith(apiDir)) {
+            return 'opentv-api';
           }
           if (!normalized.includes('/node_modules/')) {
             return undefined;
@@ -89,6 +116,13 @@ export default defineConfig({
           }
           if (normalized.includes('/node_modules/lucide-react/')) {
             return 'vendor-icons';
+          }
+          if (
+            normalized.includes('/node_modules/open-design-ui/') ||
+            normalized.includes('/node_modules/@base-ui/') ||
+            normalized.includes('/node_modules/@floating-ui/')
+          ) {
+            return 'vendor-ui';
           }
           if (normalized.includes('/node_modules/three/examples/')) {
             return 'vendor-three-addons';

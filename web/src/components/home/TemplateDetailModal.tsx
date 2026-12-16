@@ -10,9 +10,13 @@ import {
 } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
+import { useHref } from 'react-router';
 import type { CanvasNode, TemplateBeat } from '@shared/types';
+import { streamPreviews } from '@/data/examplePreviews';
+import { productMediaUrl } from '../../api/transport';
 import type { FeaturedCanvasCase, FeaturedCategory } from '../../data/featuredCases';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import {
   formatModelLabel,
   normalizeCreationPrompt,
@@ -162,25 +166,26 @@ export function TemplateCoverImage({
   objectPosition?: string;
   loading?: 'lazy' | 'eager';
 }) {
+  const resolvedSrc = productMediaUrl(src);
   const imgRef = useRef<HTMLImageElement>(null);
   const [portraitSrc, setPortraitSrc] = useState<string | null>(null);
-  const portrait = portraitSrc === src;
+  const portrait = portraitSrc === resolvedSrc;
 
   useEffect(() => {
     const el = imgRef.current;
     if (el?.complete && el.naturalWidth > 0 && el.naturalHeight > el.naturalWidth * 1.08) {
-      setPortraitSrc(src);
+      setPortraitSrc(resolvedSrc);
     }
-  }, [src]);
+  }, [resolvedSrc]);
 
   return (
     <>
       {portrait && (
-        <img src={src} alt="" aria-hidden="true" className="otv-cover-blur" loading={loading} />
+        <img src={resolvedSrc} alt="" aria-hidden="true" className="otv-cover-blur" loading={loading} />
       )}
       <img
         ref={imgRef}
-        src={src}
+        src={resolvedSrc}
         alt={alt}
         className={portrait ? 'otv-cover-portrait' : undefined}
         style={portrait ? undefined : { objectPosition }}
@@ -188,7 +193,7 @@ export function TemplateCoverImage({
         onLoad={(e) => {
           const el = e.currentTarget;
           if (el.naturalWidth > 0 && el.naturalHeight > el.naturalWidth * 1.08) {
-            setPortraitSrc(src);
+            setPortraitSrc(resolvedSrc);
           }
         }}
       />
@@ -228,13 +233,13 @@ function DetailVideoPlayer({
   zh,
   onMediaDimensions,
 }: DetailVideoPlayerProps) {
-  const isRemote = isCrossOriginMediaUrl(video);
-  const [src, setSrc] = useState<string | undefined>(isRemote ? video : undefined);
+  const shouldStream = streamPreviews || isCrossOriginMediaUrl(video);
+  const [src, setSrc] = useState<string | undefined>(shouldStream ? video : undefined);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    if (isRemote) {
+    if (shouldStream) {
       setSrc(video);
       return;
     }
@@ -260,7 +265,7 @@ function DetailVideoPlayer({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [isRemote, video]);
+  }, [shouldStream, video]);
 
   if (failed) {
     return (
@@ -289,7 +294,7 @@ function DetailVideoPlayer({
       {showBackdrop && poster && <img src={poster} alt="" aria-hidden="true" className="otv-tpl-media-blur" />}
       <video
         className="otv-tpl-video"
-        src={src}
+        src={shouldStream ? video : src}
         poster={poster}
         aria-label={title}
         autoPlay
@@ -334,6 +339,7 @@ export function TemplateDetailModal({
   onOpenCanvas,
 }: TemplateDetailModalProps) {
   const t = useI18n();
+  const featuredHref = useHref('/featured');
   const zh = useAppStore((s) => s.locale === 'zh-CN');
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -436,7 +442,9 @@ export function TemplateDetailModal({
   const categoryLabel = categoryMeta ? (zh ? categoryMeta.zh : categoryMeta.en) : '';
   const title = item ? (zh ? item.titleZh : item.titleEn) : '';
   const subtitle = item ? (zh ? item.subtitleZh : item.subtitleEn) : '';
-  const poster = item?.sample?.poster || item?.coverImage;
+  const resolvedCover = item?.coverImage ? productMediaUrl(item.coverImage) : undefined;
+  const rawPoster = item?.sample?.poster || item?.coverImage;
+  const poster = rawPoster ? productMediaUrl(rawPoster) : undefined;
   const activeDims = item && mediaDims?.id === item.id ? mediaDims : null;
   const declaredPortraitVideo = Boolean(
     item?.sample?.video && (item.aspectRatio === '9:16' || item.aspectRatio === '3:4'),
@@ -471,7 +479,7 @@ export function TemplateDetailModal({
   const handleShare = async () => {
     if (!item) return;
     try {
-      const shareUrl = new URL('/featured', window.location.origin);
+      const shareUrl = new URL(featuredHref, window.location.origin);
       shareUrl.searchParams.set('template', item.id);
       await navigator.clipboard.writeText(shareUrl.href);
       setCopiedShare(true);
@@ -572,14 +580,14 @@ export function TemplateDetailModal({
                       zh={zh}
                       onMediaDimensions={(w, h) => setMediaDims({ id: item.id, w, h })}
                     />
-                  ) : item.coverImage ? (
+                  ) : resolvedCover ? (
                     <>
                       {isNarrowMedia && (
-                        <img src={item.coverImage} alt="" aria-hidden="true" className="otv-tpl-media-blur" />
+                        <img src={resolvedCover} alt="" aria-hidden="true" className="otv-tpl-media-blur" />
                       )}
                       <img
                         ref={coverImgRef}
-                        src={item.coverImage}
+                        src={resolvedCover}
                         alt={title}
                         className={isNarrowMedia ? 'otv-tpl-media-cover otv-tpl-media-cover-contain' : 'otv-tpl-media-cover'}
                         style={isNarrowMedia ? undefined : { objectPosition: item.coverPosition }}

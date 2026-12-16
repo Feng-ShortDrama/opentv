@@ -14,6 +14,7 @@ import type {
   AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
+import type { LinkBilling } from './link-billing.ts';
 
 export * from './agent-types.ts';
 
@@ -115,6 +116,10 @@ export interface NodeTake {
   createdAt: string;
   modelId?: string;
   providerId?: string;
+  voiceId?: string;
+  aspectRatio?: AspectRatio;
+  resolution?: string;
+  durationSec?: number;
   prompt: string;
   costUsd?: number;
   durationMs?: number;
@@ -212,6 +217,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   mode?: string;
   aspectRatio?: AspectRatio;
   resolution?: string;
+  outscale?: number;
   durationSec?: number;
   generateAudio?: boolean;
   voiceId?: string;
@@ -420,9 +426,16 @@ export interface ModelOutputProfile {
 }
 
 export interface ModelCapabilities {
+  strictImageSize?: boolean;
+  voices?: string[];
+  defaultVoice?: string;
+  voiceRequired?: boolean;
+  maxTextLength?: number;
   maxInputImages?: number;
+  supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;
+  outscales?: number[];
   resolutions?: string[];
   defaultResolution?: string;
   aspectRatios?: string[];
@@ -444,7 +457,8 @@ export interface ModelDescriptor {
   description?: string;
   costTier: CostTier;
   priceUsd?: number;
-  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars';
+  priceUsdByResolution?: Record<string, number>;
+  priceUnit?: 'image' | 'second' | '1m-tokens' | 'request' | '1k-chars' | 'character';
   priceLabel?: string;
   supportedModes?: string[];
   defaultParams?: Record<string, string | number | boolean>;
@@ -458,6 +472,7 @@ export interface ModelDescriptor {
   featured?: boolean;
   available?: boolean;
   disabledReason?: string;
+  unavailableReason?: string;
 }
 
 export interface ModelCatalogWarning {
@@ -467,6 +482,34 @@ export interface ModelCatalogWarning {
   message: string;
 }
 
+export type OpenDesignWorkspaceType = 'personal' | 'team';
+
+export interface OpenDesignWorkspaceSummary {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceType: OpenDesignWorkspaceType;
+  role?: string;
+  isDefault?: boolean;
+  memberCount?: number;
+  lifecycleState?: string;
+  memberStatus?: string;
+}
+
+export interface OpenDesignBillingOverview {
+  balanceUsd: number;
+  subscriptionCreditsUsd?: number;
+  rechargeCreditsUsd?: number;
+  planTier?: string;
+  planStatus?: string;
+  billingInterval?: string;
+  billingMode?: string;
+  expiresAt?: string;
+  totalConsumedUsd?: number;
+  todayConsumedUsd?: number;
+  source: 'workspace_snapshot' | 'personal_summary' | 'profile';
+  updatedAt?: string;
+}
+
 export interface AccountStatus {
   mode: 'opendesign' | 'byok' | 'hybrid';
   signedIn: boolean;
@@ -474,6 +517,15 @@ export interface AccountStatus {
   userId?: string;
   displayName?: string;
   plan?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  workspaceType?: OpenDesignWorkspaceType;
+  workspaceRole?: string;
+  activeWorkspace?: OpenDesignWorkspaceSummary;
+  workspaces?: OpenDesignWorkspaceSummary[];
+  billing?: OpenDesignBillingOverview;
+  accountScope?: string;
+  billingSyncWarning?: string;
   connectorInstalled: boolean;
   connectorVersion?: string;
   authUrl?: string;
@@ -538,6 +590,12 @@ export interface AgentToolCall {
   error?: string;
 }
 
+export interface AgentTurnError {
+  code?: string;
+  message?: string;
+  details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
@@ -548,6 +606,7 @@ export interface AgentMessage {
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   toolCalls?: AgentToolCall[];
+  approvalDeclined?: boolean;
   streaming?: boolean;
   status?: 'streaming' | 'completed';
   phase?: AgentMessagePhase;
@@ -578,6 +637,8 @@ export interface AgentQueuedMessage {
 }
 
 export interface AgentSession {
+  turnError?: AgentTurnError;
+  canUndoDeletion?: boolean;
   id: string;
   projectId: string;
   canvasId?: string;
@@ -604,6 +665,7 @@ export interface AgentSession {
   lastTurnId?: string;
   error?: string;
   errorCode?: AgentErrorCode;
+  billing?: LinkBilling;
   messages: AgentMessage[];
   createdAt: string;
   updatedAt: string;
@@ -614,7 +676,8 @@ export interface WorkflowJob {
   projectId: string;
   canvasId: string;
   nodeId?: string;
-  kind: 'node' | 'workflow' | 'stitch' | 'director';
+  kind: 'node' | 'workflow' | 'stitch' | 'director' | 'extract-entities' | 'export' | 'import' | 'template-project' | 'template-canvas' | 'asset-copy' | 'asset-upload' | 'sculta-build' | 'sculta-render' | 'agent-compact' | 'agent-message';
+  cancellable?: boolean;
   status: 'queued' | 'running' | 'completed' | 'error' | 'cancelled';
   progress: number;
   message?: string;
@@ -669,6 +732,8 @@ export type AppEventType =
   | 'assets:updated'
   | 'node:updated'
   | 'job:progress'
+  | 'agent:thinking'
+  | 'agent:confirm'
   | 'studio:open'
   | 'agent:delta'
   | 'agent:tool'

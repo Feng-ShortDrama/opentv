@@ -78,13 +78,22 @@ export function linkRoot(baseUrl: string): string {
   return url.href.replace(/\/+$/, '').replace(/\/v1$/, '');
 }
 
+const billingCode = z.enum(['insufficient_balance', 'tier_limit_exceeded']);
+const resetTime = z.string().max(40).datetime({ offset: true })
+  .refine(value => Number.isFinite(Date.parse(value))).optional().catch(undefined);
+
+export const storedLinkBilling = z.object({
+  code: billingCode,
+  resetAt: resetTime,
+  rechargeUrl: z.unknown().optional().transform(value => safeRechargeUrl(value)),
+});
+
 const linkFailure = z.object({
   error: z.object({
-    code: z.enum(['insufficient_balance', 'tier_limit_exceeded']).optional().catch(undefined),
+    code: billingCode.optional().catch(undefined),
     details: z.object({
-      reset_at: z.string().max(40).datetime({ offset: true })
-        .refine(value => Number.isFinite(Date.parse(value))).optional().catch(undefined),
-      recharge_url: z.unknown(),
+      reset_at: resetTime,
+      recharge_url: z.unknown().optional(),
     }).optional().catch(undefined),
   }),
 });
@@ -97,6 +106,7 @@ const messages: Record<number, string> = {
 };
 
 export class LinkError extends Error {
+  readonly status?: number;
   readonly billing?: LinkBilling;
 
   constructor(status?: number, body?: unknown) {
@@ -106,6 +116,7 @@ export class LinkError extends Error {
       ? 'Plan limit reached. Upgrade your plan or retry later. 已达到套餐限额，请升级套餐或稍后重试。'
       : messages[code === 'insufficient_balance' ? 402 : status ?? 0] ?? 'Request failed. Please retry. 请求失败，请重试。';
     super(`OpenDesign Link${status ? ' HTTP ' + status : ''}: ${message}`);
+    this.status = status;
     if (code) {
       this.billing = {
         code,
@@ -118,15 +129,25 @@ export class LinkError extends Error {
 
 export function createLinkCatalog() {
   let cache: { key: string; expires: number; data: z.infer<typeof catalog>['data'] } | undefined;
-  return async (baseUrl: string, apiKey: string, options: { refresh?: boolean; signal?: AbortSignal } = {}) => {
+  return async (
+    baseUrl: string,
+    apiKey: string,
+    options: { refresh?: boolean; signal?: AbortSignal; workspaceId?: string } = {},
+  ) => {
     const { refresh, signal } = options;
+    const workspaceId = options.workspaceId?.trim() || undefined;
     signal?.throwIfAborted();
     const linkBaseUrl = linkRoot(baseUrl);
-    const key = createHash('sha256').update(JSON.stringify([linkBaseUrl, apiKey])).digest('hex');
+    const key = createHash('sha256')
+      .update(JSON.stringify([linkBaseUrl, apiKey, workspaceId ?? '']))
+      .digest('hex');
     if (refresh || cache?.key !== key || cache.expires <= Date.now()) {
       const timeout = AbortSignal.timeout(10_000);
       const response = await fetch(linkBaseUrl + '/v1/models', {
-        headers: { Authorization: 'Bearer ' + apiKey },
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          ...(workspaceId ? { 'x-vela-workspace-id': workspaceId } : {}),
+        },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         redirect: 'error',
       });

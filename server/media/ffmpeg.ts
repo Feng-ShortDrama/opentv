@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -63,6 +62,8 @@ export interface SubtitleCue {
 }
 
 export interface StitchOptions {
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
   clips: StitchClipInput[];
   audioTracks?: StitchAudioInput[];
   outputPath: string;
@@ -181,7 +182,7 @@ function parseFrameRate(raw?: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
+export async function probeMedia(filePath: string, signal?: AbortSignal): Promise<MediaProbeResult> {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) {
     throw new Error('ffprobe binary not found; set FFPROBE_PATH or install ffmpeg');
@@ -200,7 +201,7 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
       '-show_streams',
       filePath,
     ],
-    { timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+    { signal, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
   );
 
   const parsed = JSON.parse(stdout) as {
@@ -246,17 +247,24 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
   };
 }
 
-async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000): Promise<string> {
+async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const running = execFileAsync(ffmpegBin, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
+  // execFile's built-in abort rejects before exit. Wait for close before
+  // cleaning temporary files or letting the next writer use the same output.
+  const abort = () => running.child.kill('SIGKILL');
+  signal?.addEventListener('abort', abort, { once: true });
   try {
-    const { stdout } = await execFileAsync(ffmpegBin, args, {
-      timeout,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const { stdout } = await running;
+    signal?.throwIfAborted();
     return stdout;
   } catch (error) {
+    signal?.throwIfAborted();
     const err = error as Error & { stderr?: string };
     const stderrTail = err.stderr ? err.stderr.slice(-1200) : err.message;
     throw new Error(`FFmpeg failed: ${stderrTail}`);
+  } finally {
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -289,6 +297,7 @@ export async function videoEncoderArgs(ffmpeg: string, width: number, height: nu
 }
 
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
+  options.signal?.throwIfAborted();
   if (!options.clips || options.clips.length === 0) {
     throw new Error('stitchClips requires at least one input clip');
   }
@@ -298,6 +307,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
   }
 
+  const encode = (args: string[]) => runFfmpeg(ffmpeg, args, undefined, options.signal);
   const width = options.width ?? 1080;
   const height = options.height ?? 1920;
   const fps = options.fps ?? 24;
@@ -305,13 +315,18 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
   const videoArgs = await videoEncoderArgs(ffmpeg, width, height, fps);
 
   await mkdir(path.dirname(options.outputPath), { recursive: true });
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), `opentv-stitch-${randomUUID()}-`));
+  // Stage on the destination filesystem so publishing never copies a partial movie.
+  const tempDir = await mkdtemp(path.join(path.dirname(options.outputPath), '.opentv-stitch-'));
+  const stagedMovie = path.join(tempDir, 'final.mp4');
+  const srtPath = path.join(tempDir, 'subtitles.srt');
 
   try {
     const normalizedPaths: string[] = [];
     const vf = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},format=yuv420p`;
 
     for (let i = 0; i < options.clips.length; i++) {
+      options.signal?.throwIfAborted();
+      options.onProgress?.(30 + Math.floor(45 * i / options.clips.length));
       const clip = options.clips[i];
       const absClipPath = path.resolve(clip.path);
       const ext = path.extname(absClipPath).toLowerCase();
@@ -320,7 +335,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
       if (isImage) {
         const segDur = Math.max(0.5, clip.durationSec ?? 3);
-        await runFfmpeg(ffmpeg, [
+        await encode([
           '-y',
           '-loop',
           '1',
@@ -354,7 +369,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         continue;
       }
 
-      const probe = await probeMedia(absClipPath);
+      const probe = await probeMedia(absClipPath, options.signal);
       if (!probe.hasVideo) {
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }
@@ -415,10 +430,11 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         segPath,
       );
 
-      await runFfmpeg(ffmpeg, args);
+      await encode(args);
       normalizedPaths.push(segPath);
     }
 
+    options.onProgress?.(75);
     const concatListPath = path.join(tempDir, 'concat.txt');
     const concatContent = normalizedPaths
       .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
@@ -426,7 +442,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     await writeFile(concatListPath, concatContent, 'utf8');
 
     const stitchedVideoPath = path.join(tempDir, 'stitched-video.mp4');
-    await runFfmpeg(ffmpeg, [
+    await encode([
       '-y',
       '-f',
       'concat',
@@ -453,7 +469,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
     if (hasExtraAudio) {
       const mixedPath = path.join(tempDir, 'mixed.mp4');
-      const stitchedProbe = await probeMedia(stitchedVideoPath);
+      const stitchedProbe = await probeMedia(stitchedVideoPath, options.signal);
       const totalVideoDur = Math.max(1, stitchedProbe.durationSec || 5);
 
       const mixArgs: string[] = ['-y', '-i', stitchedVideoPath];
@@ -514,21 +530,21 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         mixedPath,
       );
 
-      await runFfmpeg(ffmpeg, mixArgs);
+      await encode(mixArgs);
       currentVideoPath = mixedPath;
     }
 
+    options.signal?.throwIfAborted();
+    options.onProgress?.(85);
     if (hasSubtitles && resolvedSrt) {
-      const srtPath = path.join(tempDir, 'subtitles.srt');
       await writeFile(srtPath, resolvedSrt, 'utf8');
       const sidecarSrtPath = options.outputPath.replace(/\.mp4$/i, '.srt');
       if (sidecarSrtPath !== options.outputPath) {
-        await writeFile(sidecarSrtPath, resolvedSrt, 'utf8');
         savedSrtPath = sidecarSrtPath;
       }
       const subPath = path.join(tempDir, 'subtitled.mp4');
       try {
-        await runFfmpeg(ffmpeg, [
+        await encode([
           '-y',
           '-i',
           currentVideoPath,
@@ -554,11 +570,15 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         ]);
         currentVideoPath = subPath;
       } catch {
+        options.signal?.throwIfAborted();
         // Fallback silently to non-subtitled MP4 if mov_text muxing fails
       }
     }
 
-    await runFfmpeg(ffmpeg, [
+    // Commit the final output without interrupting the destination write.
+    options.signal?.throwIfAborted();
+    options.onProgress?.(95);
+    await encode([
       '-y',
       '-i',
       currentVideoPath,
@@ -568,10 +588,32 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       'copy',
       '-movflags',
       '+faststart',
-      options.outputPath,
+      stagedMovie,
     ]);
 
-    const finalProbe = await probeMedia(options.outputPath);
+    const finalProbe = await probeMedia(stagedMovie, options.signal);
+    const backup = path.join(tempDir, 'previous.srt');
+    let hadSidecar = false;
+    if (savedSrtPath) {
+      try {
+        await copyFile(savedSrtPath, backup);
+        hadSidecar = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    options.signal?.throwIfAborted();
+    if (savedSrtPath) await rename(srtPath, savedSrtPath);
+    try {
+      options.signal?.throwIfAborted();
+      await rename(stagedMovie, options.outputPath);
+    } catch (error) {
+      if (savedSrtPath) {
+        if (hadSidecar) await rename(backup, savedSrtPath);
+        else await rm(savedSrtPath, { force: true });
+      }
+      throw error;
+    }
     return {
       outputPath: options.outputPath,
       ...(savedSrtPath ? { srtPath: savedSrtPath } : {}),
@@ -589,12 +631,14 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 export async function alignSequentialAudioTracks(
   clips: StitchClipInput[],
   tracks: StitchAudioInput[],
+  signal?: AbortSignal,
 ): Promise<StitchAudioInput[]> {
   if (tracks.length === 0) return [];
 
   const clipStartTimes: number[] = [];
   let cursor = 0;
   for (const clip of clips) {
+    signal?.throwIfAborted();
     clipStartTimes.push(Number(cursor.toFixed(3)));
     let dur = clip.durationSec;
     if (!dur || dur <= 0) {
@@ -622,6 +666,7 @@ export async function alignSequentialAudioTracks(
   const aligned: StitchAudioInput[] = [];
 
   for (const track of tracks) {
+    signal?.throwIfAborted();
     if (track.startSec !== undefined) {
       aligned.push(track);
       continue;
@@ -721,48 +766,62 @@ export async function extractVideoPosterFrame(
   }
 }
 
+export async function validateMp4Buffer(buffer: Buffer, ffmpeg: string, signal: AbortSignal): Promise<void> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-probe-'));
+  try {
+    const file = path.join(dir, 'output.mp4');
+    await writeFile(file, buffer);
+    await execFileAsync(ffmpeg, [
+      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file, '-map', '0:v:0', '-f', 'null', '-',
+    ], { signal, timeout: 60_000 });
+  } catch (cause) {
+    signal.throwIfAborted();
+    throw new Error('Downloaded an invalid video. FFmpeg could not decode the MP4.', { cause });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function transcodeVideoBufferToMp4(
   inputBuffer: Buffer,
   inputExt = '.webm',
 ): Promise<Buffer | null> {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg) return null;
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
+  let tmpDir: string | undefined;
   try {
+    const { ffmpeg } = await resolveMediaBinaries();
+    if (!ffmpeg) throw new Error('FFmpeg unavailable');
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
     const safeExt = inputExt.startsWith('.') ? inputExt : `.${inputExt}`;
     const inPath = path.join(tmpDir, `input${safeExt}`);
     const outPath = path.join(tmpDir, 'output.mp4');
     await writeFile(inPath, inputBuffer);
+    // Keep FFmpeg-only installs working. Dimensions are a bitrate hint for
+    // OpenH264; the filter uses the actual frame after automatic rotation.
+    const source = await probeMedia(inPath).catch(() => null);
+    const width = Math.max(1280, source?.width || 0);
+    const height = source?.width && source.height ? Math.ceil(width * source.height / source.width) : 720;
+    const encoder = await videoEncoderArgs(ffmpeg, width, height, 24);
     await execFileAsync(
       ffmpeg,
       [
-        '-y',
-        '-i',
-        inPath,
+        '-y', '-abort_on', 'empty_output', '-i', inPath,
         '-vf',
         "scale='if(lt(iw,1280),1280,trunc(iw/2)*2)':'if(lt(iw,1280),trunc(ih*1280/iw/2)*2,trunc(ih/2)*2)':flags=lanczos,setsar=1,fps=24,format=yuv420p",
-        '-c:v',
-        'libx264',
-        '-profile:v',
-        'high',
-        '-crf',
-        '20',
-        '-preset',
-        'fast',
-        '-movflags',
-        '+faststart',
-        '-an',
-        outPath,
+        ...encoder,
+        '-movflags', '+faststart', '-an', outPath,
       ],
       { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
     );
-    const info = await stat(outPath);
-    if (!info.isFile() || info.size <= 0) return null;
-    return await readFile(outPath);
-  } catch {
+    const output = await readFile(outPath);
+    if (!output.length) throw new Error('Empty MP4');
+    return output;
+  } catch (error) {
+    // Avoid logging FFmpeg stderr, which can include paths and media metadata.
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
+    console.warn(`MP4 conversion failed (code ${code}). Keeping the original upload.`);
     return null;
   } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

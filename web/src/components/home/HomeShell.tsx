@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { PortalContainer } from '../../productRoot';
+import { use, useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -27,41 +28,33 @@ import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { api } from '../../api/client';
+import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { useAppStore, useI18n, type HomeTab } from '../../store/useAppStore';
+import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { isHostChromeMode } from '../../utils/hostChrome';
+import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
 
-function SidebarUsage({ signedIn }: { signedIn: boolean }) {
+function SidebarUsage({
+  balance,
+  workspaceLabel,
+}: {
+  balance?: number;
+  workspaceLabel?: string;
+}) {
+  const standalone = useAppStore(s => s.standalone);
+  const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
-  const [balance, setBalance] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!signedIn) return;
-    const controller = new AbortController();
-    let loading = false;
-    const refresh = async () => {
-      if (loading) return;
-      loading = true;
-      const value = await api.getAccountBalanceUsd(controller.signal).catch(() => null);
-      if (!controller.signal.aborted) setBalance(value);
-      loading = false;
-    };
-    void refresh();
-    window.addEventListener('focus', refresh);
-    return () => {
-      controller.abort();
-      window.removeEventListener('focus', refresh);
-    };
-  }, [signedIn]);
-
-  const amount = balance == null ? null : '$' + balance.toLocaleString(locale, {
+  const amount = !standalone ? hostBalance : balance == null ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = amount ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}` : t.app.usageDetails;
+  const scopePrefix = workspaceLabel ? `${workspaceLabel} · ` : '';
+  const description = amount
+    ? `${scopePrefix}${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}`
+    : `${scopePrefix}${t.app.usageDetails}`;
 
   return (
     <NavLink
@@ -71,14 +64,17 @@ function SidebarUsage({ signedIn }: { signedIn: boolean }) {
       title={description}
       aria-label={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
+      onMouseEnter={() => void preloadHomeTab('usage')}
+      onFocus={() => void preloadHomeTab('usage')}
     >
-      {amount ? <><span>{t.app.balance} </span>{amount}</> : t.app.usageDetails}
+      {amount ? <><span>{workspaceLabel ?? t.app.balance} </span>{amount}</> : t.app.usageDetails}
     </NavLink>
   );
 }
 
 export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean } = {}) {
-  const hostChrome = hostChromeProp ?? isHostChromeMode();
+  const portalContainer = use(PortalContainer);
+  const hostChrome = hostChromeProp ?? (!portalContainer && isHostChromeMode());
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const location = useLocation();
@@ -89,9 +85,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
+  const pricing = useAppStore(showPricing);
+  const plan = useAppStore(planLabel);
+  const standalone = useAppStore(s => s.standalone);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -116,12 +116,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const isZh = locale === 'zh-CN';
+  const scope = formatWorkspaceScope(accountStatus, isZh);
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : t.app.byokMode;
+    : standalone ? t.app.byokMode : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -137,6 +138,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 end={item.id === 'home'}
                 className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
+                onMouseEnter={() => void preloadHomeTab(item.id)}
+                onFocus={() => void preloadHomeTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -153,6 +156,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 to={homeTabToPath(item.id)}
                 className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
                 data-testid={`nav-${item.id}`}
+                onMouseEnter={() => void preloadHomeTab(item.id)}
+                onFocus={() => void preloadHomeTab(item.id)}
               >
                 <Icon size={15} strokeWidth={1.7} />
                 <span>{item.label}</span>
@@ -166,6 +171,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             to={homeTabToPath('usage')}
             className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
             data-testid="nav-usage"
+            onMouseEnter={() => void preloadHomeTab('usage')}
+            onFocus={() => void preloadHomeTab('usage')}
           >
             <Coins size={15} strokeWidth={1.7} />
             <span>{t.app.creditsCost}</span>
@@ -174,6 +181,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             type="button"
             variant="plain"
             className="otv-nav-item otv-nav-item--member"
+            disabled={!pricing}
+            title={pricing ? undefined : t.app.hostBillingUnavailable}
             data-testid="sidebar-pricing-btn"
             onClick={() => openModal('pricing', undefined, 'sidebar_pricing')}
           >
@@ -182,7 +191,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               <span>{t.app.memberCenter}</span>
             </span>
             <span className="otv-member-micro-pill">
-              {accountStatus?.signedIn ? 'PRO' : '1/10'}
+              {standalone ? accountStatus?.signedIn
+                ? (accountStatus.plan || accountStatus.billing?.planTier || 'CLOUD').toUpperCase()
+                : '1/10' : plan}
             </span>
           </Button>
 
@@ -193,6 +204,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               size="md"
               style={{ width: '100%', justifyContent: 'center', marginTop: 'var(--od-space-4)' }}
               icon={<LogIn size={13} aria-hidden="true" />}
+              disabled={!accountAction}
+              title={accountAction ? undefined : t.app.hostSignInUnavailable}
               data-testid="sidebar-quick-signin-btn"
               onClick={() => void loginOpenDesign({ hookId: 'sidebar_signin' })}
             >
@@ -214,18 +227,19 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   >
                     <Avatar size={28} variant="accent" fallback={avatarInitial} alt="" />
                     <span className="otv-sidebar-name" title={userLabel}>
-                      {accountStatus?.signedIn ? userLabel : t.app.localKeys}
+                      {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
                     </span>
                   </Button>
                 }
               />
               <SidebarUsage
-                key={accountStatus?.signedIn ? accountStatus.userId || accountStatus.email || 'cloud' : 'local'}
-                signedIn={Boolean(accountStatus?.signedIn)}
+                balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined}
+                workspaceLabel={accountStatus?.signedIn && scope.isTeam ? scope.shortBadge : undefined}
               />
             </div>
 
             <PopoverContent
+              container={portalContainer}
               placement="top-start"
               arrow={false}
               sideOffset={6}
@@ -237,7 +251,9 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <div className="otv-user-pref-row">
                     <span className="otv-user-pref-title">
                       <Cloud size={14} aria-hidden="true" />
-                      OpenDesign Cloud
+                      {scope.isTeam
+                        ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
+                        : 'OpenDesign Cloud'}
                     </span>
                   </div>
                   <Divider hairline="subtle" />
@@ -290,7 +306,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
               <Divider hairline="subtle" />
 
-              <Button
+              {pricing && (<Button
                 type="button"
                 variant="plain"
                 className="otv-nav-item"
@@ -302,7 +318,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               >
                 <Gem size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
                 <span>{t.app.memberCenter}</span>
-              </Button>
+              </Button>)}
               <Button
                 type="button"
                 variant="plain"
@@ -343,7 +359,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <span>{t.app.feedback}</span>
               </Button>
               <Divider hairline="subtle" />
-              {accountStatus?.signedIn ? (
+              {accountAction && (accountStatus?.signedIn ? (
                 <Button
                   type="button"
                   variant="plain"
@@ -369,7 +385,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <LogIn size={14} aria-hidden="true" />
                   <span>{t.app.signIn}</span>
                 </Button>
-              )}
+              ))}
             </PopoverContent>
           </Popover>
         </div>
@@ -391,6 +407,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     type="button"
                     variant={matchedTab === item.id ? 'primary' : 'secondary'}
                     size="md"
+                    onMouseEnter={() => void preloadHomeTab(item.id)}
+                    onFocus={() => void preloadHomeTab(item.id)}
                     onClick={() => void navigate(homeTabToPath(item.id))}
                   >
                     <Icon size={13} aria-hidden="true" />

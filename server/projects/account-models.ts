@@ -6,9 +6,19 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../shared/account-models.ts';
-import { reconcileNodeParamsForModel } from '../../shared/model-capabilities.ts';
-import { findCuratedModel } from '../../shared/model-presets.ts';
-import type { CanvasNode, CanvasNodeData, ModelModality, NodeType } from '../../shared/types.ts';
+import { isArkProvider, missingArkKey } from '../../shared/compatible-provider.ts';
+import { compatibleImageSpec } from '../../shared/ark-image.ts';
+import {
+  canonicalizeAudioRequest,
+  getSpeechVoices,
+  inferModeFromModelId,
+  isModelAvailable,
+  openDesignModelSupportsRequest,
+  reconcileNodeParamsForModel,
+} from '../../shared/model-capabilities.ts';
+import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
+import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
+import { mediaRequest, missingMediaModel, type MediaRequest } from '../providers/media-model.ts';
 import type { ProviderService } from '../providers/store.ts';
 
 export interface BlockedNode {
@@ -18,37 +28,157 @@ export interface BlockedNode {
   reason: string;
 }
 
-// Take one snapshot before entering a canvas mutation. Never run or change existing nodes.
-export async function loadGraphModels(service: ProviderService) {
-  const providers = await service.listProviders();
-  if (providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey) ||
-      !providers.some(p => p.kind === 'opendesign-account' && p.enabled) ||
-      !(await service.getAccountStatus()).signedIn) return;
+async function loadMedia(service: ProviderService, providers: ProviderConfig[], inputs: Partial<CanvasNodeData>[], account?: ModelDescriptor[]) {
+  const requests: MediaRequest[] = [];
+  for (const data of inputs) {
+    if (data?.type !== 'image' && data?.type !== 'video' && data?.type !== 'audio') continue;
+    const request = mediaRequest(providers, data.type, data.model, data.providerId);
+    if (request) requests.push(request);
+  }
+  return service.mediaCatalog(requests, undefined, account);
+}
 
-  const { models, warnings } = await service.listModelsWithWarnings({ providerId: 'opendesign-account' });
-  const defaults = (await service.getUserSettings()).defaultModels;
+export async function normalizeCanvasMedia(service: ProviderService, nodes: CanvasNode[]) {
+  const legacy = nodes.filter(({ type, data }) => ['image', 'video', 'audio'].includes(type) &&
+    typeof data.model === 'string' && data.model.includes('/') && !findCuratedModel(data.model) &&
+    (!data.providerId || data.model.startsWith(`${data.providerId}/`)));
+  if (!legacy.length) return;
+  const providers = await service.listProviders();
+  const prefixed = legacy.flatMap(({ type, data }) => {
+    const request = mediaRequest(providers, type, data.model, data.providerId);
+    return request?.prefix ? [{ type, data, request }] : [];
+  });
+  const select = await service.mediaCatalog(prefixed.map(item => item.request));
+  for (const { type, data, request } of prefixed) {
+    const match = select(type, request);
+    if (!match.conflict) Object.assign(data, { providerId: match.providerId, model: match.model });
+  }
+}
+
+// Take one snapshot before entering a canvas mutation. Never run or change existing nodes.
+export async function loadGraphModels(service: ProviderService, inputs: Partial<CanvasNodeData>[] = []) {
+  const providers = await service.listProviders();
+  const hasOpenDesignProvider = providers.some(p => p.kind === 'opendesign-account' && p.enabled);
+  const atlasHasKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
+  const wantsOpenDesignPin = inputs.some(
+    data => typeof data?.model === 'string' && data.model.trim().startsWith('opendesign:'),
+  );
+  const signedIn =
+    hasOpenDesignProvider && (!atlasHasKey || wantsOpenDesignPin)
+      ? (await service.getAccountStatus()).signedIn
+      : false;
+  const account = !atlasHasKey && hasOpenDesignProvider && signedIn;
+  const loadAccountCatalog = account || (hasOpenDesignProvider && signedIn && wantsOpenDesignPin);
+  if (!loadAccountCatalog && !inputs.length) return;
+  const { models, warnings } = loadAccountCatalog ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
+    : { models: [], warnings: [] };
+  const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
+  const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
   function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
+    if (type === 'audio' && data.providerId) {
+      const provider = providers.find(item => item.id === data.providerId);
+      if (provider?.kind === 'openai-compatible' || isArkProvider(data.providerId, '')) {
+        const request = mediaRequest(providers, type, data.model, data.providerId);
+        const entry = request && select(type, request).entry;
+        if (isModelAvailable(entry) && entry) {
+          if (getSpeechVoices(entry).length) Object.assign(data, reconcileNodeParamsForModel(type, data, entry));
+        } else if (isArkProvider(data.providerId, provider?.baseUrl ?? '') || entry?.available === false) {
+          data.model = data.voiceId = data.speakerVoice = undefined;
+        }
+        return;
+      }
+    }
+    if (!account) return;
     const modality = accountModality(type, data);
     if (!modality) return;
-    const candidates = accountCandidates(models, modality);
+    const candidates = accountCandidates(models, modality, data);
     const requested = data.model ?? '';
-    const match = matchAccountPreset(requested, modality, candidates);
+    const match = modality === 'audio' && !allowAlternative
+      ? candidates.find(model => model.id === requested && model.providerId === data.providerId)
+      : matchAccountPreset(requested, modality, candidates, data.mode);
     // Only substitute a different family for new Atlas presets, never an explicit custom model.
     if (!match && (!allowAlternative || requiresSpecializedModel(data))) return;
     if (!match && requested && (modality === 'audio' || (data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
     const target = match ?? candidates.find(m => m.id === defaults?.[modality])
       ?? candidates.find(m => m.isDefault) ?? candidates[0];
     if (!target) return;
-    Object.assign(data, { model: target.id, providerId: target.providerId },
-      reconcileNodeParamsForModel(type, data, target));
+    Object.assign(data, { model: target.id, providerId: target.providerId });
+    if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;
+    Object.assign(data, reconcileNodeParamsForModel(type, data, target));
   }
 
   function report(nodes: CanvasNode[]) {
     const blockedNodes: BlockedNode[] = [];
     for (const { id, type, data } of nodes) {
+      const request = (type === 'image' || type === 'video' || type === 'audio') && mediaRequest(providers, type, data.model, data.providerId);
+      if (request) {
+        const media = select(type, request);
+        if (!isModelAvailable(media.entry)) {
+          blockedNodes.push({ nodeId: id, label: data.label, modality: type as ModelModality,
+            reason: missingArkKey(providers, type, media.model, media.providerId)
+              ? '请在模型供应商设置中启用火山方舟（Volcengine Ark）并配置 API Key。'
+              : missingMediaModel(media.providerId, type, media.model) });
+        } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
+          const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
+          const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
+          if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
+        }
+        continue;
+      }
       const modality = accountModality(type, data);
       if (!modality) continue;
+      const requestedModel = data.model?.trim() ?? '';
+      if (requestedModel.startsWith('opendesign:') && loadAccountCatalog) {
+        const warning = warnings.find(w =>
+          modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed',
+        );
+        if (warning) continue;
+        const exact = models.find(
+          m =>
+            m.providerKind === 'opendesign-account' &&
+            (m.id === requestedModel ||
+              m.aliases?.some(alias => alias.toLowerCase() === requestedModel.toLowerCase())),
+        );
+        if (!exact || exact.modality !== modality || !isModelAvailable(exact)) {
+          const candidates = accountCandidates(models, modality, data);
+          if (!candidates.length) {
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality,
+              reason: missingAccountModelMessage(modality, false),
+            });
+          } else {
+            const suggestionsEn = candidates.slice(0, 3).map(m => `${m.displayName} (${m.id})`).join(', ');
+            const suggestionsZh = candidates.slice(0, 3).map(m => `${m.displayName} (${m.id})`).join('、');
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality,
+              reason: `Model "${requestedModel}" is not available in the current OpenDesign workspace catalog (available: ${suggestionsEn}). Switch to an available model or switch workspaces. 当前 OpenDesign 工作区目录不含模型「${requestedModel}」，请改选可用模型（如 ${suggestionsZh}）或切换有权限的工作区。`,
+            });
+          }
+          continue;
+        }
+        if (
+          modality !== 'text' &&
+          !openDesignModelSupportsRequest(exact, modality, {
+            mode: data.mode,
+            audioTrackKind: data.audioTrackKind,
+            allowUnadvertisedImageModes: true,
+          })
+        ) {
+          blockedNodes.push({
+            nodeId: id,
+            label: data.label,
+            modality,
+            reason: missingAccountModelMessage('specialized', false),
+          });
+        }
+        continue;
+      }
+      if (!account) continue;
       const missing = missingAccountRequirement(modality, data, models, providers);
       if (!missing) continue;
       const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');
@@ -57,5 +187,89 @@ export async function loadGraphModels(service: ProviderService) {
     }
     return blockedNodes.length ? { blockedNodes } : {};
   }
-  return { bind, report };
+  return { bind, report, select };
+}
+
+export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
+
+export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeData['audioTrackKind'] {
+  const role = data.audioTrackKind;
+  if (role === 'voiceover' || role === 'bgm' || role === 'sfx') return role;
+  if (!data.mode && (data.dialogueText || data.voiceId || data.speakerVoice)) return 'voiceover';
+}
+
+export function modelUpdateModes(
+  node: CanvasNode,
+  patch: Pick<CanvasNodeData, 'model' | 'mode' | 'audioTrackKind'>,
+) {
+  const { mode, audioTrackKind, model } = patch;
+  if (node.type === 'audio' && (mode || audioTrackKind || (model !== undefined && model !== node.data.model))) {
+    return { mode: mode?.trim() || canonicalizeAudioRequest(undefined, audioTrackKind), audioTrackKind };
+  }
+  return { mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };
+}
+
+export async function prepareAudioModelUpdate(
+  service: AudioModelSource,
+  getCanvas: () => Promise<CanvasDocument>,
+  nodeId: string,
+  patch: Partial<CanvasNodeData>,
+): Promise<{ canvasId?: string; models: ModelDescriptor[] }> {
+  if (patch.model === undefined && patch.providerId === undefined && patch.activeTakeIndex === undefined) return { models: [] };
+  const canvas = await getCanvas();
+  const node = canvas.nodes.find(node => node.id === nodeId);
+  const models = node?.type === 'audio' && service.listModels
+    ? await service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => [])
+    : [];
+  return { canvasId: canvas.id, models };
+}
+
+export function reconcileAudioNodeModelUpdate(
+  current: Partial<CanvasNodeData>,
+  patch: Partial<CanvasNodeData>,
+  models: readonly ModelDescriptor[],
+): void {
+  const selected = patch.activeTakeIndex === undefined ? undefined
+    : (patch.takeHistory ?? current.takeHistory)?.[patch.activeTakeIndex];
+  const take = selected && (!selected.modelId || selected.modelId === (patch.model ?? current.model)) &&
+    (!selected.providerId || selected.providerId === (patch.providerId ?? current.providerId)) ? selected : undefined;
+  if (take && patch.model === current.model && !patch.providerId) patch.providerId = current.providerId;
+  const role = take?.outputAssets?.[0]?.role;
+  const requestedMode = canonicalizeAudioRequest(patch.mode, patch.audioTrackKind);
+  const takeMode = role === 'voiceover' || role === 'bgm' || role === 'sfx' ? canonicalizeAudioRequest(undefined, role) : undefined;
+  const voice = patch.voiceId ?? patch.speakerVoice ?? (requestedMode && takeMode && requestedMode !== takeMode ? undefined : take?.voiceId);
+  if (typeof voice === 'string') patch.voiceId = patch.speakerVoice = voice;
+  const cleared = Object.hasOwn(patch, 'model') && patch.model === undefined;
+  const modelChanged = patch.model !== undefined && patch.model !== current.model;
+  const providerChanged = patch.providerId !== undefined && patch.providerId !== current.providerId;
+  if (!cleared && !modelChanged && !providerChanged && !take && !requestedMode) return;
+
+  const id = resolveModelAlias(patch.model ?? current.model ?? '');
+  const matches = models.filter(model => (!patch.providerId || model.providerId === patch.providerId) &&
+    (model.id === id || model.aliases?.some(alias => alias.toLowerCase() === id.toLowerCase())));
+  const target = matches.find(model => model.providerId === current.providerId) ?? matches[0] ??
+    CURATED_MODELS.find(model => model.id === id && (!patch.providerId || model.providerId === patch.providerId));
+  if (modelChanged && patch.providerId === undefined) {
+    patch.providerId = target?.providerId ?? (id.startsWith('opendesign:') ? 'opendesign-account' : current.providerId);
+  }
+  let mode = requestedMode ?? takeMode;
+  if (!mode && (modelChanged || providerChanged)) {
+    const supported = target && ['text-to-music', 'text-to-sfx', 'text-to-speech']
+      .filter(candidate => openDesignModelSupportsRequest(target, 'audio', { mode: candidate }));
+    mode = canonicalizeAudioRequest(supported?.length === 1 ? supported[0] : inferModeFromModelId('audio', id));
+  }
+  if (mode) {
+    patch.mode = mode;
+    patch.audioTrackKind = mode === 'text-to-music' ? 'bgm' : mode === 'text-to-sfx' ? 'sfx' : 'voiceover';
+  }
+  if (cleared || mode === 'text-to-music' || mode === 'text-to-sfx') {
+    patch.voiceId = patch.speakerVoice = undefined;
+    return;
+  }
+  if (!modelChanged && !providerChanged && !take?.voiceId) return;
+  if (target && getSpeechVoices(target).length) {
+    Object.assign(patch, reconcileNodeParamsForModel('audio', { ...current, ...patch }, target));
+  } else if (voice === undefined) {
+    patch.voiceId = patch.speakerVoice = undefined;
+  }
 }

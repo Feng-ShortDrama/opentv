@@ -1,3 +1,4 @@
+import { stubAgentReply } from './agents/loopback.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -157,7 +158,7 @@ test('legacy references keep their owner while new project copies survive source
   assert.equal(legacy.sourceProjectId, source.id);
   assert.equal(await (await app.request(buildAssetUrl(project.id, legacy))).text(), 'pixels');
 
-  const response = await app.request(`/api/projects/${project.id}/assets/copy`, {
+  const response = await app.request(`/api/projects/${project.id}/assets/copy?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sourceProjectId: source.id, relativePath: asset.relativePath }),
   });
@@ -205,35 +206,75 @@ test('session attachments, camera captures and templates store paths through leg
   await templateStore.saveTemplate({ name: 'Scene', nodes: [stage, imageNode(asset)], edges: [] });
   assert.doesNotMatch(await readFile(templatesPath, 'utf8'), /\/api\//);
 
-  t.mock.method(handle.providers, 'listModels', async () => []);
-  t.mock.method(handle.providers, 'generateText', async () => ({ content: 'Offline reply', toolCalls: [] }));
+  await t.test('legacy tool previews omit the deployment prefix', async t => {
+    const previous = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '0';
+    t.after(() => {
+      if (previous === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previous;
+    });
+    // Tool output previews are truncated JSON persisted in the session and sent over SSE.
+    const native = await agentRuntime.createSession(project.id, {});
+    t.mock.method(handle.providers, 'listModels', async () => []);
+    const model = { modelId: 'offline', providerId: 'fixture', estimatedCostUsd: 0 };
+    const generate = t.mock.method(handle.providers, 'generateText', async () => ({ ...model, content: 'Done', toolCalls: [] }));
+    generate.mock.mockImplementationOnce(async () => ({
+      ...model, content: '',
+      toolCalls: [{
+        id: 'import', type: 'function' as const,
+        function: { name: 'import_asset', arguments: JSON.stringify({ assetRelativePath: asset.relativePath }) },
+      }],
+    }));
+    const turn = await agentRuntime.sendMessage(project.id, native.id, { content: 'Import' });
+    const tool = turn.messages.at(-1)?.toolCalls?.[0];
+    assert.equal(tool?.status, 'completed');
+    const preview = turn.messages.find(message => message.toolEvent?.callId === tool.id)?.toolEvent?.outputPreview;
+    assert.ok(preview && preview.includes(asset.relativePath));
+    assert.doesNotMatch(preview, /\/api\//);
+    assert.doesNotMatch(tool.resultSummary ?? '', /\/api\//);
+  });
+  await stubAgentReply(t, 'Offline reply');
   const session = await agentRuntime.createSession(project.id, {});
   const file = `sessions/${session.id}.json`;
   const runtimeFile = path.join(project.rootDir, 'agent', file);
   const attachments = [asset, { ...asset, url: external[1] }];
-  await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages`, {
+  const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/messages?wait=1`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: 'Attachment', attachments }),
   });
+  assert.equal(response.status, 200);
   const savedSession = JSON.parse(await readFile(runtimeFile, 'utf8'));
   assert.equal(savedSession.messages[0].attachments[0].url, undefined);
   assert.equal(savedSession.messages[0].attachments[1].url, external[1]);
   savedSession.messages[0].attachments = attachments;
+  savedSession.billing = { code: 'insufficient_balance', rechargeUrl: 'https://billing.open-design.ai/plans?ref=private' };
+  savedSession.turnError = { code: 'insufficient_balance', details: savedSession.billing };
   savedSession.messages[0].toolCalls = [{ arguments: { filePath: '/custom/private clip.png' } }];
   const raw = JSON.stringify(savedSession);
   await writeFile(runtimeFile, raw);
+  const missing = JSON.stringify({ id: 'missing', projectId: project.id, billing: savedSession.billing });
+  await writeFile(path.join(project.rootDir, 'sessions/missing.json'), missing);
+  await writeFile(path.join(project.rootDir, 'sessions/invalid.json'), '[]');
   const { buffer } = await exportProjectZip(store, project.id);
   const zip = await JSZip.loadAsync(buffer);
+  assert.equal(zip.file('example/sessions/invalid.json'), null);
+  assert.equal(JSON.parse(await zip.file('example/sessions/missing.json')!.async('string')).billing, undefined);
   const archived = await zip.file('example/' + file)!.async('string');
   assert.doesNotMatch(archived, /\/api\//);
+  assert.equal(JSON.parse(archived).billing, undefined);
+  assert.equal(JSON.parse(archived).turnError, undefined);
   const message = JSON.parse(archived).messages[0];
   assert.equal(message.toolCalls[0].arguments.filePath, '[local]');
   assert.equal(message.attachments[0].relativePath, asset.relativePath);
   assert.equal(message.attachments[1].url, external[1]);
   assert.equal(await readFile(runtimeFile, 'utf8'), raw);
   zip.file('example/' + file, raw);
+  zip.file('example/sessions/missing.json', missing);
   for (const archive of [buffer, await zip.generateAsync({ type: 'nodebuffer' })]) {
     const imported = await importProjectZip(store, archive);
+    const restored = JSON.parse(await readFile(path.join(imported.project.rootDir, 'sessions/missing.json'), 'utf8'));
+    assert.equal(restored.billing, undefined);
+    assert.equal(restored.projectId, imported.project.id);
     const next = await agentRuntime.getSession(imported.project.id, session.id);
     assert.equal(next?.projectId, imported.project.id);
     const refs = next!.messages[0].attachments!;

@@ -64,7 +64,7 @@ Portable ZIPs store each conversation once in `sessions/<sessionId>.json`. The r
    - Left Nav (`首页`, `项目`, `资产`, `插件扩展`, `学院`, `创作精选`, `创作者挑战赛`, `积分与成本`, `会员中心`, User Avatar).
    - Center Home: Dismissible 1/10-cost announcement banner, `+ 新建画布创作` & `导入本地文件创作` cards, central **Agent Creation Composer** with 4 quick-start pills, searchable 4-column `最近项目` grid.
 3. **Project Workspace**:
-   - **Row 2 (`CanvasSubBar`)**: Inline-editable project title, multi-canvas tabs (`画布 1`, `+`), sync status badge, active jobs pill, `1/10价模型` indicator, live cost counter, `导出设置`, `发布与分享`.
+   - **Row 2 (`CanvasSubBar`)**: Inline-editable project title, multi-canvas tabs (`画布 1`, `+`), sync status badge, active jobs pill, `1/10价模型` indicator, live cost counter, `分享项目包`, `导出成片`.
    - **Left Tool Rail & Drawers**: `节点列表`, `素材广场` (`角色`, `风格`, `配色`, `构图`, `节奏`, `相机`), `资产库`, `添加节点`, `全部功能`, plus `设置`, `快捷键`, `?`.
    - **Center Canvas / Storyboard**: Empty-canvas 4-card onboarding, interactive DAG nodes, floating `NodeParamDock`, bottom-left toolbar with `节点画布 ↔ 故事板` switcher, and `StoryboardView`.
    - **Right / Floating Agent Panel**: Multi-session switcher, Agent & Model selectors, `@` mention autocomplete (`@model`, `@node`, `@asset`), streaming tool-call execution cards, and dock/floating/collapse modes.
@@ -76,10 +76,12 @@ Portable ZIPs store each conversation once in `sessions/<sessionId>.json`. The r
 
 - `GET /api/health` — Server status, version, ffmpeg/ffprobe availability.
 - `GET /api/events` — Server-Sent Events stream (`canvas:updated`, `node:updated`, `job:progress`, `assets:updated`, `agent:delta`, `agent:tool`, `agent:done`).
-- `GET/POST /api/projects`, `POST /api/projects/link`, `POST /api/projects/import`, `GET /api/projects/:id/export`.
+- `GET/POST /api/projects`, `POST /api/projects/link`, `POST /api/projects/import`, `POST /api/projects/:id/export`.
 - `GET/POST/PUT/DELETE /api/projects/:id/canvases[/:cid]`.
 - `GET/POST /api/projects/:id/assets`, `GET /api/projects/:id/assets/file?path=...` (with Range support).
 - `POST /api/projects/:id/canvases/:cid/run` & `POST /api/projects/:id/canvases/:cid/nodes/:nid/run` & `POST /api/projects/:id/canvases/:cid/stitch`.
 - `GET/POST /api/providers`, `POST /api/providers/:id/test`, `GET /api/models`, `GET /api/account/status`, `POST /api/account/login`.
 - `GET /api/agents`, `GET/POST /api/projects/:id/agent/sessions`, `POST /api/projects/:id/agent/sessions/:sid/messages`.
 - `GET /api/mcp/config` & `POST /mcp` (Streamable HTTP JSON-RPC 2.0).
+
+Long operations such as project import/export, asset upload, canvas and node runs, stitching, and agent messages return HTTP 202 with `{ jobId, job }`. Poll `GET /api/jobs/:jobId?projectId=:id` using the returned `job.projectId` (including for imports) and read `result` on completion. For exports, fetch `result.downloadUrl` to download the ZIP. Callers that need the final response directly can append `?wait=1` to the operation URL, for example `GET /api/projects/:id/export?wait=1` for the ZIP.

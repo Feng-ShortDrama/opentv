@@ -1,11 +1,12 @@
-import React, { useRef, useState } from 'react';
+import { animateSpinner } from '@/utils/animateSpinner';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import { Loader2, Pause, Play, Scissors } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import { getMediaNodeDimensions, openMediaLightbox } from '@/utils/nodeVisuals';
+import { openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
 import { NodeFrame } from './NodeFrame';
 
 export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
@@ -18,6 +19,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
   const isRunning = nodeData.status === 'running' || nodeData.status === 'queued';
 
@@ -37,7 +39,34 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, finalAsset)
     : '';
 
-  const { width, cssAspect } = getMediaNodeDimensions(nodeData.aspectRatio);
+  const syncNaturalDimensions = useCallback((el: HTMLVideoElement | null, url: string) => {
+    if (!el || !url) return;
+    const width = el.videoWidth;
+    const height = el.videoHeight;
+    if (width > 0 && height > 0) {
+      setNaturalDims((prev) =>
+        prev && prev.url === url && prev.width === width && prev.height === height
+          ? prev
+          : { url, width, height },
+      );
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    setPlaying(false);
+    const el = videoRef.current;
+    if (el && finalUrl && el.readyState >= 1) {
+      syncNaturalDimensions(el, finalUrl);
+    }
+  }, [finalUrl, syncNaturalDimensions]);
+
+  const activeNatural = naturalDims?.url === finalUrl ? naturalDims : null;
+  const { width, cssAspect } = resolveMediaStageLayout({
+    aspectRatio: nodeData.aspectRatio,
+    asset: finalUrl ? finalAsset : null,
+    natural: activeNatural,
+    minWidth: 288,
+  });
   const trackSummary = isZh
     ? `${clipAssets.length} 片段 · ${audioAssets.length} 音轨`
     : `${clipAssets.length} clips · ${audioAssets.length} audio`;
@@ -65,18 +94,20 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       selected={selected}
       onPreview={finalUrl ? preview : undefined}
       mediaFrameless
-      widthOverride={Math.max(width, 288)}
+      widthOverride={width}
+      layoutSignature={`${width}:${cssAspect}`}
     >
       {finalUrl ? (
         <div
           className="otv-media-stage otv-video-stage"
-          style={{ aspectRatio: finalAsset?.width && finalAsset?.height ? `${finalAsset.width} / ${finalAsset.height}` : cssAspect }}
+          style={{ aspectRatio: cssAspect }}
           onDoubleClick={(e) => {
             e.stopPropagation();
             preview();
           }}
         >
           <video
+            key={finalUrl}
             ref={videoRef}
             src={finalUrl}
             playsInline
@@ -84,6 +115,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             preload="metadata"
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
+            onLoadedMetadata={(e) => syncNaturalDimensions(e.currentTarget, finalUrl)}
             onClick={(e) => {
               e.stopPropagation();
               const v = videoRef.current;
@@ -119,7 +151,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               disabled={isRunning}
               onClick={handleStitch}
             >
-              {isRunning ? <Loader2 size={11} className="otv-spin" /> : <Scissors size={11} aria-hidden="true" />}
+              {isRunning ? <Loader2 ref={animateSpinner} size={11} className="otv-spin" /> : <Scissors size={11} aria-hidden="true" />}
               <span>{isZh ? '重新合成' : 'Re-stitch'}</span>
             </Button>
           </div>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,12 +16,14 @@ import {
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { createDiagnosticsZip } from '../server/diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { pollJob } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   getMediaToolStatus,
   probeMedia,
   resolveMediaBinaries,
+  videoEncoderArgs,
   stitchClips,
 } from '../server/media/ffmpeg.ts';
 
@@ -39,6 +41,48 @@ describe('OpenTV Stage B Unit Tests', () => {
   after(async () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('normalizes camera uploads and reports fallback without losing the original video', async () => {
+    const root = await makeTempDir('opentv-camera-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'), enableWatcher: false,
+    });
+    try {
+      const { url } = await handle.listen(0);
+      const { project } = await handle.store.createProject({ name: 'Camera' });
+      const upload = async (file: File) => {
+        const body = new FormData();
+        body.append('file', file);
+        body.append('transcodeToMp4', '1');
+        return pollJob<{ asset: { relativePath: string; mimeType: string }; transcodeFailed?: boolean }>(
+          async (route, init) => {
+            const response = await fetch(url + '/api' + route, init);
+            assert.equal(response.status, init.method === 'POST' ? 202 : 200);
+            return response.json();
+          },
+          `/projects/${project.id}/assets`, { method: 'POST', body },
+        );
+      };
+
+      const { ffmpeg } = await resolveMediaBinaries();
+      assert.ok(ffmpeg);
+      const input = path.join(root, 'move.mov');
+      await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=396x218:r=30:d=0.3', '-c:v', 'mpeg4', input]);
+      const converted = await upload(new File([await readFile(input)], 'move.mov', { type: 'video/quicktime' }));
+      assert.equal(converted.transcodeFailed, undefined);
+      assert.equal(converted.asset.mimeType, 'video/mp4');
+      const media = await probeMedia(path.join(project.rootDir, converted.asset.relativePath));
+      assert.deepEqual([media.videoCodec, media.width, media.height, media.fps], ['h264', 1280, 704, 24]);
+
+      const original = 'invalid video';
+      const fallback = await upload(new File([original], 'move.webm', { type: 'video/webm' }));
+      assert.equal(fallback.transcodeFailed, true);
+      assert.equal(fallback.asset.mimeType, 'video/webm');
+      assert.equal(await readFile(path.join(project.rootDir, fallback.asset.relativePath), 'utf8'), original);
+    } finally {
+      await handle.close();
     }
   });
 
@@ -174,7 +218,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       }],
     });
     const response = await handle.app.request(
-      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run`,
+      `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run?wait=1`,
       { method: 'POST' },
     );
     assert.equal(response.status, 400);
@@ -459,6 +503,38 @@ describe('OpenTV Stage B Unit Tests', () => {
     assert.equal(badge, '1/5~1/10 价');
   });
 
+  it('cancels publication of staged video and restores any original subtitles', async (t) => {
+    const dir = await makeTempDir('opentv-abort-stitch-');
+    const clip = path.join(dir, 'clip.mp4');
+    const outputPath = path.join(dir, 'final.mp4');
+    const sidecar = path.join(dir, 'final.srt');
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'color=s=320x180:d=0.3', ...await videoEncoderArgs(ffmpeg, 320, 180, 25), clip]);
+    for (const existing of [false, true]) {
+      if (existing) {
+        await writeFile(outputPath, 'previous movie');
+        await writeFile(sidecar, 'previous subtitles');
+      }
+      const controller = new AbortController();
+      const { signal } = controller;
+      const check = signal.throwIfAborted.bind(signal);
+      t.mock.method(signal, 'throwIfAborted', () => {
+        if (existsSync(sidecar) && readFileSync(sidecar, 'utf8').includes('new caption')) controller.abort();
+        check();
+      });
+      await assert.rejects(stitchClips({
+        clips: [{ path: clip }], subtitles: [{ startSec: 0, endSec: 0.2, text: 'new caption' }],
+        width: 320, height: 180, outputPath, signal,
+      }), { name: 'AbortError' });
+      assert.deepEqual(readdirSync(dir).sort(), existing ? ['clip.mp4', 'final.mp4', 'final.srt'] : ['clip.mp4']);
+      if (existing) {
+        assert.equal(await readFile(outputPath, 'utf8'), 'previous movie');
+        assert.equal(await readFile(sidecar, 'utf8'), 'previous subtitles');
+      }
+    }
+  });
+
   it('stitches synthetic video + audio clips with FFmpeg and probes valid MP4 output', async () => {
     const status = await getMediaToolStatus();
     assert.equal(status.ffmpegAvailable, true, 'ffmpeg must be available');
@@ -478,7 +554,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       '-y',
       '-f', 'lavfi',
       '-i', 'color=c=#112244:s=720x1280:d=1.0:r=24',
-      '-c:v', 'libx264',
+      ...await videoEncoderArgs(ffmpeg, 720, 1280, 24),
       '-pix_fmt', 'yuv420p',
       clip1,
     ]);
@@ -488,7 +564,7 @@ describe('OpenTV Stage B Unit Tests', () => {
       '-i', 'color=c=#441122:s=720x1280:d=1.0:r=24',
       '-f', 'lavfi',
       '-i', 'sine=frequency=440:duration=1.0',
-      '-c:v', 'libx264',
+      ...await videoEncoderArgs(ffmpeg, 720, 1280, 24),
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
       '-shortest',

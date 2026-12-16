@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import {
   Clapperboard,
-  Download,
   FolderOpen,
   Layers,
   Plus,
@@ -9,15 +8,16 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { Button, buttonClasses } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { useNavigate } from 'react-router';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
-import { api } from '../../api/client';
+import { Link, useNavigate } from 'react-router';
+import { useProjectActions } from '../chrome/ProjectActions';
+import { ProjectDownload } from '../ProjectDownload';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
-import { ProjectCover } from './CardCover';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
+import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
   const t = useI18n();
@@ -26,6 +26,7 @@ export function ProjectsView() {
   const { projects, busy, handleQuickNew } = useProjectActions();
   const projectsLoaded = useAppStore((s) => s.projectsLoaded);
   const deleteProject = useAppStore((s) => s.deleteProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -33,6 +34,9 @@ export function ProjectsView() {
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<string>('all');
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const covers = useProjectCovers(projects);
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', hour12: false });
 
   const counts = {
     all: projects.length,
@@ -68,9 +72,10 @@ export function ProjectsView() {
             variant="secondary"
             size="sm"
             icon={<Upload size={14} aria-hidden="true" />}
+            disabled={!!importing}
             onClick={() => fileRef.current?.click()}
           >
-            <span>{t.home.importZip}</span>
+            <span>{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}</span>
           </Button>
           <input
             ref={fileRef}
@@ -161,98 +166,51 @@ export function ProjectsView() {
         </div>
       ) : (
         <div className="otv-grid-3">
-          {filtered.map((p) => (
-            <div
-              key={p.id}
-              data-testid={`project-card-${p.id}`}
-              className="otv-card otv-card-interactive"
-              role="button"
-              tabIndex={0}
-              onClick={() =>
-                void navigate(
-                  buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
-                )
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  void navigate(
-                    buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id),
-                  );
-                }
-              }}
-            >
-              <div className="otv-media-stage">
-                <ProjectCover project={p} />
-                <span className="otv-media-badge">{p.aspectRatio}</span>
-              </div>
-
-              <div className="otv-asset-body">
-                <div className="otv-form-row">
-                  <strong
-                    style={{
-                      fontSize: 'var(--od-text-md)',
-                      fontWeight: 600,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                    title={p.name}
-                  >
-                    {p.name}
-                  </strong>
-                  {p.totalCostUsd > 0 && (
-                    <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                      ${p.totalCostUsd.toFixed(3)}
-                    </span>
-                  )}
-                </div>
-
-                <div className="otv-form-row">
-                  <span
-                    className="otv-muted"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-5)', fontSize: 'var(--od-text-sm)' }}
-                  >
-                    <time dateTime={p.updatedAt} title={p.rootDir}>
-                      {new Date(p.updatedAt).toLocaleDateString(locale)}
-                    </time>
-                    {p.canvases?.length > 1 && (
-                      <>
-                        <Layers size={12} aria-hidden="true" />
-                        <span>{p.canvases.length} {locale === 'zh-CN' ? '个画布' : 'canvases'}</span>
-                      </>
-                    )}
-                  </span>
-
-                  <div
-                    style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-2)' }}
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                  >
-                    <a
-                      data-odui-component="icon-button"
-                      className={buttonClasses('ghost', 'size-ctl')}
-                      href={api.getExportProjectUrl(p.id)}
-                      download
-                      title={t.home.exportProject}
-                      aria-label={t.home.exportProject}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                    </a>
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void deleteProject(p.id)}
-                      title={t.app.delete}
-                      aria-label={t.app.delete}
-                      icon={<Trash2 size={13} aria-hidden="true" />}
-                    />
+          {filtered.map((p) => {
+            const timestamp = dateFormat.format(new Date(p.updatedAt));
+            const label = `${p.name} · ${timestamp}`;
+            return (
+              <article key={p.id} data-testid={`project-card-${p.id}`} className="otv-card otv-project-card">
+                <Link
+                  className="otv-project-open"
+                  to={buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id)}
+                  title={`${p.name}\n${p.rootDir}`}
+                  aria-label={`${t.app.open} ${label}`}
+                >
+                  <div className="otv-media-stage">
+                    <ProjectCover sources={covers.get(p.id)!} />
+                    <span className="otv-media-badge">{p.aspectRatio}</span>
                   </div>
+                  <div className="otv-asset-body">
+                    <div className="otv-project-title">
+                      <strong>{p.name}</strong>
+                      {p.totalCostUsd > 0 && <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>}
+                    </div>
+                    <div className="otv-project-meta">
+                      <time dateTime={p.updatedAt} title={p.rootDir}>
+                        {locale === 'zh-CN' ? '更新于' : 'Updated'} {timestamp}
+                      </time>
+                      {p.canvases?.length > 1 && (
+                        <span><Layers size={12} aria-hidden="true" /> {p.canvases.length} {locale === 'zh-CN' ? '个画布' : 'canvases'}</span>
+                      )}
+                    </div>
+                  </div>
+                </Link>
+                <div className="otv-project-actions">
+                  <ProjectDownload projectId={p.id} projectLabel={label} />
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void deleteProject(p.id)}
+                    title={t.app.delete}
+                    aria-label={`${t.app.delete} ${label}`}
+                    icon={<Trash2 size={13} aria-hidden="true" />}
+                  />
                 </div>
-              </div>
-            </div>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

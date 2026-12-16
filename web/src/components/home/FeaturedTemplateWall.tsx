@@ -5,7 +5,8 @@ import { useLocation, useNavigate } from 'react-router';
 import type { WorkflowTemplateCategory } from '@shared/types';
 import { FEATURED_CANVAS_CASES, type FeaturedCanvasCase, type FeaturedCategory } from '../../data/featuredCases';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAppStore, useI18n } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import {
   buildTemplateRemixPrompt,
   resolveTemplateMode,
@@ -97,6 +98,8 @@ export function FeaturedTemplateWall({
 
     const toFeaturedCase = (tpl: (typeof templates)[number]): FeaturedCanvasCase => {
       const local = fallbackByServerId.get(tpl.id);
+      const en = tpl.i18n?.['en-US'];
+      const cn = tpl.i18n?.['zh-CN'];
       const mappedCategory = mapTemplateCategory(tpl.category);
       const kind: FeaturedCanvasCase['kind'] =
         tpl.kind ??
@@ -116,18 +119,18 @@ export function FeaturedTemplateWall({
         category: mappedCategory,
         kind,
         aspectRatio: tpl.aspectRatio,
-        titleZh: tpl.name,
-        titleEn: tpl.i18n?.['en-US']?.name ?? tpl.name,
-        subtitleZh: tpl.description,
-        subtitleEn: tpl.i18n?.['en-US']?.description ?? tpl.description,
-        badgeZh: tpl.badge ?? '官方模板',
-        badgeEn: tpl.i18n?.['en-US']?.badge ?? tpl.badge ?? 'Featured',
+        titleZh: cn?.name?.trim() || tpl.name,
+        titleEn: en?.name?.trim() || local?.titleEn || tpl.name,
+        subtitleZh: cn?.description?.trim() || tpl.description,
+        subtitleEn: en?.description?.trim() || local?.subtitleEn || tpl.description,
+        badgeZh: cn?.badge || tpl.badge || '官方模板',
+        badgeEn: en?.badge?.trim() || local?.badgeEn || tpl.badge || 'Featured',
         nodeCount: tpl.nodeCount ?? tpl.nodes.length,
         estCost: tpl.estCost ?? '~$0.25',
         posterGradient: tpl.posterGradient ?? 'var(--otv-elevated)',
-        posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary)',
-        posterTagZh: tpl.posterTag ?? tpl.tags[0] ?? '模板',
-        posterTagEn: tpl.i18n?.['en-US']?.posterTag ?? tpl.posterTag ?? 'TEMPLATE',
+        posterAccent: tpl.posterAccent ?? 'var(--od-brand-primary, var(--otv-brand-primary))',
+        posterTagZh: cn?.posterTag || tpl.posterTag || tpl.tags[0] || '模板',
+        posterTagEn: en?.posterTag?.trim() || local?.posterTagEn || tpl.posterTag || 'TEMPLATE',
         coverImage,
         coverPosition: tpl.coverImageUrl ? undefined : local?.coverPosition,
         durationLabel: tpl.durationLabel,
@@ -243,12 +246,25 @@ export function FeaturedTemplateWall({
   }, [categoryItems]);
 
   const items = useMemo(() => {
-    if (variant !== 'page' || modeFilter === 'all') return categoryItems;
-    return categoryItems.filter((item) => {
-      const mode = resolveTemplateMode(item);
-      return modeFilter === 'agent-remix' ? mode === 'agent-remix' : mode !== 'agent-remix';
-    });
-  }, [categoryItems, modeFilter, variant]);
+    const filtered = variant !== 'page' || modeFilter === 'all'
+      ? categoryItems
+      : categoryItems.filter((item) => {
+          const mode = resolveTemplateMode(item);
+          return modeFilter === 'agent-remix' ? mode === 'agent-remix' : mode !== 'agent-remix';
+        });
+    const visible = [...filtered];
+    const title = (item: FeaturedCanvasCase) => (zh ? item.titleZh : item.titleEn).trim().toLowerCase();
+    // Only move a nearby alternative forward. Small catalogs can still show repeats.
+    for (let i = 1; i < visible.length; i++) {
+      const previous = visible[i - 1];
+      const different = (item: FeaturedCanvasCase) =>
+        (!previous.coverImage || previous.coverImage !== item.coverImage) && title(previous) !== title(item);
+      if (different(visible[i])) continue;
+      const offset = visible.slice(i + 1, i + 4).findIndex(different);
+      if (offset >= 0) visible.splice(i, 0, ...visible.splice(i + 1 + offset, 1));
+    }
+    return visible;
+  }, [categoryItems, modeFilter, variant, zh]);
 
   const displayedItems = variant === 'home'
     ? items.slice(0, HOME_VISIBLE_LIMIT)
@@ -338,7 +354,6 @@ export function FeaturedTemplateWall({
           </Button>
         </div>
       )}
-
       <div className="otv-featured-toolbar">
         <div className="otv-featured-tabs">
           {CATEGORIES.map((tab) => (

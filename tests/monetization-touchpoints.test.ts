@@ -1,6 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { pollJob, ApiError } from '../web/src/api/job-poll.ts';
 import { createServer } from '../server/index.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -133,6 +135,7 @@ test('media API and saved canvas agree after billing, login and transient failur
     await rm(root, { recursive: true, force: true });
   });
   const { project, canvas } = await server.store.createProject({ name: 'Media errors' });
+  (server.executor as unknown as { providers: { validateMediaBindings?: () => Promise<void> } }).providers.validateMediaBindings = async () => {};
   let status = 402;
   for (const [type, method] of [
     ['image', 'generateImage'], ['video', 'generateVideo'], ['audio', 'generateAudio'],
@@ -146,13 +149,21 @@ test('media API and saved canvas agree after billing, login and transient failur
       [429, undefined], [500, undefined],
     ] as const) {
       status = code;
-      const res = await server.app.request(
-        `/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
+      await assert.rejects(pollJob(
+        async (url, init) => {
+          const res = await server.app.request(standaloneApiPrefix + url, init);
+          assert.equal(res.status, init.method === 'POST' ? 202 : 200);
+          return res.json();
+        },
+        `/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
         { method: 'POST', body: '{}' },
-      );
-      const body = await res.json() as { billing?: { code: string }; authExpired?: boolean };
-      assert.equal(res.status, code);
-      assert.equal(body.billing?.code ?? (body.authExpired ? 'auth_expired' : undefined), expected);
+      ), (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        const body = error.body as { billing?: { code: string }; authExpired?: boolean } | undefined;
+        assert.equal(error.status, code);
+        assert.equal(body?.billing?.code ?? (body?.authExpired ? 'auth_expired' : undefined), expected);
+        return true;
+      });
       const saved = await server.store.getCanvas(project.id, canvas.id);
       assert.equal(saved.nodes.find(n => n.id === node.id)?.data.errorCode, expected);
     }

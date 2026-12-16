@@ -1,3 +1,4 @@
+import { getTranslations } from '@/i18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
@@ -27,10 +28,18 @@ import type {
   AgentFollowUpMode,
   AgentPermissionMode,
 } from '@shared/agent-types';
-import { summarizeAgentSession } from '@shared/agent-utils';
+import { defaultAgentId } from '@shared/agent-selection';
+import { isAgentAssetPath } from '@shared/agent-import';
+import {
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
+  summarizeAgentSession,
+} from '@shared/agent-utils';
 import type { AgentExecutionMode, AgentSession, MentionItem } from '@shared/types';
 import { api } from '@/api/client';
-import { useAgentTextModels, useAppStore } from '@/store/useAppStore';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { hasPendingSelection, saveAgentSelection, resolveAgentSend } from '@/store/agentSend';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { FilePreviewModal } from './FilePreviewModal';
@@ -46,17 +55,22 @@ const EMPTY_SESSIONS: AgentSession[] = [];
 export const AgentPanel: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const projects = useAppStore((s) => s.projects);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
   const sessions = useAppStore((s) => (activeProjectId ? s.sessions[activeProjectId] ?? EMPTY_SESSIONS : EMPTY_SESSIONS));
   const activeSessionId = useAppStore((s) =>
-    activeProjectId ? s.activeSessionId[activeProjectId] ?? '' : '',
+    activeProjectId && activeCanvasId
+      ? s.activeSessionId[canvasKey(activeProjectId, activeCanvasId)] ?? ''
+      : '',
   );
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const agentDock = useAppStore((s) => s.agentDock);
   const setAgentDock = useAppStore((s) => s.setAgentDock);
   const userSettings = useAppStore((s) => s.userSettings);
+  const savingPermission = useAppStore((s) => s.savingPermission);
+  const updateUserSettings = useAppStore((s) => s.updateUserSettings);
   const agentTasks = useAppStore((s) => s.agentTasks);
 
   const loadSessions = useAppStore((s) => s.loadSessions);
@@ -71,12 +85,21 @@ export const AgentPanel: React.FC = () => {
   const compactAgentSession = useAppStore((s) => s.compactAgentSession);
 
   const isZh = locale === 'zh-CN';
+  const feedback = getTranslations(locale).agentFeedback;
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+  const legacyCanvasId = useMemo(
+    () => resolveLegacyCanvasId(activeProject?.canvases),
+    [activeProject?.canvases],
+  );
+  const canvasSessions = useMemo(() => {
+    if (!activeCanvasId) return EMPTY_SESSIONS;
+    return sessions.filter((s) => sessionBelongsToCanvas(s, activeCanvasId, legacyCanvasId));
+  }, [sessions, activeCanvasId, legacyCanvasId]);
 
   const activeSession = useMemo(() => {
-    if (!sessions.length) return null;
-    return sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
-  }, [sessions, activeSessionId]);
+    if (!canvasSessions.length) return null;
+    return canvasSessions.find((s) => s.id === activeSessionId) ?? canvasSessions[0];
+  }, [canvasSessions, activeSessionId]);
 
   const { markRead, isUnread } = useReadTaskResults();
 
@@ -89,31 +112,49 @@ export const AgentPanel: React.FC = () => {
   const [followUpMode, setFollowUpMode] = useState<AgentFollowUpMode>('queue');
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState('');
+  const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
 
   // Draft agent/model/reasoning before a session exists
-  const rawDefId = userSettings.defaultAgent?.agentId;
-  const defaultAgentId =
-    !rawDefId || rawDefId === 'builtin' || rawDefId === 'native' ? 'opentv-native' : rawDefId;
   const defaultReasoning = userSettings.defaultAgent?.reasoning;
 
-  const rawActiveId = activeSession?.agentId ?? defaultAgentId;
+  const rawActiveId = activeSession?.agentId ?? defaultAgentId(userSettings.defaultAgent?.agentId);
   const currentAgentId =
     rawActiveId === 'builtin' || rawActiveId === 'native' ? 'opentv-native' : rawActiveId;
-  const { selectedModelId: currentModelId } = useAgentTextModels(
-    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId,
+  const selection = useAgentTextModels(
+    currentAgentId, activeSession?.modelId ?? userSettings.defaultAgent?.modelId, undefined, 'session',
   );
+  const { textModels, selectedModelId: currentModelId } = selection;
+  const signedIn = useAppStore(s => s.accountStatus?.signedIn);
+  const needsSelection = currentAgentId === 'opentv-native' && !!activeSession?.modelId && !currentModelId;
+  // A signed-out preset can still be previewed in the picker. Only a
+  // currently available model may be submitted with the conversation.
+  const previewModelId = needsSelection && !signedIn
+    ? textModels.find(m => m.id === activeSession?.modelId && m.providerKind === 'atlascloud')?.id
+    : undefined;
   const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
-  const currentMode: AgentExecutionMode = activeSession?.mode ?? 'auto';
-  const currentPermissionMode: AgentPermissionMode = activeSession?.permissionMode ?? 'auto';
+  const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
+  const currentPermissionMode: AgentPermissionMode =
+    (activeSession ? activeSession.permissionMode : userSettings.permissionMode) ?? 'auto';
 
   const streamEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (activeProjectId) {
-      void loadSessions(activeProjectId);
+    if (activeProjectId && activeCanvasId) {
+      void loadSessions(activeProjectId, activeCanvasId);
     }
-  }, [activeProjectId, loadSessions]);
+  }, [activeProjectId, activeCanvasId, loadSessions]);
+
+  // Clear transient canvas-scoped composer state when switching canvases or projects
+  useEffect(() => {
+    setMentionOpen(false);
+    setSlashOpen(false);
+    setDrawerOpen(false);
+    setEditingQueueId(null);
+    setEditingQueueText('');
+    setMentions((prev) => prev.filter((m) => m.kind !== 'node'));
+    setDraftMode('auto');
+  }, [activeProjectId, activeCanvasId]);
 
   // Mark active session completed turn as read when viewed
   useEffect(() => {
@@ -258,37 +299,15 @@ export const AgentPanel: React.FC = () => {
     [isZh],
   );
 
-  const ensureSession = async () => {
-    if (!activeProjectId) return null;
-    if (activeSession) return activeSession;
-    return createSession(activeProjectId, {
-      agentId: defaultAgentId,
-      modelId: currentModelId,
-      reasoning: defaultReasoning,
-      mode: 'auto',
-    });
-  };
-
   const handleModelPickerSelect = async (next: {
     agentId: string;
     modelId: string;
     reasoning?: string;
   }) => {
-    if (activeProjectId && activeSession) {
-      await updateAgentSession(activeProjectId, activeSession.id, {
-        agentId: next.agentId,
-        modelId: next.modelId,
-        reasoning: next.reasoning ?? '',
-      });
-    } else if (activeProjectId) {
-      await createSession(activeProjectId, {
-        agentId: next.agentId,
-        modelId: next.modelId,
-        reasoning: next.reasoning,
-        mode: currentMode,
-        permissionMode: currentPermissionMode,
-      });
-    }
+    if (!activeProjectId || !activeCanvasId) return;
+    await saveAgentSelection(activeProjectId, activeCanvasId, activeSession?.id, next, id => id
+      ? updateAgentSession(activeProjectId, id, { ...next, reasoning: next.reasoning ?? '' })
+      : createSession(activeProjectId, { ...next, mode: currentMode, permissionMode: currentPermissionMode, canvasId: activeCanvasId }));
   };
 
   const handleSendText = async (
@@ -299,26 +318,28 @@ export const AgentPanel: React.FC = () => {
     },
   ) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || !activeProjectId) return;
-    if (!currentModelId) {
-      pushToast(isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.', 'warning');
+    if (!trimmed || !activeProjectId || !activeCanvasId) return;
+    const targetCanvasId = activeCanvasId;
+    const key = canvasKey(activeProjectId, targetCanvasId);
+    const pending = hasPendingSelection(key);
+    if (!pending && activeSession && !currentModelId) {
+      const signIn = signedIn === false && activeSession?.modelId?.startsWith('opendesign:');
+      pushToast(signIn ? feedback.auth : needsSelection ? feedback.model :
+        (isZh ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.'), 'warning');
       return;
     }
-    const sess = await ensureSession();
-    if (!sess) return;
-
-    const currentMentions = extra?.clearInput !== false ? mentions : [];
-    if (extra?.clearInput !== false) {
-      setInput('');
-      setMentions([]);
+    if (!pending && activeSession && !selection.canUseModel()) return;
+    const clearDraft = () => {
+      if (extra?.clearInput === false) return;
+      setInput(value => value === textToSend ? '' : value);
+      setMentions(value => value === mentions ? [] : value);
       setMentionOpen(false);
       setSlashOpen(false);
-    }
+    };
 
-    await startAgentTurn(activeProjectId, sess.id, {
+    const currentMentions = extra?.clearInput !== false ? mentions : [];
+    const draft = {
       content: trimmed,
-      agentId: currentAgentId,
-      modelId: currentModelId,
       reasoning: currentReasoning,
       mode: currentMode,
       permissionMode: currentPermissionMode,
@@ -326,7 +347,44 @@ export const AgentPanel: React.FC = () => {
       mentions: currentMentions,
       selectedNodeIds,
       choiceCardResponse: extra?.choiceCardResponse,
+      canvasId: targetCanvasId,
+    };
+    const target = await resolveAgentSend(activeProjectId, targetCanvasId, activeSession, draft, {
+      implicitModelId: currentModelId, onSetupAccepted: clearDraft,
     });
+    if (!target) return;
+    const { session: sess, modelId } = target;
+    clearDraft();
+
+    const accepted = await startAgentTurn(activeProjectId, sess.id, {
+      ...draft, agentId: sess.agentId, modelId, reasoning: pending ? sess.reasoning : draft.reasoning,
+    });
+    if (!accepted && extra?.clearInput !== false) {
+      const current = useAppStore.getState();
+      if (current.activeProjectId !== activeProjectId || current.activeCanvasId !== targetCanvasId ||
+          current.activeSessionId[key] !== sess.id) return;
+      setInput(value => value || textToSend);
+      setMentions(value => value.length ? value : currentMentions);
+    }
+  };
+
+  const attachFiles = async (files: File[]) => {
+    if (!activeProjectId) return;
+    const store = useAppStore.getState();
+    for (const file of files) {
+      if (!isAgentAssetPath(file.webkitRelativePath || file.name)) {
+        store.pushToast(feedback.fileType, 'warning');
+        continue;
+      }
+      try {
+        const asset = await store.uploadAsset(activeProjectId, file);
+        if (useAppStore.getState().activeProjectId === activeProjectId) {
+          setInput(prev => [prev.trim(), asset.relativePath].filter(Boolean).join(' ') + ' ');
+        }
+      } catch {
+        store.pushToast(feedback.importFailed, 'error');
+      }
+    }
   };
 
   const addMention = (item: MentionItem) => {
@@ -340,8 +398,12 @@ export const AgentPanel: React.FC = () => {
 
   const applySlashCommand = async (cmd: (typeof slashCommands)[number]) => {
     setSlashOpen(false);
-    if (cmd.action === 'mode:plan' && activeProjectId && activeSession) {
-      await updateAgentSession(activeProjectId, activeSession.id, { mode: 'plan' });
+    if (cmd.action === 'mode:plan' && activeProjectId) {
+      if (activeSession) {
+        await updateAgentSession(activeProjectId, activeSession.id, { mode: 'plan' });
+      } else {
+        setDraftMode('plan');
+      }
       setInput('');
       return;
     }
@@ -420,13 +482,14 @@ export const AgentPanel: React.FC = () => {
       ];
 
   return (
-    <aside className={panelClass} aria-label="OpenTV Agent">
+    <aside className={panelClass} aria-label="OpenTV Agent" data-testid="agent-panel">
       {/* Header */}
       <div className="otv-agent-header">
         <div className="otv-agent-header-row">
           <Button variant="plain"
             type="button"
             className="otv-session-trigger-btn"
+            data-testid="agent-session-trigger"
             onClick={() => setDrawerOpen((v) => !v)}
             title={isZh ? '切换会话 / 查看全部任务' : 'Switch session / All tasks'}
           >
@@ -448,11 +511,13 @@ export const AgentPanel: React.FC = () => {
               type="button"
               className="otv-icon-action"
               onClick={() =>
-                void createSession(activeProjectId, {
+                selection.canUseModel() && void createSession(activeProjectId, {
                   agentId: currentAgentId,
                   modelId: currentModelId,
                   reasoning: currentReasoning,
                   mode: currentMode,
+                  permissionMode: currentPermissionMode,
+                  canvasId: activeCanvasId ?? undefined,
                 })
               }
               title={isZh ? '新建会话' : 'New session'}
@@ -502,6 +567,7 @@ export const AgentPanel: React.FC = () => {
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           activeProjectId={activeProjectId}
+          activeCanvasId={activeCanvasId}
           activeSessionId={activeSession?.id || ''}
           isZh={isZh}
           isUnread={isUnread}
@@ -511,7 +577,7 @@ export const AgentPanel: React.FC = () => {
       {/* Main timeline or empty state */}
       <div className="otv-agent-stream">
         {!activeSession || activeSession.messages.length === 0 ? (
-          <div className="otv-agent-empty">
+          <div className="otv-agent-empty" data-testid="agent-empty-state">
             <div className="otv-agent-hero-icon">
               <Sparkles size={20} />
             </div>
@@ -741,6 +807,18 @@ export const AgentPanel: React.FC = () => {
 
         <div className="otv-agent-composer-box">
           <textarea
+            onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+            onDrop={e => {
+              if (!e.dataTransfer.files.length) return;
+              e.stopPropagation();
+              e.preventDefault();
+              void attachFiles(Array.from(e.dataTransfer.files));
+            }}
+            onPaste={e => {
+              if (!e.clipboardData.files.length) return;
+              e.preventDefault();
+              void attachFiles(Array.from(e.clipboardData.files));
+            }}
             rows={2}
             value={input}
             onChange={(e) => {
@@ -795,7 +873,8 @@ export const AgentPanel: React.FC = () => {
               </Button>
               <AgentModelPicker
                 agentId={currentAgentId}
-                modelId={currentModelId}
+                modelId={previewModelId ?? currentModelId}
+                emptyLabel={needsSelection ? feedback.chooseModel : undefined}
                 reasoning={currentReasoning}
                 align="end"
                 compact
@@ -812,6 +891,8 @@ export const AgentPanel: React.FC = () => {
                   const nextMode = e.target.value as AgentExecutionMode;
                   if (activeProjectId && activeSession) {
                     void updateAgentSession(activeProjectId, activeSession.id, { mode: nextMode });
+                  } else {
+                    setDraftMode(nextMode);
                   }
                 }}
                 title={isZh ? '执行策略' : 'Execution Mode'}
@@ -823,6 +904,7 @@ export const AgentPanel: React.FC = () => {
 
               <Button variant="plain"
                 type="button"
+                disabled={!activeSession && savingPermission}
                 className={`otv-perm-toggle ${currentPermissionMode === 'on-request' ? 'is-ask' : ''}`}
                 onClick={() => {
                   const nextPerm: AgentPermissionMode =
@@ -831,12 +913,14 @@ export const AgentPanel: React.FC = () => {
                     void updateAgentSession(activeProjectId, activeSession.id, {
                       permissionMode: nextPerm,
                     });
+                  } else {
+                    void updateUserSettings({ permissionMode: nextPerm });
                   }
                 }}
                 title={
                   currentPermissionMode === 'on-request'
-                    ? isZh ? '关键写入前弹出确认' : 'Ask before edits'
-                    : isZh ? '自动授权工具执行' : 'Auto-approve tools'
+                    ? feedback.ask
+                    : feedback.auto
                 }
               >
                 <ShieldCheck size={11} />

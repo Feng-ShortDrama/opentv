@@ -17,9 +17,11 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { ModelCatalogWarning, ModelModality, ProviderConfig, ProviderKind } from '@shared/types';
-import { useAppStore } from '../../store/useAppStore';
+import { modelKey } from '../../platform/models';
+import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { SelectDropdown } from '../common/SelectDropdown';
+import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 
 type ModalityFilter = 'all' | ModelModality;
 
@@ -48,7 +50,8 @@ export function ModelProvidersSection() {
   const models = useAppStore((s) => s.models);
   const modelWarnings = useAppStore((s) => s.modelWarnings);
   const accountStatus = useAppStore((s) => s.accountStatus);
-  const userSettings = useAppStore((s) => s.userSettings);
+  const plan = useAppStore(planLabel);
+  const defaults = useAppStore((s) => s.modelDefaults);
   const saveProvider = useAppStore((s) => s.saveProvider);
   const deleteProvider = useAppStore((s) => s.deleteProvider);
   const testProvider = useAppStore((s) => s.testProvider);
@@ -453,8 +456,8 @@ export function ModelProvidersSection() {
                       {activeProvider.kind === 'opendesign-account' && (
                         <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
                       )}
-                      {activeProvider.kind === 'opendesign-account' && accountStatus?.plan && (
-                        <span className="otv-sc-pill">{accountStatus.plan}</span>
+                      {activeProvider.kind === 'opendesign-account' && plan && (
+                        <span className="otv-sc-pill">{plan}</span>
                       )}
                       {isConfigured(activeProvider) && (
                         <span className="otv-sc-pill otv-sc-pill--success">
@@ -465,7 +468,26 @@ export function ModelProvidersSection() {
                     <p className="otv-sc-detail-sub">
                       {activeProvider.kind === 'opendesign-account'
                         ? accountStatus?.signedIn
-                          ? `${accountStatus.email || accountStatus.displayName || 'OpenDesign'} · ${isZh ? '你的账号' : 'Your account'}`
+                          ? (() => {
+                              const scope = formatWorkspaceScope(accountStatus, isZh);
+                              const scopeText = scope.isTeam
+                                ? isZh
+                                  ? `团队工作区「${scope.displayName}」`
+                                  : `Team workspace “${scope.displayName}”`
+                                : scope.kindLabel;
+                              const balText = accountStatus.billing
+                                ? isZh
+                                  ? `余额 ${formatUsd(accountStatus.billing.balanceUsd)}`
+                                  : `Balance ${formatUsd(accountStatus.billing.balanceUsd)}`
+                                : undefined;
+                              return [
+                                accountStatus.email || accountStatus.displayName || 'OpenDesign',
+                                scopeText,
+                                balText,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ');
+                            })()
                           : isZh
                             ? '登录 OpenDesign 账号后自动解锁全套文本、图片、视频与音频模型'
                             : 'Sign in with OpenDesign to use all text, image, video, and audio models automatically'
@@ -722,7 +744,7 @@ export function ModelProvidersSection() {
                 <div className="otv-sc-model-list">
                   {visibleModels.slice(0, 200).map((m) => {
                     const available = isModelAvailable(m);
-                    const isDefault = available && userSettings.defaultModels?.[m.modality] === m.id;
+                    const isDefault = available && defaults[m.modality] === modelKey(m);
                     const unavailableTitle =
                       m.disabledReason ||
                       (isZh ? '当前账号或套餐暂不可用' : 'Currently unavailable for this account or plan');
@@ -773,7 +795,7 @@ export function ModelProvidersSection() {
                             }
                             onClick={async () => {
                               if (!available) return;
-                              const saved = await setDefaultModel(m.modality, m.id);
+                              const saved = await setDefaultModel(m);
                               if (saved) {
                                 const modalityLabelZh: Record<ModelModality, string> = {
                                   text: '文本',

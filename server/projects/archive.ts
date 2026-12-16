@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +27,7 @@ import {
   readProjectFile,
 } from './schema.ts';
 
-const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
+export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
 
 function isSafeArchiveRelativePath(rel: string): boolean {
   if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
@@ -45,8 +46,10 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
     // A corrupt session cannot be safely normalized or redacted.
     return undefined;
   }
-  if (!Array.isArray(session?.messages)) return session;
-  for (const message of session.messages) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return undefined;
+  delete session.billing;
+  delete session.turnError;
+  for (const message of Array.isArray(session.messages) ? session.messages : []) {
     if (Array.isArray(message?.attachments)) {
       message.attachments = message.attachments.map((asset) => storedAsset(asset, session.projectId));
     }
@@ -66,11 +69,11 @@ const windowsRoot = /(?:[a-z]:[\\/]+|\\{2,4}[\w.-]+\\+(?=[^\s\\]))/;
 const pathWord = /[^\s\\/"'<>()[\]{},，。；：（）【】「」、]+/.source;
 const pathTail = String.raw`(?:${pathWord}(?: +${pathWord})*[\\/]+)*(?:${pathWord})?`;
 const localPath = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail}`,
+  String.raw`(?<![a-z0-9_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail}`,
   'giu',
 );
 
-async function archiveSerializer(projectRoot: string) {
+export async function createLocalPathRedactor(projectRoot: string) {
   const aliases = new Set<string>();
   for (const dir of [projectRoot, os.homedir()]) {
     for (const root of [dir, await realpath(dir).catch(() => dir)]) {
@@ -84,21 +87,27 @@ async function archiveSerializer(projectRoot: string) {
     new RegExp(root.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'), process.platform === 'win32' ? 'gi' : 'g'),
   );
 
-  function redact(this: { kind?: string }, key: string, field: unknown) {
-    if (key === 'rootDir') return undefined;
-    if (typeof field !== 'string') return field;
-    const isPathField = pathField.test(key) || this.kind === 'file';
+  return (field: string, isPathField = false) => {
     if (isPathField && !field.startsWith('/api/') &&
         (path.win32.isAbsolute(field) || /^file:\/\//i.test(field))) {
       return '[local]';
     }
     return field.split(webLink).map((part, index) => {
       if (index % 2) return part;
+      part = part.replace(localPath, '[local]');
       for (const root of roots) part = part.replace(root, '[local]');
-      return part.replace(localPath, '[local]');
+      return part;
     }).join('');
-  }
+  };
+}
 
+async function archiveSerializer(projectRoot: string) {
+  const redactPath = await createLocalPathRedactor(projectRoot);
+  function redact(this: { kind?: string }, key: string, field: unknown) {
+    if (key === 'rootDir') return undefined;
+    if (typeof field !== 'string') return field;
+    return redactPath(field, pathField.test(key) || this.kind === 'file');
+  }
   return (value: unknown) => JSON.stringify(value, redact, 2);
 }
 
@@ -122,7 +131,10 @@ async function addDirectoryToZip(
       await addDirectoryToZip(zipFolder, projectRoot, rel, serialize, canvasFiles);
     } else if (entry.isFile()) {
       if (rel.startsWith('assets/')) {
-        zipFolder.file(rel, await readFile(full));
+        // Open each input only as JSZip consumes it, even with thousands of clips.
+        zipFolder.file(rel, Readable.from((async function* () {
+          yield* createReadStream(full);
+        })(), { objectMode: false }));
       } else if (canvasFiles && (rel.endsWith('.canvas.json') || canvasFiles.has(rel))) {
         const canvas = await readProjectFile('canvas', full);
         zipFolder.file(rel, serialize(storedCanvas(canvas)));
@@ -136,15 +148,17 @@ async function addDirectoryToZip(
   }
 }
 
-export async function exportProjectZip(
-  store: ProjectStore,
-  projectId: string,
-): Promise<{ buffer: Buffer; filename: string }> {
+async function projectArchive(store: ProjectStore, projectId: string) {
   const project = await store.getProject(projectId);
-  const slug = sanitizeFilename(project.name || project.id)
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .slice(0, 48) || project.id;
+  const slug =
+    Array.from(
+      sanitizeFilename(project.name || project.id)
+        .toWellFormed()
+        .toLowerCase()
+        .replace(/\s+/g, '-'),
+    )
+      .slice(0, 48)
+      .join('') || project.id;
 
   const zip = new JSZip();
   const rootFolder = zip.folder(slug)!;
@@ -185,19 +199,30 @@ export async function exportProjectZip(
     }
   }
 
-  const buffer = await zip.generateAsync({
-    type: 'nodebuffer',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-  });
-
-  return {
-    buffer,
-    filename: `${slug}.opentv.zip`,
-  };
+  return { zip, filename: `${slug}.opentv.zip` };
 }
 
-async function parseArchiveZip(zipBuffer: Buffer): Promise<{
+const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
+
+export async function exportProjectZip(store: ProjectStore, projectId: string) {
+  const { zip, filename } = await projectArchive(store, projectId);
+  return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
+}
+
+export async function streamProjectZip(store: ProjectStore, projectId: string, progress: (percent: number) => void) {
+  const { zip, filename } = await projectArchive(store, projectId);
+  let last = 0;
+  const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
+    const step = Math.min(95, Math.floor(percent / 5) * 5);
+    if (step > last) {
+      last = step;
+      progress(step);
+    }
+  });
+  return { filename, stream };
+}
+
+async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number) => void): Promise<{
   fileMap: Map<string, Buffer>;
   parsedMeta: ProjectMetadata;
   parsedIndex: Record<string, AssetItem> | undefined;
@@ -240,6 +265,7 @@ async function parseArchiveZip(zipBuffer: Buffer): Promise<{
   }
 
   const fileMap = new Map<string, Buffer>();
+  let reported = 0;
   for (const [rawName, entry] of rawEntries) {
     const relName = prefix ? rawName.slice(prefix.length) : rawName;
     if (!isSafeArchiveRelativePath(relName)) {
@@ -247,6 +273,11 @@ async function parseArchiveZip(zipBuffer: Buffer): Promise<{
     }
     const data = await entry.async('nodebuffer');
     fileMap.set(relName, data);
+    const step = Math.floor(12 * fileMap.size / rawEntries.length) * 5;
+    if (step > reported) {
+      reported = step;
+      onProgress?.(step);
+    }
   }
 
   const projectJsonBuf = fileMap.get('project.json');
@@ -297,20 +328,11 @@ async function parseArchiveZip(zipBuffer: Buffer): Promise<{
 export async function importProjectZip(
   store: ProjectStore,
   zipBuffer: Buffer,
-  opts: { name?: string } = {},
+  opts: { name?: string; onProgress?: (percent: number) => void } = {},
 ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
-  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer);
-  await store.ensureRoot();
-
-  const existingCollision = parsedMeta.id
-    ? existsSync(path.join(store.projectsRoot, parsedMeta.id))
-    : true;
-  const newProjectId =
-    parsedMeta.id && !existingCollision
-      ? parsedMeta.id
-      : `proj-${randomUUID().slice(0, 8)}`;
-
-  const destRoot = path.join(store.projectsRoot, newProjectId);
+  const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer, opts.onProgress);
+  const { id: newProjectId, rootDir: destRoot } = await store.reserveImportRoot(parsedMeta.id);
+  opts.onProgress?.(70);
   await store.ensureProjectLayout(destRoot);
 
   const now = new Date().toISOString();

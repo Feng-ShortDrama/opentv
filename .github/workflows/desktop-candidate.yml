@@ -3,6 +3,13 @@ name: Desktop candidates
 on:
   workflow_dispatch:
     inputs:
+      mac_arm64_runner:
+        description: GitHub-hosted runner for the Apple silicon build
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
       sign:
         description: Sign the macOS apps with Developer ID
         type: boolean
@@ -30,12 +37,13 @@ jobs:
           fi
 
   package:
+    name: package (${{ matrix.runner }}, ${{ matrix.arch }})
     needs: validate
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: ${{ inputs.mac_arm64_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
             arch: arm64
           - runner: macos-15-intel
             arch: x64
@@ -164,7 +172,9 @@ jobs:
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}"
           ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=false --publish never
-      - name: Sign and notarize macOS app
+      - name: Sign and notarize macOS app and DMG
+        id: notarize
+        shell: bash
         if: runner.os == 'macOS' && inputs.sign && inputs.notarize
         working-directory: desktop
         env:
@@ -175,7 +185,52 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true -c.mac.notarize=true --publish never
+          # @electron/notarize appends the full Apple log to rejection errors.
+          # Keep it local for ID lookup and print only the filtered issues below.
+          capture_notarization() {
+            tee -a "$RUNNER_TEMP/notarize.log" | sed '/Diagnostics from notarytool log:/,$d'
+          }
+          # Stapling changes the DMG checksum. Keep the ZIP as the updater payload.
+          ./node_modules/.bin/electron-builder --mac --${{ matrix.arch }} -c.forceCodeSigning=true \
+            -c.mac.notarize=true -c.dmg.sign=true -c.dmg.writeUpdateInfo=false --publish never 2>&1 | capture_notarization
+          shopt -s nullglob
+          images=("$PWD"/release/*.dmg)
+          if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" ]]; then
+            echo "::error::Expected exactly one non-empty DMG in desktop/release"
+            exit 1
+          fi
+          # notarize() resolves relative paths in a temporary directory and runs
+          # xcrun stapler staple (with retries) after Apple accepts the image.
+          node --input-type=module - "${images[0]}" <<'NODE' 2>&1 | capture_notarization
+          import { notarize } from '@electron/notarize';
+          await notarize({
+            appPath: process.argv[2],
+            appleId: process.env.APPLE_ID,
+            appleIdPassword: process.env.APPLE_APP_SPECIFIC_PASSWORD,
+            teamId: process.env.APPLE_TEAM_ID,
+          });
+          NODE
+          xcrun stapler validate "${images[0]}"
+      - name: Diagnose rejected macOS submission
+        if: failure() && steps.notarize.outcome == 'failure'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set +x
+          notary() {
+            xcrun notarytool "$@" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          }
+          # Both architectures share a team and archive name. Never dump another job's log.
+          [[ -s "$RUNNER_TEMP/notarize.log" ]] || exit 0
+          id=$(sed -nE 's/.*"id":[[:space:]]*"([0-9a-fA-F-]{36})".*/\1/p' "$RUNNER_TEMP/notarize.log" | tail -1)
+          if [[ -n "$id" ]]; then
+            notary history --output-format json | jq --arg id "$id" \
+              '.history[] | select(.id == $id) | {status}' || true
+            notary log "$id" | jq '{status, statusSummary, issues: [.issues[]? | {path, message, severity}]}'
+          fi
       - name: Verify signed macOS app
         if: runner.os == 'macOS' && inputs.sign
         working-directory: desktop
@@ -188,12 +243,15 @@ jobs:
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
+            codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/*.dmg
+            ls -l release/*.dmg release/*.zip
           else
             spctl -a -vv "$app" || echo "Gatekeeper exit code $? (rejection expected without notarization)"
           fi
           for bundle in "$app" "$app/Contents/Frameworks/OpenTV Helper.app"; do
             codesign -d --entitlements - "$bundle" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
           done
+          node scripts/smoke-pi.cjs "$app"
       - name: Verify candidate files and update metadata
         shell: bash
         working-directory: desktop/release

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { renameWithRetry } from '../rename-with-retry.ts';
 
 export { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
@@ -59,7 +60,7 @@ export async function writeRuntimeState(
   const tmpPath = `${runtimePath}.tmp-${process.pid}-${randomUUID()}`;
   try {
     await writeFile(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
-    await rename(tmpPath, runtimePath);
+    await renameWithRetry(tmpPath, runtimePath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }

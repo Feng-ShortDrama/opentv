@@ -1,8 +1,9 @@
+import { getTranslations } from '@/i18n';
+import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import {
   Camera,
-  Code2,
   Eye,
   EyeOff,
   Film,
@@ -12,8 +13,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Sparkles,
-  Sun,
   Trash2,
   UserPlus,
   Users,
@@ -26,7 +25,6 @@ import type {
   AssetItem,
   AssetRef,
   CanvasNodeData,
-  ScultaPreset,
   Stage3DActor,
   Stage3DCameraPin,
   Stage3DState,
@@ -35,206 +33,11 @@ import { api } from '@/api/client';
 import {
   GlbViewport,
   type GlbCameraController,
-  type GlbLightingPreset,
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
-
-const STAGE3D_STYLE_ID = 'otv-stage3d-node-styles';
-
-function ensureStage3DStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(STAGE3D_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = STAGE3D_STYLE_ID;
-  style.textContent = `
-.otv-stage3d-wrap > .otv-node.wide {
-  width: 424px;
-}
-.otv-stage3d-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 7px 8px;
-  border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid var(--otv-border-subtle);
-}
-.otv-stage3d-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.otv-stage3d-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
-  color: var(--otv-text-2);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.otv-stage3d-chip:hover:not(:disabled) {
-  background: var(--otv-hover);
-  color: var(--otv-text-1);
-}
-.otv-stage3d-chip.active {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
-  border-color: var(--otv-accent);
-}
-.otv-stage3d-mini-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: var(--otv-radius-xs);
-  background: var(--otv-surface-2);
-  color: var(--otv-text-2);
-  font-size: 10.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
-}
-.otv-stage3d-mini-btn:hover:not(:disabled) {
-  background: var(--otv-hover);
-  color: var(--otv-text-1);
-}
-.otv-stage3d-mini-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.otv-stage3d-slider-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-.otv-stage3d-slider-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.otv-stage3d-slider-item input[type="range"] {
-  width: 100%;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--otv-accent);
-  cursor: pointer;
-}
-.otv-stage3d-hud {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: var(--otv-radius-pill);
-  background: rgba(11, 12, 18, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f4f4f6;
-  font-size: 10.5px;
-  font-weight: 500;
-  pointer-events: none;
-  z-index: 3;
-}
-.otv-stage3d-actions {
-  display: grid;
-  grid-template-columns: auto 1fr 1.15fr;
-  gap: 6px;
-}
-.otv-stage3d-cam-bar {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.otv-stage3d-cam-scroll {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.otv-stage3d-cam-scroll::-webkit-scrollbar {
-  display: none;
-}
-.otv-stage3d-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 2px;
-  border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid var(--otv-border-subtle);
-}
-.otv-stage3d-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 6px;
-  border-radius: var(--otv-radius-xs);
-  background: transparent;
-  color: var(--otv-text-3);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease;
-}
-.otv-stage3d-tab:hover {
-  color: var(--otv-text-1);
-  background: var(--otv-hover);
-}
-.otv-stage3d-tab.active {
-  background: var(--otv-surface-2);
-  color: var(--otv-text-1);
-  font-weight: 600;
-}
-.otv-stage3d-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: var(--otv-radius-sm);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background 120ms ease, opacity 120ms ease;
-}
-.otv-stage3d-action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-`;
-  document.head.appendChild(style);
-}
-
-const PRESET_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
-  'cyber-street-lamp': { zh: '赛博路灯', en: 'Cyber Lamp' },
-  'tang-pavilion-base': { zh: '古风亭台', en: 'Tang Pavilion' },
-  'scifi-airlock-door': { zh: '科幻舱门', en: 'Sci-Fi Airlock' },
-  'interior-stage-room': { zh: '室内分镜房', en: 'Interior Room' },
-  'hero-prop-pedestal': { zh: '悬疑道具台', en: 'Prop Pedestal' },
-};
+import './Stage3DNode.css';
 
 const ACTOR_COLORS = [
   '#22d3ee',
@@ -244,22 +47,6 @@ const ACTOR_COLORS = [
   '#34d399',
   '#fb923c',
 ];
-
-const LIGHTING_ORDER: GlbLightingPreset[] = ['studio', 'cyber', 'golden'];
-
-const LIGHTING_LABELS: Record<GlbLightingPreset, { zh: string; en: string }> = {
-  studio: { zh: '棚拍', en: 'Studio' },
-  cyber: { zh: '赛博', en: 'Cyber' },
-  golden: { zh: '落日', en: 'Golden' },
-};
-
-let cachedPresetsPromise: Promise<ScultaPreset[]> | null = null;
-function loadScultaPresetsOnce(): Promise<ScultaPreset[]> {
-  if (!cachedPresetsPromise) {
-    cachedPresetsPromise = api.listScultaPresets().catch(() => []);
-  }
-  return cachedPresetsPromise;
-}
 
 function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   return [
@@ -272,7 +59,7 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
     },
     {
       id: 'cam-2',
-      label: isZh ? 'Cam 2 过肩' : 'Cam 2 OTS',
+      label: isZh ? 'Cam 2 特写' : 'Cam 2 Close-up',
       position: [-1.8, 1.65, 2.2],
       target: [0.6, 1.25, -0.3],
       fov: 40,
@@ -294,32 +81,10 @@ function makeDefaultCameras(isZh: boolean): Stage3DCameraPin[] {
   ];
 }
 
-function makeDefaultActors(isZh: boolean): Stage3DActor[] {
-  return [
-    {
-      id: 'actor-a',
-      label: isZh ? '主角 A' : 'Hero A',
-      color: '#22d3ee',
-      position: [-0.8, 0, 0.3],
-      rotationY: 0.4,
-      height: 1.72,
-    },
-    {
-      id: 'actor-b',
-      label: isZh ? '角色 B' : 'Actor B',
-      color: '#fb7185',
-      position: [0.8, 0, -0.3],
-      rotationY: -2.6,
-      height: 1.7,
-    },
-  ];
-}
-
 function resolveStageState(raw: Stage3DState | undefined, isZh: boolean): Stage3DState {
   const cameras =
     raw?.cameras && raw.cameras.length > 0 ? raw.cameras : makeDefaultCameras(isZh);
-  const actors =
-    raw?.actors && raw.actors.length > 0 ? raw.actors : makeDefaultActors(isZh);
+  const actors = Array.isArray(raw?.actors) ? raw.actors : [];
   const activeCameraId =
     raw?.activeCameraId && cameras.some((c) => c.id === raw.activeCameraId)
       ? raw.activeCameraId
@@ -430,30 +195,20 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const addNode = useAppStore((s) => s.addNode);
   const connectNodes = useAppStore((s) => s.connectNodes);
   const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
-  const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
-
-  useEffect(() => {
-    ensureStage3DStyles();
-  }, []);
 
   const stage = useMemo(
     () => resolveStageState(nodeData.stage3d, isZh),
     [nodeData.stage3d, isZh],
   );
 
-  const [presets, setPresets] = useState<ScultaPreset[]>([]);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(
-    stage.presetId || 'interior-stage-room',
-  );
   const [selectedActorId, setSelectedActorId] = useState<string>(
-    stage.actors[0]?.id ?? 'actor-a',
+    stage.actors[0]?.id ?? '',
   );
   const [actorsVisible, setActorsVisible] = useState(true);
   const [activeDrawer, setActiveDrawer] = useState<'cameras' | 'actors' | 'move' | null>(null);
-  const [building, setBuilding] = useState(false);
   const [syncingCams, setSyncingCams] = useState(false);
   const [playingMove, setPlayingMove] = useState(false);
   const [recordingMove, setRecordingMove] = useState(false);
@@ -468,31 +223,16 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const mountedCameraRef = useRef(false);
   const busyCameraRef = useRef(false);
 
+  // Keep selectedActorId valid and auto-close actors drawer if last actor is removed
   useEffect(() => {
-    let cancelled = false;
-    void loadScultaPresetsOnce().then((list) => {
-      if (!cancelled && list.length > 0) {
-        setPresets(list);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Keep selectedPresetId synced if stage3d.presetId changes externally (e.g. MCP SSE)
-  useEffect(() => {
-    if (stage.presetId) {
-      setSelectedPresetId(stage.presetId);
+    if (stage.actors.length === 0) {
+      if (activeDrawer === 'actors') setActiveDrawer(null);
+      return;
     }
-  }, [stage.presetId]);
-
-  // Keep selectedActorId valid
-  useEffect(() => {
-    if (stage.actors.length > 0 && !stage.actors.some((a) => a.id === selectedActorId)) {
+    if (!stage.actors.some((a) => a.id === selectedActorId)) {
       setSelectedActorId(stage.actors[0].id);
     }
-  }, [stage.actors, selectedActorId]);
+  }, [stage.actors, selectedActorId, activeDrawer]);
 
   const activeGlbUrl = useMemo(() => {
     if (!project || !stage.glbRelativePath) return null;
@@ -554,62 +294,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       ...patch,
     };
     updateNode(id, { ...(extraData ?? {}), stage3d: next });
-  };
-
-  const handleBuildPreset = async () => {
-    if (!project) {
-      pushToast(isZh ? '请先打开一个项目' : 'Open a project first', 'warning');
-      return;
-    }
-    const list = presets.length > 0 ? presets : await loadScultaPresetsOnce();
-    if (list.length > 0 && presets.length === 0) {
-      setPresets(list);
-    }
-    const preset = list.find((p) => p.id === selectedPresetId) ?? list[0];
-    if (!preset) {
-      pushToast(
-        isZh ? '无法加载 Sculta 预设，请打开 3D 工作室检查' : 'Sculta presets unavailable',
-        'error',
-      );
-      return;
-    }
-
-    setBuilding(true);
-    try {
-      const result = await api.buildSculta3d(project.id, {
-        name: preset.id,
-        code: preset.code,
-        unit: preset.unit ?? 'm',
-        views: 'quad',
-        strict: true,
-        canvasId: activeCanvasId ?? undefined,
-      });
-      patchStage(
-        {
-          presetId: preset.id,
-          glbRelativePath: result.glbAsset.relativePath,
-        },
-        { status: 'completed' },
-      );
-      await refreshProjectAssets(project.id);
-      pushToast(
-        isZh
-          ? `3D 白模已加载：${preset.name}（${result.durationMs}ms）`
-          : `Loaded 3D set: ${preset.nameEn} (${result.durationMs}ms)`,
-        'success',
-      );
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setBuilding(false);
-    }
-  };
-
-  const handleCycleLighting = () => {
-    const current = stage.lightingPreset ?? 'studio';
-    const idx = LIGHTING_ORDER.indexOf(current);
-    const next = LIGHTING_ORDER[(idx + 1) % LIGHTING_ORDER.length];
-    patchStage({ lightingPreset: next });
   };
 
   const handleSelectCamera = (pin: Stage3DCameraPin) => {
@@ -712,10 +396,10 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   };
 
   const handleDeleteSelectedActor = () => {
-    if (!selectedActor || stage.actors.length <= 1) return;
+    if (!selectedActor) return;
     const remaining = stage.actors.filter((a) => a.id !== selectedActor.id);
     patchStage({ actors: remaining });
-    setSelectedActorId(remaining[0].id);
+    setSelectedActorId(remaining[0]?.id ?? '');
   };
 
   const handleApplyFormation = (formation: FormationId) => {
@@ -897,6 +581,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     if (recordingMove || playingMove || syncingCams || buildingVideo) return;
 
     const savedLivePose = cameraControlRef.current.getPose();
+    const messages = getTranslations(locale).workspace;
     setRecordingMove(true);
     busyCameraRef.current = true;
     try {
@@ -981,21 +666,13 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         },
       });
       await refreshProjectAssets(project.id);
-      pushToast(
-        isZh
-          ? '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成'
-          : 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
-        'success',
-      );
+      if (asset.transcodeFailed) {
+        pushToast(messages.cameraTranscodeFailed, 'warning');
+      } else {
+        pushToast(messages.cameraRecorded, 'success');
+      }
     } catch (err) {
-      pushToast(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? '录制 3D 运镜白模失败'
-            : 'Failed to record 3D camera move',
-        'error',
-      );
+      pushToast(err instanceof Error ? err.message : messages.cameraRecordingFailed, 'error');
     } finally {
       cameraControlRef.current?.setPose(savedLivePose, false);
       busyCameraRef.current = false;
@@ -1115,25 +792,6 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     }
   };
 
-  const presetOptions = useMemo(() => {
-    if (presets.length > 0) {
-      return presets.map((p) => ({
-        id: p.id,
-        label: PRESET_SHORT_LABELS[p.id]
-          ? isZh
-            ? PRESET_SHORT_LABELS[p.id].zh
-            : PRESET_SHORT_LABELS[p.id].en
-          : isZh
-            ? p.name
-            : p.nameEn,
-      }));
-    }
-    return Object.entries(PRESET_SHORT_LABELS).map(([pid, labels]) => ({
-      id: pid,
-      label: isZh ? labels.zh : labels.en,
-    }));
-  }, [presets, isZh]);
-
   const activeCanvasNodes = useAppStore((s) => s.getActiveCanvas()?.nodes);
   const existingNodeIds = useMemo(
     () => new Set((activeCanvasNodes ?? []).map((n) => n.id)),
@@ -1141,70 +799,12 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   );
 
   const currentLighting = stage.lightingPreset ?? 'studio';
-  const busyAny = building || syncingCams || playingMove || recordingMove || buildingVideo;
+  const busyAny = syncingCams || playingMove || recordingMove || buildingVideo;
 
   return (
     <div className="otv-stage3d-wrap">
       <NodeFrame id={id} nodeType="stage3d" data={nodeData} selected={selected} wide>
-        {/* Top Bar: Sculta Preset + Build 3D + Lighting Cycle + Full Sculta Studio */}
-        <div className="otv-stage3d-row nodrag nopan nowheel">
-          <SelectDropdown
-            size="xs"
-            style={{ flex: '1 1 0', minWidth: 0 }}
-            value={selectedPresetId}
-            ariaLabel={isZh ? '选择 Sculta 3D 场景白模预设' : 'Select Sculta 3D preset'}
-            onValueChange={(val) => {
-              setSelectedPresetId(val);
-              patchStage({ presetId: val });
-            }}
-            options={presetOptions.map((opt) => ({ value: opt.id, label: opt.label }))}
-          />
-
-          <Button
-            type="button"
-            variant="primary"
-            size="xs"
-            disabled={building || !project}
-            icon={
-              building ? (
-                <Loader2 size={12} className="otv-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles size={12} aria-hidden="true" />
-              )
-            }
-            onClick={() => void handleBuildPreset()}
-            title={isZh ? '零 GPU 一键生成并加载 3D 场景白模' : 'Build & load Sculta 3D set'}
-          >
-            <span>{building ? (isZh ? '生成中' : 'Building') : isZh ? '生成白模' : 'Build 3D'}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            icon={<Sun size={12} aria-hidden="true" />}
-            onClick={handleCycleLighting}
-            title={
-              isZh
-                ? `切换片场布光（当前：${LIGHTING_LABELS[currentLighting].zh}）`
-                : `Cycle lighting (${LIGHTING_LABELS[currentLighting].en})`
-            }
-          >
-            <span>{isZh ? LIGHTING_LABELS[currentLighting].zh : LIGHTING_LABELS[currentLighting].en}</span>
-          </Button>
-
-          <IconButton
-            type="button"
-            variant="secondary"
-            size="xs"
-            onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
-            title={isZh ? '打开 Sculta 3D 代码工作室编辑模型' : 'Open Sculta 3D Code Studio'}
-            aria-label={isZh ? '打开 Sculta 3D 工作室' : 'Open Sculta Studio'}
-            icon={<Code2 size={13} aria-hidden="true" />}
-          />
-        </div>
-
-        {/* Live 3D Director Stage Viewport */}
+        {/* Live 3D Stage Viewport */}
         <div
           className="nodrag nopan nowheel"
           onPointerDown={(e) => e.stopPropagation()}
@@ -1262,8 +862,8 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               {stage.glbRelativePath && meshStats.meshes > 0
                 ? `${meshStats.meshes}m · ${meshStats.triangles.toLocaleString()}Δ`
                 : isZh
-                  ? '3D 走位舞台'
-                  : 'Blocking Stage'}
+                  ? '3D 舞台'
+                  : '3D Stage'}
             </span>
             <IconButton
               type="button"
@@ -1382,16 +982,18 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <Camera size={11} aria-hidden="true" />
             <span>{isZh ? `机位 (${stage.cameras.length})` : `Cams (${stage.cameras.length})`}</span>
           </Button>
-          <Button
-            type="button"
-            variant="plain"
-            className={`otv-stage3d-tab ${activeDrawer === 'actors' ? 'active' : ''}`}
-            onClick={() => setActiveDrawer((prev) => (prev === 'actors' ? null : 'actors'))}
-            data-testid="stage3d-tab-actors"
-          >
-            <Users size={11} aria-hidden="true" />
-            <span>{isZh ? `走位 (${stage.actors.length})` : `Actors (${stage.actors.length})`}</span>
-          </Button>
+          {stage.actors.length > 0 && (
+            <Button
+              type="button"
+              variant="plain"
+              className={`otv-stage3d-tab ${activeDrawer === 'actors' ? 'active' : ''}`}
+              onClick={() => setActiveDrawer((prev) => (prev === 'actors' ? null : 'actors'))}
+              data-testid="stage3d-tab-actors"
+            >
+              <Users size={11} aria-hidden="true" />
+              <span>{isZh ? `参考人偶 (${stage.actors.length})` : `Figures (${stage.actors.length})`}</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="plain"
@@ -1506,15 +1108,15 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   <UserPlus size={11} aria-hidden="true" />
                 </Button>
-                {selectedActor && stage.actors.length > 1 && (
+                {selectedActor && (
                   <Button
                     type="button"
                     variant="plain"
                     className="otv-stage3d-mini-btn"
                     style={{ padding: '0 var(--od-space-5)' }}
                     onClick={handleDeleteSelectedActor}
-                    title={isZh ? '移除选中角色' : 'Remove selected actor'}
-                    aria-label={isZh ? '移除选中角色' : 'Remove selected actor'}
+                    title={isZh ? '移除选中参考人偶' : 'Remove selected figure'}
+                    aria-label={isZh ? '移除选中参考人偶' : 'Remove selected figure'}
                   >
                     <Trash2 size={10} aria-hidden="true" />
                   </Button>
@@ -1684,7 +1286,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 onClick={() => void handlePreviewMove()}
               >
                 {playingMove ? (
-                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
                 ) : (
                   <Play size={11} aria-hidden="true" />
                 )}
@@ -1699,7 +1301,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 data-testid="stage3d-record-move-btn"
               >
                 {recordingMove ? (
-                  <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                  <Loader2 ref={animateSpinner} size={11} className="otv-spin" aria-hidden="true" />
                 ) : (
                   <Film size={11} aria-hidden="true" />
                 )}
@@ -1730,7 +1332,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             aria-label={isZh ? '同步全机位' : 'Sync All Cams'}
           >
             {syncingCams ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             ) : (
               <Layers size={12} aria-hidden="true" />
             )}
@@ -1754,7 +1356,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             data-testid="stage3d-record-move-footer-btn"
           >
             {recordingMove ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             ) : (
               <Film size={12} aria-hidden="true" />
             )}
@@ -1774,7 +1376,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             }
           >
             {buildingVideo ? (
-              <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+              <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             ) : (
               <Video size={12} aria-hidden="true" />
             )}

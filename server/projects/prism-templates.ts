@@ -418,7 +418,7 @@ export class PrismTemplateCatalog {
     };
   }
 
-  async downloadVerifiedBundle(template: Pick<WorkflowTemplate, 'id' | 'bundleUrl' | 'bundleSha256' | 'bundleBytes'>): Promise<Buffer> {
+  async downloadVerifiedBundle(template: Pick<WorkflowTemplate, 'id' | 'bundleUrl' | 'bundleSha256' | 'bundleBytes'>, signal?: AbortSignal): Promise<Buffer> {
     const { id, bundleUrl, bundleSha256, bundleBytes } = template;
     if (!bundleSha256 || !SHA256_PATTERN.test(bundleSha256)) {
       throw new Error(`Template "${id}" is missing a valid bundleSha256 lock`);
@@ -445,7 +445,7 @@ export class PrismTemplateCatalog {
 
     const res = await this.fetcher(targetUrl, {
       redirect: 'error',
-      signal: AbortSignal.timeout(BUNDLE_TIMEOUT_MS),
+      signal: AbortSignal.any([AbortSignal.timeout(BUNDLE_TIMEOUT_MS), ...(signal ? [signal] : [])]),
     });
     const bytes = await readBoundedResponse(res, maxBytes);
     if (bundleBytes && bytes.length !== bundleBytes) {

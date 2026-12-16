@@ -48,7 +48,7 @@ const intent = z.object({
 const envelope = z.object({
   // Early development builds wrote the same envelope without a version.
   version: z.literal(1).default(1),
-  agents: z.record(z.enum(['codex', 'claude', 'antigravity', 'opencode', 'hermes']), z.unknown()),
+  agents: z.partialRecord(z.enum(['codex', 'claude', 'antigravity', 'opencode', 'hermes']), z.unknown()),
   pending: z.array(intent).optional(),
 }).strict();
 

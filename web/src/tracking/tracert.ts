@@ -1,3 +1,5 @@
+import { getHost } from '../host.ts';
+import { apiFetch, apiUrl } from '../api/transport.ts';
 import type { AccountStatus } from '@shared/types';
 import {
   buildOpenDesignOutboundUrl,
@@ -21,6 +23,7 @@ import {
   type UtmTouch,
 } from '@shared/tracking-config';
 import type { WebLensClient } from '@powerformer/lens/web';
+import { runOptionalImport } from '../utils/lazyWithRetry.ts';
 
 export type ClientSurface = 'web' | 'desktop';
 
@@ -56,6 +59,14 @@ interface TrackingEventDraftLike {
   };
   readonly properties?: Record<string, unknown>;
   readonly [key: string]: unknown;
+}
+
+// Only standalone owns the browser SDK. The mounted entry leaves analytics
+// to its host and never imports the client or accumulates a local queue.
+type TrackingLoader = () => Promise<typeof import('./tracert-client')>;
+let loadTracking: TrackingLoader | undefined;
+export function registerTrackingLoader(loader: TrackingLoader): void {
+  loadTracking = loader;
 }
 
 interface RawLandingSnapshot {
@@ -272,14 +283,7 @@ export function subscribeTrackingStatus(listener: () => void): () => void {
 }
 
 export function detectClientSurface(): ClientSurface {
-  try {
-    if (typeof window !== 'undefined' && '__OPENTV_DESKTOP__' in window) {
-      return 'desktop';
-    }
-  } catch {
-    // Ignore restricted global access.
-  }
-  return 'web';
+  return getHost().surface;
 }
 
 export function isBrowserDntEnabled(): boolean {
@@ -306,7 +310,7 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
   if (!runtimeConfigPromise) {
     runtimeConfigPromise = (async () => {
       try {
-        const res = await fetch('/api/tracking/config', {
+        const res = await apiFetch('/tracking/config', {
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) return null;
@@ -384,6 +388,8 @@ function flushBootQueue(client: WebLensClient): void {
 }
 
 async function ensureLensInitialized(): Promise<WebLensClient | null> {
+  const load = loadTracking;
+  if (!load) return null;
   const cfg = await resolveRuntimeConfig();
   if (!cfg || !shouldCollectNow() || !cfg.tracert) {
     bootQueue = [];
@@ -416,13 +422,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      // Load Lens web facade and its synchronous Tracert plugin together inside the lazy
-      // vendor-tracking chunk so Tracert + httpPropagation initialize synchronously with
-      // zero background import race or pendingQueue consent replay.
-      const [{ createWebLens }, { syncTracertPlugin }] = await Promise.all([
-        import('@powerformer/lens/web'),
-        import('@powerformer/lens/plugins/tracert/sync'),
-      ]);
+      const { createWebLens, syncTracertPlugin } = await runOptionalImport(load);
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
@@ -466,7 +466,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
             httpPropagation: origin
               ? {
                   targets: [origin],
-                  exclude: ['/api/events', '/api/tracking/config'],
+                  exclude: [apiUrl('/events'), apiUrl('/tracking/config')],
                 }
               : false,
             // Keep privacy-first curated events; disable wildcard DOM auto-capture so local project titles never leak.
@@ -530,6 +530,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
 }
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
+  if (!loadTracking) return;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
@@ -604,7 +605,7 @@ export function trackEvent(
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (consentEnabled === false || isBrowserDntEnabled()) return;
+  if (!loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
   if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked)) return;
 
   const surface = detectClientSurface();
@@ -627,7 +628,8 @@ export function trackEvent(
     return;
   }
 
-  if (bootQueue.length < MAX_BOOT_QUEUE) {
+  // Only cap pending consent. During the approved SDK import replay every event.
+  if (bootQueue.length < MAX_BOOT_QUEUE || (initPromise && shouldCollectNow())) {
     bootQueue.push({
       event,
       properties: cleaned,

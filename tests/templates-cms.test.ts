@@ -85,7 +85,7 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       `Expected >1 MiB storage error, got: ${JSON.stringify(res.errors)}`,
     );
 
-    // Also verify the CLI entrypoint observes BASE_SHA env var as wired in storage-check.yml
+    // Also verify the CLI entrypoint observes BASE_SHA env var as wired in the ci.yml storage step
     await assert.rejects(
       () =>
         execFileAsync(

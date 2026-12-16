@@ -1,3 +1,6 @@
+import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
+import { importTurnFiles, requiresConfirmation, turnAuthorization } from './turn-policy.ts';
+import type { OpenTvAgentTool } from './pi-contract.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -26,12 +29,14 @@ import {
   extractChoiceCardFromText,
   hasStreamingChoiceCardFence,
   normalizeOpenTvToolName,
+  resolveLegacyCanvasId,
+  sessionBelongsToCanvas,
   stripStreamingChoiceCardFence,
   summarizeAgentSession,
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
-import { isModelAvailable } from '../../shared/model-capabilities.ts';
+import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -55,12 +60,23 @@ import { emitEvent } from '../events.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from '../mcp/hosts.ts';
 import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
+import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import { ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
-import { loadGraphModels } from '../projects/account-models.ts';
+import {
+  audioTrackForBinding,
+  loadGraphModels,
+  modelUpdateModes,
+  normalizeCanvasMedia,
+  prepareAudioModelUpdate,
+  reconcileAudioNodeModelUpdate,
+} from '../projects/account-models.ts';
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { AgentTurnError } from './turn-error.ts';
+import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
+import { LinkError, storedLinkBilling } from '../providers/link.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -87,9 +103,61 @@ import {
 } from './discovery.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
+export class TurnInProgressError extends Error {}
+export class SessionProviderMismatchError extends Error {
+  constructor() {
+    super('Select the new model in this session before sending a message.');
+  }
+}
+
+function runKey(projectId: string, sessionId: string) {
+  return JSON.stringify([projectId, sessionId]);
+}
+
 export const NATIVE_AGENT_ID = 'opentv-native';
 
+// The composer persists explicit selections with PATCH. A turn must not
+// silently hand the saved conversation to another endpoint. Legacy bare IDs
+// carry no provider identity, so only an exact match is safe for those.
+function checkSessionProvider(session: AgentSession, input: SendAgentMessageInput) {
+  const agent = input.agentId ? resolveAgentIdAlias(input.agentId) : session.agentId;
+  if (session.agentId !== NATIVE_AGENT_ID && agent !== NATIVE_AGENT_ID) return input;
+  if (agent !== session.agentId) throw new SessionProviderMismatchError();
+  const saved = session.modelId;
+  if (!saved || saved === 'default') return input;
+  if (input.modelId === undefined) return { ...input, modelId: saved };
+  const requested = input.modelId;
+  if (saved === requested) return input;
+  if (typeof requested === 'string') {
+    if (saved.startsWith('opendesign:') && requested.startsWith('opendesign:')) return input;
+    const provider = /^byok:([^:]+):.+$/.exec(saved)?.[1];
+    if (provider && /^byok:([^:]+):.+$/.exec(requested)?.[1] === provider) return input;
+  }
+  throw new SessionProviderMismatchError();
+}
+
+export class SessionCanvasMismatchError extends Error {
+  readonly code = 'session_canvas_mismatch';
+  readonly sessionId: string;
+  readonly sessionCanvasId: string;
+  readonly requestedCanvasId: string;
+
+  constructor(sessionId: string, sessionCanvasId: string, requestedCanvasId: string) {
+    super(
+      `Agent session ${sessionId} is bound to canvas ${sessionCanvasId} and cannot run against canvas ${requestedCanvasId}`,
+    );
+    this.name = 'SessionCanvasMismatchError';
+    this.sessionId = sessionId;
+    this.sessionCanvasId = sessionCanvasId;
+    this.requestedCanvasId = requestedCanvasId;
+  }
+}
+
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+function conversationKey(session: AgentSession): string {
+  return JSON.stringify([session.projectId, session.id, session.createdAt]);
+}
 
 export interface AgentRuntimeDeps {
   projectStore: ProjectStore;
@@ -125,6 +193,7 @@ export interface SendAgentMessageInput {
   selectedNodeIds?: string[];
   choiceCardResponse?: AgentChoiceCardResponse;
   requestId?: string;
+  receiptId?: string;
   mcpUrl?: string;
   signal?: AbortSignal;
 }
@@ -140,6 +209,7 @@ export interface UpdateAgentSessionPatch {
 }
 
 interface ResolvedMentions {
+  canvas?: CanvasDocument;
   contextLines: string[];
   textModelOverride?: string;
   preferredMediaModels: string[];
@@ -154,6 +224,7 @@ interface ActiveRunEntry {
   pendingApprovals: Map<string, (approved: boolean) => void>;
   promise: Promise<{ session: AgentSession; assistantMessage?: AgentMessage }>;
   stopped: boolean;
+  declined?: boolean;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -167,6 +238,22 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
         type: 'object',
         properties: {
           canvasId: { type: 'string', description: 'Optional canvas ID, defaults to active canvas' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_models',
+      description:
+        'List currently usable (available: true) AI models for text, image, video, or audio generation based on active credentials/OpenDesign sign-in.',
+      parameters: {
+        type: 'object',
+        properties: {
+          modality: { type: 'string', enum: ['text', 'image', 'video', 'audio'] },
+          providerId: { type: 'string' },
+          query: { type: 'string' },
         },
       },
     },
@@ -210,11 +297,15 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           y: { type: 'number' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
-          mode: { type: 'string' },
+          voiceId: { type: 'string', description: 'Choose a voice listed for the speech model, or omit for its default.' },
+          speakerVoice: { type: 'string' },
           model: { type: 'string' },
-          aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4'] },
+          providerId: { type: 'string' },
+          mode: { type: 'string' },
+          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
+          aspectRatio: { type: 'string', enum: ['auto', '16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
-          resolution: { type: 'string', enum: ['480p', '720p', '1080p', '2k', '4k'] },
+          resolution: { type: 'string', enum: NODE_RESOLUTIONS },
         },
         required: ['type', 'title'],
       },
@@ -233,7 +324,12 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           title: { type: 'string' },
           prompt: { type: 'string' },
           dialogueText: { type: 'string' },
+          voiceId: { type: 'string', description: 'Choose a voice listed for the speech model.' },
+          speakerVoice: { type: 'string' },
           model: { type: 'string' },
+          providerId: { type: 'string' },
+          mode: { type: 'string' },
+          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string' },
           durationSec: { type: 'number' },
           resolution: { type: 'string' },
@@ -329,12 +425,15 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 label: { type: 'string' },
                 prompt: { type: 'string' },
                 dialogueText: { type: 'string' },
-                mode: { type: 'string' },
                 model: { type: 'string' },
+                providerId: { type: 'string' },
+                mode: { type: 'string' },
+                audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
-                voiceId: { type: 'string' },
+                voiceId: { type: 'string', description: 'Use a voice ID listed for this speech model or omit to use its default.' },
+                speakerVoice: { type: 'string' },
                 position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
               },
             },
@@ -545,11 +644,10 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     type: 'function',
     function: {
       name: 'import_asset',
-      description: 'Import a local file into the project assets/ folder (or reference an existing assetRelativePath) and optionally attach it to a node or create a media node.',
+      description: 'Reference an existing project asset by assetRelativePath and optionally attach it to a node or create a media node.',
       parameters: {
         type: 'object',
         properties: {
-          sourcePath: { type: 'string' },
           assetRelativePath: { type: 'string' },
           category: { type: 'string' },
           role: { type: 'string' },
@@ -605,6 +703,11 @@ function safeParseJsonObject(raw: string): Record<string, unknown> {
   }
 }
 
+function voiceFields(args: Record<string, unknown>): Partial<CanvasNode['data']> {
+  const voice = args.voiceId ?? args.speakerVoice;
+  return typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {};
+}
+
 function summarizeNode(node: CanvasNode): Record<string, unknown> {
   return {
     id: node.id,
@@ -612,6 +715,8 @@ function summarizeNode(node: CanvasNode): Record<string, unknown> {
     label: node.data.label,
     status: node.data.status,
     model: node.data.model,
+    providerId: node.data.providerId,
+    mode: node.data.mode,
     prompt: node.data.prompt?.slice(0, 240),
     outputCount: node.data.outputAssets?.length ?? 0,
     outputs: node.data.outputAssets?.map((a) => ({ id: a.id, relativePath: a.relativePath, kind: a.kind })),
@@ -925,6 +1030,8 @@ export async function stageAgySessionMcpPlugin(
   return { pluginDir, cleanup };
 }
 
+type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
+
 export class AgentRuntime {
   readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
@@ -932,7 +1039,14 @@ export class AgentRuntime {
   private readonly executor?: WorkflowExecutor;
   private defaultMcpUrl?: string;
   private readonly repoRoot: string;
+  private readonly grants = new Map<string, Set<string>>();
+  private readonly selecting = new Set<string>();
+  private readonly starting = new Map<string, Promise<void>>();
+  private readonly deleting = new Set<string>();
+  private closing = false;
+  private readonly removed = new Map<string, DeletedNode[]>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
+  private readonly sessionLocks = new Map<string, Promise<void>>();
   private readonly sessionListeners = new Map<string, Set<(session: AgentSession) => void>>();
   private readonly lastEmitAt = new Map<string, number>();
 
@@ -953,7 +1067,8 @@ export class AgentRuntime {
     this.defaultMcpUrl = mcpUrl;
   }
 
-  subscribeSession(sessionId: string, listener: (session: AgentSession) => void): () => void {
+  subscribeSession(projectId: string, id: string, listener: (session: AgentSession) => void): () => void {
+    const sessionId = runKey(projectId, id);
     let set = this.sessionListeners.get(sessionId);
     if (!set) {
       set = new Set();
@@ -968,18 +1083,18 @@ export class AgentRuntime {
 
   private emitSessionSnapshot(session: AgentSession, immediate = true): void {
     const now = Date.now();
-    const prev = this.lastEmitAt.get(session.id) ?? 0;
+    const prev = this.lastEmitAt.get(runKey(session.projectId, session.id)) ?? 0;
     if (!immediate && now - prev < 80) {
       return;
     }
-    this.lastEmitAt.set(session.id, now);
+    this.lastEmitAt.set(runKey(session.projectId, session.id), now);
     emitEvent({
       type: 'agent:session',
       projectId: session.projectId,
       canvasId: session.canvasId,
       payload: { session },
     });
-    const listeners = this.sessionListeners.get(session.id);
+    const listeners = this.sessionListeners.get(runKey(session.projectId, session.id));
     if (listeners) {
       for (const listener of listeners) {
         try {
@@ -991,8 +1106,21 @@ export class AgentRuntime {
     }
   }
 
-  private async normalizeSession(session: AgentSession, persist: boolean): Promise<AgentSession> {
+  private async withSessionFile<Result>(file: string, work: () => Promise<Result>): Promise<Result> {
+    const pending = this.sessionLocks.get(file) ?? Promise.resolve();
+    const result = pending.then(work);
+    const settled = result.then(() => undefined, () => undefined);
+    this.sessionLocks.set(file, settled);
+    try {
+      return await result;
+    } finally {
+      if (this.sessionLocks.get(file) === settled) this.sessionLocks.delete(file);
+    }
+  }
+
+  private async normalizeSession(session: AgentSession, file?: string): Promise<AgentSession> {
     let dirty = false;
+    session.canUndoDeletion = !!this.removed.get(runKey(session.projectId, session.id))?.length;
     const resolvedAgent = resolveAgentIdAlias(session.agentId || NATIVE_AGENT_ID);
     if (resolvedAgent !== session.agentId) {
       session.agentId = resolvedAgent;
@@ -1006,9 +1134,12 @@ export class AgentRuntime {
       session.permissionMode = 'auto';
       dirty = true;
     }
+    if (session.billing) {
+      session.billing = session.state === 'failed' ? storedLinkBilling.safeParse(session.billing).data : undefined;
+    }
 
     // Recover orphaned `running` / `waiting` sessions across server restarts
-    if ((session.state === 'running' || session.state === 'waiting') && !this.activeRuns.has(session.id)) {
+    if ((session.state === 'running' || session.state === 'waiting') && !this.activeRuns.has(runKey(session.projectId, session.id))) {
       session.state = 'cancelled';
       session.turnActivity = undefined;
       session.approvals = undefined;
@@ -1030,23 +1161,29 @@ export class AgentRuntime {
       dirty = true;
     }
 
-    if (dirty && persist) {
-      await this.saveSession(session);
+    if (dirty && file) {
+      await writeJsonAtomic(file, session);
     }
     return session;
   }
 
   private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
+    const file = path.join(root, RUNTIME_SESSIONS, `${id}.json`);
+    return this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+  }
+
+  private async readSessionFile(root: string, projectId: string, id: string): Promise<AgentSession | null> {
     for (const dir of SESSION_DIRECTORIES) {
       try {
-        const raw = await readFile(path.join(root, dir, `${id}.json`), 'utf8');
+        const file = path.join(root, dir, `${id}.json`);
+        const raw = await readFile(file, 'utf8');
         const session = JSON.parse(raw) as AgentSession;
         if (session?.id !== id || !Array.isArray(session.messages)) continue;
         // A linked or imported folder may have been assigned a different ID.
         session.projectId = projectId;
         // Keep legacy files untouched. The first explicit save writes the
         // current format atomically and shadows the original on later reads.
-        return await this.normalizeSession(session, dir === RUNTIME_SESSIONS);
+        return await this.normalizeSession(session, dir === RUNTIME_SESSIONS ? file : undefined);
       } catch {
         // A missing or corrupt copy must not hide a readable conversation.
       }
@@ -1054,9 +1191,13 @@ export class AgentRuntime {
     return null;
   }
 
-  async listSessions(projectId: string): Promise<AgentSession[]> {
+  async listSessions(projectId: string, opts?: { canvasId?: string }): Promise<AgentSession[]> {
     try {
       const root = await this.resolveProjectDir(projectId);
+      const targetCanvasId = opts?.canvasId?.trim() || undefined;
+      const legacyCanvasId = targetCanvasId
+        ? resolveLegacyCanvasId((await this.projectStore.getProject(projectId).catch(() => null))?.canvases)
+        : undefined;
       const ids = new Set<string>();
       for (const dir of SESSION_DIRECTORIES) {
         const files = await readdir(path.join(root, dir)).catch(() => []);
@@ -1066,8 +1207,12 @@ export class AgentRuntime {
       }
       const list: AgentSession[] = [];
       for (const id of ids) {
-        const session = await this.readSession(root, projectId, id);
-        if (session) list.push(session);
+        const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
+        if (!session) continue;
+        if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) {
+          continue;
+        }
+        list.push(session);
       }
       return list.sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
@@ -1094,6 +1239,8 @@ export class AgentRuntime {
   }
 
   async getSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
+    const active = this.activeRuns.get(runKey(projectId, sessionId));
+    if (active) return active.session;
     try {
       return await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
     } catch {
@@ -1103,7 +1250,8 @@ export class AgentRuntime {
 
   async saveSession(session: AgentSession): Promise<AgentSession> {
     const root = await this.resolveProjectDir(session.projectId);
-    await writeJsonAtomic(path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`), session);
+    const file = path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`);
+    await this.withSessionFile(file, () => writeJsonAtomic(file, session));
     return session;
   }
 
@@ -1111,16 +1259,26 @@ export class AgentRuntime {
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
+    let resolvedCanvasId = input.canvasId?.trim() || undefined;
+    if (!resolvedCanvasId) {
+      const project = await this.projectStore.getProject(projectId).catch(() => null);
+      resolvedCanvasId = project?.activeCanvasId || project?.canvases?.[0]?.id || undefined;
+    }
+    const defaults = !input.permissionMode || (!input.modelId && agentId === NATIVE_AGENT_ID)
+      ? await this.providers.getUserSettings()
+      : undefined;
     const session: AgentSession = {
       id,
       projectId,
-      canvasId: input.canvasId,
+      canvasId: resolvedCanvasId,
       title: input.title || '新导演对话',
       agentId,
-      modelId: input.modelId || (agentId === NATIVE_AGENT_ID ? DEFAULT_MODEL_BY_MODALITY.text : 'default'),
+      modelId: input.modelId || (agentId === NATIVE_AGENT_ID
+        ? defaults?.defaultModels?.text || ''
+        : 'default'),
       reasoning: input.reasoning,
       mode: input.mode || 'auto',
-      permissionMode: input.permissionMode || 'auto',
+      permissionMode: input.permissionMode || defaults?.permissionMode || 'auto',
       state: 'idle',
       messages: [],
       createdAt: now,
@@ -1134,7 +1292,19 @@ export class AgentRuntime {
     sessionId: string,
     patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    if (!patch.modelId && !patch.agentId) return this.applySessionPatch(projectId, sessionId, patch);
+    const key = runKey(projectId, sessionId);
+    if (this.selecting.has(key) || this.starting.has(key)) throw new SessionProviderMismatchError();
+    this.selecting.add(key);
+    try {
+      return await this.applySessionPatch(projectId, sessionId, patch);
+    } finally {
+      this.selecting.delete(key);
+    }
+  }
+
+  private async applySessionPatch(projectId: string, sessionId: string, patch: UpdateAgentSessionPatch) {
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
 
     if (typeof patch.title === 'string' && patch.title.trim()) {
@@ -1176,15 +1346,20 @@ export class AgentRuntime {
     return session;
   }
 
+  async close() {
+    this.closing = true;
+    await Promise.allSettled(this.starting.values());
+    await Promise.allSettled([...this.activeRuns.values()].map(run => this.stopSession(run.projectId, run.sessionId)));
+  }
+
   async deleteSession(projectId: string, sessionId: string): Promise<boolean> {
-    const active = this.activeRuns.get(sessionId);
-    if (active) {
-      active.stopped = true;
-      active.abortController.abort();
-      for (const resolve of active.pendingApprovals.values()) resolve(false);
-      this.activeRuns.delete(sessionId);
-    }
+    const key = runKey(projectId, sessionId);
+    this.deleting.add(key);
     try {
+      await this.starting.get(key);
+      if (this.activeRuns.has(key)) await this.stopSession(projectId, sessionId);
+      this.grants.delete(key);
+      this.removed.delete(key);
       const root = await this.resolveProjectDir(projectId);
       // Delete the shadowed original first so it cannot reappear.
       for (const dir of [...SESSION_DIRECTORIES].reverse()) {
@@ -1198,6 +1373,17 @@ export class AgentRuntime {
       return true;
     } catch {
       return false;
+    } finally {
+      this.deleting.delete(key);
+    }
+  }
+
+  private async promptModels() {
+    try {
+      return await this.providers.listModels({});
+    } catch {
+      // The conversation can still use the configured model without a catalog.
+      return [];
     }
   }
 
@@ -1207,11 +1393,12 @@ export class AgentRuntime {
     content: string,
     mentions: MentionItem[] = [],
     selectedNodeIds: string[] = [],
+    skipCatalog = false,
   ): Promise<ResolvedMentions> {
     const project = await this.projectStore.getProject(projectId).catch(() => null);
     const targetCanvasId = canvasId || project?.activeCanvasId;
     const canvas = targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null;
-    const allModels = await this.providers.listModels({}).catch(() => []);
+    const allModels = skipCatalog ? [] : await this.promptModels();
 
     const contextLines: string[] = [];
     const preferredMediaModels: string[] = [];
@@ -1231,7 +1418,7 @@ export class AgentRuntime {
         allModels.find((m) => m.aliases?.some((a) => a.toLowerCase() === clean.toLowerCase()));
       const mod = modalityHint || found?.modality || 'unknown';
       const targetId = found?.id ?? resolved;
-      if (mod === 'text') {
+      if (mod === 'text' || (mod === 'unknown' && targetId.startsWith('byok:'))) {
         textModelOverride = targetId;
       } else {
         preferredMediaModels.push(targetId);
@@ -1308,7 +1495,7 @@ export class AgentRuntime {
       }
     }
 
-    return { contextLines, textModelOverride, preferredMediaModels };
+    return { contextLines, textModelOverride, preferredMediaModels, canvas: canvas ?? undefined };
   }
 
   private async buildCanvasSystemPrompt(
@@ -1316,17 +1503,30 @@ export class AgentRuntime {
     canvasId?: string,
     mode: AgentExecutionMode = 'auto',
     extraGuidance?: string,
+    toolMode: 'native' | 'mcp' = 'native',
+    skipCatalog = false,
   ): Promise<{ systemPrompt: string; projectDir: string }> {
     const project = await this.projectStore.getProject(projectId);
     const projectDir = project.rootDir;
     const targetCanvasId = canvasId || project.activeCanvasId || 'canvas-1';
     const canvas = await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null);
-    const allModels = await this.providers.listModels({}).catch(() => []);
-    const modelLines = allModels
-      .filter(isModelAvailable)
-      .slice(0, 35)
-      .map((m) => `  - ${m.id} (${m.modality}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
+    const [allModels, channelModelGuidance] = await Promise.all([
+      skipCatalog ? [] : this.promptModels(),
+      skipCatalog
+        ? 'Call opentv_list_models for available models before choosing one. Omit model to let OpenTV bind the active provider by modality and mode. Never hardcode unconfigured AtlasCloud models.'
+        : this.buildChannelModelGuidance(toolMode),
+    ]);
+    const availableModels = allModels.filter(isModelAvailable);
+    const voiceLines = availableModels
+      .flatMap(model => model.capabilities?.voices?.length
+        ? [`${model.id} → ${model.capabilities.voices.join(', ')}`] : [])
       .join('\n');
+    const modelLines = skipCatalog ? 'opentv_list_models' : availableModels.length > 0
+      ? availableModels
+          .slice(0, 35)
+          .map((m) => `  - ${m.id} (${m.modality}, provider=${m.providerId}): ${m.displayName} [${m.priceLabel || m.costTier}]`)
+          .join('\n')
+      : '  (当前暂无已就绪的可用模型；建图时请留空 model 或先引导用户登录 OpenDesign / 配置 BYOK API Key)';
 
     const entitiesSummary = (project.entities ?? [])
       .slice(0, 20)
@@ -1363,7 +1563,7 @@ export class AgentRuntime {
 \`\`\``;
 
     const systemPrompt = `你是 OpenTV Super Agent（AI 短片、漫剧与创意视频导演系统）。
-当前工作区路径: ${projectDir}
+${skipCatalog ? '使用 opentv_list_models 获取当前可用模型。' : '当前工作区路径: ' + projectDir}
 当前项目: ${project.name || projectId} (ID: ${projectId})
 当前画布: ${canvas?.name || targetCanvasId} (ID: ${targetCanvasId}, 已有节点=${canvas?.nodes.length || 0}, 连线=${canvas?.edges.length || 0})
 
@@ -1373,10 +1573,16 @@ ${modeHint}
 ${(canvas?.nodes || []).map((n) => `  - [${n.id}] (${n.type}) "${n.data.label}" model=${n.data.model || 'default'} status=${n.data.status}`).join('\n') || '  (画布目前为空)'}
 
 ${entitiesSummary ? `项目角色/场景设定库 (Story Entities):\n${entitiesSummary}\n` : ''}
-可用精选模型目录:
+可用精选模型目录 (available: true):
 ${modelLines}
+${voiceLines ? `配音节点的 voiceId 只能从对应模型的音色中选择，省略时使用默认音色。同一角色保持一致。\n${voiceLines}` : ''}
+
+模型渠道路由规范:
+${channelModelGuidance}
 
 可用 MCP / 原生工作流建议:
+- 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
+- 配音只能使用指定渠道可用的 TEXT-TO-SPEECH 模型。若没有，保留 providerId 和台词，留空 model 并告诉用户缺少 TTS 能力，不要自行改用其他渠道。
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\` / \`update_plan\`）。
 - 若使用代码或剧本文件存储，可用 \`write_canvas_file\` 写入 \`assets/scripts/...\` 并在回答中使用 Markdown 链接引用，UI 会显示文件变更与 Diff。
 ${choiceHint}
@@ -1387,7 +1593,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   }
 
   private async getMutableSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const active = this.activeRuns.get(sessionId);
+    const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (active && active.projectId === projectId) return active.session;
     return this.getSession(projectId, sessionId);
   }
@@ -1398,11 +1604,12 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     kind: AgentApproval['kind'],
     title: string,
     detail: string,
+    toolName?: string,
   ): Promise<boolean> {
-    const active = this.activeRuns.get(sessionId);
+    const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped) return false;
 
-    const approvalId = `apr-${randomUUID().slice(0, 8)}`;
+    const approvalId = `apr-${randomUUID()}`;
     const session = active.session;
 
     const now = Date.now();
@@ -1412,6 +1619,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       title,
       detail,
       summary: detail.slice(0, 120),
+      target: toolName,
     };
     session.state = 'waiting';
     session.approvals = [...(session.approvals ?? []), approval];
@@ -1422,47 +1630,109 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       label: title,
     };
     session.updatedAt = new Date().toISOString();
-    await this.saveSession(session);
-    this.emitSessionSnapshot(session, true);
-
-    return new Promise<boolean>((resolve) => {
-      active.pendingApprovals.set(approvalId, resolve);
-    });
+    const answer = Promise.withResolvers<boolean>();
+    active.pendingApprovals.set(approvalId, answer.resolve);
+    const deny = () => answer.resolve(false);
+    const signal = active.abortController.signal;
+    signal.addEventListener('abort', deny, { once: true });
+    const timeout = setTimeout(() => {
+      void this.approveAction(projectId, sessionId, approvalId, 'deny').catch(deny);
+    }, 120_000).unref();
+    try {
+      await this.saveSession(session);
+      if (signal.aborted) return false;
+      this.emitSessionSnapshot(session);
+      if (toolName) emitEvent({
+        type: 'agent:confirm', projectId, sessionId, canvasId: session.canvasId,
+        payload: { projectId, sessionId, requestId: approvalId, toolName, title, detail },
+      });
+      const approved = await answer.promise;
+      if (!approved && !signal.aborted && toolName) active.declined = true;
+      return approved;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', deny);
+      active.pendingApprovals.delete(approvalId);
+    }
   }
 
   async approveAction(
-    projectId: string,
-    sessionId: string,
-    approvalId: string,
-    decision: 'approve' | 'deny',
+    projectId: string, sessionId: string, approvalId: string,
+    decision: 'approve' | 'deny' | 'session',
   ): Promise<AgentSession | null> {
-    const approved = decision === 'approve';
-    const active = this.activeRuns.get(sessionId);
+    const key = runKey(projectId, sessionId);
+    const active = this.activeRuns.get(key);
     const resolver = active?.pendingApprovals.get(approvalId);
-    if (resolver) {
-      active?.pendingApprovals.delete(approvalId);
-      resolver(approved);
-    }
-
-    const session = await this.getMutableSession(projectId, sessionId);
-    if (!session) return null;
-    session.approvals = (session.approvals ?? []).filter((a) => a.id !== approvalId);
-    if (session.state === 'waiting') {
-      session.state = active ? 'running' : 'idle';
-      if (active) {
-        const now = Date.now();
-        session.turnActivity = {
-          ...(session.turnActivity ?? { startedAt: now, updatedAt: now, phase: 'thinking' }),
-          phase: 'thinking',
-          updatedAt: now,
-          label: approved ? '已确认，继续执行' : '已拒绝此操作',
-        };
-      }
+    if (!active || !resolver || active.stopped) return null;
+    active.pendingApprovals.delete(approvalId);
+    const session = active.session;
+    const tool = session.approvals?.find(a => a.id === approvalId)?.target;
+    const approved = decision === 'approve' || (decision === 'session' && !!tool);
+    session.approvals = session.approvals?.filter(a => a.id !== approvalId);
+    if (!session.approvals?.length) {
+      session.state = 'running';
+      if (session.turnActivity) session.turnActivity.phase = 'thinking';
     }
     session.updatedAt = new Date().toISOString();
+    try {
+      await this.saveSession(session);
+      if (decision === 'session' && tool && !active.stopped) {
+        const grants = this.grants.get(key) ?? new Set<string>();
+        grants.add(tool);
+        this.grants.set(key, grants);
+      }
+      this.emitSessionSnapshot(session);
+      resolver(approved);
+      return session;
+    } catch (error) {
+      resolver(false);
+      throw error;
+    }
+  }
+
+  async undoDeletion(projectId: string, sessionId: string) {
+    const key = runKey(projectId, sessionId);
+    const stack = this.removed.get(key);
+    const last = stack?.at(-1);
+    if (!stack || !last || this.activeRuns.has(key) || this.starting.has(key)) return null;
+    const gate = Promise.withResolvers<void>();
+    this.starting.set(key, gate.promise);
+    try {
+      return await this.restoreDeletedNode(projectId, sessionId, stack, last);
+    } finally {
+      this.starting.delete(key);
+      gate.resolve();
+    }
+  }
+
+  private async restoreDeletedNode(projectId: string, sessionId: string, stack: DeletedNode[], last: DeletedNode) {
+    const session = await this.getSession(projectId, sessionId);
+    if (!session) return null;
+    const { canvas } = await this.projectStore.mutateCanvas(projectId, last.canvasId, current => {
+      const nodes = [...current.nodes, last.node];
+      const ids = new Set(nodes.map(node => node.id));
+      if (ids.size !== nodes.length) throw new Error('Node ID is already in use');
+      const edges = last.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)
+        && !current.edges.some(existing => existing.id === edge.id));
+      return { patch: { nodes, edges: [...current.edges, ...edges] }, meta: null };
+    });
+    stack.pop();
+    session.canUndoDeletion = !!stack.length;
+    session.updatedAt = new Date().toISOString();
     await this.saveSession(session);
-    this.emitSessionSnapshot(session, true);
+    this.emitSessionSnapshot(session);
+    emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
     return session;
+  }
+
+  private rememberDeletion(session: AgentSession, before: CanvasDocument, nodeId: string) {
+    const node = before.nodes.find(n => n.id === nodeId);
+    if (!node) return;
+    const key = runKey(session.projectId, session.id);
+    const stack = this.removed.get(key) ?? [];
+    stack.push({ canvasId: before.id, node, edges: before.edges.filter(e => e.source === nodeId || e.target === nodeId) });
+    this.removed.set(key, stack.slice(-20));
+    session.canUndoDeletion = true;
   }
 
   async executeNativeTool(
@@ -1480,6 +1750,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     name: string,
     args: Record<string, unknown>,
     projectDir: string,
+    piOverwriteApproved?: boolean,
   ): Promise<{
     result: unknown;
     fileOps?: AgentFileOperation[];
@@ -1519,6 +1790,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     switch (name) {
       case 'get_project_snapshot': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
             project,
@@ -1547,40 +1819,87 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
         const type = (args.type as NodeType) || 'text';
         const index = canvas.nodes.length;
-        const modality: 'text' | 'image' | 'video' | 'audio' =
+        const modality: 'text' | 'image' | 'video' | 'audio' | undefined =
           type === 'text' || type === 'script' || type === 'director'
             ? 'text'
-            : type === 'editor' || type === 'video'
+            : type === 'video'
               ? 'video'
               : type === 'audio'
                 ? 'audio'
-                : 'image';
-        const mode = typeof args.mode === 'string' ? args.mode : undefined;
-        // A text node needs a model to distinguish inference from plain text.
-        const model = typeof args.model === 'string' && args.model
-          ? resolveModelAlias(args.model)
-          : type === 'text' ? DEFAULT_MODEL_BY_MODALITY.text : undefined;
-
-        const routing = await loadGraphModels(this.providers);
-        const data: Partial<CanvasNode['data']> = {
+                : type === 'image'
+                  ? 'image'
+                  : undefined;
+        const requestedAspectRatio = (args.aspectRatio as AspectRatio) || '16:9';
+        const requestedDurationSec =
+          typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined;
+        const requestedResolution =
+          typeof args.resolution === 'string'
+            ? (args.resolution as CanvasNode['data']['resolution'])
+            : type === 'video'
+              ? '720p'
+              : undefined;
+        // A text node created by create_canvas_node defaults to inference so routing treats it as LLM text.
+        const requestedModel =
+          typeof args.model === 'string' && args.model
+            ? typeof args.providerId === 'string' ? args.model : resolveModelAlias(args.model)
+            : type === 'text'
+              ? DEFAULT_MODEL_BY_MODALITY.text
+              : undefined;
+        const routing = await loadGraphModels(this.providers, [{ ...args, type, model: requestedModel }]);
+        const binding = await this.providers.resolveNodeModelBinding({
+          graphMedia: routing?.select,
+          nodeType: type,
+          model: requestedModel,
+          providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+          mode: typeof args.mode === 'string' ? args.mode : undefined,
+          audioTrackKind: audioTrackForBinding(args),
+          aspectRatio: requestedAspectRatio,
+          resolution: requestedResolution,
+          durationSec: requestedDurationSec,
+        });
+        const nodeData: Partial<CanvasNode['data']> = {
           label: String(args.title || `${type.toUpperCase()} 节点`),
           prompt: typeof args.prompt === 'string' ? args.prompt : '',
-          mode,
           dialogueText: typeof args.dialogueText === 'string' ? args.dialogueText : undefined,
-          model,
-          aspectRatio: (args.aspectRatio as AspectRatio) || '16:9',
-          durationSec: typeof args.durationSec === 'number' ? args.durationSec : type === 'video' ? 5 : undefined,
-          resolution:
-            typeof args.resolution === 'string'
-              ? (args.resolution as CanvasNode['data']['resolution'])
-              : type === 'video'
-                ? '720p'
-                : undefined,
+          ...(type === 'audio' ? voiceFields(args) : {}),
+          ...(requestedModel ? { model: requestedModel } : {}),
+          ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
+          ...(typeof args.audioTrackKind === 'string'
+            ? { audioTrackKind: args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx' }
+            : {}),
+          aspectRatio: requestedAspectRatio,
+          durationSec: requestedDurationSec,
+          resolution: requestedResolution,
         };
-        routing?.bind(type, data);
-        // Let account defaults win and leave dedicated modes to the executor.
-        if (!data.model && !requiresSpecializedModel(data)) {
-          data.model = DEFAULT_MODEL_BY_MODALITY[modality];
+        if (binding.clearModel) {
+          nodeData.model = undefined;
+          nodeData.providerId = undefined;
+        } else {
+          if (binding.model !== undefined) nodeData.model = binding.model;
+          if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+          if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+        }
+        if (type === 'audio' && (binding.model || binding.providerId)) routing?.bind(type, nodeData, false);
+        const modeLower = (typeof nodeData.mode === 'string' ? nodeData.mode : '').trim().toLowerCase();
+        const hasNonDefaultSubMode =
+          nodeData.audioTrackKind === 'bgm' ||
+          nodeData.audioTrackKind === 'sfx' ||
+          (modality === 'audio' &&
+            (modeLower.includes('music') || modeLower.includes('sfx') || modeLower.includes('sound'))) ||
+          (modality === 'video' &&
+            Boolean(modeLower) &&
+            modeLower !== 'auto' &&
+            modeLower !== 'image-to-video' &&
+            modeLower !== 'i2v') ||
+          (modality === 'image' &&
+            Boolean(modeLower) &&
+            modeLower !== 'auto' &&
+            modeLower !== 'text-to-image' &&
+            modeLower !== 't2i');
+        // Let account defaults win and leave dedicated/non-default sub-modes to the executor.
+        if (!nodeData.model && !(type === 'audio' && nodeData.providerId) && modality && !requiresSpecializedModel(nodeData) && !hasNonDefaultSubMode) {
+          nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node } = await this.projectStore.addNode(projectId, defaultCanvasId, {
           type,
@@ -1588,7 +1907,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             x: typeof args.x === 'number' ? args.x : 140 + (index % 3) * 340,
             y: typeof args.y === 'number' ? args.y : 120 + Math.floor(index / 3) * 300,
           },
-          data,
+          data: nodeData,
         });
         emitEvent({
           type: 'canvas:updated',
@@ -1596,29 +1915,91 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           canvasId: defaultCanvasId,
           payload: { reason: 'agent-create-node', node },
         });
-        return { result: { ...routing?.report([node]), nodeId: node.id, title: node.data.label, model: node.data.model }, nodeId: node.id };
+        return {
+          result: {
+            ...routing?.report([node]),
+            nodeId: node.id,
+            title: node.data.label,
+            model: node.data.model,
+            ...(node.data.providerId ? { providerId: node.data.providerId } : {}),
+          },
+          nodeId: node.id,
+        };
       }
+      case 'update_node':
       case 'update_canvas_node': {
-        const nodeId = String(args.nodeId);
-        const patch: Partial<CanvasNode['data']> = {};
-        if (typeof args.title === 'string') patch.label = args.title;
+        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+        if (!nodeId) return { result: { error: `${name} requires a non-empty nodeId` } };
+        const nested = args.data && typeof args.data === 'object' ? args.data as Record<string, unknown> : {};
+        const patch = { ...voiceFields(nested), ...voiceFields(args) };
+        const label = name === 'update_node' ? args.label : args.title;
+        if (typeof label === 'string') patch.label = label;
         if (typeof args.prompt === 'string') patch.prompt = args.prompt;
         if (typeof args.dialogueText === 'string') patch.dialogueText = args.dialogueText;
-        if (typeof args.model === 'string') patch.model = resolveModelAlias(args.model);
+        const model = args.model ?? nested.model;
+        const providerId = args.providerId ?? nested.providerId;
+        const mode = args.mode ?? nested.mode;
+        const role = args.audioTrackKind ?? nested.audioTrackKind;
+        if (typeof model === 'string') patch.model = model;
+        if (typeof providerId === 'string') patch.providerId = providerId;
+        if (typeof mode === 'string') patch.mode = mode;
+        if (role === 'voiceover' || role === 'bgm' || role === 'sfx') patch.audioTrackKind = role;
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
         }
-        const { node } = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, { data: patch });
+        const currentCanvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        const target = currentCanvas.nodes.find(item => item.id === nodeId);
+        if (!target) throw new Error(`Node not found: ${nodeId}`);
+        if (patch.model !== undefined || patch.providerId !== undefined || patch.mode !== undefined || patch.audioTrackKind !== undefined) {
+          const binding = await this.providers.resolveNodeModelBinding({
+            nodeType: target.type,
+            previousProviderId: target.data.providerId,
+            model: patch.model ?? target.data.model,
+            providerId: patch.providerId ?? (patch.model === undefined ? target.data.providerId : undefined),
+            ...modelUpdateModes(target, patch),
+            aspectRatio: patch.aspectRatio ?? target.data.aspectRatio,
+            resolution: patch.resolution ?? target.data.resolution,
+            durationSec: patch.durationSec ?? target.data.durationSec,
+          });
+          if (binding.clearModel) {
+            patch.model = undefined;
+            patch.providerId = undefined;
+          } else {
+            if (binding.model !== undefined) patch.model = binding.model;
+            if (binding.providerId !== undefined || model !== undefined) patch.providerId = binding.providerId;
+            if (binding.reconciledParams) Object.assign(patch, binding.reconciledParams);
+          }
+        }
+        const { models } = await prepareAudioModelUpdate(this.providers, async () => currentCanvas, nodeId, patch);
+        const { canvas: updatedCanvas, meta: node } = await this.projectStore.mutateCanvas<CanvasNode>(
+          projectId, currentCanvas.id, (canvas) => {
+            const existing = canvas.nodes.find(item => item.id === nodeId);
+            if (!existing) throw new Error(`Node not found: ${nodeId}`);
+            if (existing.type === 'audio') reconcileAudioNodeModelUpdate(existing.data, patch, models);
+            const nextNode = { ...existing, data: { ...existing.data, ...patch } };
+            return {
+              patch: { nodes: canvas.nodes.map(item => item.id === nodeId ? nextNode : item) },
+              meta: nextNode,
+            };
+          },
+        );
+        if (name === 'update_node') {
+          emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
+          return { result: { updatedNode: summarizeNode(node) }, nodeId: node.id };
+        }
         emitEvent({
           type: 'canvas:updated',
           projectId,
-          canvasId: defaultCanvasId,
+          canvasId: updatedCanvas.id,
           nodeId: node.id,
           payload: { reason: 'agent-update-node', node },
         });
-        return { result: { nodeId: node.id, title: node.data.label, updated: true }, nodeId: node.id };
+        return {
+          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true },
+          nodeId: node.id,
+        };
       }
       case 'connect_nodes': {
         const { edge } = await this.projectStore.connectNodes(projectId, defaultCanvasId, {
@@ -1658,7 +2039,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { skipped: true, reason: 'canvas-only mode avoids execution costs' } };
         }
         const nodeId = String(args.nodeId);
-        const { node } = await this.executor.runNode(projectId, defaultCanvasId, nodeId);
+        const { node } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
+          signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
+          conversationKey: conversationKey(session),
+        });
         return {
           result: {
             nodeId: node.id,
@@ -1675,6 +2059,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { skipped: true, reason: 'canvas-only mode avoids execution costs' } };
         }
         const { job } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
+          signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
+          conversationKey: conversationKey(session),
           nodeIds: Array.isArray(args.nodeIds) ? (args.nodeIds as string[]) : undefined,
         });
         return { result: job };
@@ -1699,8 +2085,17 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           typeof args.audioUrlOrPath === 'string' && args.audioUrlOrPath.trim()
             ? [{ path: resolveLocalMedia(args.audioUrlOrPath.trim()), role: 'voiceover' as const }]
             : undefined;
-        const filename = `final-${randomUUID().slice(0, 6)}.mp4`;
-        const outputPath = path.join(projectDir, 'assets', 'videos', filename);
+        const { canonicalProjectRoot, checkProjectPath } = await import('./pi-tools.ts');
+        const root = await canonicalProjectRoot(projectDir);
+        for (const item of [...clips, ...(audioTracks ?? [])]) {
+          const rel = path.relative(projectDir, item.path).split(path.sep).join('/');
+          if (!rel.startsWith('assets/')) throw Error('请先把文件拖进对话。');
+          await checkProjectPath(root, rel);
+          item.path = path.join(root, rel);
+        }
+        await checkProjectPath(root, 'assets/videos');
+        const filename = `final-${randomUUID()}.mp4`;
+        const outputPath = path.join(root, 'assets', 'videos', filename);
         await mkdir(path.dirname(outputPath), { recursive: true });
         await ffmpegMedia.stitchClips({
           clips,
@@ -1716,22 +2111,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           fileOps: [{ action: 'create', path: `assets/${rel}` }],
         };
       }
-      case 'read_canvas_file': {
-        const rel = String(args.relativePath || '');
-        const resolvedRoot = path.resolve(projectDir);
-        const resolved = path.resolve(resolvedRoot, rel);
-        if (resolved !== resolvedRoot && !resolved.startsWith(`${resolvedRoot}${path.sep}`)) {
-          throw new Error('Path traversal denied');
-        }
-        const content = await readFile(resolved, 'utf8');
-        return { result: { relativePath: rel, content } };
-      }
+      case 'read_canvas_file':
       case 'write_canvas_file': {
         const rel = String(args.relativePath || '');
-        const resolvedRoot = path.resolve(projectDir);
-        const resolved = path.resolve(resolvedRoot, rel);
-        if (resolved !== resolvedRoot && !resolved.startsWith(`${resolvedRoot}${path.sep}`)) {
-          throw new Error('Path traversal denied');
+        const { canvasScriptPath } = await import('./pi-tools.ts');
+        const resolved = await canvasScriptPath(projectDir, rel);
+        if (name === 'read_canvas_file') {
+          const content = await readFile(resolved, 'utf8');
+          return { result: { relativePath: rel, content } };
         }
         const nextContent = String(args.content || '');
         let prevContent = '';
@@ -1739,20 +2126,24 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         try {
           prevContent = await readFile(resolved, 'utf8');
           existed = true;
-        } catch {
-          existed = false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
+        // Only replacing existing user content requires an approval. A new file
+        // is created exclusively so it cannot overwrite a concurrent edit.
+        const tool = 'opentv_write_canvas_file';
+        const key = runKey(projectId, session.id);
+        if (piOverwriteApproved === false && existed) throw Error('File appeared after the write check. Retry the edit.');
+        if (piOverwriteApproved === undefined && (existed || session.permissionMode === 'on-request') &&
+            !this.grants.get(key)?.has(tool) &&
+            !await this.requestApproval(session.id, projectId, 'file', existed ? '确认覆盖已有文件？' : '确认写入文件？', rel, tool)) {
+          throw Error('用户取消了该操作');
+        }
+        this.activeRuns.get(key)?.abortController.signal.throwIfAborted();
+        if (await canvasScriptPath(projectDir, rel) !== resolved) throw Error('Project path changed.');
         await mkdir(path.dirname(resolved), { recursive: true });
         const { addedLines, removedLines, diffPreview } = buildUnifiedDiffPreview(prevContent, nextContent);
-        await writeFile(resolved, nextContent, 'utf8');
-        if (rel.startsWith('canvases/') && rel.endsWith('.canvas.json')) {
-          emitEvent({
-            type: 'canvas:updated',
-            projectId,
-            canvasId: defaultCanvasId,
-            payload: { relativePath: rel },
-          });
-        }
+        await writeFile(resolved, nextContent, { encoding: 'utf8', flag: existed ? 'w' : 'wx' });
         const fileOp: AgentFileOperation = {
           action: existed ? 'edit' : 'create',
           path: rel,
@@ -1773,28 +2164,39 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             else files.push(rel);
           }
         };
-        await walk(projectDir);
+        const { canonicalProjectRoot } = await import('./pi-tools.ts');
+        await walk(await canonicalProjectRoot(projectDir));
         return { result: { files } };
       }
       case 'list_models': {
-        const models = await this.providers.listModels({
-          modality: args.modality as any,
-          query: typeof args.query === 'string' ? args.query : undefined,
-        });
+        const providerId = typeof args.providerId === 'string' ? args.providerId : undefined;
+        const models = (
+          await this.providers.listModels({
+            providerId,
+            modality: args.modality as any,
+            query: typeof args.query === 'string' ? args.query : undefined,
+          })
+        ).filter(isModelAvailable);
+        if (providerId && args.modality === 'audio' && !models.length && !args.query) {
+          return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
+        }
         return {
           result: models.filter(isModelAvailable).slice(0, 30).map((m) => ({
             id: m.id,
             displayName: m.displayName,
             modality: m.modality,
             providerId: m.providerId,
+            available: true,
             costTier: m.costTier,
             priceLabel: m.priceLabel,
             categories: m.categories,
+            ...(m.capabilities?.voices?.length ? { capabilities: m.capabilities } : {}),
           })),
         };
       }
       case 'get_canvas': {
         const canvas = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
             id: canvas.id,
@@ -1806,53 +2208,59 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'add_node': {
-        const routing = await loadGraphModels(this.providers);
-        const data = {
+        const nodeType = args.type as NodeType;
+        const routing = await loadGraphModels(this.providers, [{ ...args, type: nodeType }]);
+        const binding = await this.providers.resolveNodeModelBinding({
+          graphMedia: routing?.select,
+          nodeType,
+          model: typeof args.model === 'string' ? args.model : undefined,
+          providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+          mode: typeof args.mode === 'string' ? args.mode : undefined,
+          audioTrackKind: audioTrackForBinding(args),
+          aspectRatio: typeof args.aspectRatio === 'string' ? (args.aspectRatio as AspectRatio) : undefined,
+          resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
+          durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+        });
+        const nodeData: Partial<CanvasNode['data']> = {
           ...(typeof args.label === 'string' ? { label: args.label } : {}),
           ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
           ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-          ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
           ...(typeof args.model === 'string' ? { model: args.model } : {}),
+          ...(typeof args.providerId === 'string' ? { providerId: args.providerId } : {}),
+          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
+          ...(typeof args.audioTrackKind === 'string'
+            ? { audioTrackKind: args.audioTrackKind as 'voiceover' | 'bgm' | 'sfx' }
+            : {}),
           ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-          ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
+          ...(nodeType === 'audio' ? voiceFields(args) : {}),
         };
-        routing?.bind(args.type as NodeType, data);
+        if (binding.clearModel) {
+          nodeData.model = undefined;
+          nodeData.providerId = undefined;
+        } else {
+          if (binding.model !== undefined) nodeData.model = binding.model;
+          if (binding.providerId !== undefined) nodeData.providerId = binding.providerId;
+          if (binding.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+        }
+        if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, nodeData, false);
         const res = await this.projectStore.addNode(projectId, defaultCanvasId, {
-          type: args.type as NodeType,
+          type: nodeType,
           position: args.position as { x: number; y: number } | undefined,
-          data,
+          data: nodeData,
         });
         emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
         return { result: { ...routing?.report([res.node]), addedNode: summarizeNode(res.node), canvasId: res.canvas.id }, nodeId: res.node.id };
-      }
-      case 'update_node': {
-        const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
-        if (!nodeId) {
-          return { result: { error: 'update_node requires a non-empty nodeId' } };
-        }
-        const res = await this.projectStore.updateNode(projectId, defaultCanvasId, nodeId, {
-          data: {
-            ...(typeof args.label === 'string' ? { label: args.label } : {}),
-            ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
-            ...(typeof args.dialogueText === 'string' ? { dialogueText: args.dialogueText } : {}),
-            ...(typeof args.model === 'string' ? { model: args.model } : {}),
-            ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
-            ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
-            ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
-            ...(typeof args.voiceId === 'string' ? { voiceId: args.voiceId } : {}),
-          },
-        });
-        emitEvent({ type: 'canvas:updated', projectId, canvasId: res.canvas.id, payload: { canvas: res.canvas } });
-        return { result: { updatedNode: summarizeNode(res.node) }, nodeId: res.node.id };
       }
       case 'delete_node': {
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
         if (!nodeId) {
           return { result: { error: 'delete_node requires a non-empty nodeId' } };
         }
-        const canvas = await this.projectStore.deleteNode(projectId, defaultCanvasId, nodeId);
+        const before = await this.projectStore.getCanvas(projectId, defaultCanvasId);
+        const canvas = await this.projectStore.deleteNode(projectId, defaultCanvasId, nodeId, { expectedRevision: before.revision });
+        this.rememberDeletion(session, before, nodeId);
         emitEvent({ type: 'canvas:updated', projectId, canvasId: canvas.id, payload: { canvas } });
         return {
           result: {
@@ -1885,9 +2293,83 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         };
       }
       case 'batch_build_workflow': {
-        const routing = await loadGraphModels(this.providers);
         const nodesInput = Array.isArray(args.nodes) ? (args.nodes as Record<string, any>[]) : [];
+        const routing = await loadGraphModels(this.providers, nodesInput);
         const edgesInput = Array.isArray(args.edges) ? (args.edges as Record<string, any>[]) : [];
+
+        // Validate node types and resolve channel-aware model bindings before the sync canvas mutation.
+        const aliasTypeMap = new Map<string, NodeType>();
+        for (const item of nodesInput) {
+          if (!item || typeof item !== 'object' || !VALID_NODE_TYPES.has(item.type as NodeType)) {
+            throw new Error(
+              `Invalid node type "${String(item?.type)}". Expected one of: ${[...VALID_NODE_TYPES].join(', ')}`,
+            );
+          }
+          for (const alias of [item.id, item.key, item.refId]) {
+            if (typeof alias === 'string' && alias.trim()) {
+              aliasTypeMap.set(alias, item.type as NodeType);
+            }
+          }
+        }
+        const legacyImgCount = new Map<string, number>();
+        const explicitFirstFrame = new Set<string>();
+        const explicitLastFrame = new Set<string>();
+        const incomingRefImage = new Set<string>();
+        const incomingVideoInput = new Set<string>();
+        for (const edge of edgesInput) {
+          const src = edge?.source ?? edge?.sourceKey;
+          const tgt = edge?.target ?? edge?.targetKey;
+          if (typeof src !== 'string' || typeof tgt !== 'string') continue;
+          const srcType = aliasTypeMap.get(src);
+          const tgtHandle = typeof edge?.targetHandle === 'string' ? edge.targetHandle : '';
+          if (srcType === 'image') {
+            if (tgtHandle === 'first_frame' || tgtHandle === 'start_frame') {
+              explicitFirstFrame.add(tgt);
+            } else if (tgtHandle === 'last_frame' || tgtHandle === 'end_frame') {
+              explicitLastFrame.add(tgt);
+            } else if (tgtHandle === 'ref_image' || tgtHandle === 'reference') {
+              incomingRefImage.add(tgt);
+            } else if (!tgtHandle || tgtHandle === 'in') {
+              legacyImgCount.set(tgt, (legacyImgCount.get(tgt) ?? 0) + 1);
+              incomingRefImage.add(tgt);
+            } else {
+              incomingRefImage.add(tgt);
+            }
+          } else if (srcType === 'video') {
+            incomingVideoInput.add(tgt);
+          }
+        }
+        const resolvedBindings = await Promise.all(
+          nodesInput.map((item) => {
+            const aliases = [
+              ...new Set(
+                [item.id, item.key, item.refId].filter(
+                  (v): v is string => typeof v === 'string' && v.trim().length > 0,
+                ),
+              ),
+            ];
+            const legacyCount = aliases.reduce((sum, a) => sum + (legacyImgCount.get(a) ?? 0), 0);
+            const hasFirst = aliases.some((a) => explicitFirstFrame.has(a)) || legacyCount >= 1;
+            const hasLast = aliases.some((a) => explicitLastFrame.has(a)) || legacyCount >= 2;
+            const hasRef = aliases.some((a) => incomingRefImage.has(a));
+            const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
+            return this.providers.resolveNodeModelBinding({
+              graphMedia: routing?.select,
+              nodeType: item.type as NodeType,
+              model: typeof item.model === 'string' ? item.model : undefined,
+              providerId: typeof item.providerId === 'string' ? item.providerId : undefined,
+              mode: typeof item.mode === 'string' ? item.mode : undefined,
+              audioTrackKind: audioTrackForBinding(item),
+              hasFirstFrame: hasFirst,
+              hasLastFrame: hasLast,
+              hasReferenceImages: hasRef,
+              hasVideoInput: hasVidIn,
+              aspectRatio: typeof item.aspectRatio === 'string' ? (item.aspectRatio as AspectRatio) : undefined,
+              resolution: typeof item.resolution === 'string' ? item.resolution : undefined,
+              durationSec: typeof item.durationSec === 'number' ? item.durationSec : undefined,
+            });
+          }),
+        );
         const { canvas: updatedCanvas, meta } = await this.projectStore.mutateCanvas(
           projectId,
           defaultCanvasId,
@@ -1898,12 +2380,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             const refMap = new Map<string, string>();
             const createdIds: string[] = [];
 
-            for (const item of nodesInput) {
-              if (!item || typeof item !== 'object' || !VALID_NODE_TYPES.has(item.type as NodeType)) {
-                throw new Error(
-                  `Invalid node type "${String(item?.type)}". Expected one of: ${[...VALID_NODE_TYPES].join(', ')}`,
-                );
-              }
+            for (let itemIdx = 0; itemIdx < nodesInput.length; itemIdx++) {
+              const item = nodesInput[itemIdx]!;
+              const binding = resolvedBindings[itemIdx];
               const nodeType = item.type as NodeType;
               const rawAlias = item.id ?? item.key ?? item.refId;
               const requestedId = rawAlias ? sanitizeId(String(rawAlias)) : `node-${randomUUID().slice(0, 8)}`;
@@ -1917,25 +2396,36 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
                 }
               }
               const idx = baseNodes.length;
+              const nodeData: CanvasNode['data'] = {
+                label: item.label || item.type,
+                nodeType,
+                status: 'idle',
+                ...(item.prompt ? { prompt: item.prompt } : {}),
+                ...(item.dialogueText ? { dialogueText: item.dialogueText } : {}),
+                ...(item.model ? { model: item.model } : {}),
+                ...(item.providerId ? { providerId: item.providerId } : {}),
+                ...(item.mode ? { mode: item.mode } : {}),
+                ...(item.audioTrackKind ? { audioTrackKind: item.audioTrackKind } : {}),
+                ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
+                ...(item.resolution ? { resolution: item.resolution } : {}),
+                ...(item.durationSec ? { durationSec: item.durationSec } : {}),
+                ...(nodeType === 'audio' ? voiceFields(item) : {}),
+              };
+              if (binding?.clearModel) {
+                nodeData.model = undefined;
+                nodeData.providerId = undefined;
+              } else {
+                if (binding?.model !== undefined) nodeData.model = binding.model;
+                if (binding?.providerId !== undefined) nodeData.providerId = binding.providerId;
+                if (binding?.reconciledParams) Object.assign(nodeData, binding.reconciledParams);
+              }
+              if (nodeType === 'audio' && (binding?.model || binding?.providerId)) routing?.bind(nodeType, nodeData, false);
               const node: CanvasNode = {
                 id: nodeId,
                 type: nodeType,
                 position: item.position ?? { x: 100 + (idx % 4) * 320, y: 100 + Math.floor(idx / 4) * 260 },
-                data: {
-                  label: item.label || item.type,
-                  nodeType,
-                  status: 'idle',
-                  ...(item.prompt ? { prompt: item.prompt } : {}),
-                  ...(item.dialogueText ? { dialogueText: item.dialogueText } : {}),
-                  ...(typeof item.mode === 'string' ? { mode: item.mode } : {}),
-                  ...(item.model ? { model: item.model } : {}),
-                  ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
-                  ...(item.resolution ? { resolution: item.resolution } : {}),
-                  ...(item.durationSec ? { durationSec: item.durationSec } : {}),
-                  ...(item.voiceId ? { voiceId: item.voiceId } : {}),
-                },
+                data: nodeData,
               };
-              routing?.bind(nodeType, node.data);
               baseNodes.push(node);
               createdIds.push(nodeId);
             }
@@ -2002,21 +2492,22 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           : allAssets.filter((a) => a.kind === 'audio').map((a) => a.relativePath);
         const resolvedClips = await Promise.all(
           clipPaths.map(async (p) => ({
-            path: path.isAbsolute(p) ? p : await this.projectStore.resolveAssetAbsolutePath(projectId, p),
+            path: await this.projectStore.resolveAssetAbsolutePath(projectId, p),
           })),
         );
         const resolvedAudio = await Promise.all(
           audioPaths.map(async (p) => ({
-            path: path.isAbsolute(p) ? p : await this.projectStore.resolveAssetAbsolutePath(projectId, p),
+            path: await this.projectStore.resolveAssetAbsolutePath(projectId, p),
             role: 'voiceover' as const,
           })),
         );
         const aspect = (typeof args.aspectRatio === 'string' ? args.aspectRatio : project.aspectRatio) as AspectRatio;
         const dims = dimensionsForAspectRatio(aspect);
-        const outName = typeof args.outputFilename === 'string' && args.outputFilename.trim()
-          ? args.outputFilename.trim()
-          : `final-${Date.now()}.mp4`;
-        const outAbs = path.join(project.rootDir, 'assets', 'videos', outName);
+        const { canonicalProjectRoot, checkProjectPath } = await import('./pi-tools.ts');
+        const root = await canonicalProjectRoot(projectDir);
+        await checkProjectPath(root, 'assets/videos');
+        const outName = `final-${randomUUID()}.mp4`;
+        const outAbs = path.join(root, 'assets', 'videos', outName);
         const stitched = await ffmpegMedia.stitchClips({
           clips: resolvedClips,
           audioTracks: resolvedAudio,
@@ -2024,7 +2515,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           width: dims.width,
           height: dims.height,
         });
-        const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(project.rootDir, stitched.outputPath), {
+        const saved = await this.projectStore.registerExistingAsset(projectId, path.relative(root, stitched.outputPath), {
           kind: 'video',
           category: 'final',
           role: 'final',
@@ -2035,7 +2526,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         });
         emitEvent({ type: 'assets:updated', projectId, payload: { asset: saved } });
         return {
-          result: { asset: saved, durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
+          result: { asset: storedAsset(saved, projectId), durationSec: stitched.durationSec, width: stitched.width, height: stitched.height },
           fileOps: [{ action: 'create', path: saved.relativePath }],
         };
       }
@@ -2074,6 +2565,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           createWorkflowProviderAdapter(this.providers),
           projectId,
           {
+            conversationKey: conversationKey(session),
             text: sourceText || undefined,
             canvasId: defaultCanvasId,
             createCharacterNodes: args.createCharacterNodes === true,
@@ -2204,11 +2696,13 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         return { result: { error: 'inspect_media requires relativePath or nodeId' } };
       }
       case 'import_asset': {
+        if (!args.assetRelativePath || args.sourcePath) {
+          throw Error('Unsupported sourcePath. 请把普通素材拖进对话，或在本轮点名要导入的完整文件路径。');
+        }
         const result = await importProjectAssetAndAttach({
           projectStore: this.projectStore,
           projectId,
           canvasId: defaultCanvasId,
-          sourcePath: typeof args.sourcePath === 'string' ? args.sourcePath : undefined,
           assetRelativePath: typeof args.assetRelativePath === 'string' ? args.assetRelativePath : undefined,
           category: typeof args.category === 'string' ? (args.category as AssetCategory) : undefined,
           role: typeof args.role === 'string' ? (args.role as any) : undefined,
@@ -2219,7 +2713,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         return {
           result: {
             ok: true,
-            asset: result.asset,
+            asset: storedAsset(result.asset, projectId),
             ...(result.node ? { node: summarizeNode(result.node) } : {}),
           },
           ...(result.node ? { nodeId: result.node.id } : {}),
@@ -2230,6 +2724,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           return { result: { error: 'WorkflowExecutor is not attached to AgentRuntime.' } };
         }
         const jobId = String(args.jobId);
+        if (this.executor.getJob(jobId)?.projectId !== projectId) return { result: { ok: false, jobId, cancelled: false } };
         const cancelled = this.executor.cancelJob(jobId);
         const job = this.executor.getJob(jobId);
         return { result: { ok: true, jobId, cancelled, job } };
@@ -2239,14 +2734,52 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     }
   }
 
+  async buildChannelModelGuidance(toolMode: 'native' | 'mcp' = 'native'): Promise<string> {
+    const listTool = toolMode === 'mcp' ? 'opentv_list_models' : 'list_models';
+    const [accountStatus, models] = await Promise.all([
+      this.providers.getAccountStatus(false).catch(() => null),
+      this.providers.listModels().catch(() => []),
+    ]);
+    const usable = models.filter(isModelAvailable);
+    const summarizeByModality = (modality: 'text' | 'image' | 'video' | 'audio') => {
+      const picked = usable.filter((m) => m.modality === modality).slice(0, 3);
+      return picked.length ? picked.map((m) => `\`${m.id}\``).join(', ') : '(none available)';
+    };
+
+    if (accountStatus?.signedIn && accountStatus.mode === 'opendesign') {
+      return [
+        `Active model channel: OpenDesign account (no AtlasCloud BYOK API key configured).`,
+        `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so OpenTV auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
+        `Currently available OpenDesign models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
+      ].join(' ');
+    }
+
+    if (usable.length > 0) {
+      return [
+        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so OpenTV auto-selects from the active configured provider).`,
+        `Currently available models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
+      ].join(' ');
+    }
+
+    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so OpenTV selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
+  }
+
   private async runNativeTurn(
     session: AgentSession,
     projectDir: string,
     systemPrompt: string,
     modelId: string,
     abortSignal: AbortSignal,
+    content: string,
+    selected: string[],
     callbacks: ProviderAdapterCallbacks,
+    turnCanvas?: CanvasDocument,
   ): Promise<void> {
+    // Authorize against the canvas captured at submission. It may already be
+    // disappearing by the time an accepted turn starts its first model call.
+    const canvas = turnCanvas ?? await this.projectStore.getCanvas(session.projectId, session.canvasId);
+    session.canvasId = canvas.id;
+    const authorize = turnAuthorization(content, selected, canvas.nodes, canvas.id);
     const recentHistory: ChatMessage[] = [];
     if (session.compactedSummary) {
       recentHistory.push({
@@ -2267,14 +2800,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     }
 
     const conversation: ChatMessage[] = [{ role: 'system', content: systemPrompt }, ...recentHistory];
-    let finalAssistantText = '';
+    const progress = new TurnSummary();
+    const maxRounds = 8;
+    let finalAssistantText: string | undefined;
     let msgId = `msg-native-${randomUUID().slice(0, 8)}`;
 
-    for (let step = 0; step < 8; step++) {
+    for (let step = 0; step < maxRounds; step++) {
       abortSignal.throwIfAborted();
       await callbacks.onStatus('thinking', `思考与规划 (${step + 1})`);
 
+      const request = agentModelRequest(modelId);
       const response = await this.providers.generateText({
+        conversationKey: conversationKey(session),
         stream: true,
         onDelta: (delta) => {
           emitEvent({
@@ -2283,7 +2820,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           });
           void callbacks.onMessageDelta(msgId, delta);
         },
-        model: modelId,
+        ...request,
         messages: conversation,
         tools: NATIVE_AGENT_TOOLS,
         temperature: 0.4,
@@ -2291,8 +2828,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         signal: abortSignal,
       });
 
-      modelId = response.modelId;
-      session.modelId = modelId;
+      modelId = request.providerId ? agentProviderModelId(request.providerId, response.modelId) : response.modelId;
+      await callbacks.onModelResolved?.(modelId);
       if (response.usage) {
         await callbacks.onUsageUpdate({
           inputTokens: response.usage.promptTokens,
@@ -2342,22 +2879,20 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
           let finishedNodeId = classified.nodeId;
 
           try {
-            if (
-              session.permissionMode === 'on-request' &&
-              ['write_canvas_file', 'stitch_video_clips', 'run_node', 'run_workflow'].includes(normName)
-            ) {
-              const allowed = await callbacks.onApprovalRequest(
-                normName === 'write_canvas_file' ? 'file' : 'tool',
-                `确认执行: ${classified.label}`,
-                JSON.stringify(parsedArgs, null, 2).slice(0, 600),
-              );
-              if (!allowed) {
-                throw new Error('用户取消了该操作');
-              }
+            const name = 'opentv_' + normName;
+            if ((requiresConfirmation(name, parsedArgs) || (session.permissionMode === 'on-request' && normName === 'stitch_video_clips')) &&
+                !this.grants.get(runKey(session.projectId, session.id))?.has(name) &&
+                (session.permissionMode === 'on-request' || !authorize(name, parsedArgs))) {
+              const allowed = await this.requestApproval(session.id, session.projectId, 'tool',
+                '确认执行「' + classified.label + '」？', classified.summary || normName, name);
+              if (!allowed) throw new Error('用户取消了该操作');
             }
-
+            abortSignal.throwIfAborted();
             const execOut = await this.executeNativeToolInternal(session, normName, parsedArgs, projectDir);
             toolResult = execOut.result;
+            if (toolResult && typeof toolResult === 'object' && 'error' in toolResult && typeof toolResult.error === 'string') {
+              ok = false;
+            }
             if (execOut.fileOps?.length) finishedFileOps = execOut.fileOps;
             if (execOut.nodeId) finishedNodeId = execOut.nodeId;
             if (execOut.plan) {
@@ -2368,6 +2903,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             toolResult = { error: err instanceof Error ? err.message : String(err) };
           }
 
+          progress.record(normName, toolResult, parsedArgs.nodeId);
           const finishedAt = Date.now();
           const summaryStr =
             ok && finishedNodeId
@@ -2392,6 +2928,10 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             toolResult,
             parsedArgs,
           );
+          if (this.activeRuns.get(runKey(session.projectId, session.id))?.declined) {
+            await callbacks.onMessageComplete(msgId, '', 'final_answer');
+            return;
+          }
 
           conversation.push({
             role: 'tool',
@@ -2402,12 +2942,15 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         continue;
       }
 
-      finalAssistantText = response.content || '已完成当前任务。';
+      finalAssistantText = response.content ?? '';
       break;
     }
 
+    abortSignal.throwIfAborted();
     await callbacks.onStatus('streaming');
-    await callbacks.onMessageComplete(msgId, finalAssistantText || '已完成。', 'final_answer');
+    const text = finalAssistantText?.trim() ? finalAssistantText
+      : await progress.fallback(projectDir, finalAssistantText === undefined ? maxRounds : undefined);
+    await callbacks.onMessageComplete(msgId, text, 'final_answer');
   }
 
   private buildMcpServersForAcp(): AcpMcpServerEntry[] {
@@ -2493,7 +3036,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         permissionMode: effectivePerm,
         mcpUrl: effectiveMcpUrl,
         signal: abortSignal,
-        callbacks,
+        callbacks: modelId ? { ...callbacks, onModelResolved: undefined } : callbacks,
       });
       return;
     }
@@ -2504,7 +3047,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       const switchedModel = await readSwitchedAgentModel(canonicalAgentId);
       const agentInfo = (await discoverLocalAgents()).find(a => a.id === canonicalAgentId);
       if (switchedModel) {
-        session.modelId = switchedModel;
+        await callbacks.onModelResolved?.(switchedModel);
       } else if (effectiveNonDefaultModel && agentInfo?.models.length &&
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
@@ -2698,7 +3241,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
   private async drainNextQueuedMessage(projectId: string, sessionId: string): Promise<void> {
     const session = await this.getSession(projectId, sessionId);
-    if (!session || this.activeRuns.has(sessionId) || !session.queuedMessages?.length) return;
+    if (!session || this.activeRuns.has(runKey(projectId, sessionId)) || !session.queuedMessages?.length) return;
     const [next, ...rest] = session.queuedMessages;
     session.queuedMessages = rest;
     session.updatedAt = new Date().toISOString();
@@ -2718,6 +3261,61 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     });
   }
 
+  async validateMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
+    // Pin the accepted endpoint before queueing. startTurn checks again against the live session.
+    if (this.selecting.has(runKey(projectId, sessionId))) throw new SessionProviderMismatchError();
+    const session = await this.getMutableSession(projectId, sessionId);
+    if (!session) throw new Error(`Agent session ${sessionId} not found`);
+    await this.assertAndBindSessionCanvas(projectId, { ...session }, input.canvasId);
+    return this.checkedInput(session, input);
+  }
+
+  private async checkedInput(session: AgentSession, input: SendAgentMessageInput) {
+    const checked = checkSessionProvider(session, input);
+    if (session.agentId === NATIVE_AGENT_ID && (/@model:/i.test(input.content) || input.mentions?.some(m => m.kind === 'model'))) {
+      const { textModelOverride } = await this.resolveMentions(
+        session.projectId, session.canvasId, input.content, input.mentions,
+      );
+      if (textModelOverride) checkSessionProvider(session, { ...checked, modelId: textModelOverride });
+    }
+    return checked;
+  }
+
+  private async assertAndBindSessionCanvas(
+    projectId: string,
+    session: AgentSession,
+    requestedCanvasIdRaw?: string,
+  ): Promise<void> {
+    const requestedCanvasId = requestedCanvasIdRaw?.trim() || undefined;
+    if (session.canvasId) {
+      if (requestedCanvasId && session.canvasId !== requestedCanvasId) {
+        throw new SessionCanvasMismatchError(session.id, session.canvasId, requestedCanvasId);
+      }
+      return;
+    }
+
+    const project = await this.projectStore.getProject(projectId).catch(() => null);
+    const legacyCanvasId = resolveLegacyCanvasId(project?.canvases);
+    if (requestedCanvasId) {
+      if (!sessionBelongsToCanvas(session, requestedCanvasId, legacyCanvasId)) {
+        throw new SessionCanvasMismatchError(
+          session.id,
+          legacyCanvasId ?? 'canvas-1',
+          requestedCanvasId,
+        );
+      }
+      session.canvasId = requestedCanvasId;
+    } else if (legacyCanvasId) {
+      session.canvasId = legacyCanvasId;
+    } else {
+      throw new SessionCanvasMismatchError(
+        session.id,
+        'canvas-1',
+        project?.activeCanvasId || 'deleted',
+      );
+    }
+  }
+
   async enqueueMessage(
     projectId: string,
     sessionId: string,
@@ -2725,6 +3323,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   ): Promise<AgentSession> {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
+    await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
+    input = await this.checkedInput(session, input);
     const now = Date.now();
     const item: AgentQueuedMessage = {
       id: `q-${randomUUID().slice(0, 8)}`,
@@ -2789,7 +3389,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     session.updatedAt = new Date().toISOString();
     await this.saveSession(session);
 
-    if (this.activeRuns.has(sessionId)) {
+    if (this.activeRuns.has(runKey(projectId, sessionId))) {
       await this.stopSession(projectId, sessionId);
     }
     const res = await this.startTurn(projectId, sessionId, {
@@ -2807,20 +3407,51 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     return { session: res.session, queued: res.queued };
   }
 
+  async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
+    const messageId = 'msg-' + randomUUID();
+    const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId });
+    const run = this.activeRuns.get(runKey(projectId, sessionId));
+    const completion = run ? run.promise.then(result => result.session) : Promise.resolve(started.session);
+    return { sessionId, messageId, completion };
+  }
+
   async startTurn(
+    projectId: string, sessionId: string, input: SendAgentMessageInput,
+  ) {
+    const key = runKey(projectId, sessionId);
+    while (this.starting.has(key)) await this.starting.get(key);
+    if (this.selecting.has(key)) throw new SessionProviderMismatchError();
+    if (this.closing || this.deleting.has(key) || (input.receiptId && this.activeRuns.has(key))) {
+      throw new TurnInProgressError('Agent session is busy or closing');
+    }
+    const gate = Promise.withResolvers<void>();
+    this.starting.set(key, gate.promise);
+    try {
+      return await this.beginTurn(projectId, sessionId, input);
+    } finally {
+      this.starting.delete(key);
+      gate.resolve();
+    }
+  }
+
+  private async beginTurn(
     projectId: string,
     sessionId: string,
     input: SendAgentMessageInput,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
-    const existingRun = this.activeRuns.get(sessionId);
+    const existingRun = this.activeRuns.get(runKey(projectId, sessionId));
     const session =
       existingRun && existingRun.projectId === projectId
         ? existingRun.session
         : await this.getSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
 
+    await this.assertAndBindSessionCanvas(projectId, session, input.canvasId);
+    input = checkSessionProvider(session, input);
+
     if (existingRun) {
       if (input.followUpMode === 'steer' && existingRun.liveHandle?.steer) {
+        await this.checkedInput(session, input);
         try {
           await existingRun.liveHandle.steer(input.content);
           const userMsg: AgentMessage = {
@@ -2846,7 +3477,6 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       return { session: queuedSession, queued: true };
     }
 
-    if (input.canvasId) session.canvasId = input.canvasId;
     if (input.mode) session.mode = input.mode;
     if (input.permissionMode) session.permissionMode = input.permissionMode;
     if (input.reasoning !== undefined) session.reasoning = input.reasoning || undefined;
@@ -2861,15 +3491,28 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       session.agentId = nextAgent;
     }
 
+    const pi = session.agentId === NATIVE_AGENT_ID && process.env.OPENTV_PI_AGENT !== '0';
+    const abortController = new AbortController();
+    if (input.signal) {
+      if (input.signal.aborted) abortController.abort();
+      else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
+    }
+    if (session.agentId === NATIVE_AGENT_ID && session.mode !== 'plan') {
+      input = { ...input, content: await importTurnFiles(this.projectStore, projectId, input.content, abortController.signal) };
+    }
     const resolvedMentions = await this.resolveMentions(
       projectId,
       session.canvasId,
       input.content,
       input.mentions,
       input.selectedNodeIds,
+      pi && !input.mentions?.some(m => m.kind === 'model') && !/@model:/i.test(input.content),
     );
+    if (resolvedMentions.textModelOverride) {
+      checkSessionProvider(session, { ...input, modelId: resolvedMentions.textModelOverride });
+    }
     const chosenModel =
-      input.modelId || resolvedMentions.textModelOverride || session.modelId || DEFAULT_MODEL_BY_MODALITY.text;
+      input.modelId ?? (resolvedMentions.textModelOverride || session.modelId || (pi ? '' : DEFAULT_MODEL_BY_MODALITY.text));
     session.modelId = chosenModel;
 
     // Record interactive choiceCard response on the most recent choiceCard message
@@ -2908,6 +3551,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     session.state = 'running';
     session.error = undefined;
     session.errorCode = undefined;
+    session.turnError = undefined;
+    session.billing = undefined;
     session.turnActivity = {
       startedAt: turnStartedAt,
       updatedAt: turnStartedAt,
@@ -2919,12 +3564,6 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     await this.saveSession(session);
     this.emitSessionSnapshot(session, true);
 
-    const abortController = new AbortController();
-    if (input.signal) {
-      if (input.signal.aborted) abortController.abort();
-      else input.signal.addEventListener('abort', () => abortController.abort(), { once: true });
-    }
-
     const runEntry: ActiveRunEntry = {
       sessionId,
       projectId,
@@ -2934,7 +3573,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       promise: Promise.resolve({ session }),
       stopped: false,
     };
-    this.activeRuns.set(sessionId, runEntry);
+    this.activeRuns.set(runKey(projectId, sessionId), runEntry);
 
     const turnPromise = this.executeTurn(
       session,
@@ -2944,6 +3583,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       chosenModel,
       turnStartedAt,
       abortController,
+      pi,
     );
     runEntry.promise = turnPromise;
 
@@ -2955,17 +3595,22 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   }
 
   private async executeTurn(
-    initialSession: AgentSession,
+    session: AgentSession,
     _userMsg: AgentMessage,
     input: SendAgentMessageInput,
     resolvedMentions: ResolvedMentions,
     chosenModel: string,
     turnStartedAt: number,
     abortController: AbortController,
+    pi: boolean,
   ): Promise<{ session: AgentSession; assistantMessage?: AgentMessage }> {
-    const session = initialSession;
+    const turn = { ...session };
+    const native = session.agentId === NATIVE_AGENT_ID;
+    const messageId = input.receiptId || 'msg-' + randomUUID();
+
     const sessionId = session.id;
     const projectId = session.projectId;
+    const declined = () => native && this.activeRuns.get(runKey(projectId, sessionId))?.declined;
     const turnToolCalls: AgentToolCall[] = [];
     const turnChangedFilesMap = new Map<string, AgentFileOperation>();
     let lastAssistantMessage: AgentMessage | undefined;
@@ -2980,25 +3625,26 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       }
       session.updatedAt = new Date().toISOString();
       if (immediate) await this.saveSession(session);
-      this.emitSessionSnapshot(session, immediate);
+      this.emitSessionSnapshot(session, immediate || idx < 0);
     };
 
     const callbacks: ProviderAdapterCallbacks = {
       onThreadId: async (threadId) => {
+        if (session.agentId !== turn.agentId) return;
         session.threadId = threadId;
         await this.saveSession(session);
       },
-      onModelResolved: async (resolved) => {
-        if (!session.modelId || session.modelId === 'default') {
-          session.modelId = resolved;
-        }
+      onModelResolved: (resolved) => {
+        if (session.agentId === turn.agentId && session.modelId === turn.modelId) session.modelId = resolved;
+        turn.modelId = resolved;
       },
       onStaleResume: async () => {
+        if (session.agentId !== turn.agentId) return;
         session.threadId = undefined;
         await this.saveSession(session);
       },
       onReady: (handle) => {
-        const entry = this.activeRuns.get(sessionId);
+        const entry = this.activeRuns.get(runKey(projectId, sessionId));
         if (entry) entry.liveHandle = handle;
       },
       onStatus: async (phase, label, activeToolName) => {
@@ -3045,6 +3691,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       },
       onMessageDelta: async (id, delta, phase) => {
+        if (declined()) return;
         const existing = session.messages.find((m) => m.id === id);
         const rawText = `${existing?.content ?? ''}${delta}`;
         const streamingChoice = hasStreamingChoiceCardFence(rawText);
@@ -3055,8 +3702,8 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
             role: 'assistant',
             content: cleanText,
             createdAt: existing?.createdAt ?? new Date().toISOString(),
-            agentId: session.agentId,
-            modelId: session.modelId,
+            agentId: turn.agentId,
+            modelId: turn.modelId,
             status: 'streaming',
             streaming: true,
             phase: phase ?? existing?.phase,
@@ -3066,23 +3713,30 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       },
       onMessageComplete: async (id, text, phase) => {
+        if (native) abortController.signal.throwIfAborted();
         const existing = session.messages.find((m) => m.id === id);
+        const approvalDeclined = declined();
+        if (approvalDeclined) text = 'The action was not approved and did not run.';
         const extracted = extractChoiceCardFromText(text);
         const msg: AgentMessage = {
+          ...(approvalDeclined ? { approvalDeclined } : {}),
           id,
           role: 'assistant',
           content: extracted ? extracted.text : text,
           createdAt: existing?.createdAt ?? new Date().toISOString(),
-          agentId: session.agentId,
-          modelId: session.modelId,
+          agentId: turn.agentId,
+          modelId: turn.modelId,
           status: 'completed',
           streaming: false,
           phase: phase ?? existing?.phase ?? 'final_answer',
           choiceCardStreaming: false,
           ...(extracted?.choiceCard ? { choiceCard: extracted.choiceCard } : {}),
         };
+        if (pi && existing && session.messages.at(-1) !== existing) {
+          session.messages.splice(session.messages.indexOf(existing), 1);
+        }
         await upsertMessage(msg, true);
-        lastAssistantMessage = session.messages.find(m => m.id === id);
+        lastAssistantMessage = session.messages.find(m => m.id === msg.id);
       },
       onToolStarted: async (ev) => {
         await upsertMessage(
@@ -3165,23 +3819,99 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
 
       const { systemPrompt, projectDir } = await this.buildCanvasSystemPrompt(
         projectId,
-        session.canvasId,
-        session.mode,
+        turn.canvasId,
+        turn.mode,
         `${mentionBlock}${mediaModelHint}`.trim() || undefined,
+        native && !pi ? 'native' : 'mcp',
+        pi,
       );
 
-      if (session.agentId === NATIVE_AGENT_ID) {
+      if (pi) {
+        const { runPiTurn } = await import('./pi-embedded.ts');
+        const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
+        const approvedScripts = new Map<string, string>();
+        const sanitize = await resultSanitizer(projectDir);
+        const key = runKey(projectId, sessionId);
+        abortController.signal.throwIfAborted();
+        const canvas = resolvedMentions.canvas ?? await this.projectStore.getCanvas(projectId, turn.canvasId);
+        if (session.canvasId === turn.canvasId) session.canvasId = canvas.id;
+        turn.canvasId = canvas.id;
+        const authorize = turnAuthorization(input.content, input.selectedNodeIds ?? [], canvas.nodes, canvas.id);
+        const signal = abortController.signal;
+        const extraTools: OpenTvAgentTool[] = [];
+        for (const { function: spec } of NATIVE_AGENT_TOOLS) {
+          if (!['update_plan', 'get_project_snapshot', 'create_canvas_node', 'update_canvas_node',
+            'create_story_entity', 'read_canvas_file', 'write_canvas_file', 'list_project_files'].includes(spec.name)) continue;
+          const readOnly = ['get_project_snapshot', 'read_canvas_file', 'list_project_files'].includes(spec.name);
+          extraTools.push({
+            name: 'opentv_' + spec.name, parameters: spec.parameters, description: spec.description,
+            readOnly, needsConfirm: false,
+            prepare: spec.name !== 'write_canvas_file' ? undefined : async (args, ctx, callId) => {
+              const rel = String(args.relativePath || '');
+              const file = await canvasScriptPath(projectDir, rel);
+              const exists = await stat(file).then(() => true, error => {
+                if (error.code !== 'ENOENT') throw error;
+                return false;
+              });
+              if (!exists && !ctx.askBeforeExecution) return true;
+              const toolName = 'opentv_write_canvas_file';
+              if (!ctx.authorized?.(toolName, args) && !await ctx.confirm({
+                toolName, title: 'Write canvas script', detail: rel,
+              })) return false;
+              if (exists) approvedScripts.set(callId, rel);
+              return true;
+            },
+            execute: async (raw, ctx) => {
+              const args = raw as Record<string, unknown>;
+              const id = ctx.callId ?? '';
+              const overwrite = approvedScripts.has(id) && approvedScripts.get(id) === args.relativePath;
+              approvedScripts.delete(id);
+              const execute = async () => {
+                signal.throwIfAborted();
+                const out = await this.executeNativeToolInternal(turn, spec.name, args, projectDir, overwrite);
+                if (out.plan) await callbacks.onPlanUpdate(out.plan);
+                for (const file of out.fileOps ?? []) turnChangedFilesMap.set(file.path, file);
+                ctx.recordResult?.(spec.name, out.result);
+                const text = sanitize(JSON.stringify(out.result)).slice(0, 24000);
+                return { content: [{ type: 'text' as const, text }] };
+              };
+              return readOnly ? execute() : serializeWrite(projectId, execute);
+            },
+          });
+        }
+        await runPiTurn({
+          session: turn, cwd: projectDir, systemPrompt, callbacks, requested: chosenModel, extraTools,
+          userMessage: _userMsg,
+          assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },
+          deps: {
+            conversationKey: conversationKey(turn),
+            projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore,
+            executor: this.executor ?? new WorkflowExecutor(this.projectStore, createWorkflowProviderAdapter(this.providers)),
+          },
+          context: {
+            projectId, canvasId: canvas.id, mode: turn.mode, signal,
+            askBeforeExecution: turn.permissionMode === 'on-request',
+            authorized: (name, args) => this.grants.get(key)?.has(name) ||
+              (turn.permissionMode !== 'on-request' && authorize(name, args)),
+            confirm: req => this.requestApproval(sessionId, projectId, 'tool', req.title, req.detail, req.toolName),
+            rememberDeletion: (before, nodeId) => this.rememberDeletion(session, before, nodeId),
+          },
+        });
+      } else if (native) {
         await this.runNativeTurn(
-          session,
+          turn,
           projectDir,
           systemPrompt,
           chosenModel,
           abortController.signal,
+          input.content,
+          input.selectedNodeIds ?? [],
           callbacks,
+          resolvedMentions.canvas,
         );
       } else {
         await this.runLocalCliTurn(
-          session,
+          turn,
           projectDir,
           `${input.content}${mentionBlock}`,
           systemPrompt,
@@ -3191,19 +3921,16 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         );
       }
 
-      const activeRun = this.activeRuns.get(sessionId);
-      if (!activeRun || activeRun.stopped) {
-        return { session, assistantMessage: lastAssistantMessage };
-      }
+      abortController.signal.throwIfAborted();
 
       if (!lastAssistantMessage) {
         const fallbackMsg: AgentMessage = {
           id: `msg-${randomUUID().slice(0, 8)}`,
           role: 'assistant',
-          content: '已完成执行。',
+          content: NO_FINAL_ANSWER,
           createdAt: new Date().toISOString(),
-          agentId: session.agentId,
-          modelId: session.modelId,
+          agentId: turn.agentId,
+          modelId: turn.modelId,
           status: 'completed',
           phase: 'final_answer',
         };
@@ -3237,14 +3964,18 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
         payload: { messageId: lastAssistantMessage.id, message: lastAssistantMessage },
       });
     } catch (error) {
-      const activeRun = this.activeRuns.get(sessionId);
-      if (activeRun?.stopped || abortController.signal.aborted) {
-        return { session, assistantMessage: lastAssistantMessage };
-      }
+      const aborted = abortController.signal.aborted;
+      const failure = error as { code?: string };
+      const billing = error instanceof LinkError || error instanceof AgentTurnError ? error.billing : undefined;
       const message = error instanceof Error ? error.message : String(error);
-      const code = classifyAgentErrorCode(message);
-      session.error = message;
+      const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
+      session.error = aborted ? '已手动停止当前生成' : message;
       session.errorCode = code;
+      if (native) session.turnError = {
+        code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
+        details: error instanceof AgentTurnError ? error.details : billing,
+      };
+      session.billing = aborted ? undefined : billing;
       session.state = code === 'ABORTED' ? 'cancelled' : 'failed';
       session.turnActivity = undefined;
       session.approvals = undefined;
@@ -3255,11 +3986,14 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       session.updatedAt = new Date().toISOString();
       await this.saveSession(session);
       this.emitSessionSnapshot(session, true);
-      emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId, payload: { error: message } });
-      // startTurn observes the promise without blocking. sendMessage must still reject.
+      if (!native) emitEvent({ type: 'agent:error', projectId, sessionId, canvasId: session.canvasId, payload: { error: message } });
+      else emitEvent({ projectId, sessionId, canvasId: session.canvasId, type: 'agent:error', payload: {
+        messageId, error: session.error, code: aborted ? 'aborted' : billing?.code ?? failure.code,
+        details: session.turnError?.details, ...(billing ? { billing } : {}),
+      } });
       throw error;
     } finally {
-      this.activeRuns.delete(sessionId);
+      this.activeRuns.delete(runKey(projectId, sessionId));
       if (session.state === 'idle' && session.queuedMessages?.length) {
         void this.drainNextQueuedMessage(projectId, sessionId).catch(() => {});
       }
@@ -3277,7 +4011,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     input: SendAgentMessageInput,
   ): Promise<AgentSession> {
     const startRes = await this.startTurn(projectId, sessionId, input);
-    const active = this.activeRuns.get(sessionId);
+    const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (active) {
       await active.promise;
     }
@@ -3285,22 +4019,21 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
   }
 
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const active = this.activeRuns.get(sessionId);
-    if (active) {
+    const active = this.activeRuns.get(runKey(projectId, sessionId));
+    const session = await this.getMutableSession(projectId, sessionId);
+    if (!session || session.state === 'failed') return session;
+    if (active?.projectId === projectId) {
       active.stopped = true;
       for (const resolve of active.pendingApprovals.values()) resolve(false);
       active.pendingApprovals.clear();
       active.abortController.abort();
-      this.activeRuns.delete(sessionId);
+      await active.promise.catch(() => {});
     }
 
-    const session = active && active.projectId === projectId
-      ? active.session
-      : await this.getSession(projectId, sessionId);
-    if (!session) return null;
     session.state = 'cancelled';
     session.error = '已手动停止当前生成';
     session.errorCode = 'ABORTED';
+    session.billing = undefined;
     session.turnActivity = undefined;
     session.approvals = undefined;
     session.messages = session.messages.map((m) => {
@@ -3316,6 +4049,21 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     return session;
   }
 
+  async stopCanvasSessions(projectId: string, canvasId: string): Promise<string[]> {
+    const target = canvasId.trim();
+    if (!target) return [];
+    const matchingIds: string[] = [];
+    for (const run of this.activeRuns.values()) {
+      if (run.projectId !== projectId) continue;
+      if (run.session.canvasId === target || (!run.session.canvasId && target === 'canvas-1')) {
+        matchingIds.push(run.session.id);
+      }
+    }
+    if (matchingIds.length === 0) return [];
+    await Promise.allSettled(matchingIds.map((sid) => this.stopSession(projectId, sid)));
+    return matchingIds;
+  }
+
   async compactSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
@@ -3326,7 +4074,9 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
       const targetModel =
         session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
       const summaryRes = await this.providers.generateText({
-        model: targetModel,
+        ...agentModelRequest(targetModel),
+        requireExactProvider: true,
+        conversationKey: conversationKey(session),
         temperature: 0.2,
         maxTokens: 900,
         messages: [
@@ -3413,7 +4163,7 @@ ${extraGuidance ? `\n${extraGuidance}` : ''}
     messageId: string,
     feedback: Omit<AgentTurnFeedback, 'updatedAt'>,
   ): Promise<AgentSession | null> {
-    const session = await this.getSession(projectId, sessionId);
+    const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
     session.turnFeedback = {
       ...(session.turnFeedback ?? {}),

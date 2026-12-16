@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { use, useMemo, useRef, useState } from 'react';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import {
   ArrowUp,
@@ -9,14 +9,18 @@ import {
   SquarePen,
 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { useNavigate } from 'react-router';
 import { isModelAvailable } from '@shared/model-capabilities';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAgentTextModels, useAppStore, useI18n } from '../../store/useAppStore';
+import { modelKey } from '../../platform/models';
+import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '../../store/useAppStore';
+import { useI18n } from '../../store/useI18n';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
-import { useProjectActions } from '../chrome/ProjectSwitcher';
+import { useProjectActions } from '../chrome/ProjectActions';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 
@@ -30,37 +34,77 @@ export function HomeView() {
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const createProject = useAppStore((s) => s.createProject);
+  const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const openModal = useAppStore((s) => s.openModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [prompt, setPrompt] = useState('');
+  const drafts = useAppStore(s => s.standalone ? undefined : s.preferences);
+  const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
+  const setPrompt = (value: string) => {
+    updatePrompt(value);
+    drafts?.set('homeDraft', value);
+  };
   const defaultAgent = useAppStore((s) => s.userSettings.defaultAgent?.agentId);
   const [agentChoice, setSelectedAgentId] = useState<string>();
   const selectedAgentId = localAgents.find(a => a.id === (agentChoice ?? defaultAgent) && a.installed)?.id ?? 'opentv-native';
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const setSelectedModelId = (id: string) => setModelChoices(prev => ({ ...prev, [selectedAgentId]: id }));
-  const { textModels, selectedModelId } = useAgentTextModels(selectedAgentId, modelChoices[selectedAgentId]);
+  const { textModels, selectedModelId, selectedKey, defaultId: defaultKey, canUseModel } = useAgentTextModels(selectedAgentId, undefined, modelChoices[selectedAgentId], 'session');
+  const modelOptions = useMemo(() => {
+    const providerNames = new Map(providers.map(p => [p.id, p.name]));
+    const agentName = localAgents.find(a => a.id === selectedAgentId)?.label;
+    const ids = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const model of textModels) {
+      if (ids.has(model.id)) duplicates.add(model.id);
+      ids.add(model.id);
+    }
+    return textModels.map(m => {
+      const key = m.providerId ? modelKey({ id: m.id, providerId: m.providerId }) : m.id;
+      const available = isModelAvailable(m);
+      // The Cloud catalog supplies a provider label in place of a price.
+      const price = m.priceLabel === 'OpenDesign Cloud' ? undefined : m.priceLabel;
+      const label = price ? `${m.displayName} (${price})` : m.displayName;
+      return {
+        // Keep existing search history and picker IDs for unambiguous models.
+        key,
+        value: duplicates.has(m.id) ? key : m.id,
+        shortLabel: m.displayName,
+        provider: m.providerId ? providerNames.get(m.providerId) ?? m.providerId : agentName,
+        disabled: !available,
+        label: available ? label : `${label}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
+      };
+    });
+  }, [textModels, providers, localAgents, selectedAgentId, locale]);
+  const defaultId = modelOptions.find(option => option.key === defaultKey)?.value ?? '';
+  const accountKey = accountStatus?.signedIn ? accountStatus.userId || 'cloud' : 'local';
   const noModels = locale === 'zh-CN' ? '暂无可用模型，请在设置中检查模型配置。' : 'No models available. Check model settings.';
   const zipInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleComposerLaunch = async () => {
     const finalPrompt = prompt.trim();
     if (busy || !finalPrompt) return;
+    const { userSettings } = useAppStore.getState();
+    const options = {
+      permissionMode: userSettings.permissionMode ?? 'auto',
+      reasoning: userSettings.defaultAgent?.reasoning,
+    };
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
         modal: {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
-            prompt: finalPrompt,
+            draft: { content: finalPrompt, mode: 'auto', ...options },
             agentId: selectedAgentId,
-            modelId: selectedModelId || undefined,
+            onAccepted: () => setPrompt(''),
           },
         },
       });
       return;
     }
+    if (!canUseModel()) return;
     if (!selectedModelId) return pushToast(noModels, 'warning');
     setCreating(true);
     try {
@@ -72,6 +116,7 @@ export function HomeView() {
         description: finalPrompt,
         initialPrompt: finalPrompt,
         launchAgent: true,
+        ...options,
         agentId: selectedAgentId,
         modelId: selectedModelId,
       });
@@ -134,12 +179,12 @@ export function HomeView() {
                   icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
                 />
               } />
-              <DropdownContent placement="bottom-start" positionerClassName="otv-od-positioner">
+              <DropdownContent container={use(PortalContainer)} placement="bottom-start" positionerClassName="otv-od-positioner">
                 <DropdownItem data-testid="link-folder-btn" onClick={() => openModal('link-folder')}>
                   <FolderOpen size={15} aria-hidden="true" />{t.home.linkFolder}
                 </DropdownItem>
-                <DropdownItem data-testid="home-import-zip" onClick={() => zipInputRef.current?.click()}>
-                  <FileArchive size={15} aria-hidden="true" />{t.home.importZip}
+                <DropdownItem data-testid="home-import-zip" disabled={!!importing} onClick={() => zipInputRef.current?.click()}>
+                  <FileArchive size={15} aria-hidden="true" />{importing ? `ZIP · ${importing.progress}%` : t.home.importZip}
                 </DropdownItem>
               </DropdownContent>
             </Dropdown>
@@ -172,23 +217,17 @@ export function HomeView() {
               size="sm"
               variant="ghost"
               icon={<Box size={15} aria-hidden="true" />}
-              searchableModel
-              value={selectedModelId}
-              onValueChange={setSelectedModelId}
+              searchableModel={{ defaultId, historyKey: `opentv.home.models.v1:${accountKey}:${selectedAgentId}` }}
+              value={modelOptions.find(option => option.key === selectedKey)?.value ?? ''}
+              onValueChange={value => {
+                const option = modelOptions.find(item => item.value === value);
+                if (option) setSelectedModelId(option.key);
+              }}
               ariaLabel={t.home.model}
               placeholder={noModels}
               disabled={!textModels.some(isModelAvailable)}
               testId="home-model"
-              options={textModels.map((m) => {
-                const available = isModelAvailable(m);
-                const baseLabel = m.priceLabel ? `${m.displayName} (${m.priceLabel})` : m.displayName;
-                return {
-                  value: m.id,
-                  shortLabel: m.displayName,
-                  disabled: !available,
-                  label: available ? baseLabel : `${baseLabel}${locale === 'zh-CN' ? ' · 不可用' : ' · Unavailable'}`,
-                };
-              })}
+              options={modelOptions}
             />
           </div>
           <IconButton type="button" variant="primary" size="sm" className="rounded-full"
@@ -200,7 +239,7 @@ export function HomeView() {
         </div>
       </section>
 
-      {isHostChromeMode() && (
+      {!use(PortalContainer) && isHostChromeMode() && (
         <div className="otv-home-actions">
           <Button type="button" variant="secondary" size="sm" data-testid="new-canvas-card"
             disabled={busy} onClick={() => void handleQuickNew()} icon={<SquarePen size={15} aria-hidden="true" />}>

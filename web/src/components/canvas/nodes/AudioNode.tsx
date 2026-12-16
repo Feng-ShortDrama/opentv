@@ -5,7 +5,9 @@ import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
-import { useAppStore } from '@/store/useAppStore';
+import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
+import { audioEditorPrompt } from '@shared/node-validation';
+import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { NodeFrame } from './NodeFrame';
 
 const WAVE_BARS = [9, 17, 13, 22, 16, 25, 14, 19, 11, 21, 15, 18, 10, 16, 12, 20];
@@ -33,13 +35,16 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     ? api.getAssetFileUrl(activeProjectId, output)
     : '';
 
+  const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model, nodeData.providerId));
+  const mode = model?.supportedModes?.length === 1 ? model.supportedModes[0] : nodeData.mode;
   const modeLabel =
-    nodeData.mode === 'text-to-music'
+    mode === 'text-to-music'
       ? 'BGM'
-      : nodeData.mode === 'text-to-sfx'
+      : mode === 'text-to-sfx' || mode === 'text-to-sound-effects'
         ? 'SFX'
         : 'TTS';
-  const eyebrowRight = [modeLabel, nodeData.voiceId || nodeData.speakerVoice].filter(Boolean).join(' · ');
+  const voice = modeLabel === 'TTS' && resolveSpeechVoice(model, nodeData.speakerVoice || nodeData.voiceId);
+  const eyebrowRight = voice ? `${modeLabel} · ${speechVoiceLabel(voice, isZh)}` : modeLabel;
 
   const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
@@ -131,7 +136,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <Volume2 size={13} className="otv-subtle" style={{ marginLeft: 'var(--od-space-4)' }} />
           </div>
           <div className="otv-audio-dialogue">
-            {nodeData.dialogueText || nodeData.prompt || (isZh ? '选中后在下方输入台词或音效描述…' : 'Enter dialogue or SFX prompt below…')}
+            {audioEditorPrompt(nodeData) || (isZh ? '选中后在下方输入台词或音效描述…' : 'Enter dialogue or SFX prompt below…')}
           </div>
         </div>
       )}
