@@ -5,6 +5,7 @@ import {
   missingAccountModelMessage,
   missingAccountRequirement,
   requiresSpecializedModel,
+  resolveUnsupportedMediaFallback,
 } from '../../shared/account-models.ts';
 import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -14,6 +15,7 @@ import {
   inferModeFromModelId,
   isModelAvailable,
   openDesignModelSupportsRequest,
+  pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../../shared/model-capabilities.ts';
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
@@ -56,7 +58,11 @@ export async function normalizeCanvasMedia(service: ProviderService, nodes: Canv
 }
 
 // Take one snapshot before entering a canvas mutation. Never run or change existing nodes.
-export async function loadGraphModels(service: ProviderService, inputs: Partial<CanvasNodeData>[] = []) {
+export async function loadGraphModels(
+  service: ProviderService,
+  inputs: Partial<CanvasNodeData>[] = [],
+  opts: { allowFallbackOnly?: boolean } = {},
+) {
   const providers = await service.listProviders();
   const hasOpenDesignProvider = providers.some(p => p.kind === 'opendesign-account' && p.enabled);
   const atlasHasKey = providers.some(p => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
@@ -69,13 +75,19 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
       : false;
   const account = !atlasHasKey && hasOpenDesignProvider && signedIn;
   const loadAccountCatalog = account || (hasOpenDesignProvider && signedIn && wantsOpenDesignPin);
-  if (!loadAccountCatalog && !inputs.length) return;
-  const { models, warnings } = loadAccountCatalog ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
-    : { models: [], warnings: [] };
+  if (!loadAccountCatalog && !inputs.length && !opts.allowFallbackOnly) return;
+  const { models, warnings } = loadAccountCatalog
+    ? await service.listModelsWithWarnings({ providerId: 'opendesign-account' })
+    : opts.allowFallbackOnly
+      ? await service.listModelsWithWarnings()
+      : { models: [], warnings: [] };
+  const hasProviderCatalogFailure = warnings.some(
+    w => w.code === 'provider_catalog_failed' || w.code === 'media_catalog_failed',
+  );
   const select = await loadMedia(service, providers, inputs, loadAccountCatalog ? models : undefined);
   const defaults = account ? (await service.getUserSettings()).defaultModels : undefined;
 
-  function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true) {
+  function bind(type: NodeType, data: Partial<CanvasNodeData>, allowAlternative = true, allowUnsupportedExternal = false) {
     if (type === 'audio' && data.providerId) {
       const provider = providers.find(item => item.id === data.providerId);
       if (provider?.kind === 'openai-compatible' || isArkProvider(data.providerId, '')) {
@@ -89,19 +101,54 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
         return;
       }
     }
-    if (!account) return;
+    if (!account) {
+      if (
+        allowUnsupportedExternal &&
+        allowAlternative &&
+        !hasProviderCatalogFailure &&
+        (type === 'image' || type === 'video')
+      ) {
+        const fallback = resolveUnsupportedMediaFallback(type, data, {
+          models,
+          providers,
+          signedIn,
+          allowAtlasCloudProvider: true,
+        });
+        if (fallback) Object.assign(data, fallback);
+      }
+      return;
+    }
     const modality = accountModality(type, data);
     if (!modality) return;
     const candidates = accountCandidates(models, modality, data);
-    const requested = data.model ?? '';
+    const requested = data.model?.trim() ?? '';
+    // Never silently replace an explicit opendesign:* pin if missing from the current workspace catalog.
+    if (requested.startsWith('opendesign:')) {
+      const exact = candidates.find(
+        m => m.id === requested || m.aliases?.some(alias => alias.toLowerCase() === requested.toLowerCase()),
+      );
+      if (!exact) return;
+      Object.assign(data, { model: exact.id, providerId: exact.providerId });
+      if (type === 'audio' && exact.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(exact).length) return;
+      Object.assign(data, reconcileNodeParamsForModel(type, data, exact));
+      return;
+    }
     const match = modality === 'audio' && !allowAlternative
       ? candidates.find(model => model.id === requested && model.providerId === data.providerId)
       : matchAccountPreset(requested, modality, candidates, data.mode);
-    // Only substitute a different family for new Atlas presets, never an explicit custom model.
+    // Only substitute a different family for new Atlas presets (or unsupported template models when allowed).
     if (!match && (!allowAlternative || requiresSpecializedModel(data))) return;
-    if (!match && requested && (modality === 'audio' || (data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
-    const target = match ?? candidates.find(m => m.id === defaults?.[modality])
-      ?? candidates.find(m => m.isDefault) ?? candidates[0];
+    if (!match && requested && (modality === 'audio' || (!allowUnsupportedExternal && data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;
+    const target =
+      match ??
+      (modality === 'image' || modality === 'video'
+        ? pickPreferredOpenDesignModel(modality, candidates, {
+            preferredModelId: defaults?.[modality],
+            mode: data.mode,
+          })
+        : candidates.find(m => m.id === defaults?.[modality]) ??
+          candidates.find(m => m.isDefault) ??
+          candidates[0]);
     if (!target) return;
     Object.assign(data, { model: target.id, providerId: target.providerId });
     if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;

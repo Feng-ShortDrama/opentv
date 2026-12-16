@@ -132,11 +132,6 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <span className="otv-empty-stage-glyph" aria-hidden="true">
               <ImageIcon size={50} strokeWidth={1.25} />
             </span>
-            {nodeData.prompt && (
-              <div className="otv-media-empty-prompt" data-has-prompt="true">
-                {nodeData.prompt}
-              </div>
-            )}
           </div>
 
           <div className="otv-empty-try-section nodrag">
