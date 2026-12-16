@@ -17,7 +17,6 @@ import { AllToolsDrawer } from './AllToolsDrawer';
 import { AssetLibraryDrawer } from './AssetLibraryDrawer';
 import { MaterialSquareDrawer } from './MaterialSquareDrawer';
 import { NodeListDrawer } from './NodeListDrawer';
-import '../canvas/workspace-panels.css';
 import { LazyStyle } from '../common/LazyStyle';
 import floatingDrawersCss from './floating-drawers.css?inline';
 

@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import {
   buildOptimizeSystemPrompt,
   optimizeNodePrompt,
+  translateNodePrompt,
 } from '../server/prompt-optimizer.ts';
 import { getDefaultNodeDimensions } from '../shared/canvas-graph.ts';
+import { getEmptyMediaNodeLayout } from '../shared/media-node-layout.ts';
+import { getModelPresentation } from '../shared/model-presentation.ts';
+import {
+  IMAGE_SCENARIO_PRESETS,
+  IMAGE_SCENARIO_SECTIONS,
+  applyImageScenarioToPrompt,
+} from '../shared/image-scenarios.ts';
+import { CURATED_MODELS } from '../shared/model-presets.ts';
 
 describe('prompt-optimizer', () => {
   it('builds scenario-specific system prompts for every node type', () => {
@@ -102,5 +111,99 @@ describe('prompt-optimizer', () => {
     assert.equal(getDefaultNodeDimensions('stage3d').width, 424);
     assert.ok(getDefaultNodeDimensions('text').width >= 360);
     assert.ok(getDefaultNodeDimensions('director').width >= 420);
+  });
+
+  it('preserves bracketed @[...] mentions during optimize and translate', async () => {
+    const optRes = await optimizeNodePrompt(
+      {
+        async generateText() {
+          return {
+            text: 'Slow cinematic push-in across rain-slicked street.',
+            model: 'test-llm',
+          };
+        },
+      },
+      {
+        prompt: '@[20261215-221809] 让画面缓缓推进',
+        nodeType: 'video',
+        mode: 'image-to-video',
+        locale: 'zh-CN',
+      },
+    );
+    assert.ok(optRes.optimizedPrompt.includes('@[20261215-221809]'));
+
+    const trRes = await translateNodePrompt(
+      {
+        async generateText() {
+          return {
+            text: '@[20261215-221809] Slowly push the camera forward through the misty courtyard.',
+            model: 'test-llm',
+          };
+        },
+      },
+      {
+        prompt: '@[20261215-221809] 镜头缓缓推进穿过雾气庭院。',
+        nodeType: 'video',
+      },
+    );
+    assert.equal(trRes.source, 'llm');
+    assert.equal(trRes.targetLang, 'en');
+    assert.ok(trRes.translatedPrompt.includes('@[20261215-221809]'));
+
+    const unavailableRes = await translateNodePrompt(null, {
+      prompt: 'A quiet winter lake at dusk',
+    });
+    assert.equal(unavailableRes.source, 'unavailable');
+    assert.equal(unavailableRes.targetLang, 'zh');
+  });
+
+  it('uses horizontal rectangle for empty image node and square for empty video node', () => {
+    const emptyImg = getEmptyMediaNodeLayout('image');
+    const emptyVid = getEmptyMediaNodeLayout('video');
+    assert.equal(emptyImg.width, 420);
+    assert.equal(emptyImg.cssAspect, '16 / 10');
+    assert.equal(emptyVid.width, 320);
+    assert.equal(emptyVid.cssAspect, '1 / 1');
+  });
+
+  it('provides tags, ETA seconds, audio & transparent metadata for models', () => {
+    const gptImage26 = CURATED_MODELS.find((m) => m.id.includes('gpt-image-2.6'))!;
+    assert.ok(gptImage26);
+    const gptMeta = getModelPresentation(gptImage26);
+    assert.ok(gptMeta.estimatedSeconds > 0);
+    assert.equal(gptMeta.supportsTransparentBg, true);
+    assert.ok(gptMeta.tags.length > 0);
+
+    const seedream55Meta = getModelPresentation({
+      id: 'opendesign:seedream-5.5',
+      name: 'Seedream 5.5',
+      displayName: 'Seedream 5.5',
+      providerId: 'opendesign',
+      providerKind: 'opendesign-account',
+      modality: 'image',
+      categories: ['TEXT-TO-IMAGE'],
+      costTier: 'standard',
+    });
+    assert.equal(seedream55Meta.supportsTransparentBg, true);
+    assert.equal(seedream55Meta.etaLabel, '20s');
+
+    const happywan = CURATED_MODELS.find((m) => m.id.includes('happywan'))!;
+    assert.ok(happywan);
+    const happywanMeta = getModelPresentation(happywan);
+    assert.equal(happywanMeta.audioCapability, 'toggle');
+    assert.match(happywanMeta.etaLabel, /^\d+s$/);
+  });
+
+  it('exposes all 15 image scenario presets across 4 sections and composes prompt safely', () => {
+    assert.equal(IMAGE_SCENARIO_SECTIONS.length, 4);
+    assert.equal(IMAGE_SCENARIO_PRESETS.length, 15);
+    const composed = applyImageScenarioToPrompt(
+      'cyberpunk heroine',
+      'character-3-view',
+      'transparent',
+    );
+    assert.match(composed, /character turnaround reference sheet/i);
+    assert.match(composed, /cyberpunk heroine/);
+    assert.match(composed, /transparent background/i);
   });
 });

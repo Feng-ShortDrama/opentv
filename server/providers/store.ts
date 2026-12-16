@@ -169,6 +169,7 @@ export interface ImageGenerationRequest {
   negativePrompt?: string;
   aspectRatio?: string;
   resolution?: string;
+  background?: 'auto' | 'opaque' | 'transparent';
   outscale?: number;
   mode?: string;
   referenceImages?: Array<string | Buffer>;
@@ -2676,6 +2677,7 @@ export class ProviderService {
         prompt: req.prompt,
         aspectRatio: req.aspectRatio,
         resolution: req.resolution,
+        background: req.background,
         referenceImages: req.referenceImages,
         idempotencyKey: req.idempotencyKey,
         onProgress: req.onProgressUpdate,
@@ -3402,6 +3404,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       negativePrompt?: string;
       aspectRatio?: string;
       resolution?: string;
+      background?: 'auto' | 'opaque' | 'transparent';
       outscale?: number;
       imagePaths?: string[];
       consistencyImagePaths?: string[];
@@ -3423,6 +3426,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         negativePrompt: input.negativePrompt,
         aspectRatio: input.aspectRatio,
         resolution: input.resolution,
+        background: input.background,
         outscale: input.outscale,
         mode: input.mode,
         referenceImages: input.imagePaths,

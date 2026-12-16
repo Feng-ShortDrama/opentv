@@ -5,12 +5,12 @@
 /* ==================== Node Empty States (LibTV-Inspired) ==================== */
 .otv-media-empty.otv-media-empty-rich {
   max-height: none;
-  min-height: 240px;
+  min-height: 220px;
   height: auto;
-  padding: var(--od-space-24) var(--od-space-28);
+  padding: var(--od-space-20) var(--od-space-24);
   align-items: stretch;
   justify-content: space-between;
-  gap: var(--od-space-16);
+  gap: var(--od-space-12);
   text-align: left;
 }
 
@@ -114,37 +114,44 @@
 }
 
 .otv-empty-try-row.otv-empty-try-row {
+  position: relative;
   display: flex;
   align-items: center;
   width: 100%;
   max-width: 100%;
-  height: 30px;
+  height: 28px;
   padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-sm);
   background: transparent;
   border: 1px solid transparent;
   color: var(--otv-text-2);
-  font-size: var(--od-text-md);
+  font-size: var(--od-text-sm);
   font-weight: 500;
   justify-content: flex-start;
   gap: var(--od-space-8);
   text-align: left;
   min-width: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.otv-empty-try-row svg {
+  flex-shrink: 0;
 }
 
 .otv-empty-try-row.otv-empty-try-row:hover {
-  background: var(--otv-surface-2);
+  background: var(--otv-hover);
   color: var(--otv-text-1);
 }
 
 .otv-empty-try-row.otv-empty-try-row[data-active="true"] {
-  background: transparent;
+  background: var(--otv-surface-2);
   border-color: transparent;
   color: var(--otv-text-1);
 }
 
 .otv-empty-try-row.otv-empty-try-row[data-active="true"]:hover {
-  background: var(--otv-surface-2);
+  background: var(--otv-hover);
 }
 
 .otv-empty-try-label {
@@ -164,7 +171,12 @@
 }
 
 .otv-empty-try-row:hover .otv-empty-try-arrow {
-  opacity: 0.78;
+  opacity: 0.9;
+  transform: translateX(2px);
+}
+
+.otv-empty-try-row[data-active="true"] .otv-empty-try-arrow {
+  opacity: 0.55;
 }
 
 .otv-audio-empty.otv-audio-empty-rich {
@@ -195,6 +207,17 @@
   display: flex;
   gap: var(--od-space-6);
   min-width: 0;
+}
+
+.otv-dock-visual-strip[data-cols="5"] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--od-space-8);
+}
+
+.otv-dock-visual-strip[data-cols="5"] .otv-dock-visual-card.otv-dock-visual-card {
+  height: 48px;
+  padding: 0 var(--od-space-10) 0 var(--od-space-8);
+  gap: var(--od-space-8);
 }
 
 .otv-dock-visual-card.otv-dock-visual-card {
