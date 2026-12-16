@@ -401,11 +401,10 @@ export class ProjectStore {
   }
 
   // The server and standalone MCP share files but have independent queues.
-  // Lock the directory because project.json is atomically replaced on each write.
-  private async withProjectFileLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  private async withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
     let lost: Error | undefined;
-    const release = await lockfile.lock(root, {
-      lockfilePath: path.join(root, '.project.lock'),
+    const release = await lockfile.lock(file, {
+      realpath: false, // Both metadata files can be created or atomically replaced.
       stale: 15_000,
       retries: { retries: 90, minTimeout: 20, maxTimeout: 250, randomize: true },
       onCompromised: error => { lost = error; },
@@ -423,7 +422,7 @@ export class ProjectStore {
     const key = sanitizeId(projectId);
     const prev = this.projectLocks.get(key) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () =>
-      this.withProjectFileLock(await this.resolveProjectRoot(key), fn),
+      this.withFileLock(path.join(await this.resolveProjectRoot(key), 'project.json'), fn),
     );
     const tracked = next.then(
       () => undefined,
@@ -476,9 +475,16 @@ export class ProjectStore {
     }
   }
 
-  private async writeLinkedRecords(records: LinkedProjectRecord[]): Promise<void> {
+  // Always acquire the registry after the project, including when unlinking.
+  private async updateLinkedRecords(id: string, rootDir?: string): Promise<void> {
     await this.ensureRoot();
-    await writeJsonAtomic(this.linkedRegistryPath, records);
+    await this.withFileLock(this.linkedRegistryPath, async () => {
+      const linked = await this.readLinkedRecords();
+      const records = linked.filter(item => item.id !== id && (!rootDir || item.rootDir !== rootDir));
+      if (rootDir) records.push({ id, rootDir });
+      else if (records.length === linked.length) return;
+      await writeJsonAtomic(this.linkedRegistryPath, records);
+    });
   }
 
   async reserveImportRoot(archiveId: string): Promise<{ id: string; rootDir: string }> {
@@ -683,15 +689,16 @@ export class ProjectStore {
     projectId: string,
     opts: { deleteFiles?: boolean } = {},
   ): Promise<void> {
-    const project = await this.getProject(projectId);
-    const linked = await this.readLinkedRecords();
-    const isLinked = linked.some((item) => item.id === project.id);
-    if (isLinked) {
-      await this.writeLinkedRecords(linked.filter((item) => item.id !== project.id));
-    }
-    if (!project.linkedExternal || opts.deleteFiles) {
-      await rm(project.rootDir, { recursive: true, force: true });
-    }
+    await this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      await this.updateLinkedRecords(project.id);
+      if (!project.linkedExternal || opts.deleteFiles) {
+        // Make the project unresolvable before recursive removal reaches the
+        // lock directory. proper-lockfile tolerates an already removed lock.
+        await rm(path.join(project.rootDir, 'project.json'), { force: true });
+        await rm(project.rootDir, { recursive: true, force: true });
+      }
+    });
   }
 
   async linkFolder(
@@ -712,7 +719,7 @@ export class ProjectStore {
       throw new Error(`Path is not a directory: ${resolvedDir}`);
     }
 
-    return this.withProjectFileLock(resolvedDir, () => this.linkFolderUnlocked(resolvedDir, opts));
+    return this.withFileLock(path.join(resolvedDir, 'project.json'), () => this.linkFolderUnlocked(resolvedDir, opts));
   }
 
   private async linkFolderUnlocked(
@@ -834,12 +841,7 @@ export class ProjectStore {
     await this.ensureProjectLayout(resolvedDir);
     if (newCanvasPath) await writeNewCanvas(newCanvasPath, canvas);
     await writeJsonAtomic(metaPath, project);
-    const linked = await this.readLinkedRecords();
-    const filtered = linked.filter(
-      (item) => item.id !== project.id && item.rootDir !== resolvedDir,
-    );
-    filtered.push({ id: project.id, rootDir: resolvedDir });
-    await this.writeLinkedRecords(filtered);
+    await this.updateLinkedRecords(project.id, resolvedDir);
 
     return { project, canvas: attachCanvasRevision(canvas) };
   }

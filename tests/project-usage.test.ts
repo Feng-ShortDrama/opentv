@@ -120,3 +120,35 @@ for (const parallel of [true, false]) {
     assert.deepEqual(await usage(), expected);
   });
 }
+
+test('project deletion waits for accounting and leaves no partial project', async t => {
+  const { store, ids, root } = await setup(t);
+  const mcp = new ProjectStore(root);
+  const [updated] = await Promise.all([
+    store.addProjectCost(ids[0], 0.0006),
+    store.deleteProject(ids[0]),
+  ]);
+  assert.equal(updated.totalCostUsd, 0.0006);
+  assert.deepEqual(await mcp.listProjects(), []);
+  await assert.rejects(mcp.addProjectCost(ids[0], 0.0002), /Project not found/);
+});
+
+test('independent stores preserve concurrent folder registrations and unlinks', async t => {
+  const { root, store } = await setup(t);
+  const mcp = new ProjectStore(root);
+  const external = await mkdtemp(path.join(os.tmpdir(), 'opentv-linked-'));
+  t.after(() => rm(external, { recursive: true, force: true }));
+  const [a, b] = await Promise.all([
+    store.linkFolder(path.join(external, 'a')),
+    mcp.linkFolder(path.join(external, 'b')),
+  ]);
+  assert.equal(await store.resolveProjectRoot(a.project.id), a.project.rootDir);
+  assert.equal(await store.resolveProjectRoot(b.project.id), b.project.rootDir);
+  const [, c] = await Promise.all([
+    store.deleteProject(a.project.id),
+    mcp.linkFolder(path.join(external, 'c')),
+  ]);
+  await assert.rejects(store.resolveProjectRoot(a.project.id), /Project not found/);
+  assert.equal(await store.resolveProjectRoot(b.project.id), b.project.rootDir);
+  assert.equal(await store.resolveProjectRoot(c.project.id), c.project.rootDir);
+});
