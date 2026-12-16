@@ -1,3 +1,4 @@
+import { versionOf } from '../../shared/desktop-version.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,22 +20,10 @@ type Release = {
 
 export const sums = 'SHA256SUMS.txt';
 
-export const releaseTag = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
-
-export function versionOf(tag: string) {
-  if (!releaseTag.test(tag)) throw new Error('Invalid release tag');
-  return tag.replace(/^v/, '');
-}
+export { releaseTag, versionOf } from '../../shared/desktop-version.ts';
 
 export function channelOf(release: Pick<Release, 'tag_name' | 'prerelease'>) {
   return release.prerelease || release.tag_name.includes('-') ? 'test' : 'stable';
-}
-
-// Only validated assets from the draft assembler or release manifest reach this plan.
-// Keep the checksum index until last so an interrupted cleanup can resume.
-export function prunePlan<T extends { name: string }>(assets: T[]) {
-  return assets.filter(asset => !asset.name.endsWith('.cdx.json') && !platforms.some(p => asset.name.endsWith(p.suffix)))
-    .sort((a, b) => Number(a.name === sums) - Number(b.name === sums));
 }
 
 export function inspectRelease(release: Release, origin = 'https://releases.open-design.ai') {
@@ -77,7 +66,7 @@ export function plan(release: Release, origin?: string) {
   return manifest;
 }
 
-export type Manifest = ReturnType<typeof plan>;
+export type Manifest = ReturnType<typeof plan> & { minVersion?: string; revokedVersions?: string[] };
 
 export async function sha256(path: string) {
   const hash = createHash('sha256');

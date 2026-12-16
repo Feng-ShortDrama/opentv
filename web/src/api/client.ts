@@ -1317,7 +1317,12 @@ export const api = {
     );
   },
 
+  async cancelLocalH3(): Promise<{ cancelled: boolean }> {
+    return request('/local-h3/cancel', { method: 'POST', body: '{}' });
+  },
+
   async startLocalH3(input?: {
+    modelFolder?: string;
     mirror?: 'default' | 'cn';
     engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
     port?: number;
@@ -1340,11 +1345,17 @@ export const api = {
     });
   },
 
+  async stopLocalH3(): Promise<{ stopped: boolean }> {
+    return request('/local-h3/stop', { method: 'POST' });
+  },
+
   async getLocalH3Logs(): Promise<{
+    managed: boolean;
     running: boolean;
     pid?: number;
     exitCode: number | null;
-    failureReason?: 'disk' | 'sdk' | 'build';
+    cancellable?: boolean;
+    failureReason?: 'disk' | 'cancelled';
     command?: string;
     logPath: string;
     startedAt?: string;

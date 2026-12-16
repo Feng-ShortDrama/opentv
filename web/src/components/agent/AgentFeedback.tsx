@@ -29,6 +29,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   const openSettings = useAppStore((s) => s.openSettings);
   const copy = getTranslations(locale).agentFeedback;
   const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
+  const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const isBillingError = error.code === 'tier_limit_exceeded' || error.code === 'insufficient_balance';
   const isAuthError = error.code === 'not_signed_in';
   const hookId =
@@ -41,7 +42,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
           : null;
   const [viewKey] = useState<string>(() => `agent_error:${error.code}:${entryId}`);
   useElementViewed(
-    Boolean(hookId),
+    Boolean(hookId) && (!isBillingError || pricingEnabled),
     hookId ? viewKey : null,
     'agent_error',
     isAuthError ? 'signin_cta' : 'paywall_cta',

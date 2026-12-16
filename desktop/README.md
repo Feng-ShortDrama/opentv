@@ -24,6 +24,23 @@ in `resources/app-server` alongside the web build and skills. No system
 Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
 can fall back to Electron in Node mode while the installation is available.
 
+## Sidecar networking
+
+At startup, Electron resolves the active API host's HTTP and HTTPS routes
+through the default session, including system PAC settings. The local server
+uses this snapshot for outbound requests. Restart the app after changing the
+proxy. A PAC script that selects different routes by destination cannot be
+fully represented by environment variables. Only HTTP and HTTPS proxies are
+supported. The address-pinned video importer keeps its direct connections.
+
+Explicit `HTTP_PROXY` and `HTTPS_PROXY` values take priority. `NO_PROXY`
+combines OS exceptions with shell exclusions and always bypasses loopback.
+Set `OPENTV_NO_SYSTEM_PROXY=1` to skip automatic discovery and keep the
+shell settings. The sidecar trusts the system certificate store by default.
+Set `OPENTV_NO_SYSTEM_CA=1` to disable that trust or `NODE_EXTRA_CA_CERTS`
+to supply a PEM bundle. Vela and agent subprocesses inherit these variables.
+Support for them depends on each tool's runtime.
+
 ## API environment
 
 The **Desktop candidates** workflow defaults to `api_env=prod`. Release
@@ -35,8 +52,11 @@ payments. **Settings → General → API environment** lets you switch after
 confirmation. **Prod can incur real charges.** Switching saves the canvas,
 interrupts active tasks and restarts the app. The candidate remembers your
 selection, requires a new login on every switch, and keeps its Vela session,
-settings and browser storage separate from release builds. Auto-update is
-disabled for these candidates to prevent replacement by a production build.
+settings and browser storage separate from release builds. Signed release builds default to
+`update_channel=auto`, selecting test for the test API and stable for prod.
+You can also select test with prod. The test API cannot select stable.
+The test feed uses its own Electron profile, logs and updater cache.
+Use a separate machine or VM because the installer identity is shared.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
@@ -129,6 +149,8 @@ The OpenH264 video bitrate is limited to 0.5–50 Mbps.
 
 ## Headless verification
 
+See [installed desktop checks](e2e/README.md) for the shared Playwright suite, NSIS and DMG lifecycle, and controlled upgrades.
+
 Use a Linux host with Electron's shared libraries (including GTK 3, NSS
 and ALSA). The smoke test uses Chromium's headless Ozone backend, a
 temporary home and an empty PATH. It checks the packaged renderer, folder
@@ -177,29 +199,30 @@ a tolerance of four levels for H.264 compression.
 
 Production builds check the stable R2 feed after the first window loads,
 every four hours and 30 seconds after waking from sleep. Background failures
-are silent. Development and test-environment builds never check the feed.
+are silent. Development builds and packages with `update_channel=none` skip checks.
 
 - Developer ID signed Macs and installed Windows NSIS builds download
   updates in the background. A silent notification appears once per
-  version when ready. Later checks leave the staged version in place
-  until exit. Quit normally to install the update, or click the
+  version when ready. A changed or withdrawn offer invalidates the download.
+  Installation requires a fresh online check. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Once a background update is verified,
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
 - OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
-  to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+  to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
   then updates an original `OpenTV.app` in place and treats a fresh
   `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
   Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
   alongside the regular `OpenDesign TV Helper` so an existing Agent can run
   `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
-- The per-user Windows installer runs silently on exit. Until publisher
-  verification is configured, Windows trusts the stable HTTPS feed and
-  checks the installer against its SHA-512 digest. Anyone able to replace
-  both the feed and installer can distribute a matching update.
+- The per-user Windows installer runs silently on exit. For new downloads,
+  electron-updater checks the SHA-512 digest and verifies the Authenticode
+  signer against `publisherName` in the installed `resources/app-update.yml`.
+  Older clients without that field gain the signer check only after upgrading.
+  Every check disables downgrades, including when the feed points to 0.1.0.
 - Portable Windows and Linux AppImage builds only prompt. Opening the
   fixed R2 installer link, deferring, or skipping a version does not
   trigger automatic installation. Unpacked Linux builds skip checks.
@@ -209,6 +232,12 @@ You can also search Settings for “updates”. The custom Windows title bar
 has no visible native Help menu. On macOS and Linux, use **Settings → About**
 or select **Check for Updates…** in the macOS application menu or Linux Help
 menu. About shows the running desktop version until you restart.
+
+Below the minimum supported version, the app waits for generation and agent
+turns to finish, leaving the canvas available to review or cancel work. Once
+idle it prompts for a save and restart, manual download or quit. A withdrawn
+offer, offline check or failed verification cancels a requested restart and
+leaves the window and local service running.
 
 A manual check shares any pending background request,
 reports the current version or a brief failure reason, and offers **Restart
@@ -338,7 +367,31 @@ Trusted third-party files retain their signatures and must match their
 pre-install SHA-256 hashes. OpenDesign TV, its bundled tools and the NSIS installer
 and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
 and a timestamp issued under `Certum Timestamping 2021 CA`.
-Also check the UAC publisher on a clean Windows 11 VM.
+The signed candidate job runs `scripts/windows-signing/Verify-Installer.ps1`
+after packaging. It installs the NSIS package and compares the signer CN
+with both `resources/app-update.yml` and the per-user uninstall Publisher.
+Builder 26.18.1 reads `win.signtoolOptions.publisherName` for the custom hook.
+If the CN changes, ship a transition release signed by the current signer
+with both reviewed names in the list. Update the exact-list assertion in
+`verify-windows-publisher.mjs` and the tests before switching certificates.
+
+#### Signed Windows update acceptance
+
+1. Check that the signed candidate job passed the installer verification step.
+   On a clean Windows 11 VM, inspect the UAC dialog and cancel it. Expect
+   **OpenDesign TV** and **上海智启心源人工智能科技有限公司**. Install per user and
+   confirm the same publisher in Installed apps.
+2. Start from a signed release-profile build that already contains the pin.
+   Test-profile builds disable updates. In an isolated VM, serve the stable
+   HTTPS URL through a trusted local test proxy with no production writes.
+   Save a clean snapshot before launch. Serve a higher signed version with
+   its version-relative setup file, block map and matching `latest.yml`.
+   Check for updates in Settings, restart and verify the new version.
+3. Restore the snapshot for each negative case. Serve an unsigned or
+   differently signed installer with its own correct SHA-512 and size.
+   Expect a download failure, no restart offer and no installation on quit.
+   Serve an older signed version and confirm the app reports it is current
+   without downloading the installer.
 
 #### Manual fallback on Windows
 

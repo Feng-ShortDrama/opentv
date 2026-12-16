@@ -74,11 +74,8 @@ import {
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
-import {
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
-  runLocalH3Doctor,
-} from '../providers/local-video.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../providers/h3-install.ts';
+import { runLocalH3Doctor } from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -107,14 +104,16 @@ function buildStudioPreviewUrl(
 ): string {
   if (opts.projectId) {
     const base = `${origin}/projects/${encodeURIComponent(opts.projectId)}/canvas`;
-    return opts.canvasId ? `${base}?canvasId=${encodeURIComponent(opts.canvasId)}` : base;
+    return opts.canvasId
+      ? `${base}/${encodeURIComponent(opts.canvasId)}?canvasId=${encodeURIComponent(opts.canvasId)}`
+      : base;
   }
   const viewPaths: Record<string, string> = {
     home: '/',
     projects: '/projects',
     assets: '/assets',
     plugins: '/plugins',
-    featured: '/community/featured',
+    featured: '/featured',
     settings: '/settings/providers',
     canvas: '/',
   };
@@ -123,14 +122,20 @@ function buildStudioPreviewUrl(
 
 function openExternalBrowserDetached(url: string): boolean {
   try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const safeUrl = parsed.toString();
     const isWin = process.platform === 'win32';
     const isMac = process.platform === 'darwin';
-    const cmd = isMac ? 'open' : isWin ? 'cmd' : 'xdg-open';
-    const args = isWin ? ['/c', 'start', '', url] : [url];
+    const cmd = isMac ? 'open' : isWin ? 'rundll32.exe' : 'xdg-open';
+    const args = isWin ? ['url.dll,FileProtocolHandler', safeUrl] : [safeUrl];
     const child = spawn(cmd, args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+    });
+    child.on('error', () => {
+      // Ignore ENOENT (e.g. headless Linux without xdg-open) so the server never crashes.
     });
     child.unref();
     return true;
@@ -3267,13 +3272,32 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { view, studioUrl },
       });
 
+      let desktopIpcSent = false;
+      if (process.env.OPENTV_DESKTOP_APP === '1' && typeof process.send === 'function') {
+        try {
+          process.send({
+            type: 'opentv:focus-studio',
+            studioUrl,
+            ...(projectId ? { projectId } : {}),
+            ...(canvasId ? { canvasId } : {}),
+            view,
+            activeClients,
+          });
+          desktopIpcSent = true;
+        } catch {
+          // Ignore IPC disconnect when sidecar is shutting down.
+        }
+      }
+
       const isDshHost = process.env.OPENTV_HOST === 'dsh';
       const isHeadlessTest = Boolean(process.env.CI || process.env.NODE_TEST_CONTEXT);
       const shouldOpenOsBrowser =
-        activeClients === 0 && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
+        activeClients === 0 && !desktopIpcSent && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
 
-      let mode: 'in-place-sse' | 'os-browser' | 'url-only' = 'url-only';
-      if (activeClients > 0) {
+      let mode: 'in-place-sse' | 'desktop-focus' | 'os-browser' | 'url-only' = 'url-only';
+      if (desktopIpcSent) {
+        mode = 'desktop-focus';
+      } else if (activeClients > 0) {
         mode = 'in-place-sse';
       } else if (shouldOpenOsBrowser && openExternalBrowserDetached(studioUrl)) {
         mode = 'os-browser';
@@ -3297,27 +3321,28 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_local_h3_status',
     title: 'Check or Start Local MiniMax H3 & Sculta Readiness',
     description:
-      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, GB downloaded, MB/s speed, ETA, and log tail), running endpoints, and Sculta 3D engine availability. Pass action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
+      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, verified download progress and log tail), running endpoints, and Sculta 3D engine availability. Pass action="cancel" to stop setup or action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
     inputShape: {
       refresh: z.boolean().optional(),
       action: z
-        .enum(['status', 'start'])
+        .enum(['status', 'start', 'cancel'])
         .optional()
         .describe('Default "status" (read-only). Pass "start" to launch resumable background MiniMax H3 setup/weight download.'),
       mirror: z
         .enum(['default', 'cn'])
         .optional()
-        .describe('Mirror to use when action="start". "cn" prefers ModelScope domestic CDN with HuggingFace fallback.'),
+        .describe('Mirror to use when action="start". "cn" prefers hf-mirror.com with Hugging Face fallback for FL2VA.'),
       engine: z
         .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
         .optional()
         .describe('Local H3 engine override when action="start" (defaults to "auto").'),
     },
-    handler: async (args) => {
-      const action = args.action === 'start' ? 'start' : 'status';
-      let startedResult: Awaited<ReturnType<typeof launchLocalH3StartScript>> | undefined;
+    handler: async (args, deps) => {
+      const action = args.action;
+      const cancelled = action === 'cancel' ? cancelLocalH3() : undefined;
+      let startedResult: Awaited<ReturnType<typeof startLocalH3>> | undefined;
       if (action === 'start') {
-        startedResult = await launchLocalH3StartScript(REPO_ROOT, {
+        startedResult = startLocalH3(deps.providers, {
           mirror: args.mirror === 'cn' ? 'cn' : 'default',
           engine:
             args.engine === 'freevideo' ||
@@ -3333,6 +3358,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         getScultaStatus(),
       ]);
       return {
+        ...(cancelled !== undefined ? { cancelled } : {}),
         ...(startedResult ? { startResult: startedResult } : {}),
         localH3,
         launch,

@@ -2506,7 +2506,7 @@ button.otv-recent-project:disabled {
 
 .otv-toast-stack {
   position: fixed;
-  top: 94px;
+  top: calc(94px + var(--otv-notice-height, var(--otv-row-1-h)) - var(--otv-row-1-h));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -2530,7 +2530,7 @@ button.otv-recent-project:disabled {
   anchor-name: --otv-toast-origin;
 }
 
-.otv-announcement ~ .otv-toast-stack { --banner-h: var(--otv-row-1-h); }
+.otv-announcement ~ .otv-toast-stack { --banner-h: var(--otv-notice-height, var(--otv-row-1-h)); }
 .otv-row1 ~ .otv-toast-stack { --tabs-h: var(--otv-row-1-h); }
 .otv-row2[data-host-chrome='true'] ~ .otv-toast-stack { --subbar-h: 38px; }
 .otv-app > [role='status'] ~ .otv-toast-stack { --session-h: calc(var(--od-control) + var(--od-space-16) + 1px); }
