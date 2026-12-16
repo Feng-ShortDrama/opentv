@@ -168,3 +168,32 @@ test('upgrade requires successful signing checks for the selected architectures 
   assert.throws(() => verify(job('x64', windows), job('x64', mac)), /Expected signed/);
   assert.throws(() => verify(job('x64', windows), job('arm64', mac, 'failure')), /Expected signed/);
 });
+
+test('desktop previews supply the reusable candidate contract and resolve a valid update channel', () => {
+  const caller = parse(readFileSync(new URL('../.github/workflows/pr-desktop-preview.yml', import.meta.url), 'utf8'));
+  const { inputs, secrets } = workflow.on.workflow_call;
+  const channel = validate.steps.find((s: { id?: string }) => s.id === 'channel');
+  const output = execFileSync('bash', ['-eo', 'pipefail', '-c', channel.run.replace('>> "$GITHUB_OUTPUT"', '')], {
+    encoding: 'utf8', stdio: 'pipe',
+    env: { API_ENV: inputs.api_env.default, UPDATE_CHANNEL: inputs.update_channel?.default ?? '' },
+  });
+  assert.equal(output.trim(), 'channel=none');
+  for (const call of [caller.jobs.build, caller.jobs.contract]) {
+    for (const [name, value] of Object.entries(call.with)) {
+      assert.equal(inputs[name]?.type, typeof value, name);
+    }
+    for (const name of Object.keys(inputs)) {
+      if (inputs[name].required) assert.ok(Object.hasOwn(call.with, name), name);
+    }
+    for (const name of Object.keys(call.secrets ?? {})) assert.ok(Object.hasOwn(secrets, name), name);
+    for (const name of Object.keys(secrets)) {
+      if (secrets[name].required) assert.ok(Object.hasOwn(call.secrets ?? {}, name), name);
+    }
+    const permissions = call.permissions ?? caller.permissions;
+    for (const job of Object.values(workflow.jobs) as { permissions?: Record<string, string> }[]) {
+      for (const [scope, access] of Object.entries(job.permissions ?? workflow.permissions)) {
+        assert.equal(permissions[scope], access, scope);
+      }
+    }
+  }
+});

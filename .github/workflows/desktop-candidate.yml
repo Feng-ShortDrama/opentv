@@ -20,6 +20,12 @@ on:
       api_env:
         type: string
         default: test
+      update_channel:
+        type: string
+        default: none
+      validate_only:
+        type: boolean
+        default: false
       mac_arm64_runner:
         type: string
         default: macos-15
@@ -133,7 +139,7 @@ jobs:
         run: |
           case "$API_ENV/$UPDATE_CHANNEL" in
             prod/auto|prod/stable) channel=stable ;;
-            test/auto|test/test|prod/test) channel=test ;;
+            test/auto|test/test|prod/test) channel='test' ;;
             test/none|prod/none) channel=none ;;
             *) echo "::error::Invalid API environment and update channel combination"; exit 1 ;;
           esac
@@ -194,6 +200,7 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   package:
+    if: ${{ !inputs.validate_only }}
     name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
     environment: >-
