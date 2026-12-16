@@ -19,6 +19,11 @@ on:
         type: choice
         default: prod
         options: [prod, test]
+      update_channel:
+        description: Update feed for signed release-profile builds (independent of API environment)
+        type: choice
+        default: stable
+        options: [stable, test, none]
       mac_arm64_runner:
         description: Apple silicon runner (opentv-macos-arm64 uses self-hosted Mac minis; select macos-15 or macos-26 for GitHub-hosted)
         type: choice
@@ -146,6 +151,7 @@ jobs:
     timeout-minutes: 90
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
+      OPENTV_UPDATE_CHANNEL: ${{ inputs.profile == 'release' && inputs.sign && (matrix.certum || !startsWith(matrix.runner, 'windows')) && inputs.update_channel || 'none' }}
     steps:
       - name: Check Windows signing configuration
         if: runner.os == 'Windows'
@@ -310,6 +316,8 @@ jobs:
             --namespace electron \
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
+      - name: Configure isolated test update cache and provider
+        run: node desktop/scripts/update-channel.mjs
       - name: Build application
         run: npm --prefix desktop run build
       - name: Package AppImage
@@ -576,6 +584,7 @@ jobs:
           esac
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
+          printf '%s\n' "$OPENTV_UPDATE_CHANNEL" > candidate-update-channel.txt
       - name: Upload candidates and update metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -584,6 +593,7 @@ jobs:
           compression-level: 0
           path: |
             desktop/release/candidate-api-env.txt
+            desktop/release/candidate-update-channel.txt
             desktop/release/OpenDesign-TV-*.AppImage
             desktop/release/OpenDesign-TV-*.dmg
             desktop/release/OpenDesign-TV-*.zip

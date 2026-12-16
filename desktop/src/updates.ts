@@ -1,4 +1,6 @@
 import type { AppUpdater, Logger } from 'electron-updater';
+import { parse } from 'yaml';
+import { feedUrl, requiresUpdate, trustedUpdateUrl, validPayload, type UpdateChannel } from './updatePolicy.ts';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -41,8 +43,8 @@ function observeDownloadMode(logger: Logger, setDifferential: (value: boolean) =
   };
 }
 
-type Updater = Pick<AppUpdater, 'logger' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
-  'isUpdateSupported' | 'setFeedURL' | 'once' | 'on' | 'checkForUpdates' | 'quitAndInstall'>;
+type Updater = Pick<AppUpdater, 'logger' | 'allowDowngrade' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
+  'allowPrerelease' | 'isUpdateSupported' | 'setFeedURL' | 'once' | 'on' | 'checkForUpdates' | 'quitAndInstall'>;
 
 interface InstallTracking {
   report: Report;
@@ -52,6 +54,7 @@ interface InstallTracking {
 
 export function createShutdown(
   stop: () => Promise<void>, quit: () => void, showInstallError: () => void, tracking?: InstallTracking,
+  prepareInstall?: () => Promise<boolean>,
 ) {
   let state: 'running' | 'stopping' | 'stopped' = 'running';
 
@@ -75,6 +78,11 @@ export function createShutdown(
       quit();
     };
     try {
+      if (prepareInstall && !await prepareInstall()) {
+        if (restart) showInstallError();
+        restart = undefined;
+        version = undefined;
+      }
       await stop();
       // A download can finish during shutdown. Use the pinned version, never
       // the metadata from a later scheduled check.
@@ -135,24 +143,16 @@ async function hasDeveloperId(): Promise<boolean> {
   }
 }
 
-const RELEASES = 'https://releases.open-design.ai/opentv/desktop/stable/';
-
 // isUpdateSupported runs before autoDownload. Only accept version-relative
 // artifacts from the packaged generic feed. electron-updater verifies SHA-512
-// and, once configured in app-update.yml, the NSIS publisher signature.
-function restrictDownloads(updater: Updater, platform: NodeJS.Platform) {
+// and checks the NSIS signer against publisherName in app-update.yml.
+function restrictDownloads(updater: Updater, platform: NodeJS.Platform, arch: NodeJS.Architecture) {
   const supported = updater.isUpdateSupported;
   updater.disableWebInstaller = true;
   updater.isUpdateSupported = info => {
     const { version, files } = info;
-    // The updater calls this guard before comparing versions. A rollback can
-    // temporarily restore the original 0.1.0 feed while newer clients check.
-    const prefixes = [`${version}/OpenDesign-TV-${version}-`];
-    if (version === '0.1.0') prefixes.push('0.1.0/OpenTV-0.1.0-');
-    const allowed = platform === 'win32' ? ['win-x64-setup.exe'] :
-      ['mac-arm64.zip', 'mac-x64.zip', 'mac-arm64.dmg', 'mac-x64.dmg'];
     if (!displayVersion(version) || 'packages' in info || !Array.isArray(files) || !files.length ||
-        !files.every(file => prefixes.some(prefix => allowed.some(name => file.url === prefix + name)) &&
+        !files.every(file => validPayload(file.url, version, platform, arch) &&
           typeof file.sha512 === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(file.sha512) &&
           !file.isAdminRightsRequired)) {
       throw new Error('Invalid desktop update metadata');
@@ -166,31 +166,44 @@ type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'down
 interface UpdateOptions {
   notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
-  candidate?: boolean;
+  channel?: UpdateChannel;
+  currentVersion?: string;
+  invalidated?: () => void;
+  required?: (version: string, ready: boolean, url: string) => Promise<'retry' | 'quit' | 'restart' | undefined>;
   userData: string;
   report?: Report;
   promptRelease: (version: string, shown: () => void) => Promise<'open' | 'skip' | 'later' | undefined>;
   openExternal: (url: string) => Promise<void>;
-  nativeMacUpdater: NodeJS.EventEmitter;
+  nativeMacUpdater: NodeJS.EventEmitter & { checkForUpdates?: () => void };
   showReady: (version: string, restart: () => void, shown: () => void, failed: () => void) => void;
   confirmRestart: (version: string, shown: () => void) => Promise<boolean | undefined>;
   restartAndInstall: (updater: Updater, version: string) => Promise<void>;
   platform?: NodeJS.Platform;
+  arch?: NodeJS.Architecture;
   env?: NodeJS.ProcessEnv;
   signed?: () => Promise<boolean>;
   load?: () => Promise<Updater>;
 }
 
 export function createDesktopUpdates({
-  packaged, candidate = false, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
+  packaged, channel = 'stable', currentVersion = '', invalidated, required, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
   showReady, nativeMacUpdater, report,
-  platform = process.platform, env = process.env, signed = hasDeveloperId,
+  platform = process.platform, arch = process.arch, env = process.env, signed = hasDeveloperId,
   load = async () => {
     const { autoUpdater } = (await import('electron-updater')).default;
-    // The updater uses its own Electron session. Keep redirects on the stable feed too.
+    if (platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE && !env.PORTABLE_EXECUTABLE_DIR) {
+      // Never widen the transport boundary on an NSIS installation that
+      // would silently skip Authenticode verification.
+      const config = parse(await readFile(path.join(process.resourcesPath!, 'app-update.yml'), 'utf8'));
+      const publishers = [config?.publisherName].flat();
+      if (!publishers.length || !publishers.every(p => typeof p === 'string' && p.trim() && !/[*?]/.test(p))) {
+        throw new Error('Missing update signing publisher');
+      }
+    }
     autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => {
-      done({ cancel: !url.startsWith(RELEASES) });
+      done({ cancel: !trustedUpdateUrl(url, channel) });
     });
+    autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl(channel), channel: 'latest', useMultipleRangeRequest: false });
     return autoUpdater;
   },
 }: UpdateOptions) {
@@ -199,9 +212,64 @@ export function createDesktopUpdates({
   let manual = false;
   let downloaded: string | undefined;
   let differential = false;
-  let macReady: Promise<true | ReturnType<typeof failure>> | undefined;
+  let transferred: number | undefined;
+  let total: number | undefined;
+  let closing = false;
+  let mandatoryTarget: string | undefined;
   const prompted = new Set<string>();
-  const enabled = packaged && !candidate;
+  const enabled = packaged && channel !== 'none';
+  const releases = feedUrl(channel);
+
+  function invalidate() {
+    if (updater) updater.autoInstallOnAppQuit = false;
+    downloaded = undefined;
+    invalidated?.();
+  }
+
+  // Never hand a ZIP to ShipIt until shutdown. Once Squirrel has staged it,
+  // changing autoInstallOnAppQuit cannot withdraw it. NSIS consults this flag
+  // from its quit hook, so disarm it while refreshing the feed.
+  async function prepareInstall() {
+    closing = true;
+    const ready = updater;
+    if (!ready) return false;
+    ready.autoInstallOnAppQuit = false;
+    ready.autoDownload = false;
+    ready.allowDowngrade = false;
+    if (!downloaded) return false;
+    try {
+      const fresh = await Promise.race([
+        ready.checkForUpdates(),
+        new Promise<null>(resolve => { setTimeout(() => resolve(null), 8000).unref(); }),
+      ]);
+      if (!fresh?.isUpdateAvailable || fresh.updateInfo.version !== downloaded) {
+        invalidate();
+        return false;
+      }
+      if (platform === 'darwin') {
+        const verified = once(nativeMacUpdater, 'update-downloaded', { signal: AbortSignal.timeout(120_000) });
+        nativeMacUpdater.checkForUpdates!();
+        await verified;
+      }
+      ready.autoInstallOnAppQuit = true;
+      return true;
+    } catch {
+      invalidate();
+      return false;
+    }
+  }
+
+  async function enforce(target: string): Promise<UpdateNotice | void> {
+    if (!required || closing) return;
+    const suffix = platform === 'darwin' ? 'mac-' + process.arch + '.dmg' :
+      platform === 'win32' ? 'win-' + process.arch + '-setup.exe' : 'linux-x86_64.AppImage';
+    while (!closing && mandatoryTarget) {
+      const choice = await required(target, downloaded === target, releases + 'latest/OpenDesign-TV-' + suffix);
+      if (!choice || choice === 'quit') return;
+      if (choice === 'retry') return run('scheduled');
+      if (updater && downloaded === target) await restartAndInstall(updater, target);
+    }
+  }
 
   async function offerRestart(ready: Updater, target: string) {
     const prompt = { target, prompt: 'restart' } as const;
@@ -221,7 +289,7 @@ export function createDesktopUpdates({
     const prompt = { target, prompt: 'notification' } as const;
     let clicked = false;
     const restart = () => {
-      if (clicked) return;
+      if (clicked || closing || downloaded !== target) return;
       clicked = true;
       report?.({ type: 'prompt_choice', ...prompt, choice: 'restart_install' });
       void restartAndInstall(ready, target);
@@ -240,8 +308,6 @@ export function createDesktopUpdates({
     const canInstall = (platform === 'darwin' && await signed()) || (platform === 'win32' && !portable);
     if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return 'unsupported';
 
-    // A manual check of an already staged update just opens the restart prompt.
-    if (downloaded && updater && manual) return offerRestart(updater, downloaded);
     const check = { trigger, metadata_only: !canInstall || Boolean(downloaded) };
     report?.({ type: 'check_started', ...check });
     let result;
@@ -249,30 +315,28 @@ export function createDesktopUpdates({
       if (!updater) {
         updater = await load();
         updater.on('error', () => {});
-        updater.autoInstallOnAppQuit = canInstall;
-        if (canInstall) restrictDownloads(updater, platform);
+        updater.allowPrerelease = channel === 'test';
+        updater.on('download-progress', progress => {
+          transferred = progress.transferred;
+          total = progress.total;
+        });
+        if (canInstall) restrictDownloads(updater, platform, arch);
         if (canInstall && updater.logger && report) {
           updater.logger = observeDownloadMode(updater.logger, value => { differential = value; });
         }
-        // The standalone portable target can omit app-update.yml.
-        if (portable) updater.setFeedURL(RELEASES);
-        if (platform === 'darwin') {
-          // MacUpdater emits before handing the ZIP to Squirrel. Its download
-          // promise only confirms the local transfer, not native verification.
-          updater.on('update-downloaded', () => {
-            macReady = once(nativeMacUpdater, 'update-downloaded', { signal: AbortSignal.timeout(120_000) })
-              .then(() => true as const, failure);
-          });
-        }
       }
-      // A second download can clear electron-updater's entire pending directory.
-      // Pin the verified installer (or Squirrel's staged app) until this process exits.
+      if (closing) return;
+      // NSIS registers its exit hook during download. Mac remains unarmed.
+      updater.autoInstallOnAppQuit = canInstall && platform === 'win32';
+      transferred = total = undefined;
       differential = false;
+      // Channel changes in electron-updater can re-enable downgrades.
+      updater.allowDowngrade = false;
       updater.autoDownload = !check.metadata_only;
       result = await updater.checkForUpdates();
     } catch (error) {
       report?.({ type: 'check_finished', ...check, ...failure(error) });
-      if (downloaded && updater) return manual ? offerRestart(updater, downloaded) : undefined;
+      if (mandatoryTarget) return enforce(mandatoryTarget);
       return 'failed';
     }
     const version = displayVersion(result?.updateInfo?.version);
@@ -282,33 +346,38 @@ export function createDesktopUpdates({
     } else {
       report?.({ ...checked, outcome: result.isUpdateAvailable ? 'available' : 'current' });
     }
-    if (downloaded) return manual ? offerRestart(updater, downloaded) : undefined;
+    if (closing) return;
+    if (downloaded && result && (!result.isUpdateAvailable || downloaded !== version)) {
+      invalidate();
+      if (result.isUpdateAvailable && version) return run(trigger);
+    }
+    if (result && version) {
+      const floor = (result.updateInfo as { minVersion?: unknown }).minVersion;
+      mandatoryTarget = requiresUpdate(currentVersion, version, floor)
+        ? (result.isUpdateAvailable ? version : String(floor)) : undefined;
+    }
+    if (downloaded) return mandatoryTarget ? enforce(mandatoryTarget) : manual ? offerRestart(updater, downloaded) : undefined;
+    if (mandatoryTarget && !result?.isUpdateAvailable) return enforce(mandatoryTarget);
     if (!result) return 'failed';
     if (!result.isUpdateAvailable) return 'current';
     if (canInstall) {
       const start = performance.now();
       const metrics = () => ({
         type: 'download_finished', target: version, duration_ms: Math.round(performance.now() - start), differential,
+        transferred_bytes: transferred, total_bytes: total,
       } as const);
       try {
         if (!result.downloadPromise) throw new Error('Missing download');
         await result.downloadPromise;
-        if (platform === 'darwin') {
-          const verified = await macReady;
-          if (verified !== true) {
-            report?.({ ...metrics(), ...(verified ?? failure()) });
-            return 'download';
-          }
-        }
+        if (closing) return;
         downloaded = version;
         report?.({ ...metrics(), outcome: 'success' });
       } catch (error) {
         report?.({ ...metrics(), ...failure(error) });
-        return 'download';
-      } finally {
-        macReady = undefined;
+        return mandatoryTarget ? enforce(mandatoryTarget) : 'download';
       }
     }
+    if (mandatoryTarget) return enforce(mandatoryTarget);
     if (!version) return 'failed';
     if (canInstall) {
       if (manual) return offerRestart(updater, version);
@@ -333,7 +402,7 @@ export function createDesktopUpdates({
       if (choice === 'skip') await writeFile(file, version, 'utf8');
       if (choice === 'open') {
         const installer = platform === 'win32' ? 'OpenDesign-TV-win-x64-setup.exe' : 'OpenDesign-TV-linux-x86_64.AppImage';
-        await openExternal(RELEASES + 'latest/' + installer);
+        await openExternal(releases + 'latest/' + installer);
       }
     } catch (error) {
       report?.({ type: 'prompt_failed', ...prompt, action, ...failure(error) });
@@ -375,10 +444,11 @@ export function createDesktopUpdates({
   }
 
   return {
-    check, start,
+    check, start, prepareInstall,
+    get mandatory() { return Boolean(mandatoryTarget); },
     get manual() { return manual; },
     get staged() {
-      return downloaded && updater?.autoInstallOnAppQuit ? { target: downloaded, updater } : undefined;
+      return downloaded && updater ? { target: downloaded, updater } : undefined;
     },
   };
 }

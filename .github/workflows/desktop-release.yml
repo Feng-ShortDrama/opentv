@@ -1,4 +1,4 @@
-name: Draft or replace desktop release
+name: Draft desktop release
 
 on:
   workflow_dispatch:
@@ -12,18 +12,17 @@ on:
         type: string
         required: true
       prerelease:
-        description: Draft a prerelease for the test channel (requires api_env=test)
+        description: Draft a prerelease for the test channel (requires update_channel=test)
         type: boolean
         default: false
       notes_path:
         description: Optional release notes file in the workflow revision
         type: string
-      replace_existing:
-        description: Replace the published Latest release in place (force-moves the tag and deletes old assets)
-        type: boolean
-        default: false
+      staging_percentage:
+        description: Initial rollout percentage (1-100, blank for full)
+        type: string
       publish_and_sync:
-        description: Publish the new draft or sync the replacement, then run R2 and Feishu delivery (main only)
+        description: Publish the new draft, then run R2 and Feishu delivery (main only)
         type: boolean
         default: false
       dry_run:
@@ -45,6 +44,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      STAGE: ${{ inputs.staging_percentage }}
       RELEASE_TAG: ${{ inputs.tag }}
       NOTES_PATH: ${{ inputs.notes_path }}
       PRERELEASE: ${{ inputs.prerelease }}
@@ -67,21 +67,14 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: node scripts/release/prepare-draft.ts
 
-      - name: Preview or replace the published Latest release
-        if: inputs.replace_existing
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: node scripts/release/replace.ts
-
       - name: Upload all assets and optionally publish
-        if: inputs.dry_run == false && inputs.replace_existing == false
+        if: inputs.dry_run == false
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
         run: |
           # GitHub ignores --target for existing tags. Drafts may not have a tag ref yet.
+          if [[ -n "$STAGE" && ! "$STAGE" =~ ^([1-9][0-9]?|100)$ ]]; then exit 1; fi
           version=${RELEASE_TAG#v}
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           for tag in "$version" "v$version"; do
@@ -99,10 +92,9 @@ jobs:
           if [[ "$PUBLISH_AND_SYNC" == true ]]; then draft=(); fi
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
             --repo "$GITHUB_REPOSITORY" "${draft[@]}" --target "$CANDIDATE_SHA" \
-            --title "OpenDesign TV $RELEASE_TAG" --prerelease="$PRERELEASE" "${notes[@]}"
+            --title "OpenDesign TV $RELEASE_TAG" --latest=false --prerelease="$PRERELEASE" "${notes[@]}"
 
-  # GITHUB_TOKEN publication does not trigger release.published. In-place replacements
-  # do not emit that event either. Keep sync failures visible in this run.
+  # GITHUB_TOKEN publication does not trigger release.published.
   sync:
     needs: release
     if: inputs.publish_and_sync && !inputs.dry_run
@@ -110,9 +102,8 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
       dry_run: false
-      prune_github: true
       notify: true
-      replace_existing: ${{ inputs.replace_existing }}
+      staging_percentage: ${{ inputs.staging_percentage }}
       require_sync: true
     secrets:
       CLOUDFLARE_R2_RELEASES_AK: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}

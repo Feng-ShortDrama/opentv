@@ -1,4 +1,5 @@
 import { generateLicenses } from './licenses.mjs';
+import { updateChannel } from './update-channel.mjs';
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -22,7 +23,7 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
   await build({
     ...common,
     ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    define: { ...environment.define, __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)), __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,

@@ -35,8 +35,10 @@ payments. **Settings → General → API environment** lets you switch after
 confirmation. **Prod can incur real charges.** Switching saves the canvas,
 interrupts active tasks and restarts the app. The candidate remembers your
 selection, requires a new login on every switch, and keeps its Vela session,
-settings and browser storage separate from release builds. Auto-update is
-disabled for these candidates to prevent replacement by a production build.
+settings and browser storage separate from release builds. Select the separate
+`update_channel=test` on signed release-profile builds to exercise automatic
+updates. The test feed uses its own Electron profile and updater cache.
+Use a separate machine or VM because the installer identity is shared.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
@@ -165,29 +167,30 @@ a tolerance of four levels for H.264 compression.
 
 Production builds check the stable R2 feed after the first window loads,
 every four hours and 30 seconds after waking from sleep. Background failures
-are silent. Development and test-environment builds never check the feed.
+are silent. Development builds and packages with `update_channel=none` skip checks.
 
 - Developer ID signed Macs and installed Windows NSIS builds download
   updates in the background. A silent notification appears once per
-  version when ready. Later checks leave the staged version in place
-  until exit. Quit normally to install the update, or click the
+  version when ready. A changed or withdrawn offer invalidates the download.
+  Installation requires a fresh online check. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Once a background update is verified,
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
 - OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
-  to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+  to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
   then updates an original `OpenTV.app` in place and treats a fresh
   `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
   Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
   alongside the regular `OpenDesign TV Helper` so an existing Agent can run
   `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
-- The per-user Windows installer runs silently on exit. Until publisher
-  verification is configured, Windows trusts the stable HTTPS feed and
-  checks the installer against its SHA-512 digest. Anyone able to replace
-  both the feed and installer can distribute a matching update.
+- The per-user Windows installer runs silently on exit. For new downloads,
+  electron-updater checks the SHA-512 digest and verifies the Authenticode
+  signer against `publisherName` in the installed `resources/app-update.yml`.
+  Older clients without that field gain the signer check only after upgrading.
+  Every check disables downgrades, including when the feed points to 0.1.0.
 - Portable Windows and Linux AppImage builds only prompt. Opening the
   fixed R2 installer link, deferring, or skipping a version does not
   trigger automatic installation. Unpacked Linux builds skip checks.

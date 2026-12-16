@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { channelOf, inspectRelease, plan, prunePlan, readChecksums, sha256, sums, verify, type Manifest } from './manifest.ts';
+import { channelOf, inspectRelease, plan, readChecksums, sha256, sums, verify, type Manifest } from './manifest.ts';
 import { downloadPublic } from './r2.ts';
 
 type Published = Parameters<typeof plan>[0];
@@ -12,8 +12,7 @@ export type Release = Omit<Published, 'assets'> & {
   assets: (Published['assets'][number] & { id: number })[];
 };
 
-// The caller has downloaded the remaining GitHub assets. A replacement always
-// supplies a fresh complete set, so only fetch files absent from GitHub.
+// Historical releases may have lost their updater assets. Recover only missing files.
 export async function completeRelease(release: Release, files: string, origin?: string, download = downloadPublic) {
   const github = inspectRelease(release, origin);
   const assets: Published['assets'] = [...release.assets];
@@ -56,21 +55,35 @@ function api(path: string, method = 'GET', body?: string) {
   return execFileSync('gh', args, { encoding: 'utf8', input: body });
 }
 
-export function pruneRelease(before: Release, manifest: Manifest, request = api) {
+export function updateNotes(before: Release, manifest: Manifest, request = api) {
   const path = String(before.id);
   const current: Release = JSON.parse(request(path));
-  if (current.id !== before.id || current.draft || current.immutable || current.tag_name !== manifest.tag ||
+  if (current.id !== before.id || current.draft || current.tag_name !== manifest.tag ||
       channelOf(current) !== manifest.channel || current.assets.length !== before.assets.length ||
       current.assets.some(a => !before.assets.some(b => a.id === b.id && a.name === b.name &&
         a.digest === b.digest && a.size === b.size))) {
-    throw new Error('Release changed or immutable after sync, refusing to prune');
+    throw new Error('Release changed after sync, refusing to edit notes');
   }
   const body = installerNotes(current.body, manifest);
   if (body !== (current.body ?? '').replaceAll('\r\n', '\n')) {
     request(path, 'PATCH', JSON.stringify({ body }));
   }
-  for (const asset of prunePlan(current.assets)) {
-    request('assets/' + asset.id, 'DELETE');
-    console.log('Deleted ' + asset.name);
+}
+
+// GitHub Latest is global. Test releases must never move it.
+export function promotionTarget(tag: string, channel: string, staged: boolean, request = api) {
+  const release: Release = JSON.parse(request('tags/' + tag));
+  if (release.tag_name !== tag || release.draft || release.prerelease !== (channel === 'test')) {
+    throw new Error('Expected a published release in the selected channel');
   }
+  if (channel === 'stable' && staged && JSON.parse(request('latest')).id === release.id) {
+    throw new Error('Cannot stage a release already served as GitHub Latest');
+  }
+  return release;
+}
+
+export function moveLatest(release: Release, request = api) {
+  if (release.draft || release.prerelease) throw new Error('Expected a published stable release');
+  request(String(release.id), 'PATCH', JSON.stringify({ make_latest: 'true' }));
+  if (JSON.parse(request('latest')).id !== release.id) throw new Error('GitHub Latest verification failed');
 }

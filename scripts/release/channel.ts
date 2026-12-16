@@ -1,28 +1,34 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
-import { channelOf, platforms, releaseTag, versionOf, type Manifest } from './manifest.ts';
+import { channelOf, platforms, releaseTag, type Manifest } from './manifest.ts';
+import { compareVersions } from '../../shared/desktop-version.ts';
+export { compareVersions };
 
-// Compare the release tag format accepted by versionOf, including numeric
-// prerelease identifiers (test.10 follows test.9). Publication dates can
-// change when a maintainer republishes an older version.
-export function compareVersions(left: string, right: string) {
-  const parts = (tag: string) => versionOf(tag).replace('-', '.').split('.');
-  const a = parts(left);
-  const b = parts(right);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if (a[i] === b[i]) continue;
-    // A final version outranks prereleases. Otherwise a longer suffix wins.
-    if (a[i] === undefined) return i === 3 ? 1 : -1;
-    if (b[i] === undefined) return i === 3 ? -1 : 1;
-    const numericA = /^\d+$/.test(a[i]);
-    const numericB = /^\d+$/.test(b[i]);
-    if (numericA !== numericB) return numericA ? -1 : 1;
-    if (!numericA) return a[i] < b[i] ? -1 : 1;
-    const diff = BigInt(a[i]) - BigInt(b[i]);
-    if (diff !== 0n) return diff < 0n ? -1 : 1;
+export type Rollout = number | { mac: number; windows: number };
+
+export function rollout(input?: string, mac?: string, windows?: string): Rollout | undefined {
+  if (!mac && !windows) return stagingPercentage(input);
+  if (input || !mac || !windows) throw new Error('Supply both OS percentages or one common percentage');
+  const perOS = (value: string) => value === '0' ? 0 : stagingPercentage(value)!;
+  return { mac: perOS(mac), windows: perOS(windows) };
+}
+
+export function partial(value?: Rollout) {
+  return typeof value === 'object' ? value.mac < 100 || value.windows < 100 : value !== undefined && value < 100;
+}
+
+export function setFloor(manifest: Manifest, value?: string) {
+  if (!value) return;
+  if (value === 'clear') {
+    delete manifest.minVersion;
+    return;
   }
-  return 0;
+  if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)?$/.test(value) ||
+      value.length > 64 || compareVersions(value, manifest.version) > 0) {
+    throw new Error('min_version must be a valid version at or below the promoted release');
+  }
+  manifest.minVersion = value;
 }
 
 export function isLatestRelease(manifest: Manifest, releases: { tag_name: string; prerelease: boolean; draft: boolean }[]) {
@@ -40,7 +46,9 @@ export function channelFeed(source: string, manifest: Manifest, percentage?: num
   const doc = parseDocument(source);
   const files = doc.get('files');
   if (doc.errors.length || !isSeq(files) || !files.items.length) throw new Error('Invalid updater YAML');
-  if (doc.has('stagingPercentage')) throw new Error('Versioned updater feeds must not set stagingPercentage');
+  if (doc.get('version') !== manifest.version || doc.has('stagingPercentage') || doc.has('minVersion') || doc.has('packages')) {
+    throw new Error('Invalid version or policy in versioned updater feed');
+  }
   const fields = [doc.get('path', true), ...files.items.map(item => isMap(item) && item.get('url', true))];
   // Insert into the original scalars so indentation, quoting, checksums and
   // release notes survive byte-for-byte, even for merged multi-arch feeds.
@@ -54,15 +62,17 @@ export function channelFeed(source: string, manifest: Manifest, percentage?: num
   for (const at of offsets.sort((a, b) => b - a)) {
     source = source.slice(0, at) + manifest.version + '/' + source.slice(at);
   }
-  if (percentage !== undefined) {
+  if (percentage !== undefined || manifest.minVersion) {
     if (!isMap(doc.contents) || doc.contents.flow || !doc.contents.range) throw new Error('Expected a block updater feed');
     const at = doc.contents.range[0];
-    return source.slice(0, at) + `stagingPercentage: ${stagingPercentage(String(percentage))}\n` + source.slice(at);
+    const stage = percentage === undefined ? '' : 'stagingPercentage: ' + (percentage === 0 ? 0 : stagingPercentage(String(percentage))) + '\n';
+    const floor = manifest.minVersion ? 'minVersion: ' + JSON.stringify(manifest.minVersion) + '\n' : '';
+    return source.slice(0, at) + stage + floor + source.slice(at);
   }
   return source;
 }
 
-export function channelObjects(manifest: Manifest, files: string, percentage?: number) {
+export function channelObjects(manifest: Manifest, files: string, percentage?: Rollout) {
   const root = `opentv/desktop/${manifest.channel}`;
   const copies = platforms.flatMap(platform => {
     const file = manifest.files.find(f => f.platform === platform.id);
@@ -90,7 +100,8 @@ export function channelObjects(manifest: Manifest, files: string, percentage?: n
     }
     return [{
       name, key: `${root}/${name}`,
-      body: channelFeed(readFileSync(join(files, name), 'utf8'), manifest, percentage),
+      body: channelFeed(readFileSync(join(files, name), 'utf8'), manifest,
+        typeof percentage === 'object' ? (name === 'latest.yml' ? percentage.windows : percentage.mac) : percentage),
       headers: { contentType: 'application/yaml', cacheControl: 'no-cache' },
     }];
   });

@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
-import { channelFeed, compareVersions, isLatestRelease, stagingPercentage } from '../scripts/release/channel.ts';
+import { channelFeed, compareVersions, isLatestRelease, rollout, stagingPercentage } from '../scripts/release/channel.ts';
 import { buildCard, send } from '../scripts/release/feishu-release-card.ts';
-import { completeRelease, installerNotes, pruneRelease, type Release } from '../scripts/release/github.ts';
-import { inspectRelease, plan, prunePlan, sums, verify } from '../scripts/release/manifest.ts';
+import { completeRelease, installerNotes, moveLatest, promotionTarget, updateNotes, type Release } from '../scripts/release/github.ts';
+import { inspectRelease, plan, sums, verify } from '../scripts/release/manifest.ts';
 import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
@@ -322,7 +322,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(card.config.summary.content, card.header.title.content);
       const buttons = card.body.elements.filter(b => 'behaviors' in b);
       const text = JSON.stringify(card);
-      assert.equal(text.includes('测试版不自动更新'), prerelease);
+      assert.equal(text.includes('仅接收测试渠道更新'), prerelease);
       assert.doesNotMatch(text, /UTC|curl|install\.sh|安装提示|xattr|chmod|历史版本/);
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
         : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
@@ -520,23 +520,21 @@ test('manual backfills are silent by default and previews use the requested comm
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.equal(inputs.notify.default, false);
-  assert.equal(inputs.prune_github.default, true);
-  assert.match(workflow.jobs.sync.env.PRUNE_GITHUB, /vars.DESKTOP_RELEASE_PRUNE != 'false' && \(github.event_name == 'release' \|\| inputs.prune_github\)/);
-  const cleanup = workflow.jobs.sync.steps.find((step: { run?: string }) => step.run?.endsWith('sync.ts prune'));
-  assert.equal(cleanup.if, "env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'");
-  assert.equal(cleanup.env.SYNCED, '${{ steps.upload.outputs.synced }}');
+  assert.equal(inputs.prune_github, undefined);
+  assert.equal(workflow.jobs.sync.env.PRUNE_GITHUB, undefined);
+  assert.equal(inputs.from_version.type, 'string');
   assert.equal(inputs.feeds_only.default, false);
   assert.equal(inputs.staging_percentage.type, 'string');
   assert.equal(inputs.rollback_to.type, 'string');
-  assert.match(workflow.jobs.sync.steps.at(-1).if, /env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == ''/);
+  assert.match(workflow.jobs.sync.steps.at(-1).if, /steps.upload.outputs.full == 'true'/);
   assert.equal(inputs.dry_run.default, true);
   assert.equal(workflow.concurrency.queue, 'max');
   const steps = workflow.jobs.sync.steps;
   assert.match(steps[0].with.ref, /inputs.dry_run && github.sha \|\| 'main'/);
-  assert.match(steps.at(-1).if, /env.DRY_RUN == 'false' && \(github.event_name == 'release' \|\| inputs.notify\)/);
+  assert.match(steps.at(-1).if, /env.DRY_RUN == 'false' && \(github.event_name == 'release' \|\| inputs.notify/);
 });
 
-test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes every stable pointer', async t => {
+test('a rebuilt v0.1.0 cannot replace immutable bytes even with equal file sizes', async t => {
   const dir = temp(t);
   const files = join(dir, 'files');
   mkdirSync(files);
@@ -568,7 +566,7 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
       checks.push(key);
     },
   };
-  async function sync(build: string, expectedReplacements = 0, percentage?: number, tag = 'v0.1.0', replace?: boolean) {
+  async function sync(build: string, tag = 'v0.1.0') {
     const feed = (name: string) => `version: 0.1.0\nfiles:\n- url: ${name}\n  sha512: ${build}\npath: ${name}\n`;
     const binaries = [...installers.slice(0, 3), zip, intel, ...[zip, intel, win].map(name => name + '.blockmap')];
     const contents = {
@@ -584,45 +582,19 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
     await verify(manifest, files);
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest));
     writes.length = checks.length = 0;
-    const status = await publish(manifest, dir, store, true, percentage, replace);
-    assert.match(status, new RegExp(`Replaced ${expectedReplacements} versioned objects`));
+    await publish(manifest, dir, store);
     return manifest;
   }
 
   await sync('old');
   // Even identical files must not change the tag stored in the channel manifest.
-  await assert.rejects(sync('old', 0, undefined, '0.1.0'), /Refusing to overwrite/);
+  await assert.rejects(sync('old', '0.1.0'), /Refusing to overwrite/);
   assert.deepEqual(writes, []);
   for (const tag of ['0.1.0', 'v0.1.0']) {
-    await assert.rejects(sync('new', 11, undefined, tag), /Refusing to overwrite/);
+    await assert.rejects(sync('new', tag), /Refusing to overwrite/);
     assert.deepEqual(writes, []);
   }
-  const rebuilt = await sync('new', 11, undefined, 'v0.1.0', true); // Different SHA-256, identical byte counts.
-  const versionKeys = rebuilt.files.map(f => root + '0.1.0/' + f.name);
-  const pointers = ['latest.json', ...stableDownloads, 'latest-mac.yml', 'latest.yml'].map(key => root + key);
-  assert.deepEqual(writes, [...versionKeys, ...pointers]);
-  assert.deepEqual(checks, versionKeys);
-  assert.equal(objects.get(root + 'latest.json'), JSON.stringify(rebuilt));
-  for (const key of versionKeys) assert.equal(objects.get(key), readFileSync(join(files, key.split('/').at(-1)!), 'utf8'));
-  for (const name of installers.slice(0, 3)) {
-    const key = root + 'latest/' + name.replace('-0.1.0', '');
-    assert.equal(objects.get(key), 'new' + name);
-    assert.equal(objects.get(key.replace('OpenDesign-TV', 'OpenTV')), 'new' + name);
-  }
-  for (const name of ['latest-mac.yml', 'latest.yml']) {
-    assert.equal(objects.get(root + name), objects.get(root + '0.1.0/' + name)!.replaceAll('OpenDesign-TV-', '0.1.0/OpenDesign-TV-'));
-  }
-  for (const name of ['latest.json', 'latest-mac.yml', 'latest.yml']) {
-    assert.doesNotMatch(objects.get(root + name)!, /OpenTV-/);
-  }
-
-  await sync('new', 0, 10);
-  for (const name of ['latest.yml', 'latest-mac.yml']) {
-    assert.equal(parse(objects.get(root + name)!).stagingPercentage, 10);
-    assert.equal(parse(objects.get(root + '0.1.0/' + name)!).stagingPercentage, undefined);
-  }
-  assert.deepEqual(writes, pointers);
-  assert.deepEqual(checks, versionKeys);
+  assert.equal(objects.get(root + '0.1.0/' + win), 'old' + win);
 });
 
 test('rollout percentage accepts whole percentages and distinguishes an omitted value from zero', () => {
@@ -717,7 +689,7 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
   const latest = root + 'latest.json';
   objects.set(latest, JSON.stringify({ ...manifest, version: '0.2.0', tag: 'v0.2.0' }));
   const before = new Map(objects);
-  const options = { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false };
+  const options = { rollbackTo: '0.1.0', fromVersion: '0.2.0', channel: 'stable', feedsOnly: false };
   await updatePointers(temp(t), options, store);
   assert.equal(events.filter(e => e.startsWith('check ')).length, manifest.files.length);
   assert.deepEqual(events.slice(events.indexOf('put ' + latest)), [
@@ -739,7 +711,7 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
 test('rollback to the original 0.1.0 restores both sets of stable downloads from historical assets', async t => {
   const { root, objects, manifest, store } = existingChannel('OpenTV');
   objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.1.1', tag: 'v0.1.1' }));
-  await updatePointers(temp(t), { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false }, store);
+  await updatePointers(temp(t), { rollbackTo: '0.1.0', fromVersion: '0.1.1', channel: 'stable', feedsOnly: false }, store);
   for (const suffix of ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64-setup.exe']) {
     const source = 'OpenTV-0.1.0-' + suffix;
     assert.equal(objects.get(root + 'latest/OpenDesign-TV-' + suffix), source);
@@ -753,7 +725,7 @@ test('rollback to the original 0.1.0 restores both sets of stable downloads from
 
 test('rollback refuses incomplete, corrupted, mixed-mode and forward targets without any writes', async t => {
   const { prefix, objects, events, store } = existingChannel();
-  const options = { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false };
+  const options = { rollbackTo: '0.1.0', fromVersion: '0.1.0', channel: 'stable', feedsOnly: false };
   for (const extra of [{ tag: 'v0.1.0' }, { percentage: 5 }, { feedsOnly: true }, { rollbackTo: '0.2.0' }]) {
     await assert.rejects(updatePointers(temp(t), { ...options, ...extra }, store));
   }
@@ -792,17 +764,15 @@ test('full, partial and installer-only GitHub releases recover just missing R2 f
     assert.equal(events.length, 11 - release.assets.length);
     assert.equal(recovered.files.length, 11);
     for (const file of recovered.files) assert.deepEqual(file, manifest.files.find(f => f.name === file.name));
-    assert.deepEqual(prunePlan(release.assets).map(a => a.name),
-      release.assets.filter(a => !installers.includes(a.name)).map(a => a.name));
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(recovered));
-    await publish(recovered, dir, store, true, 20, keep === 'all');
+    await publish(recovered, dir, store, true, 20);
     assert.equal(parse(objects.get('opentv/desktop/stable/latest.yml')!).stagingPercentage, 20);
     events.length = 0;
     await publish(recovered, dir, store, false);
     assert.equal(events.filter(e => e.startsWith('check ')).length, 11);
     assert.ok(!events.some(e => /^(put|copy) /.test(e)));
     objects.set(prefix + 'latest.yml', 'newer in R2');
-    await assert.rejects(publish(recovered, dir, store, true, undefined, false), /Refusing to overwrite/);
+    await assert.rejects(publish(recovered, dir, store, true, undefined), /Refusing to overwrite/);
   }
 });
 
@@ -823,7 +793,7 @@ test('recovery rejects corrupt R2 files and checks retained GitHub digests again
   }), /inconsistent/);
 });
 
-test('GitHub cleanup updates notes first, keeps installers on both channels and resumes without duplicate checksums', () => {
+test('GitHub notes preserve both channels and every updater asset', () => {
   const { release } = fixture([...installers, 'latest.yml', installers[2] + '.blockmap']);
   for (const prerelease of [true, false]) {
     const manifest = plan({ ...release, prerelease, tag_name: prerelease ? release.tag_name : 'v0.1.0' });
@@ -838,30 +808,20 @@ test('GitHub cleanup updates notes first, keeps installers on both channels and 
       else current.assets = current.assets.filter(a => 'assets/' + a.id !== path);
       return '';
     };
-    pruneRelease(before, manifest, request);
-    assert.deepEqual(writes, ['PATCH 42', 'DELETE assets/5', 'DELETE assets/6', 'DELETE assets/7']);
-    assert.deepEqual(current.assets.map(a => a.name), installers);
+    updateNotes(before, manifest, request);
+    assert.deepEqual(writes, ['PATCH 42']);
+    assert.deepEqual(current.assets, before.assets);
     assert.match(current.body, /^Edited during sync\n\n## SHA-256/);
     assert.doesNotMatch(current.body, /latest.yml|blockmap|SHA256SUMS/);
-    for (const asset of current.assets) assert.ok(current.body.includes(asset.digest.slice(7) + '  ' + asset.name));
+    for (const asset of current.assets.filter(a => installers.includes(a.name))) assert.ok(current.body.includes(asset.digest.slice(7) + '  ' + asset.name));
     const stale = current.body.replace(/[a-f0-9]{64}/, '0'.repeat(64)).replaceAll('\n', '\r\n');
     assert.equal(installerNotes(stale, manifest), current.body);
     writes.length = 0;
-    pruneRelease(current, manifest, request);
+    updateNotes(current, manifest, request);
     assert.deepEqual(writes, []);
-    assert.throws(() => pruneRelease(before, manifest, request), /Release changed/);
+    current.assets.pop();
+    assert.throws(() => updateNotes(before, manifest, request), /Release changed/);
     assert.deepEqual(writes, []);
-  }
-});
-
-test('cleanup is blocked on dry-run, opt-out, pointer-only and missing sync confirmation', t => {
-  const env = { RUNNER_TEMP: temp(t), PRUNE_GITHUB: 'true', DRY_RUN: 'false', SYNCED: 'true' };
-  for (const override of [{ DRY_RUN: 'true' }, { PRUNE_GITHUB: 'false' }, { POINTERS_ONLY: 'true' }, { SYNCED: '' }]) {
-    const result = spawnSync(process.execPath, ['scripts/release/sync.ts', 'prune'], {
-      encoding: 'utf8', env: { ...env, ...override },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /cleanup requires a successful full sync/);
   }
 });
 
@@ -877,15 +837,77 @@ test('automatic sync requires R2 configuration while a manual backfill can still
   assert.match(manual.stdout, /R2 skipped/);
 });
 
-test('sync requires explicit replacement permission and checks the upload result before cleanup or delivery', () => {
+test('sync has no replacement mode and checks the upload result before cleanup or delivery', () => {
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   for (const event of ['workflow_call', 'workflow_dispatch']) {
-    assert.equal(workflow.on[event].inputs.replace_existing.default, false);
+    assert.equal(workflow.on[event].inputs.replace_existing, undefined);
   }
   const { env, steps } = workflow.jobs.sync;
-  assert.match(env.REPLACE_EXISTING, /inputs.replace_existing/);
+  assert.equal(env.REPLACE_EXISTING, undefined);
   assert.match(env.REQUIRE_SYNC, /inputs.require_sync/);
   const upload = steps.findIndex((step: { id?: string }) => step.id === 'upload');
   assert.match(steps[upload + 1].if, /REQUIRE_SYNC == 'true'.*steps.upload.outputs.synced != 'true'/);
   assert.match(steps[upload + 1].run, /exit 1/);
+});
+
+test('independent OS staging preserves both public download pointers until full promotion', async t => {
+  const { manifest, store, root, objects, events, prefix } = existingChannel();
+  const dir = temp(t);
+  const files = join(dir, 'files');
+  mkdirSync(files);
+  for (const file of manifest.files) writeFileSync(join(files, file.name), objects.get(prefix + file.name)!);
+  const previous = JSON.stringify({ ...manifest, tag: 'v0.0.9', version: '0.0.9' });
+  objects.set(root + 'latest.json', previous);
+  const tag = manifest.tag;
+  const options = { channel: 'stable', feedsOnly: true, tag };
+  await publish(manifest, dir, store, true, rollout('', '10', '0'));
+  assert.equal(parse(objects.get(root + 'latest-mac.yml')!).stagingPercentage, 10);
+  assert.equal(parse(objects.get(root + 'latest.yml')!).stagingPercentage, 0);
+  await updatePointers(dir, { ...options, percentage: rollout('', '100', '50') }, store);
+  assert.equal(objects.get(root + 'latest.json'), previous);
+  assert.ok(!events.some(e => e.startsWith('copy ')));
+  assert.throws(() => rollout('10', '10', '50'));
+  assert.throws(() => rollout('', '100', ''));
+  assert.throws(() => rollout('', '100', '101'));
+  events.length = 0;
+  await assert.rejects(updatePointers(dir, { ...options, minVersion: '0.1.1' }, store), /min_version/);
+  await assert.rejects(updatePointers(dir, { ...options, percentage: 50, minVersion: '0.1.0' }, store), /full rollout/);
+  await assert.rejects(updatePointers(dir, { ...options, preflight() { throw new Error('draft'); } }, store), /draft/);
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+  await updatePointers(dir, { ...options, percentage: 100, minVersion: '0.1.0' }, store);
+  for (const key of ['latest-mac.yml', 'latest.yml', 'latest.json']) {
+    const data = parse(objects.get(root + key)!);
+    assert.equal(data.minVersion, '0.1.0');
+    assert.equal(data.version, '0.1.0');
+  }
+  assert.ok(stableDownloads.every(key => objects.has(root + key)));
+  await updatePointers(dir, { ...options, minVersion: 'clear' }, store);
+  assert.equal(JSON.parse(objects.get(root + 'latest.json')!).minVersion, undefined);
+});
+
+test('rollback requires exact confirmation, revokes the bad tag and checks GitHub Latest', async t => {
+  const { manifest, store, root, objects, events } = existingChannel();
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.2.0', minVersion: '0.2.0' }));
+  const options = { channel: 'stable', feedsOnly: false, rollbackTo: '0.1.0' };
+  for (const fromVersion of [undefined, '0.1.0', 'v0.2.0']) {
+    await assert.rejects(updatePointers(temp(t), { ...options, fromVersion }, store), /from_version/);
+  }
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+  const outcome = await updatePointers(temp(t), { ...options, fromVersion: '0.2.0' }, store);
+  assert.equal(outcome.manifest.minVersion, undefined);
+  assert.deepEqual(outcome.manifest.revokedVersions, ['0.2.0']);
+  await assert.rejects(publish({ ...manifest, version: '0.2.0' }, temp(t), store), /revoked/);
+  const release = githubRelease(manifest);
+  const get = () => JSON.stringify(release);
+  assert.throws(() => promotionTarget(release.tag_name, 'stable', true, get), /Latest/);
+  assert.throws(() => promotionTarget(release.tag_name, 'test', false, get), /published/);
+  const target = promotionTarget(release.tag_name, 'stable', false, get);
+  const writes: string[] = [];
+  moveLatest(target, (path, method, input) => {
+    if (method === 'PATCH') writes.push(path + ' ' + input);
+    return get();
+  });
+  assert.deepEqual(writes, ['42 {"make_latest":"true"}']);
+  assert.throws(() => moveLatest(target, () => '{}'), /verification/);
+  assert.equal(buildCard(manifest, true, null, '0.2.0').card.header.template, 'red');
 });

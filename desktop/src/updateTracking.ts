@@ -14,7 +14,7 @@ type Prompt = { target: string; prompt: 'restart' | 'release' | 'notification' }
 export type UpdateEvent =
   | ({ type: 'check_started' } & Check)
   | ({ type: 'check_finished'; target?: string } & Check & ({ outcome: 'current' | 'available' } | Failure))
-  | ({ type: 'download_finished'; target?: string; duration_ms: number; differential: boolean } & ({ outcome: 'success' } | Failure))
+  | ({ type: 'download_finished'; target?: string; duration_ms: number; differential: boolean; transferred_bytes?: number; total_bytes?: number } & ({ outcome: 'success' } | Failure))
   | ({ type: 'prompt_shown' } & Prompt)
   | ({ type: 'prompt_choice'; choice: 'restart_install' | 'later' | 'open_download' | 'skip_version' } & Prompt)
   | ({ type: 'prompt_failed'; action: 'show' | 'open' | 'skip' } & Prompt & Failure)
@@ -65,7 +65,11 @@ export function createUpdateTracking(
       ...('mode' in event && { install_mode: event.mode }),
       ...('outcome' in event && { outcome: event.outcome }),
       ...('error_category' in event && { error_category: event.error_category }),
-      ...(event.type === 'download_finished' && { duration_ms: event.duration_ms, differential: event.differential }),
+      ...(event.type === 'download_finished' && {
+        duration_ms: event.duration_ms, differential: event.differential,
+        ...(Number.isSafeInteger(event.transferred_bytes) && event.transferred_bytes! >= 0 && { transferred_bytes: event.transferred_bytes }),
+        ...(Number.isSafeInteger(event.total_bytes) && event.total_bytes! >= 0 && { total_bytes: event.total_bytes }),
+      }),
       ...(event.type === 'prompt_failed' && { prompt_kind: event.prompt, action: event.action }),
     }, ctx);
   }

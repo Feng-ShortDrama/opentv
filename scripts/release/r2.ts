@@ -3,7 +3,7 @@ import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { channelObjects, compareVersions } from './channel.ts';
+import { channelObjects, compareVersions, partial, setFloor, type Rollout } from './channel.ts';
 import { sha256, type Manifest } from './manifest.ts';
 
 const testInstallScriptPath = fileURLToPath(new URL('./install-test-mac.sh', import.meta.url));
@@ -69,7 +69,7 @@ export function installScriptKey(manifest: Manifest) {
   return `opentv/desktop/${manifest.channel}/install.sh`;
 }
 
-export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: number, allowReplacement = false) {
+export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: Rollout, minVersion?: string) {
   const previous = join(dir, 'previous');
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
@@ -79,30 +79,41 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     if (typeof current.version !== 'string' || current.channel !== manifest.channel ||
         !Number.isFinite(Date.parse(current.publishedAt))) throw new Error('Invalid existing latest.json');
     currentVersion = current.version;
+    if (latestRelease && current.revokedVersions?.includes(manifest.version)) throw new Error('Cannot republish a revoked version');
+    if (current.revokedVersions) manifest.revokedVersions = current.revokedVersions;
+    if (current.minVersion && compareVersions(current.version, manifest.version) <= 0) setFloor(manifest, current.minVersion);
     // An alias can change latest.json even when all versioned files are byte-identical.
-    if (currentVersion === manifest.version && current.tag !== manifest.tag && !allowReplacement) {
+    if (currentVersion === manifest.version && current.tag !== manifest.tag) {
       throw new Error(`Refusing to overwrite ${key} with another tag for ${currentVersion}`);
     }
   }
   const newerVersion = currentVersion !== undefined && compareVersions(currentVersion, manifest.version) > 0;
-  const sameVersion = latestRelease && currentVersion === manifest.version;
-  let replaced = 0;
+  if (minVersion && partial(percentage)) throw new Error('Set min_version only at full rollout');
+  setFloor(manifest, minVersion);
   for (const file of manifest.files) {
     const fileKey = new URL(file.url).pathname.slice(1);
     const fileEtag = store.get(fileKey, previous);
     // Multipart ETags guard against concurrent writes but do not identify the bytes.
     if (!fileEtag || await sha256(previous) !== file.sha256) {
-      if (fileEtag && (!sameVersion || !allowReplacement)) throw new Error(`Refusing to overwrite ${fileKey}`);
+      if (fileEtag) throw new Error(`Refusing to overwrite ${fileKey}`);
       store.put(fileKey, join(dir, 'files', file.name), fileEtag);
-      if (fileEtag) replaced++;
     }
     await store.check(file.url, file.size);
   }
   if (!latestRelease) return 'Kept newer GitHub release pointers';
   if (newerVersion) return 'Kept newer latest.json';
   const objects = channelObjects(manifest, join(dir, 'files'), percentage);
+  if (partial(percentage)) {
+    if (!etag) throw new Error('Staging requires an existing full release');
+    const staged = 'opentv/desktop/' + manifest.channel + '/rollout.json';
+    const path = join(dir, 'rollout.json');
+    writeFileSync(path, JSON.stringify(manifest));
+    store.put(staged, path, store.get(staged, previous), { contentType: 'application/json', cacheControl: 'no-cache' });
+    writePointers(manifest, objects, dir, store, etag, 'feeds');
+    return 'Staged updater feeds only';
+  }
   writePointers(manifest, objects, dir, store, etag, 'publish');
-  return `Replaced ${replaced} versioned objects. Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`;
+  return `Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`;
 }
 
 export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>,
@@ -111,6 +122,7 @@ export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<
   // Claim the version conditionally before changing any aliases. A partial
   // failure can be repaired by replaying this tag, never by an older tag.
   if (mode !== 'feeds') {
+    writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
     store.put(latestKey(manifest), join(dir, 'latest.json'), etag, { contentType: 'application/json', cacheControl: 'no-cache' });
   }
   if (mode === 'publish' && manifest.channel === 'test') {

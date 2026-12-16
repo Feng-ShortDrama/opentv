@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { channelObjects, compareVersions } from './channel.ts';
+import { channelObjects, compareVersions, partial, setFloor, type Rollout } from './channel.ts';
 import { plan, readChecksums, sha256, sums, versionOf, type Manifest } from './manifest.ts';
 import { downloadPublic, writePointers, type Store } from './r2.ts';
 
@@ -11,7 +11,10 @@ type Options = {
   tag?: string;
   rollbackTo?: string;
   feedsOnly: boolean;
-  percentage?: number;
+  percentage?: Rollout;
+  fromVersion?: string;
+  minVersion?: string;
+  preflight?: (manifest: Manifest) => void;
   origin?: string;
 };
 
@@ -43,20 +46,37 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
   if (current.channel !== channel || typeof current.version !== 'string') throw new Error('Invalid channel manifest');
   const prefix = `${root}/${version}/`;
   const feedNames = ['latest-mac.yml', 'latest.yml'];
+  const promoting = feedsOnly && compareVersions(version, current.version) > 0;
+  if (current.revokedVersions?.includes(version)) throw new Error('Cannot promote a revoked version');
+  if (!feedsOnly && options.fromVersion !== current.version) throw new Error('from_version must match latest.json');
+  if (options.minVersion && (!feedsOnly || partial(percentage))) throw new Error('Set min_version only at full rollout');
   let manifest: Manifest;
   if (feedsOnly) {
-    if (current.version !== version) throw new Error('Only the current R2 version can change rollout percentage');
     manifest = current;
+    if (promoting) {
+      const staged = join(dir, 'rollout.json');
+      await download(root + '/rollout.json', staged);
+      manifest = JSON.parse(readFileSync(staged, 'utf8'));
+      if (manifest.channel !== channel || manifest.version !== version || manifest.tag !== tag) throw new Error('Rollout candidate mismatch');
+      if (current.revokedVersions) manifest.revokedVersions = current.revokedVersions;
+      manifest.minVersion = current.minVersion;
+    } else if (current.version !== version || current.tag !== tag) {
+      throw new Error('Expected current R2 version or active rollout');
+    }
+    setFloor(manifest, options.minVersion);
     const sumsPath = join(files, sums);
     await download(prefix + sums, sumsPath);
-    if (await sha256(sumsPath) !== current.files.find(file => file.name === sums)?.sha256) {
+    if (await sha256(sumsPath) !== manifest.files.find(file => file.name === sums)?.sha256) {
       throw new Error('Current manifest does not match SHA256SUMS.txt');
     }
     const digests = readChecksums(files);
+    if (promoting && store && !partial(percentage)) {
+      for (const file of manifest.files) await store.check(file.url, file.size);
+    }
     for (const name of feedNames) {
       const path = join(files, name);
       await download(prefix + name, path);
-      if (await sha256(path) !== digests.get(name) || digests.get(name) !== current.files.find(file => file.name === name)?.sha256) {
+      if (await sha256(path) !== digests.get(name) || digests.get(name) !== manifest.files.find(file => file.name === name)?.sha256) {
         throw new Error(`Current manifest does not match ${name}`);
       }
     }
@@ -81,6 +101,14 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
       published_at: current.version === version ? current.publishedAt : mac.releaseDate,
     }, origin);
     if (manifest.channel !== channel) throw new Error('Rollback channel mismatch');
+    if (current.minVersion && compareVersions(current.minVersion, version) <= 0) setFloor(manifest, current.minVersion);
+    const revoked = new Set(current.revokedVersions);
+    if (current.version !== version) revoked.add(current.version);
+    if (store && store.get(root + '/rollout.json', join(dir, 'rollout.json'))) {
+      const staged = JSON.parse(readFileSync(join(dir, 'rollout.json'), 'utf8'));
+      if (compareVersions(staged.version, current.version) > 0) revoked.add(staged.version);
+    }
+    manifest.revokedVersions = [...revoked];
     for (const file of manifest.files) {
       if (file.name.endsWith('.dmg') || file.name.endsWith('.exe')) {
         const payload = file.name.replace(/\.dmg$/, '.zip');
@@ -88,7 +116,6 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
       }
       if (store) await store.check(file.url, file.size);
     }
-    writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
   }
 
   const objects = channelObjects(manifest, files, percentage);
@@ -112,6 +139,9 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
       throw new Error(`Invalid primary payload in ${feed.name}`);
     }
   }
-  if (store) writePointers(manifest, objects, dir, store, etag, feedsOnly ? 'feeds' : 'rollback');
+  const promote = !partial(percentage) && (promoting || Boolean(options.minVersion));
+  options.preflight?.(manifest);
+  writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  if (store) writePointers(manifest, objects, dir, store, etag, !feedsOnly ? 'rollback' : promote ? 'publish' : 'feeds');
   return { manifest, objects, previous: current.version };
 }
