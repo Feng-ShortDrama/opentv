@@ -2171,8 +2171,7 @@ const CanvasInner: React.FC = () => {
         {/* Mac-style Bidirectional Canvas Overlay Scrollbars */}
         <CanvasScrollbars
           stageRef={stageRef}
-          nodes={canvasNodes}
-          measuredRef={measuredRef}
+          nodes={rfNodes}
           viewport={viewport}
           mode={canvasScrollbarMode}
           onSetViewport={(next) => void reactFlow.setViewport(next)}

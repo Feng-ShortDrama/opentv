@@ -2301,6 +2301,22 @@ select optgroup {
   box-shadow: var(--otv-shadow-md);
 }
 
+.otv-row2,
+.otv-drawer-header {
+  anchor-name: --otv-toast-origin;
+}
+
+.otv-workspace ~ .otv-toast-stack {
+  --otv-toast-offset: calc(2 * var(--otv-row-1-h) + var(--otv-row-2-h) + var(--od-space-64));
+  top: calc(var(--otv-toast-offset) + var(--od-space-12));
+}
+
+@supports (top: anchor(bottom)) {
+  .otv-workspace ~ .otv-toast-stack {
+    top: calc(anchor(--otv-toast-origin bottom, var(--otv-toast-offset)) + var(--od-space-12));
+  }
+}
+
 .otv-muted,
 .otv-subtle,
 input::placeholder,
