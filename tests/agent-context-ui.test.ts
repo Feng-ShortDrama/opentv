@@ -525,6 +525,22 @@ test('Super Agent retains the entire draft on server and network failures withou
   }
 });
 
+test('accepted retries only retire their own rejection, even with identical text', async t => {
+  const { store, api } = await loadUi(t);
+  const rejected = { canvasId: 'a', content: 'Build stage' };
+  const key = '["p","a","s"]';
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvasFixture() },
+    sessions: { p: [sessionFixture()] }, rejectedTurns: { [key]: rejected },
+  });
+  api.startAgentTurn = async () => ({});
+  const retry = (retryOf: typeof rejected) => store.getState().startAgentTurn('p', 's', { ...rejected }, { retryOf });
+  assert.equal(await retry({ ...rejected }), true);
+  assert.equal(store.getState().rejectedTurns[key], rejected);
+  assert.equal(await retry(rejected), true);
+  assert.deepEqual(store.getState().rejectedTurns, {});
+});
+
 test('declining provider setup or editing while signing in restores the original turn without replay', async (t) => {
   const { store, api } = await loadUi(t);
   const canvas = canvasFixture();

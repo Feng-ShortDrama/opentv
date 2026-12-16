@@ -13,6 +13,7 @@ import type { WorkflowScope } from '@shared/workflow-scope';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
 import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type SetupLocation } from '../../store/agentSend';
+import type { AgentTurnInput } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -122,7 +123,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const [resuming, setResuming] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
-  const [homeRetry, setHomeRetry] = useState<SetupLocation>();
+  const [homeRetry, setHomeRetry] = useState<SetupLocation & { submission?: AgentTurnInput }>();
   const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
   const modelsStatus = useAppStore(s => s.modelsStatus);
   const location = replay?.kind === 'agent-message' ? replay : homeRetry;
@@ -276,11 +277,11 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         pushToast(t.agentFeedback.sendFailed, 'warning');
         return;
       }
-      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id });
+      if (home) setHomeRetry({ projectId, canvasId, sessionId: target.session.id, submission: draft });
       else pendingAction.rememberSession(target.session.id);
       const accepted = !home && pendingAction.delivery === 'message'
-        ? await sendAgentMessage(projectId, target.session.id, draft, undefined, target.revision)
-        : await startAgentTurn(projectId, target.session.id, draft, { resumeRevision: target.revision });
+        ? await sendAgentMessage(projectId, target.session.id, draft, pendingAction.onAccepted, target.revision)
+        : await startAgentTurn(projectId, target.session.id, draft, { resumeRevision: target.revision, retryOf: homeRetry?.submission });
       if (!accepted) return;
       pendingAction.onAccepted?.();
       closeModal();

@@ -90,6 +90,7 @@ async function createWorkspaceFixture(t: TestContext) {
     videoActualCostUsd?: number;
     audioActualCostUsd?: number;
     speechVoices: string[];
+    linkStatus?: number;
     mediaStatus?: number;
     mediaModels?: unknown[];
     textUsageCostUsd?: number;
@@ -312,6 +313,7 @@ async function createWorkspaceFixture(t: TestContext) {
     }
 
     if (url === '/link/v1/models') {
+      if (state.linkStatus) return json({ error: 'link_error' }, state.linkStatus);
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
       const data = [
         {
@@ -1502,17 +1504,26 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   });
 });
 
-test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
+async function loginBrowser(t: TestContext) {
   const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (process.platform === 'win32' || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
-    return t.skip('Requires POSIX, build and Chrome');
+    t.skip('Requires POSIX, build and Chrome');
+    return;
   }
-  const { home, runtime, providers, signInAs } = await createWorkspaceFixture(t);
+  const fixture = await createWorkspaceFixture(t);
+  const { home, runtime, providers } = fixture;
   const bin = path.join(home, 'vela');
   await writeFile(bin, `#!/bin/sh
+if [ "$1" = whoami ]; then
+  [ -f "$AMR_HOME/timeout" ] && exec sleep 10
+  [ -f "$AMR_HOME/verified" ] && echo "ID: bob-user-2" && exit 0
+fi
 [ "$1" = login ] || exit 1
 echo 'Open this URL to continue: https://open-design.ai/mock'
-while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
+while [ ! -f "$AMR_HOME/success" ]; do
+  [ -f "$AMR_HOME/cancel" ] && exit 1
+  sleep 0.1
+done
 `, { mode: 0o700 });
   process.env.OPENTV_VELA_BIN = bin;
   const studio = await createStudio({
@@ -1524,6 +1535,14 @@ while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
   const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
+  const finish = (code: 0 | 1) => writeFile(path.join(fixture.amr, code ? 'cancel' : 'success'), '');
+  return { ...fixture, browser, page, url, finish };
+}
+
+test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { browser, page, url, signInAs, finish } = fixture;
   await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
   const login = '[data-testid="opendesign-login"]';
   await page.waitForSelector(login);
@@ -1541,10 +1560,105 @@ while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
   assert.equal((await (await returned).json()).account.signedIn, false);
   await new Promise(resolve => setTimeout(resolve, 1750));
   await signInAs('amy');
+  await finish(0);
   await page.waitForSelector('[data-testid="account-workspace-row"]');
   assert.equal(await page.$(login), null);
   const text = await page.evaluate(() => document.body.innerText);
   assert.match(text, /Connected|已连接/);
   assert.match(text, /Sign out|退出登录/);
   assert.match(text, /Amy Shang/);
+});
+
+for (const reload of [false, true]) {
+  test(`OPEND-7266: cancelled browser login stops polling and allows retry (reload=${reload})`, async t => {
+    const fixture = await loginBrowser(t);
+    if (!fixture) return;
+    const { page, url, finish } = fixture;
+    let requests = 0;
+    page.on('request', r => { if (r.url().includes('/api/account/status')) requests++; });
+    await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+    const login = '[data-testid="opendesign-login"]:enabled';
+    await page.waitForSelector(login);
+    await page.click(login);
+    const checking = () => page.waitForFunction(() => /Checking sign-in status|正在同步登录状态/.test(document.body.innerText));
+    await checking();
+    if (reload) {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await checking();
+    }
+    await finish(1);
+    await page.waitForFunction(() => /Sign-in incomplete|登录未完成/.test(document.body.innerText), { timeout: 12_500 });
+    const after = requests;
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.equal(requests, after);
+    await page.waitForSelector(login);
+    assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /Checking sign-in status|正在同步登录状态/);
+    await rm(path.join(fixture.amr, 'cancel'));
+    await page.click(login);
+    await checking();
+    await fixture.signInAs('amy', false);
+    await finish(0);
+    await page.waitForSelector('[data-testid="account-workspace-row"]');
+  });
+}
+
+test('OPEND-7138: only confirmed catalog rejection overrides local sign-in and allows reauthorization', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url, providers, signInAs, state, finish } = fixture;
+  await signInAs('amy');
+  const refresh = async () => {
+    await providers.listModelsWithWarnings({ providerId: 'opendesign-account', refresh: true });
+    return providers.getAccountStatus(true);
+  };
+  state.mediaStatus = state.linkStatus = 503;
+  assert.equal((await refresh()).signedIn, true);
+  state.mediaStatus = 401;
+  assert.equal((await refresh()).signedIn, true);
+  state.linkStatus = 401;
+  const expired = await refresh();
+  assert.equal(expired.signedIn, false);
+  assert.equal(expired.accountScope, undefined);
+  assert.equal(expired.billing, undefined);
+  assert.equal(await providers.getAgentLinkProfile(), null);
+
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => /Authorization expired|授权已失效/.test(document.body.innerText));
+  const started = page.waitForResponse(r => r.url().endsWith('/api/account/login'));
+  await page.click('[data-testid="opendesign-login"]');
+  const { account } = await (await started).json();
+  assert.equal(account.signedIn, false);
+  assert.ok(account.authUrl);
+  assert.equal((await providers.getAccountStatus(true)).loginPending, true);
+  state.mediaStatus = state.linkStatus = undefined;
+  await signInAs('bob', false);
+  await finish(0);
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  assert.match(await page.evaluate(() => document.body.innerText), /Bob/);
+  assert.equal((await providers.getAccountStatus(true)).signedIn, true);
+});
+
+test('OPEND-7138: identity timeout and successful whoami do not expire a session, one refresh handles confirmed expiry', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { amr, providers, state, signInAs, page, url } = fixture;
+  await signInAs('bob');
+  await providers.getAccountStatus(true);
+  state.mediaStatus = state.linkStatus = 401;
+  await providers.listModelsWithWarnings({ providerId: 'opendesign-account', refresh: true });
+  await writeFile(path.join(amr, 'timeout'), '');
+  assert.equal((await providers.getAccountStatus(true)).signedIn, true);
+  await rm(path.join(amr, 'timeout'));
+  await writeFile(path.join(amr, 'verified'), '');
+  assert.equal((await providers.getAccountStatus(true)).signedIn, true);
+  state.mediaStatus = state.linkStatus = undefined;
+
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  await rm(path.join(amr, 'verified'));
+  state.mediaStatus = state.linkStatus = 401;
+  await page.click('[data-testid="account-refresh-btn"]');
+  await page.waitForFunction(() => /Authorization expired|授权已失效/.test(document.body.innerText));
+  await page.waitForSelector('[data-testid="opendesign-login"]:enabled');
+  assert.equal(await page.$('[data-testid="account-workspace-row"]'), null);
 });

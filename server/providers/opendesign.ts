@@ -130,6 +130,9 @@ let cacheEpoch = 0;
 let statusRequest = 0;
 let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
+// Only paired catalog 401s from the same account can disprove the local fallback.
+// Keep this evidence in memory, scoped to the credentials that were rejected.
+let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
 
 let loadCatalog = createLinkCatalog();
 
@@ -141,6 +144,7 @@ export function clearOpenDesignCaches(): void {
   appliedStatusRequest = ++statusRequest;
   cacheEpoch += 1;
   cachedStatus = null;
+  rejectedCatalog = undefined;
   cachedModels = null;
   pendingBalance = null;
   loadCatalog = createLinkCatalog();
@@ -661,6 +665,8 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   const controlKey = nonEmptyString(profile?.controlKey);
   if (!controlKey || profile?.pendingLogin) return null;
   const tokenHash = hashToken(controlKey);
+  if (rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
+      rejectedCatalog.runtimeHash === hashToken(nonEmptyString(profile?.runtimeKey))) return null;
   const userId = nonEmptyString(profile?.user?.id);
   const selectionKey = buildSelectionKey(options);
   const sameTokenCachedStatus =
@@ -684,7 +690,7 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
     // When neither exists, avoid an unnecessary outbound call to the AMR API.
     if (preferredWorkspaceId || previouslyValidatedWorkspaceId) {
       const validatedStatus = await getAccountStatus(true, options);
-      if (!cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
+      if (!validatedStatus.signedIn || !cachedStatus || cachedStatus.tokenHash !== tokenHash || cachedStatus.status !== validatedStatus) return null;
       workspaceId = validatedStatus.activeWorkspace?.workspaceId;
     }
   }
@@ -721,7 +727,7 @@ function parseWhoamiOutput(stdout: string): { email?: string; userId?: string } 
 async function runVelaWhoami(
   bin: string,
   amrHome?: string,
-): Promise<{ ok: boolean; email?: string; userId?: string; error?: string }> {
+): Promise<{ ok: boolean; email?: string; userId?: string; failed?: boolean }> {
   try {
     const env = amrHome ? { ...process.env, AMR_HOME: amrHome } : process.env;
     const { stdout } = await execFileAsync(bin, ['whoami'], {
@@ -732,7 +738,9 @@ async function runVelaWhoami(
     const parsed = parseWhoamiOutput(stdout);
     return { ok: Boolean(parsed.email || parsed.userId), ...parsed };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    // Spawn errors, signals and timeouts are not identity rejections.
+    const exit = error as { code?: unknown; killed?: boolean };
+    return { ok: false, failed: typeof exit.code === 'number' && exit.code > 0 && !exit.killed };
   }
 }
 
@@ -856,6 +864,9 @@ export async function getAccountStatus(
   let userId: string | undefined;
   let displayName: string | undefined;
   let connectorInstalled = false;
+  let identityFailed = false;
+  let identityVerified = false;
+  let runtimeHash: string | undefined;
   let connectorVersion: string | undefined;
   let token: string | undefined;
   let apiUrl = OPENDESIGN_API_URL;
@@ -878,6 +889,9 @@ export async function getAccountStatus(
     connectorVersion = version;
     const controlKey = nonEmptyString(profile?.controlKey);
     const whoami = await runVelaWhoami(bin, amrHome);
+    identityFailed = Boolean(whoami.failed);
+    identityVerified = whoami.ok;
+    runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     const profileEmail = nonEmptyString(profile?.user?.email);
     if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
         (whoami.email && profileEmail && whoami.email.toLowerCase() !== profileEmail.toLowerCase())) {
@@ -890,6 +904,12 @@ export async function getAccountStatus(
     token = signedIn ? controlKey : undefined;
     apiUrl = (nonEmptyString(profile?.apiUrl) || OPENDESIGN_API_URL).replace(/\/$/, '');
   }
+
+  const nextTokenHash = hashToken(token);
+  const rejection = rejectedCatalog;
+  const sameCredentials = rejection && rejection.tokenHash === nextTokenHash && rejection.runtimeHash === runtimeHash;
+  const reauthRequired = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  if (reauthRequired) signedIn = false;
 
   const preferredWorkspaceId = signedIn ? resolvePreferredWorkspaceId(userId, options) : undefined;
   const remoteState =
@@ -921,6 +941,7 @@ export async function getAccountStatus(
     ...(remoteState.billing ? { billing: remoteState.billing } : {}),
     ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
     connectorInstalled,
+    ...(reauthRequired ? { reauthRequired: true } : {}),
     ...(!signedIn && pendingLogin ? { loginPending: true } : {}),
     ...(connectorVersion ? { connectorVersion } : {}),
     ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
@@ -929,7 +950,6 @@ export async function getAccountStatus(
   };
 
   const current = await resolveActiveCredentials();
-  const nextTokenHash = hashToken(token);
   const prevStatus = cachedStatus;
   if (token !== (current.profile?.pendingLogin ? undefined : nonEmptyString(current.profile?.controlKey))) {
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
@@ -941,6 +961,10 @@ export async function getAccountStatus(
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
+  if (rejection && rejection === rejectedCatalog) {
+    if (reauthRequired) rejection.confirmed = true;
+    else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
+  }
   const identityOrScopeChanged =
     Boolean(prevStatus) &&
     (prevStatus?.status.userId !== status.userId ||
@@ -1102,7 +1126,10 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   function release() {
     clearTimeout(expiry);
     if (pendingLogin === state) pendingLogin = null;
+    // A connector exit alone cannot revive the same rejected credentials.
+    const previous = rejectedCatalog;
     clearOpenDesignCaches();
+    if (previous?.confirmed) rejectedCatalog = previous;
     initialUrl.resolve();
   }
 
@@ -1163,7 +1190,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     waitAbort.abort();
   }
 
-  if (pendingLogin === state && state.authUrl) return { ...current, authUrl: state.authUrl };
+  if (pendingLogin === state && state.authUrl) return { ...current, loginPending: true, authUrl: state.authUrl };
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
   if (state.error) return { ...current, error: state.error };
   const refreshed = await getAccountStatus(true, options?.accountScope);
@@ -1746,7 +1773,8 @@ export async function listOpenDesignModelsWithWarnings(
 
   // Warm validated account & active workspace before running media + Link fetches in parallel
   // so Link `/v1/models` receives the reconciled `x-vela-workspace-id` even on cold start.
-  await getAccountStatus(false, options);
+  const account = await getAccountStatus(false, options);
+  let rejectedRuntimeHash: string | undefined;
 
   const mediaPromise = listOpenDesignMediaModelsDetailed(forceRefresh, options);
   const linkDataPromise: Promise<Awaited<ReturnType<typeof loadCatalog>>['data'] | null> = wantsText
@@ -1770,6 +1798,7 @@ export async function listOpenDesignModelsWithWarnings(
           return data;
         } catch (error) {
           signal?.throwIfAborted();
+          if (error instanceof LinkError && error.status === 401) rejectedRuntimeHash = hashToken(profile.runtimeKey);
           warnings.push({
             providerId: 'opendesign-account',
             modality: 'text',
@@ -1782,6 +1811,15 @@ export async function listOpenDesignModelsWithWarnings(
     : Promise.resolve(null);
 
   const [mediaResult, linkData] = await Promise.all([mediaPromise, linkDataPromise]);
+  if (account.accountScope && account.accountScope === cachedStatus?.status.accountScope && cachedStatus.tokenHash) {
+    if (mediaResult.status === 401 && rejectedRuntimeHash) {
+      rejectedCatalog = { tokenHash: cachedStatus.tokenHash, runtimeHash: rejectedRuntimeHash, confirmed: false };
+      invalidateOpenDesignStatusCache();
+      if (mediaResult.warning) mediaResult.warning.recheckAccount = true;
+    } else if (linkData || !mediaResult.warning) {
+      rejectedCatalog = undefined;
+    }
+  }
   if (mediaResult.warning) {
     warnings.push(mediaResult.warning);
   }

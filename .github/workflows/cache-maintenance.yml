@@ -175,8 +175,8 @@ jobs:
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK || secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK || secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
           MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts save \
@@ -185,4 +185,5 @@ jobs:
             --key "$MEDIA_KEY" \
             --base-dir . \
             --path desktop/.media \
-            --path desktop/media.sha256
+            --path desktop/media.sha256 \
+            --strict

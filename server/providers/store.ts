@@ -202,6 +202,7 @@ export interface AudioGenerationRequest {
 }
 
 export interface ResolveModelContext {
+  requireTextModel?: boolean;
   requireProvider?: boolean;
   imagePaths?: string[];
   missingImageInput?: boolean;
@@ -393,6 +394,14 @@ export class ModelUnavailableError extends Error {
     super(message);
     this.name = 'ModelUnavailableError';
     this.modelId = modelId;
+  }
+}
+
+class UnavailableSessionModelError extends ModelUnavailableError {
+  readonly code = 'model_unavailable';
+
+  constructor(id: string) {
+    super(id, 'Select an available model and provider.');
   }
 }
 
@@ -1408,6 +1417,10 @@ export class ProviderService {
     if (localOnly && !enabled.length) {
       throw new MissingProviderCredentialsError('Local model requires an enabled local-video provider. No fallback is authorized.');
     }
+    if (context?.requireTextModel && explicitProviderId &&
+        !enabled.some(p => p.id === explicitProviderId && !providerNeedsApiKey(p))) {
+      throw new UnavailableSessionModelError(rawId);
+    }
     if (!enabled.length) {
       if (missingArkKey(providers, fallbackModality, rawId, explicitProviderId)) throw new MissingArkCredentialsError();
       if (requireProvider) throw new MissingProviderCredentialsError(`Required provider "${explicitProviderId}" is unavailable. No fallback is authorized.`);
@@ -1539,7 +1552,10 @@ export class ProviderService {
       !providerNeedsApiKey(p) &&
       (!text || p.kind !== 'opendesign-account'),
     );
-    const allModels = resolvedId.startsWith('opendesign:')
+    // An explicit BYOK session can use a local ID with the account prefix.
+    const accountModel = resolvedId.startsWith('opendesign:') &&
+      (!context?.requireTextModel || !explicitProviderId || requestedOpenDesign);
+    const allModels = accountModel
       ? []
       : await this.collectModels(candidates, { modality: fallbackModality });
 
@@ -1550,10 +1566,13 @@ export class ProviderService {
       }
       return true;
     };
-    const exact =
-      allModels.find((m) => m.id === resolvedId && matchesExplicitScope(m)) ??
-      allModels.find((m) => m.id === rawId && matchesExplicitScope(m)) ??
-      allModels.find((m) => matchesExplicitScope(m) && m.aliases?.some((a) => a.toLowerCase() === rawId.toLowerCase()));
+    const matches = allModels.filter(m => matchesExplicitScope(m) && (
+      m.id === resolvedId || m.id === rawId || m.aliases?.some(a => a.toLowerCase() === rawId.toLowerCase())
+    ));
+    if (context?.requireTextModel && !explicitProviderId && new Set(matches.map(m => m.providerId)).size > 1) {
+      throw new UnavailableSessionModelError(rawId);
+    }
+    const exact = matches.find(m => m.id === resolvedId) ?? matches.find(m => m.id === rawId) ?? matches[0];
 
     if (exact) {
       if (!isModelAvailable(exact)) {
@@ -1572,6 +1591,12 @@ export class ProviderService {
       }
     }
 
+    // Session history must never follow a synthetic model or a provider default
+    // after a catalog miss. Account IDs have their own catalog check below.
+    if (context?.requireTextModel && !accountModel && pinned?.defaultTextModel !== rawId) {
+      throw new UnavailableSessionModelError(rawId);
+    }
+
     if (requireProvider && pinned?.kind === 'local-video') {
       if (!rawId) {
         const preferred = fallbackModality === 'video' ? pinned.defaultVideoModel : pinned.defaultImageModel;
@@ -1582,7 +1607,7 @@ export class ProviderService {
     }
 
     // Explicit provider prefix routing (e.g. `fal:...`, `wavespeed:...`, `opendesign:...`).
-    if (resolvedId.startsWith('opendesign:')) {
+    if (accountModel) {
       const provider = pickProvider('opendesign-account', 'opendesign-account');
       if (!provider) {
         throw new MissingProviderCredentialsError(
@@ -2375,7 +2400,10 @@ export class ProviderService {
     const requested = req.model || (await this.getUserSettings()).defaultModels?.text;
     let resolved: { model: ModelDescriptor; provider: ProviderConfig };
     try {
-      resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal);
+      resolved = await this.resolveModel(requested, 'text', req.providerId, req.signal, {
+        requireTextModel: req.requireExactProvider && !!req.model &&
+          (!!req.providerId || req.model !== DEFAULT_MODEL_BY_MODALITY.text),
+      });
     } catch (error) {
       if (!req.model && requested && error instanceof ModelUnavailableError) {
         resolved = await this.resolveModel(undefined, 'text', req.providerId, req.signal);

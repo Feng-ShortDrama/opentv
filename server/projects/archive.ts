@@ -446,23 +446,19 @@ export async function importCanvasFromZip(
   }
 
   if (parsedIndex && Object.keys(parsedIndex).length > 0) {
-    const currentIndex = await store.readAssetIndex(project.rootDir).catch(() => ({} as Record<string, AssetItem>));
-    let changed = false;
-    for (const [key, item] of Object.entries(parsedIndex)) {
-      if (currentIndex[key]) continue;
-      currentIndex[key] = {
-        ...item,
-        projectId: project.id,
-        projectName: project.name,
-      };
-      changed = true;
-    }
-    if (changed) {
-      await writeJsonAtomic(
-        path.join(project.rootDir, 'assets-index.json'),
-        assetIndexDocument(currentIndex),
-      );
-    }
+    await store.updateAssetIndex(project, (currentIndex) => {
+      let changed = false;
+      for (const [key, item] of Object.entries(parsedIndex)) {
+        if (currentIndex[key]) continue;
+        currentIndex[key] = {
+          ...item,
+          projectId: project.id,
+          projectName: project.name,
+        };
+        changed = true;
+      }
+      return changed;
+    });
   }
 
   const idMap = new Map<string, string>();

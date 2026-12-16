@@ -361,9 +361,14 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   const [uploadingGlb, setUploadingGlb] = useState(false);
   const consumeStagePrompt = useAppStore((s) => s.consumeStagePrompt);
   const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
+  // A queued acceptance can precede the canvas write. Hide only its original
+  // seed, including after a reload, without masking a newer local draft.
+  const queuedSeed = useAppStore(s => !!node.data.prompt && !!activeProjectId &&
+    s.sessions[activeProjectId]?.some(session => session.queuedMessages?.some(item =>
+      item.canvasId === activeCanvasId && item.selectedNodeIds?.[0] === node.id && item.stagePrompt === node.data.prompt)));
   const promptText = useSyncExternalStore(
     subscribeStage3dDrafts,
-    () => stage3dPromptDrafts.get(draftKey) ?? node.data.prompt ?? '',
+    () => stage3dPromptDrafts.get(draftKey) ?? (queuedSeed ? '' : node.data.prompt ?? ''),
     () => node.data.prompt ?? '',
   );
   const glbInputRef = useRef<HTMLInputElement>(null);
@@ -450,8 +455,10 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
       : `Please build a 3D model/scene for Stage3D node (projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
 
     const submittedPrompt = promptText;
+    let cleared = false;
     const clearDraft = () => {
-      if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
+      if (cleared) return;
+      cleared = true;
       if (stage3dPromptDrafts.get(draftKey) === submittedPrompt) {
         setStage3dDraft(draftKey, undefined);
       }
@@ -471,6 +478,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           },
           '*',
         );
+        if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
         clearDraft();
         pushToast(
           isZh ? '已发送给左侧 Agent 开始生成 3D 模型…' : 'Sent 3D brief to host Agent…',
@@ -483,7 +491,11 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
       const sessionId = activeSessionId[canvasKey(activeProjectId, activeCanvasId)];
       if (await sendAgentMessage(activeProjectId, sessionId, {
         content: fullPrompt, canvasId: activeCanvasId, selectedNodeIds: [node.id],
+        stagePrompt: node.data.prompt || undefined,
       }, clearDraft)) {
+        // The sidecar normally consumes the seed before its 202. Keep the
+        // completion fallback for older servers and concurrent canvas edits.
+        if (node.data.prompt) consumeStagePrompt(activeProjectId, activeCanvasId, node.id, node.data.prompt);
         clearDraft();
         pushToast(
           isZh ? '已交给右侧 Agent 生成 3D 模型…' : 'Sent 3D brief to Agent…',
