@@ -49,6 +49,9 @@ function needsRevision(node?: CanvasNode) {
 function humanizeNodeError(raw?: string): string {
   if (!raw) return '这一镜生成未成功，可直接点下方按钮重试。';
   const lower = raw.toLowerCase();
+  if (lower.includes('still pending confirmation') || raw.includes('视频订单待确认')) {
+    return '视频订单待确认。请先查询原订单，避免重复下单。';
+  }
   if (lower.includes('video download failed after generation')) {
     return '视频已生成，下载未完成。请打开「无限画布」→「任务队列」→「取回原视频」。重新生成可能再次扣费。';
   }
@@ -1103,6 +1106,8 @@ export function AdaptProductionStage({
             const direction = vidNode?.data.adaptDirection;
             const shotLabel = direction ? '改拍 · ' + direction.summary : direct ? '原分镜 · ' + shot.title : shot.title;
             const original = recoveries.find(order => order.id === vidNode?.data.lastJobId);
+            const checkingOrder = isGenerating && errNode === vidNode &&
+              vidNode?.data.errorMessage?.includes('still pending confirmation');
             const policyHold = needsRevision(errNode);
             const queued = frameQueue.find(item => item.number === num);
             const canQueue = Boolean(batchId && displayedAccount?.accountScope && !cancelling && !isRunning &&
@@ -1110,7 +1115,9 @@ export function AdaptProductionStage({
             const waiting = held || redrawn;
             const editKey = num + '/' + review?.frameId + '/' + review?.key;
             const correction = frameEdits[editKey] ?? review?.correction ?? '';
-            const statusText = queued ? (queued.choice === 'redraw' ? '已排队重画' : '已排队拍摄')
+            const statusText = original || checkingOrder
+              ? (original?.pending || checkingOrder ? '订单待确认' : '待取回') + (vidUrl ? ' · 显示上次视频' : '')
+              : queued ? (queued.choice === 'redraw' ? '已排队重画' : '已排队拍摄')
               : policyHold ? '需要调整' : held ? '首帧待确认' : redrawn ? '已重画 · 待复核'
               : vidRunning
                 ? '生成视频中…'
@@ -1137,7 +1144,7 @@ export function AdaptProductionStage({
                 key={num}
                 id={'adapt-shot-card-' + num}
                 className="adp-prod-shot"
-                data-state={waiting ? 'review' : errNode ? 'error' : vidUrl ? 'done' : isRunning ? 'running' : 'idle'}
+                data-state={waiting || original || checkingOrder ? 'review' : errNode ? 'error' : vidUrl ? 'done' : isRunning ? 'running' : 'idle'}
               >
                 <div className="adp-prod-shot-media">
                   {vidUrl ? (
@@ -1206,6 +1213,8 @@ export function AdaptProductionStage({
                             (canQueue ? '可先排队，本轮结束后执行。' : '结束后可处理这张首帧。')}
                       </p>}
                     </div>
+                  ) : checkingOrder ? (
+                    <p className="adp-note">本轮结束后可查询原订单，暂时无需重拍。</p>
                   ) : original ? (
                     <p className="adp-note">{original.pending ? '订单待确认，查询后可取回已生成的视频。' : '云端已生成，取回原视频即可继续。'}</p>
                   ) : !redrawn && errNode ? (
@@ -1251,12 +1260,12 @@ export function AdaptProductionStage({
                     </div>
                   )}
                   <div className="adp-prod-shot-actions">
-                    {!original && adjustable && !reviewingShot && (errNode ? errNode === vidNode : vidUrl) && (
+                    {!original && !checkingOrder && adjustable && !reviewingShot && (errNode ? errNode === vidNode : vidUrl) && (
                       <Button type="button" variant="secondary" size="sm"
                         disabled={busy || revision?.generating} icon={<Wand2 size={12} aria-hidden="true" />}
                         onClick={() => setRevision({ number: num, note: '' })}>导演调整这一镜</Button>
                     )}
-                    {original ? (
+                    {checkingOrder ? null : original ? (
                       <Button type="button" variant="secondary" size="sm" disabled={busy}
                         onClick={() => retrieveOriginal(original.id)}>
                         {original.pending ? '查询原订单' : '取回原视频'}

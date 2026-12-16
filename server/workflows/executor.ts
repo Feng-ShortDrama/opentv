@@ -3349,6 +3349,16 @@ export class WorkflowExecutor {
             }
           }
 
+          // An uncertain submission can still be charged. Wait for the actual
+          // order before spending on later batches, even with stopOnError off.
+          if (isAdaptation && results.some((r, i) => r.status === 'rejected' && batch[i].type === 'video')) {
+            const orders = (await this.store.getProject(projectId)).videoOrders;
+            if (orders?.some(o => o.canvasId === canvasId && o.status === 'pending' &&
+                batch.some((node, i) => node.id === o.nodeId && results[i].status === 'rejected'))) {
+              throw new Error('视频订单待确认，已暂停后续拍摄。请先查询原订单。');
+            }
+          }
+
           // A fresh catalog can list a model that dispatch later denies. Don't
           // spend on more shots or change the selected model behind the user.
           if (isAdaptation && results.some(r => r.status === 'rejected' &&
