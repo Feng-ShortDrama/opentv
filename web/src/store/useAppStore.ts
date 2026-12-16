@@ -93,7 +93,6 @@ import type {
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
 import type { Locale } from '../i18n';
-import { videoOrders } from '../i18n/video-orders';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
 import { navigateApp } from '../router/navigation';
@@ -110,7 +109,6 @@ import type { ThemeMode } from 'open-design-ui/dark-mode';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
-import { classifyNodeError } from '../utils/monetization';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 
 declare const __OPENTV_MOUNTED__: boolean;
@@ -1347,19 +1345,6 @@ function createAppStore(
     if (signal.aborted || !doc) return false;
     const current = store.getState().getActiveCanvas();
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
-  }
-
-  function regenerationWarning(canvasId: string, targets: CanvasNode[]) {
-    const state = store.getState();
-    const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
-      order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
-      targets.some(node => node.type === 'video' && node.id === order.nodeId));
-    return outstanding ? videoOrders[state.locale].regenerate : undefined;
-  }
-
-  function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
-    const warning = regenerationWarning(canvasId, targets);
-    return !warning || window.confirm(warning);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -3292,6 +3277,7 @@ function createAppStore(
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const {
       applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
+      classifyNodeError, confirmVideoRegeneration,
     } = await import('./runPreflight');
     if (!stillOnCanvas(currentCanvas)) return;
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -3398,10 +3384,10 @@ function createAppStore(
     if (!stillOnCanvas(currentCanvas)) return;
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision || (!needsReview && targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+    if (!revision || (!needsReview && targetNode && !confirmVideoRegeneration(get(), activeCanvasId, [targetNode]))) return;
     const confirmation = needsReview && currentCanvas
       ? await reviewBeforeRun(
-          { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
+          { reviewRun: api.reviewRun, store, signal, stillOnCanvas },
           expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
     if (needsReview && !confirmation) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
@@ -3504,6 +3490,7 @@ function createAppStore(
     const canvas = get().getActiveCanvas();
     const {
       validateCanvasWorkflowInputs, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
+      classifyNodeError, confirmVideoRegeneration,
     } = await import('./runPreflight');
     if (!stillOnCanvas(canvas)) return;
     const activeNodes = canvas?.nodes ?? [];
@@ -3592,10 +3579,10 @@ function createAppStore(
     }
     if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision || (!needsReview && !confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
+    if (!revision || (!needsReview && !confirmVideoRegeneration(get(), activeCanvasId, targetNodes))) return;
     const confirmation = needsReview
       ? await reviewBeforeRun(
-          { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
+          { reviewRun: api.reviewRun, store, signal, stillOnCanvas },
           expectedVideoSpecs, canvas, scope, revision) : undefined;
     if (needsReview && !confirmation) return;
     try {
@@ -3710,7 +3697,9 @@ function createAppStore(
   recoverVideoOrder: async (orderId) => {
     const project = get().getActiveProject();
     const order = project?.videoOrders?.find(o => o.id === orderId);
-    if (!project || !order || !await flushBeforeMutation(project.id, order.canvasId)) return;
+    if (!project || !order) return;
+    const { videoOrders } = await import('../i18n/video-orders');
+    if (!await flushBeforeMutation(project.id, order.canvasId)) return;
     const copy = videoOrders[get().locale];
     try {
       const result = await api.recoverVideoOrder(project.id, orderId);
@@ -3743,15 +3732,19 @@ function createAppStore(
         }));
       }
       if (!res.ok) return;
-      const copy = videoOrders[get().locale];
       const task = res.job?.videoTask;
-      if (res.job?.videoDispatch?.status === 'stopped') {
-        get().pushToast(copy.stoppedDuringSubmit(res.job.videoDispatch.workspaceId || copy.original), 'warning');
+      const dispatch = res.job?.videoDispatch;
+      if (dispatch?.status !== 'stopped' && !task) {
+        get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
+        return;
+      }
+      const { videoOrders } = await import('../i18n/video-orders');
+      const copy = videoOrders[get().locale];
+      if (dispatch?.status === 'stopped') {
+        get().pushToast(copy.stoppedDuringSubmit(dispatch.workspaceId || copy.original), 'warning');
       } else if (task) {
         get().pushToast(copy.stoppedToast(task.workspaceId || copy.original), 'warning');
         void get().refreshProjects();
-      } else {
-        get().pushToast(get().locale === 'zh-CN' ? '已取消任务' : 'Job cancelled', 'info');
       }
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
