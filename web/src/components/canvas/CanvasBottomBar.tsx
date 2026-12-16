@@ -28,6 +28,7 @@ import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore, type ViewMode } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import type { CanvasInputMode } from '@/utils/canvasInput';
 import { useNodeAvailabilityEvaluator } from './useMissingAccountModel';
 
@@ -45,6 +46,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   onAutoLayout,
 }) => {
   const navigate = useNavigate();
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -324,15 +326,18 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         </PopoverContent>
       </Popover>
 
-      <IconButton
+      <Button
         type="button"
         variant="ghost"
         size="xs"
-        title={isZh ? '整理画布布局' : 'Arrange Layout'}
-        aria-label={isZh ? '整理画布布局' : 'Arrange Layout'}
-        icon={<LayoutGrid size={14} strokeWidth={1.6} aria-hidden="true" />}
+        title={t.workspace.autoLayoutTooltip}
+        aria-label={t.workspace.autoLayoutDesc}
+        data-testid="canvas-auto-layout-btn"
         onClick={onAutoLayout}
-      />
+      >
+        <LayoutGrid size={14} strokeWidth={1.6} aria-hidden="true" />
+        <span className="otv-bar-layout-label">{t.workspace.autoLayout}</span>
+      </Button>
 
       <span className="otv-canvas-bottom-bar-sep" aria-hidden="true" />
 

@@ -87,6 +87,7 @@ import { MediaLightbox } from './MediaLightbox';
 import { MultiSelectBar } from './MultiSelectBar';
 import { RunReviewDialog } from './RunReviewDialog';
 import { useMissingAccountModel, useNodeAvailabilityEvaluator } from './useMissingAccountModel';
+import { useTemplateAutoLayout } from './useTemplateAutoLayout';
 import { NodeParamDock } from './NodeParamDock';
 import { QuickConnectMenu } from './QuickConnectMenu';
 import { computeSpawnPickerPosition } from './quickConnectPosition';
@@ -1481,23 +1482,18 @@ const CanvasInner: React.FC = () => {
     [canvasNodes, selectedNodeId, selectedNodeIds.length],
   );
 
-  // Auto-fit newly opened or template-instantiated canvases once React Flow finishes measuring nodes
-  const [fitRevision, setFitRevision] = useState(0);
-  const lastFittedCanvasRef = useRef<string | null>(null);
-  const canvasIdentity = canvas
-    ? `${canvas.projectId}:${canvas.id}:${canvasNodes.length > 0 ? 'nonempty' : 'empty'}`
-    : null;
-  useEffect(() => {
-    if (!canvasIdentity || canvasNodes.length === 0 || !nodesInitialized) return;
-    if (lastFittedCanvasRef.current === canvasIdentity) return;
-    const raf = window.requestAnimationFrame(() => {
-      lastFittedCanvasRef.current = canvasIdentity;
-      void reactFlow
-        .fitView({ padding: 0.16, maxZoom: 1, duration: 240 })
-        .then(() => setFitRevision((revision) => revision + 1));
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [canvasIdentity, canvasNodes, nodesInitialized, reactFlow, centerOnNode]);
+  const isModalOpen = useCallback(() => Boolean(useAppStore.getState().modal), []);
+  const fitRevision = useTemplateAutoLayout({
+    canvas,
+    nodesInitialized,
+    dimsTick,
+    measuredRef,
+    reactFlow,
+    setNodes,
+    dismissCanvasMenus,
+    onAutoLayout: handleAutoLayout,
+    isModalOpen,
+  });
 
   // Keep stage dimensions reactive so anchored overlays re-clamp on window/sidebar resize
   useEffect(() => {
