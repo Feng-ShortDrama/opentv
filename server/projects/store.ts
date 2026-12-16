@@ -42,6 +42,7 @@ import {
   probeImageBufferDimensions,
   probeImageFileDimensions,
 } from '../media/image-dimensions.ts';
+import { takeKey, takeUsage } from './analytics.ts';
 import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   assetIndexDocument,
@@ -618,7 +619,6 @@ export class ProjectStore {
         | 'aspectRatio'
         | 'activeCanvasId'
         | 'coverAssetPath'
-        | 'totalCostUsd'
         | 'entities'
         | 'tags'
         | 'sourceTemplateId'
@@ -630,6 +630,8 @@ export class ProjectStore {
       const updated: ProjectMetadata = {
         ...project,
         ...patch,
+        archivedTakeUsage: project.archivedTakeUsage,
+        totalCostUsd: project.totalCostUsd,
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id: project.id,
         rootDir: project.rootDir,
@@ -645,9 +647,14 @@ export class ProjectStore {
     if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
       return this.getProject(projectId);
     }
-    const project = await this.getProject(projectId);
-    const nextCost = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(5));
-    return this.updateProject(projectId, { totalCostUsd: nextCost });
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId);
+      project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
+      project.updatedAt = new Date().toISOString();
+      this.notifyWrite(project.id);
+      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
+      return project;
+    });
   }
 
   async deleteProject(
@@ -906,6 +913,29 @@ export class ProjectStore {
     );
   }
 
+  // Runs under the project lock. Save only accounting fields before discarding
+  // history, so a failed canvas write or an undo can safely replay the same takes.
+  private async archiveRemovedTakes(project: ProjectMetadata, before: CanvasNode[], after: CanvasNode[]) {
+    const retained = new Set<string>();
+    for (const node of after) {
+      for (const take of node.data.takeHistory ?? []) retained.add(takeKey(take));
+    }
+    for (const take of project.archivedTakeUsage ?? []) retained.add(takeKey(take));
+    const removed = [];
+    for (const node of before) {
+      if (node.type === 'editor') continue;
+      for (const take of node.data.takeHistory ?? []) {
+        const key = takeKey(take);
+        if (retained.has(key)) continue;
+        retained.add(key);
+        removed.push(takeUsage(node, take));
+      }
+    }
+    if (!removed.length) return;
+    (project.archivedTakeUsage ??= []).push(...removed);
+    await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
+  }
+
   private async updateCanvasUnlocked(
     projectId: string,
     canvasId: string,
@@ -954,6 +984,7 @@ export class ProjectStore {
     );
 
     this.notifyWrite(project.id);
+    if (patch.nodes) await this.archiveRemovedTakes(project, existing.nodes, updated.nodes);
     await writeJsonAtomic(absPath, updated);
     await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
       ...project,
@@ -1013,7 +1044,10 @@ export class ProjectStore {
 
       this.notifyWrite(project.id);
       const canvasPath = path.join(project.rootDir, ref.file);
-      if (existsSync(canvasPath)) await readProjectFile('canvas', canvasPath);
+      if (existsSync(canvasPath)) {
+        const canvas = await readProjectFile('canvas', canvasPath);
+        await this.archiveRemovedTakes(project, canvas.nodes, []);
+      }
       await rm(canvasPath, { force: true });
       await writeJsonAtomic(path.join(project.rootDir, 'project.json'), {
         ...project,

@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { computeUsageAnalytics } from '../server/projects/analytics.ts';
+import { ProjectStore } from '../server/projects/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
+
+async function setup(t: TestContext) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-usage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project, canvas } = await store.createProject({ name: 'Local usage' });
+  const usage = () => computeUsageAnalytics(new ProjectStore(root));
+  return { store, ids: [project.id, canvas.id] as const, usage };
+}
+
+test('OPEND-7242: copies, take selection, deletion and undo preserve historical usage', async t => {
+  const { store, ids, usage } = await setup(t);
+  const modelId = 'opendesign:happywan';
+  const takeHistory = [0.0375, 0.015].map((costUsd, i) => ({
+    id: `take-${i}`, createdAt: new Date(i).toISOString(), modelId, costUsd, prompt: 'private prompt',
+    durationSec: i ? 10 : 5,
+  }));
+  const { node } = await store.addNode(...ids, {
+    type: 'video', data: { model: modelId, takeHistory, activeTakeIndex: 1, status: 'completed' },
+  });
+  for (const take of takeHistory) await store.addProjectCost(ids[0], take.costUsd);
+  const expected = await usage();
+  assert.equal(expected.totalGenerations, 2);
+  assert.equal(expected.totalCostUsd, 0.0525);
+  assert.deepEqual(expected.byModel, [{ modelId, count: 2, costUsd: 0.0525 }]);
+  node.data.activeTakeIndex = 0;
+  await store.updateCanvas(...ids, { nodes: [node, { ...node, id: 'copy' }] });
+  assert.deepEqual(await usage(), expected);
+  await store.deleteNode(...ids, 'copy');
+  const duplicate = await store.duplicateCanvas(...ids);
+  assert.deepEqual(await usage(), expected);
+  await store.deleteCanvas(ids[0], duplicate.id);
+  await store.deleteNode(...ids, node.id);
+  assert.deepEqual(await usage(), expected);
+  assert.doesNotMatch(JSON.stringify(await store.getProject(ids[0])), /private prompt/);
+  await store.updateCanvas(...ids, { nodes: [node] });
+  assert.deepEqual(await usage(), expected);
+});
+
+test('OPEND-7242: deleting the only canvas with history retains even zero-cost takes', async t => {
+  const { store, ids, usage } = await setup(t);
+  await store.addNode(...ids, { type: 'video', data: {
+    takeHistory: [{ id: 'take-free', createdAt: new Date().toISOString(), costUsd: 0, prompt: '' }],
+  } });
+  await store.createCanvas(ids[0], { name: 'Empty' });
+  await store.deleteCanvas(...ids);
+  assert.equal((await usage()).totalGenerations, 1);
+});
+
+test('OPEND-7250: concurrent project cost increments cannot overwrite one another', async t => {
+  const { store, ids } = await setup(t);
+  await Promise.all([0.0002, 0.0006, 0.0002, 0.0006].map(cost => store.addProjectCost(ids[0], cost)));
+  assert.equal((await store.getProject(ids[0])).totalCostUsd, 0.0016);
+});
+
+for (const parallel of [true, false]) {
+  test(`OPEND-7250: two ${parallel ? 'parallel' : 'serial'} rounds of speech survive node deletion`, async t => {
+    const { store, ids, usage } = await setup(t);
+    const byte = 'opendesign:byteplus-tts-2';
+    const eleven = 'opendesign:elevenlabs/v4-turbo/text-to-speech';
+    const calls: string[] = [];
+    const executor = new WorkflowExecutor(store, {
+      async generateText() { throw new Error('unexpected text'); },
+      async generateImage() { throw new Error('unexpected image'); },
+      async generateVideo() { throw new Error('unexpected video'); },
+      async generateAudio({ model, text }) {
+        assert.equal(text, '列车即将进站');
+        assert.ok(model === byte || model === eleven);
+        calls.push(model);
+        return { outputs: [], model, costUsd: model === byte ? 0.0002 : 0.0006 };
+      },
+    });
+    const nodes = ['a', 'b', 'c', 'd'];
+    for (const [i, id] of nodes.entries()) {
+      await store.addNode(...ids, {
+        id, type: 'audio', data: { model: i % 2 ? eleven : byte, dialogueText: '列车即将进站' },
+      });
+    }
+    for (let round = 0; round < 2; round++) {
+      if (parallel) await executor.runWorkflow(...ids, { all: true, guarded: true, concurrency: 4 });
+      else for (const id of nodes) await executor.runNode(...ids, id, { guarded: true });
+    }
+    assert.equal(calls.length, 8);
+    assert.equal((await store.getProject(ids[0])).totalCostUsd, 0.0032);
+    const expected = await usage();
+    assert.equal(expected.totalGenerations, 8);
+    assert.equal(expected.totalCostUsd, 0.0032);
+    assert.deepEqual(expected.byModel, [
+      { modelId: eleven, count: 4, costUsd: 0.0024 },
+      { modelId: byte, count: 4, costUsd: 0.0008 },
+    ]);
+    await store.updateCanvas(...ids, { nodes: [] });
+    assert.deepEqual(await usage(), expected);
+  });
+}
