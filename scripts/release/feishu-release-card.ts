@@ -7,13 +7,21 @@ export function buildCard(manifest: Manifest, synced: boolean) {
   const title = test ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布';
   const releases = 'https://github.com/nexu-io/opentv/releases';
   const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
+  const origin = new URL(files[0].url).origin;
+  const installScriptUrl = `${origin}/opentv/desktop/test/install.sh`;
+  const useMacCurl = test && synced;
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
+  const manualMacLinks: string[] = [];
   const buttons = platforms.flatMap(({ id, label }) => {
     const file = files.find(f => f.platform === id);
     if (!file) return [];
     const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
     mirrors.push(`[${label}](${mirror}/${file.name})`);
+    if (useMacCurl && id.startsWith('mac-')) {
+      manualMacLinks.push(`[${label} DMG](${url})`);
+      return [];
+    }
     return {
       tag: 'button', text: { tag: 'plain_text', content: label },
       type: id === 'mac-arm64' ? 'primary_filled' : 'default', width: 'fill',
@@ -33,12 +41,20 @@ export function buildCard(manifest: Manifest, synced: boolean) {
         direction: 'vertical',
         elements: [
           markdown(`**版本**　v${version}\n**发布时间**　${date} UTC`),
+          ...(useMacCurl ? [markdown([
+            '**macOS 一键安装（推荐，自动校验签名与 SHA-256）**',
+            `\`curl -fsSL ${installScriptUrl} | bash\``,
+            `<font color='grey'>内网极速源：\`curl -fsSL ${installScriptUrl} | bash -s -- --mirror\`</font>`,
+          ].join('\n'))] : []),
           ...buttons,
+          ...(manualMacLinks.length > 0 ? [markdown(`**macOS 手动下载**\n${manualMacLinks.join(' · ')}`)] : []),
           markdown(`**内网极速下载（Mirror）**\n${mirrors.join(' · ')}`),
           { tag: 'hr' },
           markdown([
             '**安装提示**',
-            'macOS 已签名并公证，拖入「应用程序」后直接打开。',
+            test
+              ? '测试版 macOS 已签名但跳过 Apple 公证以加速交付，推荐使用上方命令一键安装；若手动下载 DMG，拖入后需执行 `xattr -dr com.apple.quarantine /Applications/OpenTV.app`。'
+              : 'macOS 已签名并公证，拖入「应用程序」后直接打开。',
             'Windows 安装包若未签名，请先核对 SHA256SUMS.txt，再在 SmartScreen 中点「更多信息 → 仍要运行」。',
             ...(files.some(f => f.platform === 'linux-x64') ? ['Linux 运行 `chmod +x OpenTV-*.AppImage` 后打开。'] : []),
           ].join('\n')),

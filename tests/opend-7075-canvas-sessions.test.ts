@@ -492,7 +492,9 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         canvasId: 'canvas-1',
         title: '雨夜追踪分镜搭建',
         agentId: 'opentv-native',
+        modelId: 'byok:mock:' + offlineTextFallback.id,
       });
+      assert.equal(c1Session.textTarget?.providerId, 'mock');
       const nowIso = new Date().toISOString();
       c1Session.messages = [
         {
@@ -569,11 +571,12 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         await page.screenshot({ path: path.join(screenshotDir, '01-canvas1-agent-history.png') });
       }
 
-      // 2. Click '+' to create Canvas 2 -> right Agent panel MUST show empty state with ZERO Canvas 1 history
+      // 2. Create Canvas 2 from the switcher -> right Agent panel MUST show empty state with ZERO Canvas 1 history
       const composer = '.otv-agent-composer-box textarea';
       await page.type(composer, 'Unsent canvas 1 draft');
       sessionRequests.length = 0;
-      await page.click('[data-testid="add-canvas-btn"]');
+      await page.click('[data-testid="canvas-switcher-btn"]');
+      await page.locator('[data-testid="add-canvas-btn"]').click();
       await page.waitForFunction(
         () => /\/projects\/[^/]+\/canvas\/canvas-2-/.test(window.location.pathname),
         { timeout: 10_000 },

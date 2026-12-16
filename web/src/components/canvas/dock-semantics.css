@@ -190,56 +190,35 @@
 
 /* ==================== NodeParamDock Visual Quick-Picker Strip ==================== */
 .otv-dock-visual-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--od-space-10);
+  display: flex;
+  gap: var(--od-space-6);
+  min-width: 0;
 }
 
 .otv-dock-visual-card.otv-dock-visual-card {
-  height: 54px;
-  padding: 0 var(--od-space-14) 0 var(--od-space-10);
-  border-radius: var(--otv-radius-md);
-  background: var(--otv-surface-2);
-  border: 1px solid transparent;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: var(--od-space-10);
+  gap: var(--od-space-4);
+  height: 28px;
   min-width: 0;
-  text-align: left;
+  padding: 0 var(--od-space-8);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-sm);
 }
 
 .otv-dock-visual-card.otv-dock-visual-card:hover {
   background: var(--otv-hover);
-  border-color: var(--otv-border);
+  color: var(--otv-text-1);
 }
 
 .otv-dock-visual-card.otv-dock-visual-card[data-active="true"] {
   background: var(--otv-accent-soft);
-  border-color: color-mix(in srgb, var(--otv-accent) 20%, transparent);
-}
-
-.otv-dock-visual-card-text {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--od-space-2);
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.otv-dock-visual-card-kicker {
-  font-size: var(--od-text-xs);
-  line-height: 1.2;
-  font-weight: 500;
-  color: var(--otv-text-3);
+  color: var(--otv-text-1);
 }
 
 .otv-dock-visual-card-value {
-  font-size: var(--od-text-body);
-  line-height: 1.25;
-  font-weight: 500;
-  color: var(--otv-text-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -418,10 +397,4 @@
 .otv-dock-stage3d-input:focus {
   border-color: var(--otv-focus);
   background: var(--otv-surface-1);
-}
-
-@media (max-width: 480px) {
-  .otv-dock-visual-strip {
-    grid-template-columns: 1fr;
-  }
 }

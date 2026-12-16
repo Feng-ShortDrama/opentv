@@ -19,7 +19,7 @@ export interface MaterialVisualPreviewProps {
 const SIZE_MAP: Record<NonNullable<MaterialVisualPreviewProps['size']>, { box: number; icon: number }> = {
   xs: { box: 24, icon: 13 },
   sm: { box: 32, icon: 16 },
-  dock: { box: 36, icon: 16 },
+  dock: { box: 18, icon: 12 },
   md: { box: 44, icon: 20 },
   lg: { box: 64, icon: 26 },
 };

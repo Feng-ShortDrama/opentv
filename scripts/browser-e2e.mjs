@@ -337,15 +337,17 @@ async function main() {
     await page.waitForSelector('[data-testid="export-modal"]', { hidden: true });
 
     // 3. Verify Multi-Project Tabs + Multi-Canvas Tabs + Left Drawers + Undo/Redo + Save Template + Interactive Agent Turn
-    await page.click('[data-testid="add-canvas-btn"]');
+    assert.equal(await page.$('[data-testid="add-canvas-btn"], [data-testid="tab-add-project-btn"]'), null);
+    await page.click('[data-testid="canvas-switcher-btn"]');
+    await page.locator('[data-testid="add-canvas-btn"]').click();
     await sleep(350);
     const canvasTabCount = await page.evaluate(
       () => document.querySelectorAll('.otv-canvas-tab').length,
     );
     assert.ok(canvasTabCount >= 2, `Expected >=2 canvas tabs, got ${canvasTabCount}`);
 
-    const addProjMeta = await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="tab-add-project-btn"]');
+    const switcherMeta = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="tab-switcher-btn"]');
       const tabs = Array.from(document.querySelectorAll('.otv-row1-tabs [role="tab"]'));
       const lastTab = tabs[tabs.length - 1];
       const btnRect = btn?.getBoundingClientRect();
@@ -355,10 +357,11 @@ async function main() {
         gapFromLastTab: btnRect && tabRect ? Math.round(btnRect.left - tabRect.right) : 0,
       };
     });
-    assert.equal(addProjMeta.title, '新建项目', `Expected Row-1 + tooltip "新建项目", got "${addProjMeta.title}"`);
-    assert.ok(addProjMeta.gapFromLastTab <= 24, `Expected Row-1 + button adjacent to last tab, got gap ${addProjMeta.gapFromLastTab}px`);
+    assert.equal(switcherMeta.title, '切换或打开项目');
+    assert.ok(switcherMeta.gapFromLastTab <= 24, 'Project switcher should follow the last tab');
 
-    await page.click('[data-testid="tab-add-project-btn"]');
+    await page.click('[data-testid="tab-switcher-btn"]');
+    await page.locator('[data-testid="tab-add-project-btn"]').click();
     await page.waitForFunction(
       () => document.querySelectorAll('.otv-row1-tabs [role="tab"]').length >= 2,
       { timeout: 10_000 },

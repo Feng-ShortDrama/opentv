@@ -134,11 +134,6 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             <span className="otv-empty-stage-glyph" aria-hidden="true">
               <RiImageLine size={50} />
             </span>
-            {nodeData.prompt && (
-              <div className="otv-media-empty-prompt" data-has-prompt="true">
-                {nodeData.prompt}
-              </div>
-            )}
           </div>
 
           <div className="otv-empty-try-section nodrag">

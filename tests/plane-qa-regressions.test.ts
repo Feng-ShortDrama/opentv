@@ -1347,7 +1347,27 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
     assert.equal(vidNode.data.providerId, 'opendesign-account');
     assert.equal(ttsNode.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(ttsNode.data.providerId, 'opendesign-account');
-    assert.deepEqual([ttsNode.data.voiceId, ttsNode.data.speakerVoice], ['bp2', 'bp2']);
+    assert.deepEqual([ttsNode.data.voiceId, ttsNode.data.speakerVoice], ['Zephyr', 'Zephyr']);
+    const blocked = await fetch(`${url}${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}/run?wait=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: [imgNode.id, ttsNode.id] }),
+    });
+    assert.match(await blocked.text(), /voice|音色/);
+    assert.equal(hits.includes('/api/v1/media/images/generations'), false);
+    assert.equal(speechRequests.length, 0);
+    const confirmedVoice = await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: randomUUID(), method: 'tools/call',
+        params: { name: 'opentv_update_node', arguments: {
+          projectId: project.id, canvasId: canvas.id, nodeId: ttsNode.id, voiceId: 'bp2',
+        } },
+      }),
+    });
+    assert.equal(confirmedVoice.status, 200);
+    assert.equal(speechRequests.length, 0);
     assert.equal(sfxNode.data.model, 'opendesign:elevenlabs-sound-effects');
     assert.equal(sfxNode.data.providerId, 'opendesign-account');
     assert.equal(bgmNode.data.model, 'opendesign:elevenlabs-music');

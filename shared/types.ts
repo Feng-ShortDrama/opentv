@@ -392,6 +392,13 @@ export interface CanvasNodeData extends Record<string, unknown> {
   staleReason?: string;
   staleSince?: string;
   speakerVoice?: string;
+  voiceSource?: 'selected' | 'default' | 'unconfirmed' | 'built-in';
+  previousVoice?: {
+    model: string;
+    providerId?: string;
+    voiceId: string;
+    source: 'selected' | 'default';
+  };
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   stage3d?: Stage3DState;
   editorTimeline?: EditorTimelineState;
@@ -612,6 +619,7 @@ export interface ModelCapabilities {
   voices?: string[];
   defaultVoice?: string;
   voiceRequired?: boolean;
+  acceptsVoiceId?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
   supportsOmniReferenceExtend?: boolean;
@@ -810,6 +818,7 @@ export interface AgentCanvasReceipt {
 }
 
 export interface AgentMessage {
+  omitFromContext?: boolean;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
@@ -861,7 +870,20 @@ export interface AgentQueuedMessage {
   updatedAt: number;
 }
 
+export interface AgentTextTarget {
+  id: string;
+  providerId: string;
+  host: string;
+  endpointId: string;
+  accountAlias: string;
+}
+
 export interface AgentSession {
+  textTarget?: AgentTextTarget;
+  textOnly?: boolean;
+  returnSessionId?: string;
+  /** Local draft saved when the composer opens an isolated conversation. */
+  localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
   turnError?: AgentTurnError;
   canUndoDeletion?: boolean;
   id: string;

@@ -1,6 +1,7 @@
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
+import { canUseBuiltInVoice, speechSelection, type SpeechData } from './speech-selection.ts';
 import type {
   AspectRatio,
   CanvasNodeData,
@@ -10,6 +11,8 @@ import type {
   NodeType,
   ProviderConfig,
 } from './types.ts';
+
+export { getSpeechVoices, resolveSpeechVoice, speechVoiceState, speechVoiceLabel } from './speech-voices.ts';
 
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10];
 const DEFAULT_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'];
@@ -154,29 +157,36 @@ export function getAllowedDurations(model?: ModelDescriptor): number[] {
   return [...DEFAULT_VIDEO_DURATIONS];
 }
 
-export function getSpeechVoices(model?: ModelDescriptor): string[] {
-  if (model?.capabilities?.voices?.length) return model.capabilities.voices;
-  if (model?.providerKind === 'atlascloud' && model.id.startsWith('google/gemini-') && model.id.endsWith('-tts')) {
-    return ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'];
-  }
-  return [];
+function voiceFields(voiceId?: string, voiceSource?: SpeechData['voiceSource']) {
+  return { voiceId, speakerVoice: voiceId, voiceSource };
 }
 
-export function resolveSpeechVoice(model?: ModelDescriptor, ...candidates: unknown[]): string | undefined {
-  const voices = getSpeechVoices(model);
-  for (const candidate of [...candidates, model?.capabilities?.defaultVoice]) {
-    if (typeof candidate === 'string' && voices.includes(candidate.trim())) return candidate.trim();
+// A shot keeps its own previous model and voice. Changing a model never consents to replacing a voice.
+export function speechVoicePatch(current: SpeechData, patch: SpeechData, model?: ModelDescriptor): SpeechData {
+  const next = { ...current, ...patch };
+  const mode = canonicalizeAudioRequest(next.mode, next.audioTrackKind);
+  const changed = current.model !== next.model || current.providerId !== next.providerId;
+  const old = current.speakerVoice?.trim() || current.voiceId?.trim();
+  const explicit = (patch.speakerVoice ?? patch.voiceId)?.trim();
+  const prior = current.previousVoice;
+  const nonSpeech = mode === 'text-to-sfx' || mode === 'text-to-music';
+  const backup: SpeechData['previousVoice'] = (changed || nonSpeech) && old && current.model && old !== prior?.voiceId ? {
+    model: current.model, providerId: current.providerId, voiceId: old,
+    source: current.voiceSource === 'default' ? 'default' : 'selected',
+  } : prior;
+  if (nonSpeech) return { previousVoice: backup, ...voiceFields() };
+  const restore = changed && prior && prior.model === next.model && prior.providerId === next.providerId ? prior : undefined;
+  if (!changed && !explicit && next.voiceSource === 'built-in' && canUseBuiltInVoice(model)) {
+    return { previousVoice: prior, ...voiceFields(undefined, 'built-in') };
   }
-  return voices[0];
-}
-
-export function speechVoiceLabel(id: string, isZh: boolean): string {
-  const parts = /^(zh|en)_(female|male)_(.+)_uranus_bigtts$/.exec(id);
-  if (!parts) return id.length > 16 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
-  const [, language, gender, name] = parts;
-  return isZh
-    ? `${language === 'zh' ? '中文' : '英语'}${gender === 'female' ? '女声' : '男声'} · ${name}`
-    : `${language.toUpperCase()} ${gender} · ${name}`;
+  const voice = explicit ?? restore?.voiceId ?? old ?? prior?.voiceId;
+  const source = explicit !== undefined ? (voice ? 'selected' : 'unconfirmed')
+    : restore?.source ?? (old ? current.voiceSource : prior?.source);
+  // Confirming a carried ID binds it to the new endpoint. A different prior voice
+  // stays available for restoration, and switching again requires fresh consent.
+  const previousVoice = explicit && explicit === backup?.voiceId ? undefined : backup;
+  const selected = speechSelection(model, { ...next, previousVoice, ...voiceFields(voice, source) });
+  return { previousVoice, ...voiceFields(selected.voice, selected.source ?? source) };
 }
 
 export function findResolutionMatch(allowed: string[], candidate?: string): string | undefined {
@@ -207,7 +217,7 @@ export function pickClosestDuration(allowed: number[], candidate?: number, defau
   return allowed[0];
 }
 
-type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'voiceId' | 'speakerVoice'>;
+type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'> & SpeechData;
 
 export function reconcileNodeParamsForModel(
   nodeType: NodeType,
@@ -216,9 +226,10 @@ export function reconcileNodeParamsForModel(
 ): NodeModelParams {
   const patch: NodeModelParams = {};
   if (nodeType === 'audio' && model) {
-    const voice = resolveSpeechVoice(model, current.voiceId, current.speakerVoice);
-    if (voice !== current.voiceId || voice !== current.speakerVoice) {
-      return { voiceId: voice, speakerVoice: voice };
+    const { voice: value, source, conflict } = speechSelection(model, current);
+    if (conflict) return patch;
+    if (value && (value !== current.voiceId || value !== current.speakerVoice || source !== current.voiceSource)) {
+      return voiceFields(value, source);
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;
@@ -770,6 +781,9 @@ export function pickPreferredOpenDesignModel(
     }
     return (
       (opts.preferredModelId ? pool.find((m) => m.id === opts.preferredModelId) : undefined) ??
+      pool.find((m) => m.id === 'opendesign:gpt-image-2.6-flare') ??
+      pool.find((m) => m.id === 'opendesign:gpt-image-2.6-sunburst') ??
+      matchOpenDesignModel('', 'openai/gpt-image-2.6-flare/text-to-image', 'image', pool) ??
       matchOpenDesignModel('', 'google/nano-banana-3/text-to-image', 'image', pool) ??
       pool.find((m) => m.isDefault) ??
       pool[0]

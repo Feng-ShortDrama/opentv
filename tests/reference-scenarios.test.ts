@@ -251,7 +251,8 @@ describe('OpenTV v2 Reference Scenarios (SC-01..SC-12)', () => {
     const imgCall = recordedCalls.find((c) => c.op === 'image')!;
     assert.ok(String(imgCall.payload.prompt).includes('Lin Ye in black trench coat'), 'Expected locked character injected');
     assert.ok(String(imgCall.payload.prompt).includes('Cyberpunk rain noir'), 'Expected locked style injected');
-    assert.ok((imgCall.payload.imagePaths as string[]).some((p) => p.includes('char-linye')));
+    assert.deepEqual(imgCall.payload.imagePaths, []);
+    assert.ok((imgCall.payload.consistencyImagePaths as string[]).some((p) => p.includes('char-linye')));
 
     // Run 2nd take -> verify takeHistory length = 2 and restore take 0
     await store.updateNode(project.id, 'canvas-1', imgNode.id, {
