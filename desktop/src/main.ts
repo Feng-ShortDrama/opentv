@@ -4,7 +4,7 @@ import { createInventory } from './storage.ts';
 import { bundleBody, findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,6 +78,7 @@ const inventory = createInventory({
   runtime: resolveRuntimeStatePath(),
 });
 const sidecar = new DesktopSidecarManager({
+  resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
   packaged: app.isPackaged,
   projectsDir,

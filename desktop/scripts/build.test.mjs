@@ -20,6 +20,8 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   assert.equal(packager.metadata.productName, 'OpenDesign TV');
   assert.equal(mac.appInfo.productFilename, 'OpenDesign TV');
   assert.equal(win.appInfo.productName, 'OpenDesign TV');
+  assert.equal(packager.config.win.verifyUpdateCodeSignature, true);
+  assert.deepEqual(packager.config.win.signtoolOptions.publisherName, [win.appInfo.companyName]);
   assert.equal(win.appInfo.id, 'io.opentv.desktop');
   assert.equal(win.appInfo.productFilename, 'OpenTV');
   assert.equal(getWindowsInstallationDirName(win.appInfo, true), 'OpenTV');

@@ -4,7 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { Packager } from 'electron-builder';
+import { Arch, Packager, WinPackager } from 'electron-builder';
+import { getAppUpdatePublishConfiguration } from 'app-builder-lib/out/publish/PublishManager.js';
+import { serializeToYaml } from 'builder-util';
+import { verifyWindowsPublisher } from './verify-windows-publisher.mjs';
 import { windowsSigning } from './sign-windows.mjs';
 
 function settings() {
@@ -39,6 +42,10 @@ test('the signed config extends the desktop config and passes credentials only t
   assert.equal(packager.config.afterPack, 'scripts/smoke-sidecar.cjs');
   assert.equal(packager.config.forceCodeSigning, true);
   assert.ok(packager.config.win.signExts.includes('.dll'));
+  const win = new WinPackager(packager);
+  const update = await getAppUpdatePublishConfiguration(win, null, Arch.x64, false);
+  assert.deepEqual(update.publisherName, ['上海智启心源人工智能科技有限公司']);
+  verifyWindowsPublisher(serializeToYaml(update), win.appInfo.companyName);
   const { sign, signingHashAlgorithms } = packager.config.win.signtoolOptions;
   assert.deepEqual(signingHashAlgorithms, ['sha256']);
   const files = ['win-unpacked/OpenTV.exe', 'win-unpacked/resources/app-server/media/ffmpeg.exe',
@@ -49,7 +56,7 @@ test('the signed config extends the desktop config and passes credentials only t
     sign({ path, hash: 'sha256' });
     const { tool, args, options } = calls.at(-1);
     assert.equal(tool, env.SSIGN_PATH);
-    assert.deepEqual(args, ['--timestamp-url', 'http://time.certum.pl', '--name', 'OpenTV', path]);
+    assert.deepEqual(args, ['--timestamp-url', 'http://time.certum.pl', '--name', win.appInfo.productName, path]);
     assert.ok(options.env.CERTUM_EMAIL && options.env.CERTUM_OTP);
     assert.equal(options.env.XDG_RUNTIME_DIR, session);
     assert.equal(options.stdio, 'ignore');
@@ -79,4 +86,12 @@ test('trusted vendor files are preserved, unsigned DLLs are signed and failures 
   assert.throws(() => sign({ path: resolve('release/win-unpacked/ffmpeg.dll'), hash: 'sha256' }),
     e => e.message.includes('ssign exit 1') && !e.message.includes('private response'));
   assert.deepEqual(calls, [env.SIGNTOOL_PATH, env.SIGNTOOL_PATH, env.SSIGN_PATH]);
+});
+
+test('installer verification rejects missing, empty, different or extra update publishers', () => {
+  const signer = '上海智启心源人工智能科技有限公司';
+  for (const publisherName of [undefined, null, '', [], [''], ['Other'], [signer, 'Other']]) {
+    assert.throws(() => verifyWindowsPublisher(serializeToYaml({ publisherName }), signer), /publisherName/);
+  }
+  assert.throws(() => verifyWindowsPublisher(serializeToYaml({ publisherName: [''] }), ''), /signer name/);
 });
