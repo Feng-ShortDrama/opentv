@@ -1,7 +1,7 @@
 <!-- opentv-utm-source-supported -->
 # Install OpenTV
 
-Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect its Headless MCP server and Director Skills to your local Coding Agent.
+Follow this guide to install **OpenTV** (`nexu-io/opendesign-tv`) locally and connect its Headless MCP server and Director Skills to your local Coding Agent.
 
 ## Prerequisites
 
@@ -12,8 +12,8 @@ Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect i
 ## 1. Clone, install, and build
 
 ```sh
-git clone --depth 1 --single-branch --branch main https://github.com/nexu-io/opentv.git
-cd opentv
+git clone --depth 1 --single-branch --branch main https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv
 npm ci
 npm run build
 ```

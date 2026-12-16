@@ -52,6 +52,7 @@ export function createShutdown(stop: () => Promise<void>, quit: () => void, show
 
   return {
     get active() { return state !== 'running'; },
+    quit: () => shutdown(),
     beforeQuit(event: { preventDefault(): void }) {
       if (state === 'stopped') return;
       event.preventDefault();
@@ -80,7 +81,7 @@ async function hasDeveloperId(): Promise<boolean> {
   }
 }
 
-const RELEASES = 'https://github.com/nexu-io/opentv/releases';
+const RELEASES = 'https://github.com/nexu-io/opendesign-tv/releases';
 
 interface UpdateOptions {
   packaged: boolean;

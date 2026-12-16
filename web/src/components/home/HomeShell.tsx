@@ -1,5 +1,5 @@
 import { PortalContainer } from '../../productRoot';
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAwardLine from 'open-design-ui/icons/award-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
@@ -17,6 +17,7 @@ import RiPuzzleLine from 'open-design-ui/icons/puzzle-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
@@ -34,6 +35,7 @@ import { useI18n } from '../../store/useI18n';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
+import './home-motion.css';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   const tier = plan?.trim();
@@ -52,23 +54,17 @@ function SidebarUsage({ balance }: { balance?: number }) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = amount
-    ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}`
-    : t.app.usageDetails;
+  const description = amount ? `${t.app.cloudBalance} ${amount}` : t.app.usageDetails;
 
   return (
-    <NavLink
-      to={homeTabToPath('usage')}
+    <span
       className="otv-sidebar-usage"
       data-testid="account-usage"
       title={description}
-      aria-label={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
-      onMouseEnter={() => void preloadHomeTab('usage')}
-      onFocus={() => void preloadHomeTab('usage')}
     >
       {amount ? <><span>{t.app.sidebarBalance} </span>{amount}</> : t.app.usageDetails}
-    </NavLink>
+    </span>
   );
 }
 
@@ -85,6 +81,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
   const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
@@ -96,6 +93,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const [showUserMenu, setShowUserMenu] = useState(false);
 
   const matchedTab = pathToHomeTab(location.pathname);
+  const mainRef = useRef<HTMLElement>(null);
+
+  // The scroll container survives navigation. Reset it only when changing sections.
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [matchedTab]);
 
   useEffect(() => {
     syncHomeRoute(matchedTab ?? 'home');
@@ -111,12 +114,16 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof RiBookOpenLine }> = [
-    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
+    { id: 'skills', label: t.app.skills, icon: RiStackLine },
+    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
     { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
   ];
 
   const isZh = locale === 'zh-CN';
+  const hasLocalByokKey = providers.some(
+    (p) => p.enabled && p.kind !== 'opendesign-account' && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const accountPlan = accountStatus?.signedIn ? sidebarPlanLabel(plan, isZh) : null;
   const avatarInitial = accountStatus?.signedIn
@@ -124,7 +131,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : standalone ? t.app.byokMode : t.app.signIn;
+    : standalone
+      ? hasLocalByokKey
+        ? t.app.byokMode
+        : isZh
+          ? '未登录 / 配置模型'
+          : 'Not signed in · Connect models'
+      : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -228,14 +241,20 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     <Avatar className="otv-sidebar-avatar" size={28} variant="accent" fallback={avatarInitial} alt="" />
                     <span className="otv-sidebar-identity">
                       <span className="otv-sidebar-name" title={userLabel}>
-                        {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
+                        {accountStatus?.signedIn
+                          ? userLabel
+                          : standalone
+                            ? hasLocalByokKey
+                              ? t.app.localKeys
+                              : t.app.connectModels
+                            : userLabel}
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
+                    <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
                   </Button>
                 }
               />
-              <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
             </div>
 
             <PopoverContent
@@ -395,6 +414,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
       )}
 
       <main
+        ref={mainRef}
         className="otv-home-main"
         style={hostChrome ? { padding: 'var(--od-space-16) var(--od-space-20)' } : undefined}
       >

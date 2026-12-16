@@ -213,6 +213,31 @@ test('four-shot review never silently adds a fourth request when the reusable ta
   zeroDispatch();
 });
 
+test('OPEND-7349: focusing an invalid video preserves saved specs for the next run review', async t => {
+  const executablePath = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires Chrome and built web/dist');
+  const { studio, original, zeroDispatch, read } = await fourShots(t);
+  await studio.store.updateNode(original.projectId, original.id, '02', { data: { prompt: '' } });
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5500);
+    await page.goto(url + buildWorkspacePath(original.projectId, 'canvas', original.id), { waitUntil: 'networkidle2' });
+    await page.click('.otv-bar-run-btn');
+    await page.waitForSelector('.react-flow__node.selected[data-id="02"]');
+    await page.focus('.otv-dock-prompt-input');
+    await page.keyboard.sendCharacter('Sunset');
+    await page.click('.otv-bar-run-btn');
+    await page.waitForSelector('[data-testid="run-review"]');
+    const saved = (await read()).nodes[1].data;
+    assert.equal(saved.prompt, 'Sunset');
+    assert.deepEqual([saved.durationSec, saved.resolution], [8, '1080p']);
+    assert.ok(await page.$('[data-testid="review-choice-02"]'));
+    zeroDispatch();
+  } finally { await browser.close(); }
+});
+
 test('OPEND-7140 browser walks through all four shots and can cancel and recheck', async t => {
   const executablePath = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires Chrome and built web/dist');

@@ -1,8 +1,9 @@
 // Keep one timer and at most one status request per browser authorization.
-export function pollBrowserLogin(check: () => Promise<boolean>, win = window, doc = document, onStop?: () => void) {
+export function pollBrowserLogin(check: (refresh: boolean) => Promise<boolean>, win = window, doc = document, onStop?: () => void) {
   const deadline = Date.now() + 180_000;
   let stopped = false;
   let checking = false;
+  let accountUpdated = false;
   let recheckRequested = false;
   let timer: number;
 
@@ -29,7 +30,10 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
     if (Date.now() >= deadline) return stop();
     checking = true;
     try {
-      if (await check()) stop();
+      // The server already verified and cached the account before sending SSE.
+      const refresh = !accountUpdated;
+      accountUpdated = false;
+      if (await check(refresh)) stop();
     } finally {
       checking = false;
       if (!stopped && recheckRequested) {
@@ -44,7 +48,13 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   win.addEventListener('focus', poll);
   doc.addEventListener('visibilitychange', onVisibility);
   timer = win.setTimeout(poll, 2500);
-  return Object.assign(stop, { isActive: () => !stopped });
+  return Object.assign(stop, {
+    isActive: () => !stopped,
+    onAccountUpdated() {
+      accountUpdated = true;
+      void poll();
+    },
+  });
 }
 
 export interface BrowserLoginPollCheck<TStatus extends { signedIn?: boolean; loginPending?: boolean; error?: string }> {

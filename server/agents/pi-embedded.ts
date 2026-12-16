@@ -312,6 +312,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   const callbacks = turn.callbacks;
   const reasoningId = messageId + '-reasoning';
   let reasoning = '';
+  let needsSeparatorAfterTool = false;
   const report = (fn: () => void | Promise<void>) => {
     updates = updates.then(() => signal.aborted || updateError ? undefined : fn()).catch(error => {
       // Keep the event emitter synchronous, but do not lose persistence errors.
@@ -322,16 +323,23 @@ async function executeTurn(turn: PiTurn): Promise<void> {
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
       if (update.type !== 'text_delta' && update.type !== 'thinking_delta') return;
+      let emittedDelta = update.delta;
       if (update.type === 'text_delta') {
-        assistantMsg.content += update.delta;
-        report(() => callbacks.onMessageDelta(messageId, update.delta));
+        if (needsSeparatorAfterTool && emittedDelta) {
+          if (!/\s$/.test(assistantMsg.content) && !/^\s/.test(emittedDelta)) {
+            emittedDelta = `\n\n${emittedDelta}`;
+          }
+          needsSeparatorAfterTool = false;
+        }
+        assistantMsg.content += emittedDelta;
+        report(() => callbacks.onMessageDelta(messageId, emittedDelta));
       } else {
         reasoning += update.delta;
         report(() => callbacks.onReasoningDelta(reasoningId, update.delta));
       }
       emitEvent({
         ...fields, type: update.type === 'text_delta' ? 'agent:delta' : 'agent:thinking',
-        payload: { projectId, sessionId, messageId, delta: update.delta },
+        payload: { projectId, sessionId, messageId, delta: emittedDelta },
       });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       hasFinalText = !event.message.content.some(part => part.type === 'toolCall') &&
@@ -363,6 +371,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       const ev = { ...classified, callId: call.id, tool: call.name, startedAt: Date.now(),
         summary: call.error || call.resultSummary || classified.summary };
       if (event.type === 'tool_execution_start') {
+        if (assistantMsg.content.trim()) needsSeparatorAfterTool = true;
         report(() => callbacks.onStatus('tool', ev.label, call!.name));
         report(() => callbacks.onToolStarted({ ...ev, status: 'running' }));
       } else if (event.type === 'tool_execution_end') {

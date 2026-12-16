@@ -19,6 +19,7 @@ import {
   readTrackingIdentitySync,
   saveInstallationAttribution,
 } from '../server/tracking.ts';
+import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
   buildOpenDesignOutboundUrl,
   buildUtmContextAttribution,
@@ -184,6 +185,18 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('locks the Test API environment even with production tracking overrides', async () => {
+    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { OpenTvTracker } from './server/tracking.ts';
+      const tracker = new OpenTvTracker({ spmA: 9, environment: 'prod', forceAllowInTests: true });
+      assert.equal(tracker.isActive(), false);
+      assert.deepEqual(tracker.getBrowserRuntimeConfig(), {
+        enabled: false, locked: true, reason: 'environment', tracert: null,
+      });
+    `], { cwd: REPO_ROOT, env: { OPENTV_API_ENV: 'test', OPENTV_TELEMETRY: '1' } });
   });
 
   it('validates config parsing, environment gates, property sanitization, and HTML injection', () => {
@@ -2038,5 +2051,26 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     } finally {
       await browser.close();
     }
+  });
+
+  it('redacts custom and unresolved skill IDs in skill_marketplace telemetry (fail closed)', () => {
+    assert.equal(publicSkillTrackingId({ id: 'cinematic-shot-designer', origin: 'official' }), 'cinematic-shot-designer');
+    assert.equal(publicSkillTrackingId({ id: 'opentv-director', origin: 'hosted' }), 'opentv-director');
+    assert.equal(publicSkillTrackingId({ id: 'my-secret-client-playbook', origin: 'custom' }), 'custom');
+    assert.equal(publicSkillTrackingId(undefined), 'custom');
+    assert.equal(publicSkillTrackingId(null), 'custom');
+
+    const sanitized = sanitizeTrackingProperties({
+      skill_id: publicSkillTrackingId({ id: 'private-name', origin: 'custom' }),
+      category: 'film-directing',
+      file_count: 2,
+      sourceDir: '/Users/alice/secret/skill',
+      prompt: 'secret',
+    });
+    assert.equal(sanitized.skill_id, 'custom');
+    assert.equal(sanitized.category, 'film-directing');
+    assert.equal(sanitized.file_count, 2);
+    assert.equal('sourceDir' in sanitized, false);
+    assert.equal('prompt' in sanitized, false);
   });
 });

@@ -45,11 +45,11 @@ Requires **Node.js `>= 22.19.0`** and **FFmpeg / FFprobe** (`brew install ffmpeg
 
 ### 1. Launch Native Desktop App (macOS, Windows & Linux)
 
-Includes a bundled local engine, native folder picker, and automatic local CLI agent discovery (installers coming to [GitHub Releases](https://github.com/nexu-io/opentv/releases)):
+Includes a bundled local engine, native folder picker, and automatic local CLI agent discovery (installers coming to [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)):
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ Located in [`skills/`](skills/) and exposed as 5 MCP Resources (plus live canvas
 ### 4. Run Web Studio from Source (Browser Mode)
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # add ATLASCLOUD_API_KEY (or sign in to OpenDesign Go in Settings)
 npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for hot reload)
 ```
@@ -94,11 +94,11 @@ npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for ho
 
 <a id="showcase"></a>
 
-## 🎬 Real Rendered Cases & Studio Preview
+## 🎬 Real Rendered Cases, Templates & Studio Preview
 
-End-to-end rendered films ([`examples/`](examples/)) and remixable templates ([`server/projects/templates.ts`](server/projects/templates.ts)) with editable DAGs, per-shot bills, and locally stitched `final.mp4` masters.
+End-to-end rendered films ([`examples/`](examples/)), 8 one-click remixable templates ([`featuredCases.ts`](web/src/data/featuredCases.ts)), 5 pure-Rust **Sculta** 3D sets ([`examples/sets/`](examples/sets/)), and 16 built-in Director Skills ([`skills/`](skills/)).
 
-### Real Rendered Examples
+### Real Rendered Examples & 3D Sets
 
 <table width="100%">
 <tr>
@@ -115,6 +115,37 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 <a href="examples/comic-drama-cyber-changan/final.mp4">Watch final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">Per-shot bill →</a>
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D-assisted suspense short film"><br>
+<strong>Last Ferry</strong> · <code>16:9 Suspense · Sculta 3D Prop + .opentv.zip</code><br>
+Importable 2-canvas project combining storyboard keyframes with a multi-camera 3D cassette prop (<code>cassette.glb</code>).<br>
+<a href="examples/last-ferry/README.md">Read walkthrough</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">Download .opentv.zip →</a>
+</td>
+<td width="50%" valign="top">
+<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D Sets — Tang Pavilion"><br>
+<strong>5 Zero-GPU Sculta 3D Sets</strong> · <code>.glb + Multi-Angle Blocking</code><br>
+Tang Pavilion, Cyber Street Lamp, Interior Stage Room, Sci-Fi Airlock &amp; Hero Prop Pedestal ready for <code>stage3d</code>.<br>
+<a href="examples/sets/README.md">Browse all 5 3D sets →</a>
+</td>
+</tr>
+</table>
+
+### 8 Built-in Remixable Templates
+
+<table width="100%">
+<tr>
+<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain Template"><br><strong>Neon Rain</strong><br><code>9:16 · ~$0.21</code> · Urban mystery drama</td>
+<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an Template"><br><strong>Cyber Chang’an</strong><br><code>16:9 · ~$0.34</code> · Guofeng motion comic</td>
+<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker Xianxia Template"><br><strong>Cloudbreaker</strong><br><code>9:16 · ~$0.26</code> · Xianxia motion comic</td>
+<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal Template"><br><strong>Black Card Reveal</strong><br><code>9:16 · ~$0.24</code> · Urban twist drama</td>
+</tr>
+<tr>
+<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Human Lip-Sync Template"><br><strong>Digital Lip-Sync</strong><br><code>9:16 · ~$0.18</code> · Presenter &amp; UGC ad</td>
+<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan A/B Template"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · Video Arena A/B</td>
+<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome Mecha Template"><br><strong>Iron Dome</strong><br><code>16:9 · ~$0.20</code> · Mecha wasteland comic</td>
+<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call Thriller Template"><br><strong>Midnight Call</strong><br><code>9:16 · ~$0.14</code> · Psychological thriller</td>
+</tr>
 </table>
 
 ### Studio Core Workspace
@@ -123,7 +154,7 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 <tr>
 <td width="50%" valign="top">
 <img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV Infinite Canvas DAG"><br>
-<strong>Infinite Canvas DAG</strong> · 7 node types, A/B branches, v1/v2 takes &amp; live per-node spend.
+<strong>Infinite Canvas DAG</strong> · 8 node types (incl. <code>stage3d</code>), A/B branches, v1/v2 takes &amp; live per-node spend.
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV Storyboard Mode"><br>
@@ -132,40 +163,35 @@ Directed end-to-end by local <strong>Codex CLI</strong>: <code>GPT Image 2.5</co
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent Panel"><br>
-<strong>BYOA Agent Copilot</strong> · <code>@model / @node / @asset</code> mentions in docked or floating modes.
+<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D & Rust Sculta Blocking"><br>
+<strong>Stage3D · Rust Sculta Blocking</strong> · Zero-GPU 3D camera blocking (<code>A → B</code> moves) wired straight into keyframes &amp; video.
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV Floating Parameter Dock"><br>
-<strong>Floating Parameter Dock</strong> · Tune model, aspect, duration, lip-sync, Ref2V &amp; live cost.
+<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV Short Drama Remake Studio"><br>
+<strong>One-Click Drama Remake Studio</strong> · Drop a viral video or short story to break down beats, recast, adapt &amp; render.
 </td>
 </tr>
 </table>
 
 <details>
-<summary><strong>Expand 6 more workspace views &amp; built-in template table</strong></summary>
+<summary><strong>Expand 6 more workspace views &amp; template/skill catalog</strong></summary>
 
 <table width="100%">
 <tr>
+<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="Home Dashboard"><br><strong>Home &amp; Featured Templates</strong> · Mount folders, import <code>.opentv.zip</code>, or launch 8 built-in templates.</td>
+<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent Panel"><br><strong>BYOA Agent Copilot</strong> · <code>@model / @node / @asset</code> mentions in docked or floating modes.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV Floating Parameter Dock"><br><strong>Floating Parameter Dock</strong> · Tune model, aspect, duration, lip-sync, Ref2V &amp; live cost.</td>
 <td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="Usage Analytics"><br><strong>10× Spend Analytics</strong> · Real per-shot ledger vs. flagship baselines.</td>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="Home Dashboard"><br><strong>Home &amp; Local Library</strong> · Mount folders, import <code>.opentv.zip</code>, or remix templates.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="Model Settings"><br><strong>Dual-Mode Providers</strong> · OpenDesign Go login + AtlasCloud / Fal / WaveSpeed BYOK.</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="Local Agent Discovery"><br><strong>Auto Agent Discovery</strong> · Detects Codex, Claude Code, Antigravity, Cursor &amp; more.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="Floating Window"><br><strong>Floating Copilot</strong> · Detachable window for full-screen canvas focus.</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="Light Mode"><br><strong>Dark &amp; Light Themes</strong> · Full parity across Canvas, Storyboard, and Settings.</td>
+<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="Default Model Settings"><br><strong>Default Models &amp; Providers</strong> · OpenDesign Go login + AtlasCloud / Fal / WaveSpeed BYOK.</td>
+<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="Light Mode"><br><strong>Dark &amp; Light Themes</strong> · Full parity across Canvas, Storyboard, Remake &amp; Settings.</td>
 </tr>
 </table>
 
-| Template ID | Genre | Aspect | Pipeline |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | Urban Mystery Short Drama | `9:16` | Brief → Director → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | Cyber-Tang Motion Comic | `16:9` | Script → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` → FFmpeg |
-| `tpl-digital-human-lipsync` | AI Presenter & UGC Ad | `9:16` | Portrait → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | Video Arena A/B | `9:16` | Single keyframe split to `MiniMax H3 Dev ($0.015/s)` vs `HappyWan ($0.045/s)` |
+> Browse all 16 built-in Director Skills in [`skills/catalog.json`](skills/catalog.json) and workflow templates in [`server/projects/templates.ts`](server/projects/templates.ts).
 
 </details>
 
@@ -385,7 +411,7 @@ Exposes full headless control via managed Stdio (`~/.opentv/run-mcp.mjs`) or Str
 
 Contributions welcome across drama/ad templates ([`server/projects/templates.ts`](server/projects/templates.ts)), craft Skills ([`skills/`](skills/)), local GPU / BYOK adapters ([`server/providers/`](server/providers/)), and Feishu / Notion / 3D bridge plugins.
 
-[Open an Issue](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Open an Issue](https://github.com/nexu-io/opendesign-tv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign Open-Source Family:** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -401,17 +427,17 @@ Contributions welcome across drama/ad templates ([`server/projects/templates.ts`
 
 ## Contributors
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV Contributors" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

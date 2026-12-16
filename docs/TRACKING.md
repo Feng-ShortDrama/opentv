@@ -1,6 +1,6 @@
 # OpenTV Tracert 埋点上报文档
 
-本文档为 `nexu-io/opentv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
+本文档为 `nexu-io/opendesign-tv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、隐私与环境门禁、跨端会话串联、事件总览、公参/私参字典及本地验收方式。事件命名参考公司《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
 
 ---
 
@@ -12,6 +12,8 @@
   - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数，挂载包不包含 SDK，也不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
+
+桌面候选包或源码选择 Test API 环境时，OpenTV 强制关闭 Node、MCP 和渲染进程的 Tracert 上报，锁定遥测开关，出站链接不附带归因参数。切换环境会重启。Prod 继续使用下表的配置和用户授权。挂载版只使用宿主的埋点机制。
 
 ### 环境变量说明
 
@@ -61,7 +63,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
-| `page_view` | 界面（SDK 自动） | Web / Desktop 前端 | History 路由首次到达及每次软路由切换（`/`, `/projects`, `/assets`, `/plugins`, `/usage`, `/academy`, `/featured`, `/challenge`, `/settings/:section`, `/projects/:id/canvas/:cid`, `/projects/:id/storyboard/:cid`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews({ mode: 'history' })`） | DAU / UV、页面到达与路由转化 |
+| `page_view` | 界面（SDK 自动） | Web / Desktop 前端 | History 路由首次到达及每次软路由切换（`/`, `/projects`, `/assets`, `/mcp-hub`, `/plugins`, `/usage`, `/academy`, `/featured`, `/challenge`, `/skills`, `/settings/:section`, `/projects/:id/canvas/:cid`, `/projects/:id/storyboard/:cid`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews({ mode: 'history' })`） | DAU / UV、页面到达与路由转化 |
 | `page_engagement` | 界面（SDK 自动） | Web / Desktop 前端 | 前台活跃停留心跳（15s 间隔，分析侧按 `engagement_id` 取最大 `sample_seq`） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`pageViews.engagement`） | 页面有效停留时长 |
 | `page_performance` | 性能（SDK 自动） | Web / Desktop 前端 | 硬加载 Web Vitals（TTFB/FCP/LCP/CLS/INP）、软路由绘制耗时与长任务（`load+final` 两阶段快照） | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts)（`webPerformance`） | 首屏与切页性能监控 |
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 关键创作/配置/登录交互及出站 OpenDesign Go / Pricing / 升级 / 充值点击时（统一收口在 Zustand Store Action 与 `AttributedOutboundLink`） | [`web/src/store/useAppStore.ts`](../web/src/store/useAppStore.ts)、[`web/src/components/common/AttributedOutboundLink.tsx`](../web/src/components/common/AttributedOutboundLink.tsx) | 核心功能点击意图与转化漏斗起点 |
@@ -104,6 +106,12 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `settings_account` | `open_go` / `open_console` | 同上 | 设置中心 → 账号页跳转 OpenDesign Go / 账号账单控制台 |
 | `settings_usage` | `manage_subscription` / `open_recharge` | 同上 | 设置中心 → 订阅与用量页跳转官网套餐 / 订阅管理 / 积分充值 |
 | `agent_error` | `agent_topup` / `agent_upgrade` | 同上 | 内置 Agent 或通用计费提示显示余额不足或套餐受限时，浏览器和桌面共用充值与升级入口，不记录账单地址或错误正文 |
+| `skill_marketplace` | `filter_category` | `category`（`'all'` 或分类组 ID） | 技能广场切换分类筛选 |
+| `skill_marketplace` | `view_detail` | `skill_id`（自定义本地导入统一脱敏为 `'custom'`）、`category`、`origin`（`'official' \| 'hosted' \| 'custom'`） | 打开技能详情弹窗 |
+| `skill_marketplace` | `install_skill` | `skill_id`（官方 ID、`'all'` 或 `'custom'`）、`host`、`scope`（`'single' \| 'all'`） | 安装单个或同步全部技能到本机 Agent 目录 |
+| `skill_marketplace` | `toggle_skill` | `skill_id`（自定义脱敏为 `'custom'`）、`enabled`（boolean） | 启用或停用技能对 MCP 与 `/` 入口的开放 |
+| `skill_marketplace` | `import_custom_skill` | `category`、`file_count`（不含本地路径与自定义目录名） | 导入本地自定义 Skill 目录成功 |
+| `skill_marketplace` | `mount_skill` | `skill_id`（自定义脱敏为 `'custom'`）、`source`（`'marketplace' \| 'home_slash' \| 'agent_slash'`） | 将技能挂载到创作页或画布 Agent 对话框 |
 
 ### 4.3 服务端与 MCP 终态事件私参
 

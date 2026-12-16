@@ -45,11 +45,11 @@ OpenDesign TV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，
 
 ### 1. 启动原生桌面客户端（macOS / Windows / Linux）
 
-内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opentv/releases)）：
+内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)）：
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ npm run mcp:check
 ### 4. 源码启动 Web Studio（浏览器模式）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # 填入 ATLASCLOUD_API_KEY（或在设置中登录 OpenDesign Go）
 npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新用 npm run dev）
 ```
@@ -94,11 +94,11 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 <a id="showcase"></a>
 
-## 🎬 真机实拍案例与工作台预览
+## 🎬 真机实拍案例、内置模板与工作台预览
 
-内置真机跑通的成片工程（[`examples/`](examples/)）与可复刻工作流模板（[`server/projects/templates.ts`](server/projects/templates.ts)），包含完整画布 DAG、逐镜成本账单与本地 FFmpeg 合成的 `final.mp4`。
+内置真机跑通的成片工程（[`examples/`](examples/)）、8 套一键复刻工作流模板（[`featuredCases.ts`](web/src/data/featuredCases.ts)）、5 套纯 Rust **Sculta** 3D 白模布景（[`examples/sets/`](examples/sets/)）与 16 套导演 Skills（[`skills/`](skills/)）。
 
-### 真机成片案例
+### 真机成片案例与 3D 实景工程
 
 <table width="100%">
 <tr>
@@ -115,15 +115,46 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 <a href="examples/comic-drama-cyber-changan/final.mp4">观看 final.mp4</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">逐镜账单 →</a>
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<img src="examples/last-ferry/crossing.webp" width="100%" alt="末班渡轮 Last Ferry — 3D 白模辅助悬疑短片"><br>
+<strong>《末班渡轮 · Last Ferry》</strong> · <code>16:9 悬疑短片 · 3D 白模 + 项目包</code><br>
+可直接导入的双画布工程，结合故事板三镜关键帧与 Sculta 3D 磁带道具双机位（<code>cassette.glb</code>）。<br>
+<a href="examples/last-ferry/README.md">查看拆解指南</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">下载 .opentv.zip →</a>
+</td>
+<td width="50%" valign="top">
+<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D 布景 — 唐风亭台"><br>
+<strong>5 套零 GPU Sculta 3D 布景</strong> · <code>.glb 白模 + 多视角机位</code><br>
+内置唐风亭台、赛博街灯、室内分镜房、科幻气闸门与主角道具台，直接拖入 <code>stage3d</code> 节点控构图。<br>
+<a href="examples/sets/README.md">浏览全部 5 套 3D 布景 →</a>
+</td>
+</tr>
 </table>
 
-### Studio 核心界面
+### 8 套一键复刻短漫剧模板
+
+<table width="100%">
+<tr>
+<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="霓虹雨夜模板"><br><strong>霓虹雨夜</strong><br><code>9:16 · ~$0.21</code> · 都市悬疑短剧</td>
+<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="赛博长安模板"><br><strong>赛博长安</strong><br><code>16:9 · ~$0.34</code> · 国风赛博漫剧</td>
+<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="青锋破云模板"><br><strong>青锋破云</strong><br><code>9:16 · ~$0.26</code> · 仙侠动态漫剧</td>
+<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="黑卡归来模板"><br><strong>黑卡归来</strong><br><code>9:16 · ~$0.24</code> · 都市反转爽剧</td>
+</tr>
+<tr>
+<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="数字人口型同步模板"><br><strong>数字人口播</strong><br><code>9:16 · ~$0.18</code> · 口型同步与广告</td>
+<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan 同镜对比模板"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 同镜 A/B 盲测</td>
+<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="铁穹纪元模板"><br><strong>铁穹纪元</strong><br><code>16:9 · ~$0.20</code> · 废土机甲漫剧</td>
+<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="午夜来电模板"><br><strong>午夜来电</strong><br><code>9:16 · ~$0.14</code> · 心理惊悚短剧</td>
+</tr>
+</table>
+
+### Studio 核心产品界面
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
 <img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 无限画布工作台"><br>
-<strong>无限画布 DAG</strong> · 7 类节点、A/B 同镜对比、v1/v2 多版本与单节点实时计费。
+<strong>无限画布 DAG</strong> · 8 类节点（含 <code>stage3d</code>）、A/B 同镜对比、v1/v2 多版本与单节点实时计费。
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV 分镜故事板"><br>
@@ -132,40 +163,35 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 </tr>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent 协作栏"><br>
-<strong>BYOA Agent 协作栏</strong> · <code>@模型 / @节点 / @素材</code> 精准引用，支持侧边停靠或悬浮窗。
+<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D 3D 白模分镜"><br>
+<strong>Stage3D · Rust Sculta 3D 白模分镜</strong> · 零 GPU 拖拽机位与 <code>A → B</code> 运镜，直连关键帧与视频生成。
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV 悬浮参数控制坞"><br>
-<strong>悬浮参数控制坞</strong> · 选中节点即调模型、画幅、时长、口型同步、Ref2V 与预估费用。
+<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV 一键改编短剧工作台"><br>
+<strong>一键改编短剧工作台</strong> · 丢进爆款视频或短篇故事，AI 自动拆解人物与节奏，选角、改编、一键出片。
 </td>
 </tr>
 </table>
 
 <details>
-<summary><strong>展开查看其余 6 张工作台截图与内置模板清单</strong></summary>
+<summary><strong>展开查看其余 6 张工作台界面与模板 / Skill 清单</strong></summary>
 
 <table width="100%">
 <tr>
+<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="首页工作台"><br><strong>首页与精选模板库</strong> · 挂载本地目录、导入 <code>.opentv.zip</code> 或一键复刻 8 套短漫剧模板。</td>
+<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent 协作栏"><br><strong>BYOA Agent 协作栏</strong> · <code>@模型 / @节点 / @素材</code> 精准引用，支持侧边停靠或悬浮窗。</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV 悬浮参数控制坞"><br><strong>悬浮参数控制坞</strong> · 选中节点即调模型、画幅、时长、口型同步、Ref2V 与预估费用。</td>
 <td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="用量与节省统计"><br><strong>10 倍降本统计</strong> · 对比旗舰基准实时追踪每镜花费。</td>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="首页工作台"><br><strong>首页与本地资产库</strong> · 挂载本地文件夹、导入 <code>.opentv.zip</code> 或复刻模板。</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="双模模型管理"><br><strong>双模模型管理</strong> · OpenDesign Go 登录 + AtlasCloud / Fal / WaveSpeed 自带 Key。</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="本地 Agent 探测"><br><strong>本地 Agent 自动探测</strong> · 一键发现 Codex、Claude Code、Antigravity、Cursor 等。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="悬浮 Agent 窗口"><br><strong>悬浮 Agent 窗口</strong> · 自由拖拽，支持全屏沉浸画布。</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="浅色主题"><br><strong>深浅双主题</strong> · 完整适配深色影院与浅色工作台。</td>
+<td width="50%" valign="top"><img src="docs/assets/settings-default-models-zh.png" width="100%" alt="默认模型与供应商设置"><br><strong>默认模型与双模网关</strong> · OpenDesign Go 登录 + AtlasCloud / Fal / WaveSpeed 自带 Key。</td>
+<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="浅色主题"><br><strong>深浅双主题</strong> · 完整适配画布、故事板、改编工作台与设置中心。</td>
 </tr>
 </table>
 
-| 模板 ID | 场景 | 画幅 | 管线 |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | 都市悬疑短剧 | `9:16` | 梗概 → 导演 → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | 国风赛博漫剧 | `16:9` | 剧本 → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` → FFmpeg |
-| `tpl-digital-human-lipsync` | 数字人口播与 UGC 广告 | `9:16` | 形象照 → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | Video Arena 同镜盲测 | `9:16` | 单关键帧分叉对比 `MiniMax H3 Dev ($0.015/s)` vs `HappyWan ($0.045/s)` |
+> 查看全部 16 套内置导演 Skills（[`skills/catalog.json`](skills/catalog.json)）与工作流模板定义（[`server/projects/templates.ts`](server/projects/templates.ts)）。
 
 </details>
 
@@ -385,7 +411,7 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 欢迎贡献短漫剧与广告模板（[`server/projects/templates.ts`](server/projects/templates.ts)）、影视工艺 Skill（[`skills/`](skills/)）、本地 GPU / BYOK 模型适配（[`server/providers/`](server/providers/)）以及飞书 / Notion / 3D 桥接插件。
 
-[提交 Issue](https://github.com/nexu-io/opentv/issues) · [Discord 社区](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[提交 Issue](https://github.com/nexu-io/opendesign-tv/issues) · [Discord 社区](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign 开源家族：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -401,17 +427,17 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 ## 贡献者
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV 贡献者" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV 贡献者" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

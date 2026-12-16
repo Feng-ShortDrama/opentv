@@ -11,7 +11,7 @@ import RiGlobeLine from 'open-design-ui/icons/globe-line';
 import RiMagicLine from 'open-design-ui/icons/magic-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -145,7 +145,6 @@ export function PluginsView() {
     setImportingZip(true);
     try {
       const imported = await importProjectZip(file);
-      pushToast(isZh ? '项目包导入成功' : 'Project imported', 'success');
       const cid =
         useAppStore.getState().activeCanvasId ??
         imported.activeCanvasId ??
@@ -171,11 +170,9 @@ export function PluginsView() {
       <section className="otv-plugins-section">
         <div className="otv-plugins-section-head">
           <h2 className="otv-plugins-section-title">{t.plugins.builtInSkills}</h2>
-          <span className="otv-plugins-section-hint">
-            {isZh
-              ? '已内置，连接 MCP 后自动同步到外部 Agent'
-              : 'Bundled — auto-synced when connected via MCP'}
-          </span>
+          <Link to="/skills" className="otv-link-action">
+            {isZh ? '前往技能广场 →' : 'Browse Skills →'}
+          </Link>
         </div>
 
         <div className="otv-grid-2">

@@ -28,13 +28,36 @@ on:
       - '!**/*.md'
   push:
     branches: [main]
+    paths:
+      - 'server/agents/**'
+      - 'server/providers/**'
+      - 'server/projects/account-models.ts'
+      - 'server/index.ts'
+      - 'shared/agent-*'
+      - 'shared/model-*'
+      - 'shared/types.ts'
+      - 'web/src/components/agent/**'
+      - 'web/src/components/settings/**'
+      - 'web/src/platform/**'
+      - 'web/src/store/useAppStore.ts'
+      - 'web/src/store/agentSend.ts'
+      - 'tests/agent-models/**'
+      - 'tests/agents/**'
+      - 'tests/agent-stream-ui.test.ts'
+      - 'tests/pi-*.test.ts'
+      - 'scripts/test-*.mjs'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - '.github/workflows/agent-models-test.yml'
+      - '.github/actions/setup-test-browser/**'
+      - '!**/*.md'
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: agent-models-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: agent-models-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 permissions:
   contents: read
@@ -49,7 +72,7 @@ jobs:
         # (jobs get cancelled before starting under capacity pressure), so macOS
         # runs only on the nightly schedule and manual dispatch.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || github.event_name == 'push' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'blacksmith-4vcpu-ubuntu-2404' || matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +96,7 @@ jobs:
       - name: Test agent models with a temporary home
         env:
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
+          OPENTV_TEST_CONCURRENCY: ${{ runner.os == 'Linux' && '4' || '' }}
           HOME: ${{ runner.temp }}/opentv-home
           USERPROFILE: ${{ runner.temp }}/opentv-home
           APPDATA: ${{ runner.temp }}/opentv-home/AppData/Roaming
