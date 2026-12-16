@@ -38,6 +38,39 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('a prod API build on the test feed also uses candidate handlers and the matching NSIS identity', t => {
+  const { UUID } = require('builder-util-runtime');
+  const old = { OPENTV_API_ENV: process.env.OPENTV_API_ENV, OPENTV_UPDATE_CHANNEL: process.env.OPENTV_UPDATE_CHANNEL };
+  t.after(() => {
+    for (const key of Object.keys(old)) {
+      if (old[key] === undefined) delete process.env[key];
+      else process.env[key] = old[key];
+    }
+  });
+  process.env.OPENTV_API_ENV = 'prod';
+  process.env.OPENTV_UPDATE_CHANNEL = 'test';
+  const config = require('./channel.cjs')();
+  assert.deepEqual(config.fileAssociations, []);
+  assert.deepEqual(config.protocols[0].schemes, ['opendesign-tv-candidate']);
+  const namespace = UUID.parse('50e065bc-3134-11e6-9bab-38c9862bdaf3');
+  assert.equal(UUID.v5(config.appId, namespace), '2ab22c32-2d01-5c91-b44c-95da1bdf6c17');
+});
+
+test('candidate keeps separate OS handlers and leaves stable project associations alone', async t => {
+  const old = process.env.OPENTV_API_ENV;
+  t.after(() => {
+    if (old === undefined) delete process.env.OPENTV_API_ENV;
+    else process.env.OPENTV_API_ENV = old;
+  });
+  process.env.OPENTV_API_ENV = 'test';
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  assert.equal(new WinPackager(packager).appInfo.id, 'io.opentv.desktop.candidate');
+  assert.equal(packager.config.nsis.shortcutName, 'OpenDesign TV Candidate');
+  assert.deepEqual(packager.config.fileAssociations, []);
+  assert.deepEqual(packager.config.protocols[0].schemes, ['opendesign-tv-candidate']);
+});
+
 test('desktop keeps the supported locales and excludes site metadata from the web bundle', async () => {
   const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
   await packager.validateConfig();
@@ -94,6 +127,9 @@ test('Mac DMG and updater preserve both installed paths and the pre-launch MCP c
   assert.equal(info.CFBundleDisplayName, 'OpenDesign TV');
   assert.equal(info.CFBundleExecutable, 'OpenTV');
   assert.deepEqual(info.CFBundleLocalizations, ['en', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(info.CFBundleURLTypes.flatMap(type => type.CFBundleURLSchemes), ['opendesign-tv']);
+  assert.deepEqual(info.CFBundleDocumentTypes.flatMap(type => type.CFBundleTypeExtensions),
+    ['odtv', 'opendesign-tv.zip', 'opentv.zip']);
   assert.equal(await readFile(path.join(contents, 'MacOS', 'OpenTV'), 'utf8'), 'Electron');
 
   // SQRLUpdater only permits renaming when the installed filename matches its
@@ -232,7 +268,13 @@ test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated 
 
 test('NSIS cleanup targets the packaged entry only for actual uninstalls and has a deadline', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
-  const macro = hook.split('!macro customUnInstall')[1]?.split('!macroend')[0];
+  const uninstall = hook.split('!macro customUnInstall');
+  assert.equal(uninstall.length, 2, 'NSIS requires a single uninstall hook');
+  const macro = uninstall[1].split('!macroend')[0];
+  assert.ok(macro.includes('DeleteRegKey SHELL_CONTEXT "Software\\Classes\\${OPENTV_SCHEME}"'));
+  const stable = macro.split('!if "${APP_ID}" == "io.opentv.desktop"')[1]?.split('!endif')[0];
+  assert.ok(stable?.includes('cleanup-cli.mjs'), 'only stable may undo automatic MCP setup');
+  assert.ok(!stable.includes('DeleteRegKey'), 'both channels unregister their own protocol');
   assert.match(macro, /\$\{IfNot\} \$\{isUpdated\}[\s\S]+nsExec::Exec \/TIMEOUT=30000/);
   assert.ok(macro.includes('ELECTRON_RUN_AS_NODE'));
   assert.ok(macro.includes('resources\\app-server\\server\\mcp\\cleanup-cli.mjs'));
