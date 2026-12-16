@@ -798,7 +798,11 @@ test('OPEND-7232: confirm once for outstanding orders in the resolved workflow s
   const retry = store.getState().modal.pendingAction;
   assert.equal(retry.kind, 'run-workflow');
   assert.equal(prompts.length, 4);
-  store.setState({ accountStatus: { signedIn: true } });
+  store.setState({
+    accountStatus: { signedIn: true }, modelsLoaded: true, modelsStatus: 'ready',
+    models: [{ id: 'opendesign:happywan', modality: 'video', providerKind: 'opendesign-account',
+      providerId: 'opendesign-account', categories: ['TEXT-TO-VIDEO'] }],
+  });
   await runWorkflow(retry.scope);
   assert.equal(prompts.length, 5);
   assert.equal(submissions, 1);
