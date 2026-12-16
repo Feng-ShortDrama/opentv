@@ -862,8 +862,12 @@ export function evaluateNodeModelAvailability(
         canSwitchWorkspace: false,
         reason: hadPriorAtlasCloudTake
           ? isZh
-            ? `该节点此前使用 AtlasCloud 自备密钥运行，当前密钥已清空。为避免未经确认切换到平台计费，请重新填写 AtlasCloud API Key，或手动切换到 OpenDesign 云端模型。`
-            : `This node previously ran with your AtlasCloud BYOK key, which is now missing. Re-enter your AtlasCloud API key or explicitly switch to an OpenDesign Cloud model to avoid unexpected platform billing.`
+            ? modelLabel
+              ? `当前模型「${modelLabel}」此前使用 AtlasCloud 自备密钥运行，当前密钥已清空。为避免未经确认切换到平台计费，请重新填写 AtlasCloud API Key，或手动切换到 OpenDesign 云端模型。`
+              : `该节点此前使用 AtlasCloud 自备密钥运行，当前密钥已清空。为避免未经确认切换到平台计费，请重新填写 AtlasCloud API Key，或手动切换到 OpenDesign 云端模型。`
+            : modelLabel
+              ? `Model "${modelLabel}" previously ran with your AtlasCloud BYOK key, which is now missing. Re-enter your AtlasCloud API key or explicitly switch to an OpenDesign Cloud model to avoid unexpected platform billing.`
+              : `This node previously ran with your AtlasCloud BYOK key, which is now missing. Re-enter your AtlasCloud API key or explicitly switch to an OpenDesign Cloud model to avoid unexpected platform billing.`
           : formatExplicitByokReason({
               target,
               nodeModality,
