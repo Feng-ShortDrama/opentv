@@ -749,7 +749,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       {
         name: 'image image-to-image referencing deleted file on disk',
         node: makeNode('case-img-deleted', 'image', { mode: 'image-to-image', inputAssets: [deletedRef] }),
-        expectedCode: 'image_i2i_missing_source',
+        expectedCode: 'media_input_missing',
       },
       {
         name: 'image upscale missing source',
@@ -1378,7 +1378,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
     const { project, canvas } = await handle.store.createProject({ name: 'TV-60 HTTP & MCP Probe' });
     const imgAssetA = await handle.store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('img-a'),
+      buffer: makeValidPng(12, 34, 56),
       filename: 'only-first.png',
       kind: 'image',
       role: 'first_frame',

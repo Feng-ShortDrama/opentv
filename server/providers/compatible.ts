@@ -409,10 +409,10 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   const refs = opts.referenceImages ?? [];
   const { size = opts.size, error } = compatibleImageSpec(opts.providerId ?? '', baseUrl, opts.descriptor ?? opts.model, opts, refs.length);
   if (error) throw new Error(error);
-  const images = await Promise.all(refs.map(input => arkImageInput(input)));
   for (const input of refs) {
     await validateProviderMediaInput(input, 'image', { signal: opts.signal });
   }
+  const images = await Promise.all(refs.map(input => arkImageInput(input)));
   const prompt = images.length && !opts.prompt.trim() ? 'Enhance details while preserving the original subject and composition.' : opts.prompt;
   const res = await fetch(`${baseUrl}/images/generations`, {
     method: 'POST',
@@ -473,9 +473,12 @@ async function arkVideoContent(opts: ArkVideoOptions) {
       (mode === 'reference-to-video' && !refs.length)) {
     throw new Error(`Check first frame, last frame and reference images for Ark ${mode}.`);
   }
-  const photo = async (input: string | Buffer, role: string) => ({
-    type: 'image_url', role, image_url: { url: await toAtlasMediaInput(input) },
-  });
+  const photo = async (input: string | Buffer, role: string) => {
+    await validateProviderMediaInput(input, 'image', { signal: opts.signal });
+    return {
+      type: 'image_url', role, image_url: { url: await toAtlasMediaInput(input) },
+    };
+  };
   return [
     ...(opts.prompt.trim() ? [{ type: 'text', text: opts.prompt }] : []),
     ...(opts.image ? [await photo(opts.image, 'first_frame')] : []),

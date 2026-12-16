@@ -1315,12 +1315,22 @@ export class WorkflowExecutor {
       effectiveNode,
       upstream.promptParts,
     );
+    const hasDirectOrMissingImage =
+      upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const videoMode = effectiveNode.type === 'video'
-      ? resolveCanvasVideoMode(canvas, effectiveNode, upstream.directImagePaths.length > 0)
+      ? resolveCanvasVideoMode(canvas, effectiveNode, hasDirectOrMissingImage)
       : undefined;
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
       ? upstream.directFirstFramePath : undefined;
     const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
+    const mediaItems = this.collectConsumedMediaItemsForValidation(
+      effectiveNode,
+      upstream,
+      videoMode,
+      firstFramePath,
+      lastFramePath,
+    );
+    await assertValidMediaInputs(mediaItems, { signal });
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       videoMode,
@@ -1335,14 +1345,6 @@ export class WorkflowExecutor {
     if (issue) {
       throw new NodeValidationError(issue.message, issue.code);
     }
-    const mediaItems = this.collectConsumedMediaItemsForValidation(
-      effectiveNode,
-      upstream,
-      videoMode,
-      firstFramePath,
-      lastFramePath,
-    );
-    await assertValidMediaInputs(mediaItems, { signal });
     return { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath };
   }
 

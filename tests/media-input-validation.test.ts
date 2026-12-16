@@ -27,7 +27,7 @@ import {
   type MediaHealthMap,
 } from '../shared/node-validation.ts';
 import type { CanvasDocument, CanvasNode } from '../shared/types.ts';
-import { makeValidJpeg, makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { makeValidJpeg, makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -349,6 +349,18 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       assert.equal(missingHttp.status, 400, `${sc.id} missing file must return 400`);
+      const missingHttpBody = (await missingHttp.json()) as { code?: string; reason?: string; error?: string };
+      assert.equal(missingHttpBody.code, 'node_validation_error', `${sc.id} missing file code`);
+      assert.equal(missingHttpBody.reason, 'media_input_missing', `${sc.id} missing file reason`);
+      assert.ok(missingHttpBody.error?.includes(sc.expectedFileHint), `${sc.id} missing file error must name ${sc.expectedFileHint}, got: ${missingHttpBody.error}`);
+      await assert.rejects(
+        handle.executor.runNode(project.id, canvas.id, sc.nodeId),
+        (err) =>
+          err instanceof NodeValidationError &&
+          err.code === 'media_input_missing' &&
+          err.message.includes(sc.expectedFileHint),
+        `${sc.id} missing file must reject with media_input_missing naming ${sc.expectedFileHint}`,
+      );
       assert.equal(capturedPosts.length, beforeMissing, `${sc.id} missing file must produce 0 outbound POSTs`);
 
       // 4. Restore valid file -> passes preflight and submits valid payload SHA-256 to local mock
@@ -754,6 +766,36 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
     }
     assert.equal(outboundCalls, 0, 'openai-compatible must not POST truncated JPEG/PNG');
 
+    // Compatible image inputs must be validated before Ark header parsing / encoding
+    const missingCompatiblePath = path.join(root, 'missing-compatible.png');
+    const emptyCompatiblePath = path.join(root, 'empty-compatible.png');
+    const corruptCompatiblePath = path.join(root, 'corrupt-compatible.png');
+    await writeFile(emptyCompatiblePath, Buffer.alloc(0));
+    await writeFile(corruptCompatiblePath, Buffer.from('0123456789abcdef'));
+    const compatibleCases: Array<{ label: string; input: string | Buffer; expectedCode: string }> = [
+      { label: 'missing file', input: missingCompatiblePath, expectedCode: 'media_input_missing' },
+      { label: '0-byte file', input: emptyCompatiblePath, expectedCode: 'media_input_empty' },
+      { label: '16-byte corrupt file', input: corruptCompatiblePath, expectedCode: 'media_input_corrupt' },
+      { label: 'empty Buffer', input: Buffer.alloc(0), expectedCode: 'media_input_empty' },
+      { label: 'corrupt Buffer', input: Buffer.from('0123456789abcdef'), expectedCode: 'media_input_corrupt' },
+    ];
+    for (const testCase of compatibleCases) {
+      await assert.rejects(
+        generateCompatibleImage({
+          baseUrl: `${mockBaseUrl}/api/v3`,
+          apiKey: 'test-key',
+          providerId: 'volcengine-ark',
+          model: 'doubao-seedream-5-0-flash-260915',
+          mode: 'image-to-image',
+          prompt: 'edit',
+          referenceImages: [testCase.input],
+        }),
+        (err) => err instanceof NodeValidationError && err.code === testCase.expectedCode,
+        `generateCompatibleImage ${testCase.label} must reject with ${testCase.expectedCode}`,
+      );
+    }
+    assert.equal(outboundCalls, 0, 'openai-compatible must not POST missing/empty/corrupt images');
+
     // P0-2 regression: mixed [valid, missing] inputs on image-to-image, video upscale, and editor are blocked instead of silently dropped
     const validImg = await handle.store.saveAssetBuffer(project.id, {
       filename: 'ok.png',
@@ -800,5 +842,160 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
       );
     }
     assert.equal(outboundCalls, 0);
+  });
+
+  it('rejects video containers with audio streams during audio validation', async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-video-audio-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg, 'ffmpeg must be available');
+
+    const mp4Path = path.join(dir, 'video-with-audio.mp4');
+    await execFileAsync(ffmpeg, [
+      '-y',
+      '-f', 'lavfi', '-i', 'color=c=#224466:s=32x32:d=0.3:r=10',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.3',
+      ...(await videoEncoderArgs(ffmpeg, 32, 32, 10)),
+      '-c:a', 'aac',
+      '-shortest',
+      '-pix_fmt', 'yuv420p',
+      mp4Path,
+    ]);
+    const bytes = await readFile(mp4Path);
+    const renamedPath = path.join(dir, 'video-with-audio.mp3');
+    await writeFile(renamedPath, bytes);
+
+    const asVideo = await validateMediaFile(mp4Path, 'video');
+    assert.equal(asVideo.ok, true, `video-with-audio must pass as video: ${JSON.stringify(asVideo)}`);
+    for (const candidate of [mp4Path, renamedPath]) {
+      const asAudio = await validateMediaFile(candidate, 'audio');
+      assert.equal(asAudio.ok, false, `${path.basename(candidate)} must not pass as audio`);
+      if (!asAudio.ok) assert.equal(asAudio.reason, 'wrong_kind', `${path.basename(candidate)} reason`);
+    }
+  });
+
+  it('no-binary fallback validates header-only and wrong-kind media fixtures deterministically', async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-7239-fallback-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg, 'ffmpeg must be available to generate media fixtures');
+
+    const writeFixture = async (name: string, data: Buffer) => {
+      const filePath = path.join(dir, name);
+      await writeFile(filePath, data);
+      return filePath;
+    };
+    const noBinaries = { binaries: { ffmpeg: null, ffprobe: null } } as const;
+    const expectCheck = async (
+      label: string,
+      filePath: string,
+      kind: 'image' | 'video' | 'audio',
+      expected: 'ok' | 'empty' | 'corrupt' | 'wrong_kind',
+    ) => {
+      const res = await validateMediaFile(filePath, kind, noBinaries);
+      if (expected === 'ok') {
+        assert.equal(res.ok, true, `${label}: expected ok, got ${JSON.stringify(res)}`);
+        return;
+      }
+      assert.equal(res.ok, false, `${label}: expected ${expected}, but passed`);
+      if (!res.ok) assert.equal(res.reason, expected, `${label}: expected ${expected}, got ${JSON.stringify(res)}`);
+    };
+
+    // Valid fixtures across all modalities
+    const pngPath = await writeFixture('valid.png', makeValidPng(20, 30, 40));
+    const jpegPath = await writeFixture('valid.jpg', makeValidJpeg());
+    const mp4Path = await writeFixture('valid.mp4', VALID_MP4_BUFFER);
+    const mp3Path = await writeFixture('valid.mp3', VALID_MP3_BUFFER);
+    const wavPath = await writeFixture('valid.wav', VALID_WAV_BUFFER);
+    const m4aPath = path.join(dir, 'valid.m4a');
+    await execFileAsync(ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'aac', m4aPath,
+    ]);
+    const opusPath = path.join(dir, 'valid.opus');
+    await execFileAsync(ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', '-c:a', 'libopus', opusPath,
+    ]);
+    const vorbisPath = path.join(dir, 'valid-vorbis.ogg');
+    await execFileAsync(ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2',
+      '-ac', '2', '-c:a', 'vorbis', '-strict', '-2', vorbisPath,
+    ]);
+    const flacPath = path.join(dir, 'valid.flac');
+    await execFileAsync(ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.2', flacPath,
+    ]);
+
+    await expectCheck('valid PNG', pngPath, 'image', 'ok');
+    await expectCheck('valid JPEG', jpegPath, 'image', 'ok');
+    await expectCheck('valid MP4', mp4Path, 'video', 'ok');
+    await expectCheck('valid MP3', mp3Path, 'audio', 'ok');
+    await expectCheck('valid WAV', wavPath, 'audio', 'ok');
+    await expectCheck('valid M4A', m4aPath, 'audio', 'ok');
+    await expectCheck('valid Ogg Opus', opusPath, 'audio', 'ok');
+    await expectCheck('valid Ogg Vorbis', vorbisPath, 'audio', 'ok');
+    await expectCheck('valid FLAC', flacPath, 'audio', 'ok');
+
+    // Empty and corrupt headers
+    const emptyPath = await writeFixture('empty.bin', Buffer.alloc(0));
+    await expectCheck('empty image', emptyPath, 'image', 'empty');
+    await expectCheck('empty video', emptyPath, 'video', 'empty');
+    await expectCheck('empty audio', emptyPath, 'audio', 'empty');
+
+    const garbagePath = await writeFixture('garbage.bin', Buffer.from('0123456789abcdef'));
+    await expectCheck('16-byte garbage image', garbagePath, 'image', 'corrupt');
+    await expectCheck('16-byte garbage video', garbagePath, 'video', 'corrupt');
+    await expectCheck('16-byte garbage audio', garbagePath, 'audio', 'corrupt');
+
+    const ftypAvifHeaderPath = await writeFixture(
+      'header-only.avif',
+      Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from('ftypavif', 'latin1')]),
+    );
+    await expectCheck('12-byte ftypavif header-only as image', ftypAvifHeaderPath, 'image', 'corrupt');
+
+    const tiffPrefixPath = await writeFixture('header-only.tiff', Buffer.from('49492a000800000000000000', 'hex'));
+    await expectCheck('12-byte TIFF prefix as image', tiffPrefixPath, 'image', 'corrupt');
+
+    const bareOggPath = await writeFixture('header-only.ogg', (() => {
+      const buf = Buffer.alloc(28);
+      buf.write('OggS', 0, 'latin1');
+      return buf;
+    })());
+    await expectCheck('bare OggS header-only as video', bareOggPath, 'video', 'corrupt');
+    await expectCheck('bare OggS header-only as audio', bareOggPath, 'audio', 'corrupt');
+
+    const makeOggBos = (payload: Buffer, totalLength = 128) => {
+      const buf = Buffer.alloc(Math.max(totalLength, 28 + payload.length));
+      buf.write('OggS', 0, 'latin1');
+      buf[4] = 0;
+      buf[5] = 0x02;
+      buf[26] = 1;
+      payload.copy(buf, 28);
+      return buf;
+    };
+    const theoraPath = await writeFixture(
+      'theora-bos.ogv',
+      makeOggBos(Buffer.concat([Buffer.from([0x80]), Buffer.from('theora', 'latin1')])),
+    );
+    await expectCheck('Ogg Theora as audio', theoraPath, 'audio', 'wrong_kind');
+    await expectCheck('Ogg Vorbis as video', vorbisPath, 'video', 'wrong_kind');
+    await expectCheck('Ogg Opus as video', opusPath, 'video', 'wrong_kind');
+    await expectCheck('MP4 video as audio', mp4Path, 'audio', 'wrong_kind');
+    await expectCheck('valid PNG as video', pngPath, 'video', 'wrong_kind');
+    await expectCheck('valid PNG as audio', pngPath, 'audio', 'wrong_kind');
+
+    const mp4HeaderOnlyPath = await writeFixture(
+      'header-only.mp4',
+      VALID_MP4_BUFFER.subarray(0, 24),
+    );
+    await expectCheck('24-byte ftypisom header-only as video', mp4HeaderOnlyPath, 'video', 'corrupt');
+
+    const wavHeaderOnlyPath = await writeFixture('header-only.wav', (() => {
+      const buf = Buffer.alloc(44);
+      buf.write('RIFF', 0, 'latin1');
+      buf.writeUInt32LE(36, 4);
+      buf.write('WAVE', 8, 'latin1');
+      return buf;
+    })());
+    await expectCheck('header-only RIFF WAVE as audio', wavHeaderOnlyPath, 'audio', 'corrupt');
   });
 });

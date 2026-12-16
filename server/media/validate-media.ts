@@ -28,6 +28,22 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const IMAGE_ONLY_FORMAT_RE =
   /\b(?:image2|gif|ico|webp|bmp|png|jpeg|mjpeg|tiff|svg|psd|dds|pcx|ppm|pgm|pbm|pam|xpm|xbm|qoi|jxl)\b|_pipe\b/i;
 const IMAGE_MAJOR_BRAND_RE = /^(?:avif|avis|heic|heix|hevc|hevx|mif1|msf1|heif)$/i;
+const AUDIO_MAJOR_BRAND_RE = /^(?:M4A|M4B|M4P|mp4a|3ga)$/i;
+const ISO_FOLLOWUP_BOX_TYPES = new Set(['moov', 'mdat', 'free', 'skip', 'wide', 'moof', 'pdin', 'meta', 'uuid']);
+const OGG_VIDEO_BOS_PATTERNS: readonly (readonly number[])[] = [
+  [0x80, 0x74, 0x68, 0x65, 0x6f, 0x72, 0x61], // \x80theora
+  [0x42, 0x42, 0x43, 0x44], // BBCD
+  [0x4f, 0x56, 0x50, 0x38, 0x30], // \x4fVP80
+  [0x01, 0x76, 0x69, 0x64, 0x65, 0x6f, 0x00], // \x01video\x00
+];
+const OGG_AUDIO_BOS_PATTERNS: readonly (readonly number[])[] = [
+  [0x01, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73], // \x01vorbis
+  [0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64], // OpusHead
+  [0x7f, 0x46, 0x4c, 0x41, 0x43], // \x7fFLAC
+  [0x53, 0x70, 0x65, 0x65, 0x78, 0x20, 0x20, 0x20], // Speex   
+];
+const EBML_SEGMENT_BYTES = [0x18, 0x53, 0x80, 0x67];
+const EBML_VIDEO_TRACK_BYTES = [0x83, 0x81, 0x01];
 // Note: omit `ogg` here because `.ogv` (Ogg Theora/VP8 video) reports `format_name: "ogg"` and is validated via primary video streams.
 const AUDIO_ONLY_FORMAT_RE =
   /\b(?:mp3|wav|flac|aac|aiff|amr|au|caf|mka|opus|wma|adts|ac3|eac3|dts|m4a)\b/i;
@@ -244,69 +260,241 @@ async function readHeaderSlice(filePath: string, size: number): Promise<Buffer> 
   }
 }
 
-function hasValidImageMagic(buf: Buffer): boolean {
-  if (probeImageBufferDimensions(buf)) return true;
-  if (buf.length < 12) return false;
-  const header = buf.subarray(0, 12).toString('latin1');
-  if (/^(?:II\x2a\x00|MM\x00\x2a)/.test(header)) return true; // TIFF
-  if (header.slice(4, 8) === 'ftyp' && IMAGE_MAJOR_BRAND_RE.test(header.slice(8, 12))) return true; // AVIF/HEIC
-  return false;
+function bufferIncludesBytes(buf: Buffer, needle: string | readonly number[]): boolean {
+  const bytes = typeof needle === 'string' ? Buffer.from(needle, 'latin1') : Buffer.from(needle);
+  return buf.indexOf(bytes) !== -1;
 }
 
-function hasValidVideoMagic(buf: Buffer, totalSize: number): boolean {
-  if (totalSize < 24 || buf.length < 12) return false;
-  // ISO BMFF (MP4 / MOV / M4V) — exclude image-only AVIF/HEIC brands
-  if (buf.subarray(4, 8).toString('latin1') === 'ftyp') {
-    const brand = buf.subarray(8, 12).toString('latin1').trim();
-    if (IMAGE_MAJOR_BRAND_RE.test(brand) || /^M4A\b/i.test(brand)) return false;
-    return true;
+function matchesPatternAt(buf: Buffer, offset: number, pattern: readonly number[]): boolean {
+  if (offset + pattern.length > buf.length) return false;
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (buf[offset + i] !== pattern[i]) return false;
   }
-  // EBML (WebM / MKV)
-  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return true;
-  // RIFF AVI
-  if (buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'AVI ') {
-    return true;
+  return true;
+}
+
+function readIsoBox(
+  buf: Buffer,
+  offset: number,
+  totalSize: number,
+): { type: string; size: number } | undefined {
+  if (offset + 8 > buf.length || offset + 8 > totalSize) return undefined;
+  const rawSize = buf.readUInt32BE(offset);
+  const type = buf.subarray(offset + 4, offset + 8).toString('latin1');
+  if (!/^[\x20-\x7e]{4}$/.test(type)) return undefined;
+  let size = rawSize;
+  if (size === 0) {
+    size = totalSize - offset;
+  } else if (size === 1) {
+    if (offset + 16 > buf.length) return undefined;
+    size = buf.readUInt32BE(offset + 8) * 2 ** 32 + buf.readUInt32BE(offset + 12);
   }
-  // FLV
-  if (buf.subarray(0, 3).toString('latin1') === 'FLV') return true;
-  // MPEG-TS sync bytes
-  if (buf.length >= 189 && buf[0] === 0x47 && buf[188] === 0x47) return true;
-  // Ogg Theora / video
-  if (buf.subarray(0, 4).toString('latin1') === 'OggS') return true;
-  return false;
+  if (!Number.isSafeInteger(size) || size < 8 || offset + size > totalSize) return undefined;
+  return { type, size };
+}
+
+function detectIsoBmffContainer(
+  buf: Buffer,
+  totalSize: number,
+): 'image' | 'audio' | 'video' | 'corrupt' | undefined {
+  if (buf.length < 12 || buf.subarray(4, 8).toString('latin1') !== 'ftyp') return undefined;
+  const brand = buf.subarray(8, 12).toString('latin1').trim();
+  const brandKind: 'image' | 'audio' | 'video' =
+    IMAGE_MAJOR_BRAND_RE.test(brand)
+      ? 'image'
+      : AUDIO_MAJOR_BRAND_RE.test(brand)
+        ? 'audio'
+        : 'video';
+  if (totalSize < 32) return 'corrupt';
+  const ftypSize = buf.readUInt32BE(0);
+  if (ftypSize < 16 || ftypSize >= totalSize) return 'corrupt';
+  const next = readIsoBox(buf, ftypSize, totalSize);
+  if (!next || !ISO_FOLLOWUP_BOX_TYPES.has(next.type)) return 'corrupt';
+  return brandKind;
+}
+
+function hasValidEbmlHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 32 || buf.length < 4) return false;
+  if (!(buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3)) return false;
+  return bufferIncludesBytes(buf, 'webm')
+    || bufferIncludesBytes(buf, 'matroska')
+    || bufferIncludesBytes(buf, EBML_SEGMENT_BYTES);
+}
+
+function detectOggContainer(
+  buf: Buffer,
+  totalSize: number,
+): 'video' | 'audio' | 'corrupt' | undefined {
+  if (buf.length < 4 || buf.subarray(0, 4).toString('latin1') !== 'OggS') return undefined;
+  if (buf.length < 28 || buf[4] !== 0) return 'corrupt';
+  const pageSegments = buf[26]!;
+  const payloadOffset = 27 + pageSegments;
+  if (totalSize <= payloadOffset + 7 || payloadOffset >= buf.length) return 'corrupt';
+  if (OGG_VIDEO_BOS_PATTERNS.some((pattern) => matchesPatternAt(buf, payloadOffset, pattern))) return 'video';
+  if (OGG_AUDIO_BOS_PATTERNS.some((pattern) => matchesPatternAt(buf, payloadOffset, pattern))) return 'audio';
+  return 'corrupt';
+}
+
+function hasValidTiffHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 26 || buf.length < 8) return false;
+  const order = buf.subarray(0, 2).toString('latin1');
+  if (order !== 'II' && order !== 'MM') return false;
+  const littleEndian = order === 'II';
+  if ((littleEndian ? buf.readUInt16LE(2) : buf.readUInt16BE(2)) !== 42) return false;
+  const ifdOffset = littleEndian ? buf.readUInt32LE(4) : buf.readUInt32BE(4);
+  if (ifdOffset < 8 || ifdOffset + 2 > totalSize) return false;
+  if (ifdOffset + 2 <= buf.length) {
+    const entryCount = littleEndian ? buf.readUInt16LE(ifdOffset) : buf.readUInt16BE(ifdOffset);
+    if (entryCount <= 0 || ifdOffset + 2 + entryCount * 12 > totalSize) return false;
+  }
+  return true;
+}
+
+function hasValidImageMagic(buf: Buffer, totalSize: number): boolean {
+  if (probeImageBufferDimensions(buf)) return true;
+  if (hasValidTiffHeader(buf, totalSize)) return true;
+  return detectIsoBmffContainer(buf, totalSize) === 'image';
+}
+
+function hasValidAviHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 64 || buf.length < 16) return false;
+  if (buf.subarray(0, 4).toString('latin1') !== 'RIFF' || buf.subarray(8, 12).toString('latin1') !== 'AVI ') return false;
+  if (buf.readUInt32LE(4) < 24) return false;
+  return bufferIncludesBytes(buf.subarray(12), 'LIST');
+}
+
+function hasValidFlvHeader(buf: Buffer, totalSize: number): boolean {
+  if (buf.length < 9 || buf.subarray(0, 3).toString('latin1') !== 'FLV') return false;
+  if (buf[3] !== 1 || (buf[4]! & 0x01) === 0) return false;
+  const dataOffset = buf.readUInt32BE(5);
+  if (dataOffset < 9) return false;
+  return totalSize > dataOffset + 15;
+}
+
+function hasValidMpegTsHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 376 || buf.length < 189) return false;
+  if (buf[0] !== 0x47 || buf[188] !== 0x47) return false;
+  if (buf.length >= 377) return buf[376] === 0x47;
+  return true;
+}
+
+function hasValidWavHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 44 || buf.length < 12) return false;
+  if (buf.subarray(0, 4).toString('latin1') !== 'RIFF' || buf.subarray(8, 12).toString('latin1') !== 'WAVE') return false;
+  if (buf.readUInt32LE(4) < 36) return false;
+  let offset = 12;
+  let foundFmt = false;
+  let foundData = false;
+  while (offset + 8 <= buf.length) {
+    const id = buf.subarray(offset, offset + 4).toString('latin1');
+    const size = buf.readUInt32LE(offset + 4);
+    if (id === 'fmt ') {
+      if (size >= 16) foundFmt = true;
+    } else if (id === 'data') {
+      if (size > 0) foundData = true;
+    }
+    const advance = 8 + size + (size % 2);
+    if (!Number.isFinite(advance) || advance < 8) break;
+    offset += advance;
+  }
+  return foundFmt && foundData;
+}
+
+function hasValidAiffHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 46 || buf.length < 12) return false;
+  if (buf.subarray(0, 4).toString('latin1') !== 'FORM') return false;
+  const formType = buf.subarray(8, 12).toString('latin1');
+  if (formType !== 'AIFF' && formType !== 'AIFC') return false;
+  if (buf.readUInt32BE(4) < 38) return false;
+  return bufferIncludesBytes(buf.subarray(12), 'COMM');
+}
+
+function hasValidFlacHeader(buf: Buffer, totalSize: number): boolean {
+  if (totalSize < 42 || buf.length < 21) return false;
+  if (buf.subarray(0, 4).toString('latin1') !== 'fLaC') return false;
+  if ((buf[4]! & 0x7f) !== 0) return false;
+  const blockLength = (buf[5]! << 16) | (buf[6]! << 8) | buf[7]!;
+  if (blockLength !== 34) return false;
+  const sampleRate = (buf[18]! << 12) | (buf[19]! << 4) | (buf[20]! >> 4);
+  return sampleRate > 0;
+}
+
+function isValidMpegFrameHeader(buf: Buffer, offset: number): boolean {
+  if (offset + 4 > buf.length) return false;
+  const b0 = buf[offset]!;
+  const b1 = buf[offset + 1]!;
+  const b2 = buf[offset + 2]!;
+  if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return false;
+  const version = (b1 >> 3) & 0x03;
+  const layer = (b1 >> 1) & 0x03;
+  if (version === 0x01 || layer === 0x00) return false;
+  const bitrateIdx = (b2 >> 4) & 0x0f;
+  const sampleRateIdx = (b2 >> 2) & 0x03;
+  return bitrateIdx !== 0x0f && sampleRateIdx !== 0x03;
+}
+
+function isValidAdtsFrameHeader(buf: Buffer, offset: number, totalSize: number): boolean {
+  if (offset + 7 > buf.length) return false;
+  const b0 = buf[offset]!;
+  const b1 = buf[offset + 1]!;
+  if (b0 !== 0xff || (b1 & 0xf0) !== 0xf0) return false;
+  const layer = (b1 >> 1) & 0x03;
+  if (layer !== 0x00) return false;
+  const sampleRateIdx = (buf[offset + 2]! >> 2) & 0x0f;
+  if (sampleRateIdx >= 13) return false;
+  const frameLen =
+    ((buf[offset + 3]! & 0x03) << 11) |
+    (buf[offset + 4]! << 3) |
+    ((buf[offset + 5]! & 0xe0) >> 5);
+  return frameLen >= 7 && frameLen <= totalSize;
+}
+
+function isValidAudioFrameHeader(buf: Buffer, offset: number, totalSize: number): boolean {
+  if (offset + 4 > buf.length) return false;
+  if (buf[offset] !== 0xff || (buf[offset + 1]! & 0xe0) !== 0xe0) return false;
+  const layer = (buf[offset + 1]! >> 1) & 0x03;
+  if (layer === 0x00) return isValidAdtsFrameHeader(buf, offset, totalSize);
+  return isValidMpegFrameHeader(buf, offset);
+}
+
+function hasValidId3Mp3Header(buf: Buffer, totalSize: number): boolean {
+  if (buf.length < 10 || totalSize < 10) return false;
+  if (buf.subarray(0, 3).toString('latin1') !== 'ID3') return false;
+  if (buf[3]! > 4 || buf[4] !== 0) return false;
+  for (let i = 6; i <= 9; i += 1) {
+    if ((buf[i]! & 0x80) !== 0) return false;
+  }
+  const tagSize =
+    ((buf[6]! & 0x7f) << 21) |
+    ((buf[7]! & 0x7f) << 14) |
+    ((buf[8]! & 0x7f) << 7) |
+    (buf[9]! & 0x7f);
+  if (totalSize < 10 + tagSize + 24) return false;
+  const frameStart = 10 + tagSize;
+  if (frameStart + 4 <= buf.length) {
+    const scanLimit = Math.min(buf.length - 4, frameStart + 8);
+    let foundFrame = false;
+    for (let offset = frameStart; offset <= scanLimit; offset += 1) {
+      if (isValidAudioFrameHeader(buf, offset, totalSize)) {
+        foundFrame = true;
+        break;
+      }
+    }
+    if (!foundFrame) return false;
+  }
+  return true;
 }
 
 function hasValidAudioMagic(buf: Buffer, totalSize: number): boolean {
   if (totalSize < 16 || buf.length < 12) return false;
-  const head4 = buf.subarray(0, 4).toString('latin1');
-  // WAV
-  if (head4 === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WAVE' && totalSize >= 44) return true;
-  // AIFF / AIFC
-  if (head4 === 'FORM' && (buf.subarray(8, 12).toString('latin1') === 'AIFF' || buf.subarray(8, 12).toString('latin1') === 'AIFC')) {
-    return true;
-  }
-  // FLAC
-  if (head4 === 'fLaC' && totalSize >= 24) return true;
-  // Ogg / Opus
-  if (head4 === 'OggS' && totalSize >= 28) return true;
-  // M4A / MP4 audio
-  if (buf.subarray(4, 8).toString('latin1') === 'ftyp' && totalSize >= 24) {
-    const brand = buf.subarray(8, 12).toString('latin1').trim();
-    return !IMAGE_MAJOR_BRAND_RE.test(brand);
-  }
-  // WebM / Matroska audio
-  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3 && totalSize >= 24) return true;
-  // ID3-tagged MP3 (require space beyond the 10-byte ID3 header)
-  if (buf.subarray(0, 3).toString('latin1') === 'ID3' && buf.length >= 10 && totalSize >= 32) {
-    const tagSize =
-      ((buf[6]! & 0x7f) << 21) |
-      ((buf[7]! & 0x7f) << 14) |
-      ((buf[8]! & 0x7f) << 7) |
-      (buf[9]! & 0x7f);
-    return totalSize > 10 + tagSize;
-  }
-  // Raw MPEG / ADTS sync frame (0xFF 0xE0+)
-  if (buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0 && totalSize >= 32) return true;
+  if (hasValidWavHeader(buf, totalSize)) return true;
+  if (hasValidAiffHeader(buf, totalSize)) return true;
+  if (hasValidFlacHeader(buf, totalSize)) return true;
+  if (detectOggContainer(buf, totalSize) === 'audio') return true;
+  if (detectIsoBmffContainer(buf, totalSize) === 'audio') return true;
+  if (hasValidEbmlHeader(buf, totalSize) && !bufferIncludesBytes(buf, EBML_VIDEO_TRACK_BYTES)) return true;
+  if (hasValidId3Mp3Header(buf, totalSize)) return true;
+  if (buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0 && totalSize >= 32 && isValidAudioFrameHeader(buf, 0, totalSize)) return true;
   return false;
 }
 
@@ -319,18 +507,49 @@ function validateFallbackBuffer(
     return { ok: false, kind, reason: 'empty', sizeBytes: 0, detail: 'File is empty (0 bytes)' };
   }
   if (kind === 'image') {
-    if (hasValidImageMagic(buf)) return { ok: true, kind, sizeBytes: totalSize };
+    if (hasValidImageMagic(buf, totalSize)) return { ok: true, kind, sizeBytes: totalSize };
     return { ok: false, kind, reason: 'corrupt', sizeBytes: totalSize, detail: 'Unrecognized or truncated image header' };
   }
   if (kind === 'video') {
-    if (hasValidImageMagic(buf)) {
+    if (hasValidImageMagic(buf, totalSize)) {
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a static image, not a video' };
     }
-    if (hasValidVideoMagic(buf, totalSize)) return { ok: true, kind, sizeBytes: totalSize };
+    const iso = detectIsoBmffContainer(buf, totalSize);
+    if (iso === 'audio') {
+      return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is audio-only, not a video' };
+    }
+    const ogg = detectOggContainer(buf, totalSize);
+    if (ogg === 'audio') {
+      return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is audio-only Ogg, not a video' };
+    }
+    const hasVideoContainer =
+      iso === 'video' ||
+      ogg === 'video' ||
+      hasValidEbmlHeader(buf, totalSize) ||
+      hasValidAviHeader(buf, totalSize) ||
+      hasValidFlvHeader(buf, totalSize) ||
+      hasValidMpegTsHeader(buf, totalSize);
+    if (hasVideoContainer) return { ok: true, kind, sizeBytes: totalSize };
     return { ok: false, kind, reason: 'corrupt', sizeBytes: totalSize, detail: 'Unrecognized or truncated video container' };
   }
-  if (hasValidImageMagic(buf)) {
+  if (hasValidImageMagic(buf, totalSize)) {
     return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is an image, not audio' };
+  }
+  const iso = detectIsoBmffContainer(buf, totalSize);
+  if (iso === 'video') {
+    return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a video container, not audio' };
+  }
+  const ogg = detectOggContainer(buf, totalSize);
+  if (ogg === 'video') {
+    return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a video Ogg container, not audio' };
+  }
+  if (
+    (hasValidEbmlHeader(buf, totalSize) && bufferIncludesBytes(buf, EBML_VIDEO_TRACK_BYTES)) ||
+    hasValidAviHeader(buf, totalSize) ||
+    hasValidFlvHeader(buf, totalSize) ||
+    hasValidMpegTsHeader(buf, totalSize)
+  ) {
+    return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a video container, not audio' };
   }
   if (hasValidAudioMagic(buf, totalSize)) return { ok: true, kind, sizeBytes: totalSize };
   return { ok: false, kind, reason: 'corrupt', sizeBytes: totalSize, detail: 'Unrecognized or truncated audio file' };
@@ -339,7 +558,10 @@ function validateFallbackBuffer(
 export async function validateMediaFile(
   absPath: string,
   kind: MediaInputKind,
-  options: { signal?: AbortSignal } = {},
+  options: {
+    signal?: AbortSignal;
+    binaries?: { ffmpeg?: string | null; ffprobe?: string | null };
+  } = {},
 ): Promise<MediaFileValidationResult> {
   const { signal } = options;
   signal?.throwIfAborted();
@@ -362,7 +584,7 @@ export async function validateMediaFile(
     return { ok: false, kind, reason: 'empty', sizeBytes: 0, detail: 'File is empty (0 bytes)' };
   }
 
-  const { ffmpeg, ffprobe } = await resolveMediaBinaries();
+  const { ffmpeg, ffprobe } = options.binaries ?? await resolveMediaBinaries();
 
   if (ffprobe) {
     const probed = await runFfprobe(ffprobe, absPath, signal);
@@ -417,7 +639,7 @@ export async function validateMediaFile(
     }
 
     // kind === 'audio'
-    if (imageFmt) {
+    if (imageFmt || primaryVideoStreams.length > 0) {
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: info.size, detail: `Not an audio container: ${formatName}` };
     }
     if (audioStreams.length === 0) {
