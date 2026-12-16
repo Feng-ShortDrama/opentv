@@ -3427,8 +3427,9 @@ function createAppStore(
       void get().refreshProjects();
     } catch (err) {
       const errorCode = classifyNodeError(err);
-      const limit = errorCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
+      const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
+      const limit = limitCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
@@ -3486,18 +3487,7 @@ function createAppStore(
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
-      if (err instanceof ApiError && err.status === 409) {
-        refreshRemoteCanvas(activeProjectId, activeCanvasId);
-        if (detail?.code === 'CANVAS_REVISION_CONFLICT' || /Canvas revision conflict/i.test(msg)) {
-          get().pushToast(
-            locale === 'zh-CN'
-              ? '画布已被后台任务更新，已自动同步最新版本，请重新操作。'
-              : 'Canvas was updated by a background task. Synced the latest version — please retry.',
-            'warning',
-          );
-          return;
-        }
-      }
+      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
@@ -3620,8 +3610,9 @@ function createAppStore(
     } catch (err) {
       if (err instanceof JobCancelledError) return;
       const errorCode = classifyNodeError(err);
-      const limit = errorCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
+      const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
+      const limit = limitCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
@@ -3636,18 +3627,7 @@ function createAppStore(
           : undefined;
       const workspaceError = workspaceFailure(detail?.code, msg);
       if (workspaceError) return get().pushToast(workspaceError, 'warning');
-      if (err instanceof ApiError && err.status === 409) {
-        refreshRemoteCanvas(activeProjectId, activeCanvasId);
-        if (detail?.code === 'CANVAS_REVISION_CONFLICT' || /Canvas revision conflict/i.test(msg)) {
-          get().pushToast(
-            locale === 'zh-CN'
-              ? '画布已被后台任务更新，已自动同步最新版本，请重新运行工作流。'
-              : 'Canvas was updated by a background task. Synced the latest version — please retry running the workflow.',
-            'warning',
-          );
-          return;
-        }
-      }
+      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
       if (detail?.code === 'node_validation_error') {
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
