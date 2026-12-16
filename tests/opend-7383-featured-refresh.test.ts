@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import {
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
   OPENTV_PRISM_PAGE_ID,
@@ -333,13 +333,10 @@ describe('OPEND-7383: Featured templates refresh feedback, cache bypass, and err
       await handle.close();
     });
     const { url: baseUrl } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    });
-    t.after(async () => {
-      await browser.close();
     });
 
     const screenshotDir = process.env.OPEND_7383_SCREENSHOT_DIR?.trim() || null;

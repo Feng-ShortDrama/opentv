@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { buildWorkspacePath } from '../web/src/router/paths.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -219,8 +219,8 @@ test('OPEND-7349: focusing an invalid video preserves saved specs for the next r
   const { studio, original, zeroDispatch, read } = await fourShots(t);
   await studio.store.updateNode(original.projectId, original.id, '02', { data: { prompt: '' } });
   const { url } = await studio.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
-  try {
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+  {
     const page = await browser.newPage();
     page.setDefaultTimeout(5500);
     await page.goto(url + buildWorkspacePath(original.projectId, 'canvas', original.id), { waitUntil: 'networkidle2' });
@@ -235,7 +235,7 @@ test('OPEND-7349: focusing an invalid video preserves saved specs for the next r
     assert.deepEqual([saved.durationSec, saved.resolution], [8, '1080p']);
     assert.ok(await page.$('[data-testid="review-choice-02"]'));
     zeroDispatch();
-  } finally { await browser.close(); }
+  }
 });
 
 test('OPEND-7140 browser walks through all four shots and can cancel and recheck', async t => {
@@ -243,8 +243,8 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires Chrome and built web/dist');
   const { studio, original, imageCalls, videoCalls, zeroDispatch, read } = await fourShots(t);
   const { url } = await studio.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
-  try {
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+  {
     const page = await browser.newPage();
     const extraDialogs: string[] = [];
     page.on('dialog', async dialog => {
@@ -302,7 +302,7 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
     assert.ok((await read()).nodes.every(n => n.data.status === 'completed'));
     assert.equal(imageCalls.length, 2);
     assert.equal(videoCalls.length, 1);
-  } finally { await browser.close(); }
+  }
 });
 
 test('single shot uses only its reviewed choice and rejects additional unreviewed fields', async t => {

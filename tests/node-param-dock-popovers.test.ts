@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer, { type Browser } from 'puppeteer-core';
+import { launchBrowser, type TestBrowser } from './helpers/browser.ts';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../shared/material-presets.ts';
 import { createServer } from '../server/index.ts';
@@ -17,10 +17,15 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 
+// Two dock scenarios exercise WebGL. Keep the same process flags for the whole file.
+function launchDockBrowser(t: TestContext, executablePath: string) {
+  return launchBrowser(t, { executablePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
+}
+
 // Close live pages before waiting for the HTTP server to drain their connections.
 // Register before launch so a failed browser setup still releases the server.
 function dockCleanup(t: TestContext, handle: Awaited<ReturnType<typeof createServer>>) {
-  let browser: Browser | undefined;
+  let browser: TestBrowser | undefined;
   t.after(async () => {
     try {
       await browser?.close();
@@ -28,7 +33,7 @@ function dockCleanup(t: TestContext, handle: Awaited<ReturnType<typeof createSer
       await handle.close();
     }
   });
-  return (instance: Browser) => { browser = instance; };
+  return (instance: TestBrowser) => { browser = instance; };
 }
 
 function resolveChromePath(): string | null {
@@ -189,7 +194,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
     const { url } = await handle.listen(0, '127.0.0.1');
     const registerBrowser = dockCleanup(t, handle);
-    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    const browser = await launchDockBrowser(t, chromePath);
     registerBrowser(browser);
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
@@ -275,9 +280,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
     const { url } = await handle.listen(0, '127.0.0.1');
     const registerBrowser = dockCleanup(t, handle);
-    const browser = await puppeteer.launch({
-      executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
-    });
+    const browser = await launchDockBrowser(t, chromePath);
     registerBrowser(browser);
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
@@ -345,7 +348,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       }],
       edges: [],
     });
-    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    const browser = await launchDockBrowser(t, chromePath);
     t.after(async () => { await browser.close(); await handle.close(); });
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
@@ -387,7 +390,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       })),
       edges: [],
     });
-    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    const browser = await launchDockBrowser(t, chromePath);
     t.after(async () => { await browser.close(); await handle.close(); });
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
@@ -465,9 +468,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
     const { url } = await handle.listen(0, '127.0.0.1');
     const registerBrowser = dockCleanup(t, handle);
-    const browser = await puppeteer.launch({
-      executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
-    });
+    const browser = await launchDockBrowser(t, chromePath);
     registerBrowser(browser);
     for (const [width, height] of [[1280, 800], [1366, 768], [1440, 900]]) {
       for (const type of ['image', 'video', 'stage3d']) {
@@ -645,8 +646,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    const browser = await launchDockBrowser(t, chromePath);
     t.after(() => handle.close());
     const failures: string[] = [];
     for (const type of ['image', 'video', 'script', 'audio'] as const) {
@@ -848,17 +848,14 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
-      executablePath: chromePath,
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-    });
+    const browser = await launchDockBrowser(t, chromePath);
 
     const pageErrors: string[] = [];
     let runRequestCount = 0;
     const runControl: { release: (() => void) | null } = { release: null };
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
       page.on('pageerror', (err) => {
@@ -1361,9 +1358,6 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       assert.equal(await page.$(headings), null, 'Hide the heading when filtering leaves only assets');
 
       assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 
@@ -1406,7 +1400,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       ],
     });
 
-    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    const browser = await launchDockBrowser(t, chromePath);
     registerBrowser(browser);
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });

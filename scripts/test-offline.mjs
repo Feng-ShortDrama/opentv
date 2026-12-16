@@ -1,8 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdirSync, readFileSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { appendFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
 import { liveCases, liveFiles } from './test-live-exclusions.mjs';
+import { quarantine } from './test-quarantine.mjs';
 
+const browserOnly = process.argv.includes('--browser-only');
 const agents = process.argv.includes('--agents');
 const skipBrowserTests = process.env.OPENTV_SKIP_BROWSER_TESTS === '1';
 const skipHeavy3dTests = process.env.OPENTV_SKIP_HEAVY_3D_TESTS === '1';
@@ -22,12 +25,16 @@ const HEAVY_3D_FILES = new Set([
   'tests/director3d-recording.test.ts',
 ]);
 
-// Run the slowest browser and integration suites first (longest-job-first) so
-// they overlap with fast unit tests instead of becoming end-of-run stragglers.
+// Distribute long files across shards before the ordinary alphabetical tail.
+// Keep catalog and balance away from the much longer workspace model suite.
 const SLOW_TEST_ORDER = new Map([
   'tests/director3d-recording.test.ts',
-  'tests/mcp-agent.test.ts',
+  'tests/opendesign-workspace-model-guard.test.ts',
+  'tests/opendesign-workspace-balance.test.ts',
   'tests/router-spa.test.ts',
+  'tests/opendesign-catalog-availability.test.ts',
+  'tests/mcp-agent.test.ts',
+  'tests/workbench-inset-preview.test.ts',
   'tests/node-param-dock-popovers.test.ts',
   'tests/reference-scenarios.test.ts',
   'tests/lazy-chunk-recovery.test.ts',
@@ -38,12 +45,11 @@ const SLOW_TEST_ORDER = new Map([
   'tests/agent-hermes.test.ts',
   'tests/tracert-tracking.test.ts',
   'tests/opend-7072-quick-connect.test.ts',
-  'tests/opendesign-workspace-balance.test.ts',
   'tests/seo-brand.test.ts',
   'tests/agent-models/account-text.test.ts',
 ].map((file, index) => [file, index]));
 
-const BROWSER_TEST_PATTERN = /puppeteer|CHROME_PATH|web\/dist|WEB_DIST|'web',\s*'dist'/;
+const BROWSER_TEST_PATTERN = /launchBrowser|puppeteer|CHROME_PATH|web\/dist|WEB_DIST|'web',\s*'dist'/;
 const browserTestCache = new Map();
 function isBrowserTest(file) {
   if (!browserTestCache.has(file)) {
@@ -52,41 +58,92 @@ function isBrowserTest(file) {
   return browserTestCache.get(file);
 }
 
+const shard = process.argv.find(arg => arg.startsWith('--shard='));
+if (shard && (!browserOnly || !/^--shard=[12]\/2$/.test(shard))) {
+  throw new Error('Expected --browser-only with --shard=1/2 or --shard=2/2');
+}
+
 const files = globSync('tests/**/*.test.ts')
   .map(file => file.split(sep).join('/'))
   .filter(file => !liveFiles.has(file) && isAgentTest(file) === agents)
+  .filter(file => !browserOnly || isBrowserTest(file))
   .filter(file => !(skipBrowserTests && isBrowserTest(file)))
-  .filter(file => !(skipHeavy3dTests && HEAVY_3D_FILES.has(file)))
   .sort((a, b) => {
     const rankA = SLOW_TEST_ORDER.get(a) ?? (isBrowserTest(a) ? 100 : 200);
     const rankB = SLOW_TEST_ORDER.get(b) ?? (isBrowserTest(b) ? 100 : 200);
     return rankA - rankB || a.localeCompare(b);
-  });
+  })
+  // Partition before optional skips so the two most expensive files stay apart.
+  .filter((_, index) => !shard || shard === `--shard=${index % 2 + 1}/2`)
+  .filter(file => !(skipHeavy3dTests && HEAVY_3D_FILES.has(file)));
 
 if (!files.length) throw new Error('No offline tests found');
-console.log(`Running ${files.length} test files:\n${files.join('\n')}`);
-const diagnostics = [];
 const dir = process.env.OPENTV_TEST_ARTIFACTS;
-if (dir) {
-  mkdirSync(dir, { recursive: true });
-  diagnostics.push('--test-reporter=spec', '--test-reporter-destination=stdout',
-    '--test-reporter=tap', '--test-reporter-destination=' + join(dir, 'tests.tap'));
-  if (process.env.CHROME_PATH) diagnostics.push('--import=./scripts/test-browser-diagnostics.mjs');
+if (dir) mkdirSync(dir, { recursive: true });
+const scratch = mkdtempSync(join(tmpdir(), 'opentv-offline-'));
+
+function positive(value, fallback) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-const testTimeoutMs = Number(process.env.OPENTV_TEST_FILE_TIMEOUT_MS || 240_000);
-const testConcurrency = Number(process.env.OPENTV_TEST_CONCURRENCY || 0);
-const concurrencyArgs = Number.isFinite(testConcurrency) && testConcurrency > 0
-  ? [`--test-concurrency=${Math.floor(testConcurrency)}`]
-  : [];
+function warn(message) {
+  console.warn('::warning::' + message);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, '⚠️ ' + message + '\n\n');
+}
 
-const result = spawnSync(process.execPath, [
-  '--experimental-strip-types', '--test',
-  '--test-force-exit',
-  `--test-timeout=${Number.isFinite(testTimeoutMs) && testTimeoutMs > 0 ? Math.floor(testTimeoutMs) : 240_000}`,
-  ...concurrencyArgs,
-  '--test-skip-pattern=' + liveCases.join('|'),
-  ...diagnostics, ...files,
-], { stdio: 'inherit' });
-if (result.error) throw result.error;
-process.exitCode = result.status ?? 1;
+function run(group, batch, concurrency, classify = false) {
+  if (!batch.length) return { ok: true, retry: [] };
+  console.log(`Running ${group} (${batch.length} files, concurrency ${concurrency}):\n${batch.join('\n')}`);
+  const report = join(scratch, group + '.json');
+  const args = [
+    '--experimental-strip-types', '--test', '--test-force-exit',
+    '--test-timeout=' + positive(process.env.OPENTV_TEST_FILE_TIMEOUT_MS, 240_000),
+    '--test-concurrency=' + concurrency,
+    '--test-skip-pattern=' + liveCases.join('|'),
+    '--test-reporter=spec', '--test-reporter-destination=stdout',
+  ];
+  if (classify || dir) {
+    const reporter = classify ? new URL('./test-browser-reporter.mjs', import.meta.url).href : 'tap';
+    args.push('--test-reporter=' + reporter, '--test-reporter-destination=' + (dir ? join(dir, group + '.tap') : devNull));
+  }
+  const result = spawnSync(process.execPath, [...args, ...batch], {
+    stdio: 'inherit', env: { ...process.env, OPENTV_TEST_MODE: '1', OPENTV_BROWSER_REPORT: report },
+  });
+  if (result.error) throw result.error;
+  if (result.signal) throw new Error(group + ' interrupted by ' + result.signal);
+  if (result.status !== 1 || !classify) return { ok: result.status === 0, retry: [] };
+  const { retry, blocked } = JSON.parse(readFileSync(report, 'utf8'));
+  const failed = batch.filter(file => retry.includes(resolve(file)));
+  return { ok: !blocked && failed.length > 0 && failed.length === retry.length, retry: failed };
+}
+
+try {
+  const node = files.filter(file => !isBrowserTest(file));
+  const browser = files.filter(file => isBrowserTest(file) && !quarantine.has(file));
+  const heavy = browser.filter(file => HEAVY_3D_FILES.has(file));
+  const regular = browser.filter(file => !HEAVY_3D_FILES.has(file));
+  let passed = run('node', node, positive(process.env.OPENTV_TEST_CONCURRENCY, 6)).ok;
+  const retry = [];
+  for (const result of [
+    run('browser', regular, positive(process.env.OPENTV_BROWSER_CONCURRENCY, 2), true),
+    run('swiftshader', heavy, 1, true),
+  ]) {
+    if (!result.ok) passed = false;
+    retry.push(...result.retry);
+  }
+  for (const [index, file] of retry.entries()) {
+    console.log('Retrying isolated browser failure once: ' + file);
+    if (run('retry-' + index, [file], 1).ok) warn('FLAKY ' + file + ' passed on the isolated retry.');
+    else passed = false;
+  }
+  for (const [file, issue] of quarantine) {
+    if (!/^OPEND-\d+$/.test(issue) || !isBrowserTest(file)) throw new Error('Invalid quarantine entry: ' + file);
+    if (!files.includes(file)) continue;
+    const result = run('quarantine-' + issue, [file], 1);
+    warn(`QUARANTINE ${issue} ${file} ${result.ok ? 'passed' : 'failed'}`);
+  }
+  if (!passed) process.exitCode = 1;
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

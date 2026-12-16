@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 
@@ -77,9 +77,14 @@ describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)'
       tracking: { spmA: null },
     });
 
-    let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
+    let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
 
-    try {
+    t.after(async () => {
+      await browser?.close().catch(() => undefined);
+      if ('closeAllConnections' in handle.server) handle.server.closeAllConnections();
+      await handle.close().catch(() => undefined);
+    });
+    {
       const { url } = await handle.listen(0, '127.0.0.1');
       const { project, canvas } = await handle.store.createProject({
         name: '16:9 国风赛博漫剧模板',
@@ -134,7 +139,7 @@ describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)'
       }
       await handle.store.updateCanvas(project.id, canvas.id, { nodes });
 
-      browser = await puppeteer.launch({
+      browser = await launchBrowser(t, {
         executablePath: chromePath,
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
@@ -391,10 +396,6 @@ describe('Usage header & Storyboard layout regressions (OPEND-7311, OPEND-7314)'
           await page.close();
         }
       }
-    } finally {
-      await browser?.close().catch(() => undefined);
-      if ('closeAllConnections' in handle.server) handle.server.closeAllConnections();
-      await handle.close().catch(() => undefined);
     }
   });
 });

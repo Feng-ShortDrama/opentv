@@ -1,3 +1,4 @@
+import { launchBrowser } from './helpers/browser.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -378,11 +379,10 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
   assert.equal(receipt.name, 'B');
   assert.equal((await store.getProject(projectId)).activeCanvasId, canvasId);
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and local Chrome');
-  const { default: puppeteer } = await import('puppeteer-core');
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath, args: ['--no-sandbox', '--disable-gpu'], env: { ...process.env, PATH: browserPath },
   });
-  try {
+  {
     const { url } = await server.listen(0, '127.0.0.1');
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
@@ -427,8 +427,6 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
     await page.waitForSelector('[data-testid="enter-created-canvas"]');
     assert.equal(await draft(), 'draft A');
     assert.equal(server.executor.listJobs(projectId).length, 0);
-  } finally {
-    await browser.close();
   }
 });
 

@@ -4,7 +4,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { resolveModelBrandId } from '../shared/brand-icons.ts';
 import {
   buildLocalCodingAgentModelId,
@@ -586,7 +586,7 @@ describe('OPEND-7411: Local Coding Agents in Canvas Director & Text Nodes', () =
       enableWatcher: false,
       writeRuntimeState: false,
     });
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {
       await browser.close();
       await handle.close();

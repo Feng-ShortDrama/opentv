@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { storedCanvas } from '../server/projects/asset-paths.ts';
 import {
@@ -143,7 +143,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       writeRuntimeState: false,
     });
 
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {
       await browser.close();
       await handle.close();

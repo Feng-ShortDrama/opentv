@@ -1746,7 +1746,7 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
 
   const browser = await runtime.launchBrowser({
     executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    args: ['--no-sandbox', '--disable-gpu'],
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');

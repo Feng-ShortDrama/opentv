@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from '../helpers/browser.ts';
 import { preview } from 'vite';
 import type { AgentStatus } from '../../server/agent-models/types.ts';
 
@@ -23,11 +23,10 @@ test('Local Agents previews the selected model, requires confirmation and restor
   });
   t.after(() => server.close());
   const origin = new URL(server.resolvedUrls!.local[0]).origin;
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath: chrome,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
   });
-  t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 820 });
   page.setDefaultTimeout(5000);

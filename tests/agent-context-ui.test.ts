@@ -1,6 +1,6 @@
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { createServer } from 'vite';
 import type { CanvasDocument } from '../shared/types.ts';
 
 function canvasFixture(id = 'a', revision = 'r0') {
@@ -16,11 +16,7 @@ function sessionFixture(id = 's', canvasId = 'a', modelId = 'model') {
 }
 
 async function loadUi(t: TestContext) {
-  const vite = await createServer({
-    configFile: 'web/vite.config.ts',
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-  });
+  const vite = await createTestViteModuleLoader(t);
   Object.assign(globalThis, {
     document: { documentElement: { setAttribute() {}, style: {} } },
     window: { matchMedia: () => ({ matches: false }), setTimeout, clearTimeout },
@@ -29,7 +25,6 @@ async function loadUi(t: TestContext) {
   const mount = initializeStore({ get: () => null, set() {} });
   t.after(async () => {
     await mount.dispose();
-    await vite.close();
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'window');
   });
