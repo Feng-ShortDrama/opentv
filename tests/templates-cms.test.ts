@@ -401,15 +401,27 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
   });
 
   it('python Warp deploy scripts compile and preserve editorial order & CMS-only cards', async () => {
-    await execFileAsync('python3', ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'], {
+    const pythonOptions = {
       cwd: REPO_ROOT,
-    });
+      env: { ...process.env, PYTHONPYCACHEPREFIX: await makeTempDir('opentv-warp-'), PYTHONOPTIMIZE: '0' },
+    };
+    await execFileAsync(
+      'python3',
+      ['-m', 'py_compile', 'scripts/prism_dev_warp.py', 'scripts/deploy-templates-dev.py'],
+      pythonOptions,
+    );
 
     const pyTest = `
-import json, sys
+import sys
+from importlib.util import module_from_spec, spec_from_file_location
+
 sys.path.insert(0, "scripts")
-from importlib.machinery import SourceFileLoader
-mod = SourceFileLoader("deploy_templates_dev", "scripts/deploy-templates-dev.py").load_module()
+spec = spec_from_file_location("deploy_templates_dev", "scripts/deploy-templates-dev.py")
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load scripts/deploy-templates-dev.py")
+mod = module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
 
 current = {
   "zh-CN": {
@@ -431,6 +443,8 @@ manifest = {
 merged, summary = mod.merge_editorial_content(current, manifest)
 zh = merged["zh-CN"]["templates"]
 assert [c["id"] for c in zh] == ["cms-only-banner", "tpl-a", "tpl-b"]
+assert zh[0] == current["zh-CN"]["templates"][0]
+assert summary["locales"]["zh-CN"]["preservedCmsOnly"] == ["cms-only-banner"]
 assert zh[1]["isVisible"] is True
 assert zh[1]["name"] == "Edited Title"
 assert zh[1]["coverImageUrl"] == "https://r.open-design.ai/files/custom.png"
@@ -502,7 +516,7 @@ pub_id = mod.verify_dev_channel_readback(
 assert pub_id == "pub-99"
 print("OK")
 `;
-    const { stdout } = await execFileAsync('python3', ['-c', pyTest], { cwd: REPO_ROOT });
+    const { stdout } = await execFileAsync('python3', ['-W', 'error::DeprecationWarning', '-c', pyTest], pythonOptions);
     assert.equal(stdout.trim(), 'OK');
   });
 
