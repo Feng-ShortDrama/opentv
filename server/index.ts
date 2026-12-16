@@ -1317,7 +1317,9 @@ export async function createServer(
 
   // ==================== WORKFLOWS, STITCHING & JOBS ====================
 
-  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run'], async (c, next) => {
+  api.on('POST', ['/projects/:id/canvases/:cid/nodes/:nid/run', '/projects/:id/canvases/:cid/run',
+    '/projects/:id/agent/sessions', '/projects/:id/agent/sessions/:sid/turn', '/projects/:id/agent/sessions/:sid/messages',
+  ], async (c, next) => {
     const expected = c.req.header('X-OpenTV-Account-Scope');
     if (expected) {
       const accountChanged = () =>
@@ -2095,6 +2097,7 @@ export async function createServer(
     c.header('Cache-Control', 'no-store');
     const refresh = c.req.query('refresh') === 'true';
     const account = await providers.getAccountStatus(refresh);
+    await agentRuntime.refreshAgentAccount();
     return c.json({ account });
   });
 
@@ -2133,6 +2136,7 @@ export async function createServer(
   });
 
   api.post('/account/logout', async (c) => {
+    agentRuntime.invalidateAgentAccount();
     const account = await providers.logoutAccount();
     return c.json({ account });
   });
@@ -2143,6 +2147,7 @@ export async function createServer(
     if (!workspaceId) {
       return c.json({ error: 'workspaceId is required.' }, 400);
     }
+    agentRuntime.invalidateAgentAccount();
     const account = await providers.setActiveOpenDesignWorkspace(workspaceId);
     return c.json({ account });
   });

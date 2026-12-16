@@ -90,6 +90,7 @@ import {
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
+  getAgentSessionIdentity,
   getOpenDesignCacheEpoch,
   listOpenDesignModelsWithWarnings,
   listOpenDesignTextModels,
@@ -1045,6 +1046,10 @@ export class ProviderService {
       ...status,
       mode,
     };
+  }
+
+  async getAgentSessionIdentity() {
+    return getAgentSessionIdentity(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentLinkProfile() {

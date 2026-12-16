@@ -817,6 +817,8 @@ export interface AgentSession {
   returnSessionId?: string;
   /** Local draft saved when the composer opens an isolated conversation. */
   localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
+  /** Opaque local account and workspace binding, independent of credential rotation. */
+  accountOwner?: string;
   turnError?: AgentTurnError;
   canUndoDeletion?: boolean;
   id: string;

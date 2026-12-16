@@ -704,6 +704,25 @@ export async function getAgentLinkProfile(options?: GetAccountStatusOptions) {
   };
 }
 
+// A conversation belongs to the person and workspace. A running operation
+// additionally belongs to one login, even if the same person signs in again.
+export async function getAgentSessionIdentity(options?: GetAccountStatusOptions) {
+  const { profile } = await resolveActiveCredentials();
+  const control = nonEmptyString(profile?.controlKey);
+  if (!control || profile?.pendingLogin) return;
+  const link = await getAgentLinkProfile(options);
+  if (!link) return;
+  const current = (await resolveActiveCredentials()).profile;
+  if (current?.controlKey !== control || current.pendingLogin || current.runtimeKey !== profile?.runtimeKey) {
+    throw new MissingProviderCredentialsError('OpenDesign sign-in changed.');
+  }
+  const user = nonEmptyString(profile?.user?.id) || hashToken(control);
+  return {
+    owner: createHash('sha256').update(JSON.stringify([user, link.workspaceId])).digest('hex'),
+    login: hashToken(JSON.stringify([control, link.runtimeKey, link.workspaceId])),
+  };
+}
+
 function parseWhoamiOutput(stdout: string): { email?: string; userId?: string } {
   const lines = stdout
     .split(/\r?\n/)

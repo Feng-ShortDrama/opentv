@@ -5,6 +5,7 @@ import type { CanvasDocument } from '../../shared/types.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 
 export interface ExecutionOptions {
+  checkAccount?: () => Promise<void>;
   expectedRevision?: string;
   authorizedNodeIds?: string[];
   requiredProviderId?: string;

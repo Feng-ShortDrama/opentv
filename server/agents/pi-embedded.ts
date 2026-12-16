@@ -232,6 +232,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   runtime.streamSimple = (model, messages, options) => stream(model, messages, {
     ...options,
     async fetch(input, init) {
+      await deps.turn?.binding.checkAccount?.();
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));

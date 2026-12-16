@@ -297,7 +297,10 @@ export async function sendMessage(
   }
   try {
     const before = get().sessions[projectId]?.find(item => item.id === sessionId);
-    const body = { ...payload, expectedRevision: target.revision };
+    const body = {
+      ...payload, expectedRevision: target.revision,
+      ...(get().standalone && get().accountStatus?.accountScope ? { expectedAccountScope: get().accountStatus?.accountScope } : {}),
+    };
     const res = delivery === 'turn'
       ? await api.startAgentTurn(projectId, sessionId, body)
       : await api.sendAgentMessage(projectId, sessionId, body, body.stagePrompt ? options.onSetupAccepted : undefined);

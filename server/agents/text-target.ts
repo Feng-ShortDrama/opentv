@@ -35,7 +35,7 @@ export interface TextRoute {
   workspaceId?: string;
 }
 
-export async function describeTextTarget(configPath: string, route: TextRoute): Promise<AgentTextTarget> {
+export async function describeTextTarget(configPath: string, route: TextRoute, owner?: string): Promise<AgentTextTarget> {
   const url = new URL(route.baseUrl);
   if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid text service');
   url.hash = '';
@@ -43,7 +43,7 @@ export async function describeTextTarget(configPath: string, route: TextRoute): 
   const secret = await localSecret(configPath);
   const digest = (...values: unknown[]) => createHmac('sha256', secret).update(JSON.stringify(values)).digest('hex');
   const endpoint = digest('endpoint', url.href);
-  const account = digest('account', route.providerId, route.apiKey, route.workspaceId);
+  const account = digest('account', route.providerId, owner ?? route.apiKey, route.workspaceId);
   const parts = url.hostname.split('.');
   const host = parts.length > 2 ? '….' + parts.slice(-2).join('.') : url.hostname;
   return {
@@ -55,16 +55,21 @@ export async function describeTextTarget(configPath: string, route: TextRoute): 
   };
 }
 
-export async function currentTextTarget(providers: ProviderService, providerId: string): Promise<AgentTextTarget | null> {
+export async function currentTextTarget(providers: ProviderService, providerId: string, dispatch?: TextRoute): Promise<AgentTextTarget | null> {
   const provider = (await providers.listProviders()).find(p => p.id === providerId && p.enabled);
   if (!provider) return null;
   if (provider.kind === 'opendesign-account') {
+    // Reauthorization may rotate the runtime key without changing the recipient.
+    // Compare the actual outgoing credential as well as the stable account binding.
+    const identity = await providers.getAgentSessionIdentity();
     const profile = await providers.getAgentLinkProfile();
-    if (!profile?.runtimeKey) return null;
+    if (!identity || !profile?.runtimeKey) return null;
+    const baseUrl = linkRoot(profile.linkBaseUrl) + '/v1';
+    if (dispatch && (dispatch.baseUrl !== baseUrl || dispatch.workspaceId !== profile.workspaceId ||
+        dispatch.apiKey !== profile.runtimeKey)) return null;
     return describeTextTarget(providers.configPath, {
-      providerId, baseUrl: linkRoot(profile.linkBaseUrl) + '/v1',
-      apiKey: profile.runtimeKey, workspaceId: profile.workspaceId,
-    });
+      providerId, baseUrl, apiKey: profile.runtimeKey, workspaceId: profile.workspaceId,
+    }, identity.owner);
   }
   if (provider.kind !== 'openai-compatible' && provider.kind !== 'atlascloud') return null;
   const apiKey = await providers.getAgentProviderApiKey(provider);

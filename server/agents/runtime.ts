@@ -1263,6 +1263,7 @@ export class AgentRuntime {
   // Direct tool chains can follow a template without moving the persisted conversation.
   private readonly templateTargets = new WeakMap<AgentSession, string>();
   private readonly removed = new Map<string, DeletedNode[]>();
+  private accountGeneration = 0;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
   private readonly queuedReports = new Map<string, Map<string, TurnReporter>>();
@@ -1493,9 +1494,10 @@ export class AgentRuntime {
         }
       }
       const list: AgentSession[] = [];
+      const identity = await this.providers.getAgentSessionIdentity();
       for (const id of ids) {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
-        if (!session) continue;
+        if (!session || (session.accountOwner && session.accountOwner !== identity?.owner)) continue;
         if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) {
           continue;
         }
@@ -1527,9 +1529,10 @@ export class AgentRuntime {
 
   async getSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
-    if (active) return active.session;
     try {
-      return await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
+      const session = active?.session ?? await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
+      if (session?.accountOwner && session.accountOwner !== (await this.providers.getAgentSessionIdentity())?.owner) return null;
+      return session;
     } catch {
       return null;
     }
@@ -1583,6 +1586,7 @@ export class AgentRuntime {
       if (typeof input.returnSessionId === 'string') session.returnSessionId = input.returnSessionId;
       session.mode = 'plan';
     }
+    if (agentId === NATIVE_AGENT_ID) session.accountOwner = (await this.providers.getAgentSessionIdentity())?.owner;
     return this.saveSession(session);
   }
 
@@ -2004,8 +2008,6 @@ ${choiceHint}
   }
 
   private async getMutableSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const active = this.activeRuns.get(runKey(projectId, sessionId));
-    if (active && active.projectId === projectId) return active.session;
     return this.getSession(projectId, sessionId);
   }
 
@@ -2076,6 +2078,25 @@ ${choiceHint}
     }
   }
 
+  // Do not wait for a remote stream to finish before invalidating pending
+  // confirmations. A late stream must neither write a reply nor drain the queue.
+  invalidateAgentAccount() {
+    this.accountGeneration++;
+    this.grants.clear();
+    for (const run of this.activeRuns.values()) {
+      if (run.session.agentId !== NATIVE_AGENT_ID) continue;
+      run.stopped = true;
+      run.abortController.abort();
+      for (const resolve of run.pendingApprovals.values()) resolve(false);
+      run.pendingApprovals.clear();
+    }
+  }
+
+  async refreshAgentAccount() {
+    const active = [...this.activeRuns.values()].filter(run => run.guard.binding.checkAccount);
+    await Promise.allSettled(active.map(run => run.guard.binding.checkAccount!()));
+  }
+
   async approveAction(
     projectId: string,
     sessionId: string,
@@ -2088,6 +2109,8 @@ ${choiceHint}
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
 
+    await active.guard.binding.checkAccount?.();
+    if (active.stopped || !active.pendingApprovals.has(approvalId)) return null;
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
@@ -3361,6 +3384,7 @@ ${choiceHint}
       const request = agentModelRequest(modelId);
       const response = await this.providers.generateText({
         conversationKey: conversationKey(session),
+        beforeDispatch: guard.binding.checkAccount,
         ...request,
         requireExactProvider: true,
         authorizeText: context.authorizeText,
@@ -4080,10 +4104,13 @@ ${choiceHint}
 
   // Check the actual dispatch, including model resolution, queued messages and tool continuations.
   private async bindTextRoute(session: AgentSession, route: TextRoute, allowFirst: boolean) {
-    const target = await describeTextTarget(this.providers.configPath, route);
-    if (session.textTarget ? session.textTarget.id !== target.id : !allowFirst) throw new SessionProviderMismatchError();
-    const current = await currentTextTarget(this.providers, route.providerId).catch(() => null);
-    if (current?.id !== target.id) throw new SessionProviderMismatchError();
+    const current = await currentTextTarget(this.providers, route.providerId, route).catch(() => null);
+    if (!current) throw new SessionProviderMismatchError();
+    const target = route.providerId === 'opendesign-account'
+      ? current : await describeTextTarget(this.providers.configPath, route);
+    if (current.id !== target.id || (session.textTarget ? session.textTarget.id !== target.id : !allowFirst)) {
+      throw new SessionProviderMismatchError();
+    }
     if (!session.textTarget) {
       session.textTarget = target;
       await this.saveSession(session);
@@ -4336,6 +4363,7 @@ ${choiceHint}
     projectId: string, sessionId: string, input: SendAgentMessageInput, queueId?: string,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     input.signal?.throwIfAborted();
+    const generation = this.accountGeneration;
     const existingRun = this.activeRuns.get(runKey(projectId, sessionId));
     if (existingRun && (queueId || input.followUpMode !== 'steer' || !existingRun.liveHandle?.steer)) {
       if (queueId) throw new AgentSettingsConflict('A turn is already running.');
@@ -4437,12 +4465,27 @@ ${choiceHint}
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
+    const identity = native ? await this.providers.getAgentSessionIdentity() : undefined;
+    if (native && (generation !== this.accountGeneration || (session.accountOwner && session.accountOwner !== identity?.owner))) {
+      throw new SessionProviderMismatchError();
+    }
+    if (identity) session.accountOwner = identity.owner;
+    const checkAccount = native ? async () => {
+      abortController.signal.throwIfAborted();
+      const current = await this.providers.getAgentSessionIdentity();
+      if (generation !== this.accountGeneration || current?.owner !== identity?.owner || current?.login !== identity?.login) {
+        abortController.abort();
+      }
+      abortController.signal.throwIfAborted();
+    } : undefined;
     const guard = new TurnGuard({
+      checkAccount,
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
     }, turn);
     if (existingRun) {
+      await existingRun.guard.binding.checkAccount?.();
       const live = existingRun.session;
       const binding = existingRun.guard.binding;
       const targets = new Set(selected);
@@ -4573,6 +4616,7 @@ ${choiceHint}
     const upsertMessage = async (msg: AgentMessage, immediate = true) => {
       if (abortController.signal.aborted) return;
       if (session.textOnly && input.singleReference && msg.role === 'assistant') msg.omitFromContext = true;
+      if (immediate && msg.role === 'assistant') await context.guard.binding.checkAccount?.();
       msg.canvasId = session.canvasId;
       const idx = session.messages.findIndex((m) => m.id === msg.id);
       if (idx >= 0) {
@@ -4800,6 +4844,7 @@ ${choiceHint}
         if (input.singleReference) messages.push({ role: 'user', content: input.singleReference });
         const result = await this.providers.generateText({
           ...agentModelRequest(turn.modelId), requireExactProvider: true, authorizeText: context.authorizeText,
+          beforeDispatch: context.guard.binding.checkAccount,
           messages, signal: abortController.signal, stream: true,
           onDelta: delta => callbacks.onMessageDelta(messageId, delta),
         });
@@ -4905,6 +4950,7 @@ ${choiceHint}
       }
 
       abortController.signal.throwIfAborted();
+      await context.guard.binding.checkAccount?.();
       const activeRun = this.activeRuns.get(runKey(projectId, sessionId));
       if (!activeRun || activeRun.stopped || activeRun.abortController !== abortController) {
         return { session, assistantMessage: lastAssistantMessage };
@@ -5026,7 +5072,9 @@ ${choiceHint}
     if (active) {
       await active.promise;
     }
-    return (await this.getSession(projectId, sessionId)) ?? startRes.session;
+    const result = await this.getSession(projectId, sessionId);
+    if (!result && startRes.session.accountOwner) throw new SessionProviderMismatchError();
+    return result ?? startRes.session;
   }
 
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
@@ -5096,6 +5144,9 @@ ${choiceHint}
         const targetModel =
           session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
         const summaryRes = await this.providers.generateText({
+          beforeDispatch: session.accountOwner ? async () => {
+            if ((await this.providers.getAgentSessionIdentity())?.owner !== session.accountOwner) throw new SessionProviderMismatchError();
+          } : undefined,
           conversationKey: conversationKey(session),
           ...agentModelRequest(targetModel),
           ...(session.agentId === NATIVE_AGENT_ID ? { authorizeText: (route: TextRoute) => this.bindTextRoute(session, route, false) } : {}),

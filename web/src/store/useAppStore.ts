@@ -1095,6 +1095,12 @@ export const planLabel = (state: AppState) =>
 
 export const ACCOUNT_CHANGE_KEY = 'opentv.accountChanged';
 
+// A re-authorization restores the same person's draft, but never resumes the send.
+export function agentDraftScope(account: AccountStatus | null) {
+  if (!account?.signedIn) return 'local';
+  return JSON.stringify([account.userId || account.email || account.accountScope, account.workspaceId]);
+}
+
 function accountAccessChanged(prev: AccountStatus | null, next: AccountStatus) {
   return prev?.accountScope !== next.accountScope || prev?.signedIn !== next.signedIn || prev?.userId !== next.userId ||
     prev?.email !== next.email || prev?.workspaceId !== next.workspaceId ||
@@ -1172,6 +1178,7 @@ function createAppStore(
   canvasSaves: ReturnType<typeof createCanvasSaves>,
   host?: StoreHost,
 ) {
+  let accountLifetime = new AbortController();
   const sessionLoadSeq = new Map<string, number>();
 
   function bumpSessionLoadSeq(key: string): number {
@@ -1541,6 +1548,7 @@ function createAppStore(
 
   const toastTimers = new Set<number>();
   signal.addEventListener('abort', () => {
+    accountLifetime.abort();
     pendingSelections.clear();
     workspaceNavSeq++;
     loginAttempt++;
@@ -1963,6 +1971,7 @@ function createAppStore(
   },
 
   createProject: async (input) => {
+    const lifetime = accountLifetime;
     workspaceNavSeq += 1;
     trackUiClick('project_create', 'create_blank', {
       project_kind: input.kind ?? 'short-drama',
@@ -2014,6 +2023,7 @@ function createAppStore(
 
     if (input.launchAgent && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
       await loadingSessions;
+      lifetime.signal.throwIfAborted();
       set({ agentDock: 'sidebar' });
       const legacyCanvasId = resolveLegacyCanvasId(project.canvases);
       const sessions = (get().sessions[project.id] ?? []).filter((s) =>
@@ -4264,9 +4274,11 @@ function createAppStore(
   },
 
   loadAgentTasks: async () => {
+    const lifetime = accountLifetime;
     const before = get().agentTasks;
     try {
       const tasks = await api.listAgentTasks();
+      if (lifetime.signal.aborted) return;
       set({ agentTasks: mergeAgentSnapshot(before, get().agentTasks, tasks) });
     } catch {
       // ignore
@@ -4341,6 +4353,7 @@ function createAppStore(
   },
 
   loadSessions: async (projectId, canvasId) => {
+    const lifetime = accountLifetime;
     const targetCanvasId = canvasId?.trim() || undefined;
     const beforeTasks = get().agentTasks;
     const projectName = get().projects.find((p) => p.id === projectId)?.name;
@@ -4349,7 +4362,7 @@ function createAppStore(
       const seq = bumpSessionLoadSeq(key);
       try {
         const list = await api.listAgentSessions(projectId, targetCanvasId);
-        if (sessionLoadSeq.get(key) !== seq) return;
+        if (lifetime.signal.aborted || sessionLoadSeq.get(key) !== seq) return;
         set((state) => {
           const proj = state.projects.find((p) => p.id === projectId);
           const legacyCanvasId = resolveLegacyCanvasId(proj?.canvases);
@@ -4386,6 +4399,7 @@ function createAppStore(
     bumpSessionLoadSeq(projSeqKey);
     try {
       const list = await api.listAgentSessions(projectId);
+      if (lifetime.signal.aborted) return;
       set((state) => {
         const nextList = mergeAgentSnapshot(before, state.sessions[projectId] ?? [], list);
 
@@ -4419,6 +4433,7 @@ function createAppStore(
   },
 
   createSession: async (projectId, opts) => {
+    const lifetime = accountLifetime;
     const resolvedCanvasId =
       opts?.canvasId?.trim() ||
       (get().activeProjectId === projectId ? get().activeCanvasId ?? undefined : undefined) ||
@@ -4430,7 +4445,8 @@ function createAppStore(
       ...opts,
       permissionMode: opts?.permissionMode ?? get().userSettings.permissionMode,
       canvasId: resolvedCanvasId,
-    });
+    }, get().standalone ? get().accountStatus?.accountScope : undefined);
+    lifetime.signal.throwIfAborted();
     const finalCanvasId = session.canvasId?.trim() || resolvedCanvasId;
     if (finalCanvasId) bumpSessionLoadSeq(canvasKey(projectId, finalCanvasId));
     bumpSessionLoadSeq(`project:${projectId}`);
@@ -4466,9 +4482,11 @@ function createAppStore(
   },
 
   updateAgentSession: async (projectId, sessionId, patch) => {
+    const lifetime = accountLifetime;
     try {
       const before = get().sessions[projectId]?.find(item => item.id === sessionId);
       const session = await api.updateAgentSession(projectId, sessionId, patch);
+      if (lifetime.signal.aborted) return null;
       if (session.canvasId) bumpSessionLoadSeq(canvasKey(projectId, session.canvasId));
       bumpSessionLoadSeq(`project:${projectId}`);
       const existing = get().sessions[projectId]?.find((s) => s.id === session.id);
@@ -5045,6 +5063,11 @@ function createAppStore(
       const incoming = event.payload?.session as AgentSession | undefined;
       if (!incoming) return;
       const existingPre = state.sessions[incoming.projectId]?.find((item) => item.id === incoming.id);
+      // Never insert an unknown account's SSE payload. Re-read the filtered list.
+      if (incoming.accountOwner && existingPre?.accountOwner !== incoming.accountOwner) {
+        void state.loadSessions(incoming.projectId, incoming.canvasId);
+        return;
+      }
       if (existingPre && !existingPre.messages.some((m) => m.id.startsWith('optimistic-')) && isSessionSnapshotStale(existingPre, incoming)) {
         return;
       }
@@ -5094,6 +5117,23 @@ function createAppStore(
 }));
 
   store.subscribe((state, previous) => {
+    const before = previous.accountStatus;
+    const next = state.accountStatus;
+    if (before?.signedIn && (agentDraftScope(before) !== agentDraftScope(next) ||
+        before.accountScope !== next?.accountScope)) {
+      accountLifetime.abort();
+      accountLifetime = new AbortController();
+      pendingSelections.clear();
+      blockingAgentSessions.clear();
+      store.setState({
+        sessions: {}, activeSessionId: {}, agentTasks: [], rejectedTurns: {}, pendingAgentMention: null,
+        ...(state.modal?.kind === 'provider-setup' ? { modal: null } : {}),
+      });
+    }
+    if (before && (agentDraftScope(before) !== agentDraftScope(next) || before.accountScope !== next?.accountScope)) {
+      if (state.activeProjectId) void state.loadSessions(state.activeProjectId, state.activeCanvasId ?? undefined);
+      void state.loadAgentTasks();
+    }
     if (state.canvases === previous.canvases) return;
     const current = state.getActiveCanvas();
     if (current) rememberCanvasBase(previous.canvases[canvasKey(current.projectId, current.id)], current);
@@ -5111,13 +5151,15 @@ function createAppStore(
     const pending = pendingSelections.get(canvasKey(projectId, canvasId));
     if (signal.aborted || !canvasId || state.activeProjectId !== projectId || state.activeCanvasId !== canvasId ||
         (sessionId && !expected)) return false;
+    const turnContext = { ...agentContext };
     const revision = prepareCanvas(projectId, canvasId);
     const { sendMessage } = await import('./agentSend');
-    return sendMessage(agentContext, projectId, canvasId, expected, pending, draft, delivery, options, revision);
+    return sendMessage(turnContext, projectId, canvasId, expected, pending, draft, delivery, options, revision);
   }
 
   const agentContext: AgentContext = {
-    store, signal, pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas, prepareCanvas,
+    store, get signal() { return accountLifetime.signal; },
+    pendingSelections, bumpSessionLoadSeq, staleSessionResponse, blockingAgentSessions, refreshRemoteCanvas, prepareCanvas,
   };
   return Object.assign(store, { setCapabilities, agentContext });
 }

@@ -5,6 +5,7 @@ import { CanvasRevisionConflictError, type ProjectStore } from '../projects/stor
 import { TurnProgress } from './turn-progress.ts';
 
 interface TurnBinding {
+  checkAccount?: () => Promise<void>;
   projectId: string;
   canvasId: string;
   revision: string;
@@ -105,6 +106,7 @@ export class TurnGuard {
     const b = this.binding;
     return {
       guarded: true,
+      checkAccount: b.checkAccount,
       expectedRevision: b.revision,
       idempotencyKey: nodeId ? this.taskId + ':' + nodeId : this.taskId,
       authorizedNodeIds: b.executionScope === 'selected' ? b.selectedNodeIds : undefined,
@@ -120,6 +122,7 @@ export class TurnGuard {
     getJob?: (id: string) => WorkflowJob | undefined,
   ): Promise<T> {
     const b = this.binding;
+    await b.checkAccount?.();
     if ((args.projectId !== undefined && args.projectId !== b.projectId)
       || (args.canvasId !== undefined && args.canvasId !== b.canvasId)) {
       throw new Error(this.canvasGuidance ?? 'Tool target differs from the project or canvas bound to this turn.');

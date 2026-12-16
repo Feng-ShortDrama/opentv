@@ -573,6 +573,37 @@ test('declining provider setup or editing while signing in restores the original
   assert.deepEqual(store.getState().rejectedTurns['["p","a","s"]'], turn);
 });
 
+test('OPEND-7254: late account results and old cards do not cross account or workspace changes', async t => {
+  const { store, api, vite } = await loadUi(t);
+  const { agentDraftScope } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const a = { signedIn: true, userId: 'A', workspaceId: 'one', accountScope: 'first' };
+  const b = { ...a, userId: 'B', accountScope: 'second' };
+  const old = { ...sessionFixture(), accountOwner: 'A/one', updatedAt: '2026-01-01T00:00:00.000Z' };
+  const revision = canvasFixture();
+  const result = Promise.withResolvers<unknown>();
+  api.updateAgentSession = () => result.promise;
+  api.listAgentSessions = async () => [];
+  api.listAgentTasks = async () => [];
+  store.setState({
+    activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': revision },
+    accountStatus: a, sessions: { p: [old] }, activeSessionId: { 'p:a': old.id },
+    rejectedTurns: { old: { content: 'private A' } },
+  });
+  const pending = store.getState().updateAgentSession('p', old.id, { title: 'private A' });
+  store.setState({ accountStatus: b });
+  result.resolve({ ...old, title: 'late A' });
+  assert.equal(await pending, null);
+  store.getState().handleAppEvent({ type: 'agent:session', projectId: 'p', payload: { session: old } });
+  await Promise.resolve();
+  assert.deepEqual(store.getState().rejectedTurns, {});
+  assert.equal(store.getState().sessions.p?.length ?? 0, 0);
+  assert.equal(store.getState().getActiveCanvas(), revision);
+  assert.notEqual(agentDraftScope(a), agentDraftScope(b));
+  assert.notEqual(agentDraftScope(a), agentDraftScope({ ...a, workspaceId: 'two' }));
+  assert.equal(agentDraftScope(a), agentDraftScope({ ...a, accountScope: 'new-login' }));
+  assert.equal(await store.getState().startAgentTurn('p', old.id, { canvasId: 'a', content: 'old card' }), false);
+});
+
 test('Super Agent completion refreshes never replace a newer local canvas draft', async (t) => {
   const { store, api } = await loadUi(t);
   const canvas = canvasFixture();

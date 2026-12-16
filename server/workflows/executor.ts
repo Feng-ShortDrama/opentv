@@ -1524,6 +1524,7 @@ export class WorkflowExecutor {
     let dispatched = false;
     let started = false;
     const checkCurrent = async () => {
+      await options.checkAccount?.();
       await revision.check(readCanvas);
       controller.signal.throwIfAborted();
     };
@@ -2632,6 +2633,7 @@ export class WorkflowExecutor {
                 authorizedNodeIds: options.authorizedNodeIds,
                 requiredProviderId: options.requiredProviderId,
                 requiredProviderIds: options.requiredProviderIds,
+                checkAccount: options.checkAccount,
                 conversationKey: options.conversationKey,
                 autoCreateWorkflow: false,
                 signal,
