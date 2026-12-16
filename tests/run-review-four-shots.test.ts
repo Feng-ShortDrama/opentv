@@ -241,7 +241,12 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
     };
     const choose = async (id: string, text: string) => {
       await click('[data-testid="review-choice-' + id + '"]');
-      await click('::-p-text(' + text + ')');
+      const options = '[data-testid^="review-choice-' + id + '-option-"]';
+      await page.waitForSelector(options, { visible: true });
+      const choice = await page.$$eval(options, (items, label) =>
+        items.find(item => item.textContent?.includes(label))?.getAttribute('data-testid'), text);
+      assert.ok(choice, 'Expected ' + text + ' in the open menu');
+      await click('[data-testid="' + choice + '"]');
     };
     const submit = '[data-testid="review-run"]';
     const disabled = () => page.$eval(submit, el => (el as HTMLButtonElement).disabled);
