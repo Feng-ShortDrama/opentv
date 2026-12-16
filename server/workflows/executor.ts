@@ -1856,7 +1856,8 @@ export class WorkflowExecutor {
       controller.signal.throwIfAborted();
     };
     const beforeDispatch: BeforeVideoDispatch = async submission => {
-      await options.checkAccount?.();
+      // withWorkflowAccount binds cloud dispatch. The extra account check is
+      // for adaptation reviews only, as BYOK can run without a workspace.
       await checkCurrent();
       dispatched = true;
       if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
