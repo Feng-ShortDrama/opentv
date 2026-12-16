@@ -102,6 +102,10 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
         const stage = button.closest('.otv-canvas-stage')?.getBoundingClientRect();
         const bar = document.querySelector('.otv-canvas-bottom-bar')?.getBoundingClientRect();
         return {
+          label: (button as HTMLElement).innerText.trim(),
+          accessibleName: button.getAttribute('aria-label'),
+          expanded: button.getAttribute('aria-expanded'),
+          square: Math.abs(rect.width - rect.height) <= 1,
           inCorner: stage && stage.right - rect.right <= 20 && stage.bottom - rect.bottom <= 20,
           clear: !bar || bar.right <= rect.left,
           reachable: button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
@@ -109,6 +113,10 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
       });
       assert.ok(launcher.inCorner && launcher.clear && launcher.reachable,
         `Expected accessible Agent launcher clear of toolbar at ${width}px: ${JSON.stringify(launcher)}`);
+      assert.equal(launcher.expanded, 'false');
+      assert.match(launcher.accessibleName ?? '', /Agent/);
+      if (width >= 900) assert.match(launcher.label, /Agent/);
+      if (width <= 640) assert.ok(launcher.square && !launcher.label, `Expected compact launcher at ${width}px`);
 
       const exportAction = await page.$eval('[data-testid="export-settings-btn"]', el => ({
         visibleText: (el as HTMLElement).innerText.trim(),

@@ -2183,8 +2183,16 @@ const CanvasInner: React.FC = () => {
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--otv-dot-color)" />
           {minimapVisible && (
-            <MiniMap className="otv-minimap" pannable zoomable
-              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined} />
+            <MiniMap
+              className="otv-minimap"
+              pannable
+              zoomable
+              ariaLabel={isZh ? '小地图导航：点击定位，拖动平移画布' : 'MiniMap: click to center, drag to pan'}
+              maskStrokeColor="var(--otv-focus)"
+              maskStrokeWidth={2}
+              onClick={(_event, point) => void reactFlow.setCenter(point.x, point.y, { zoom: reactFlow.getZoom() })}
+              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined}
+            />
           )}
           {quickConnect?.origin === 'drag-blank' &&
             quickConnect.draftLine &&

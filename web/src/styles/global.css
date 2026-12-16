@@ -2168,11 +2168,29 @@ select optgroup {
 
 .otv-agent-launcher > button {
   position: relative;
+  font-size: var(--od-text-sm);
 }
 
 .otv-agent-launcher > button svg {
   width: var(--od-space-20);
   height: var(--od-space-20);
+}
+
+@container canvas-stage (max-width: 720px) {
+  .otv-agent-launcher > button {
+    aspect-ratio: 1;
+    padding-inline: 0;
+  }
+
+  .otv-agent-launcher-label {
+    display: none;
+  }
+}
+
+@container canvas-stage (width > 720px) {
+  .otv-canvas-stage[data-agent-launcher] .otv-canvas-bottom-bar {
+    --agent-launcher-space: 12rem;
+  }
 }
 
 /* During dismissal the stage expands immediately under the outgoing panel. */
@@ -2186,6 +2204,11 @@ select optgroup {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .otv-agent-launcher > button,
+  .otv-agent-launcher::before {
+    transform-origin: right center;
+  }
+
   .otv-agent-launcher > button {
     animation: otv-agent-button-in 160ms var(--od-ease-out) 110ms backwards;
   }

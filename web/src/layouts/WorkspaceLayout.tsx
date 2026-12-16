@@ -50,9 +50,10 @@ function AgentLauncher({ onOpen }: { onOpen: (rect: DOMRect) => void }) {
   const waitingSession = useAppStore((s) => projectId && canvasId
     ? s.sessions[projectId]?.find((session) => session.canvasId === canvasId && session.approvals?.length)?.id
     : undefined);
+  const action = isZh ? '展开 Agent' : 'Open Agent';
   const label = waitingSession
     ? isZh ? '等待确认' : 'Awaiting approval'
-    : isZh ? '打开 Agent 导演助手' : 'Open Super Agent';
+    : isZh ? '展开 Agent 导演助手' : 'Open Agent panel';
 
   return (
     <div className="otv-agent-launcher">
@@ -61,6 +62,7 @@ function AgentLauncher({ onOpen }: { onOpen: (rect: DOMRect) => void }) {
         size="lg"
         variant="primary"
         aria-label={label}
+        aria-expanded={false}
         title={label}
         data-testid="reopen-agent-btn"
         icon={<RiRobot2Line size={20} aria-hidden="true" />}
@@ -71,7 +73,9 @@ function AgentLauncher({ onOpen }: { onOpen: (rect: DOMRect) => void }) {
           }
           onOpen(event.currentTarget.getBoundingClientRect());
         }}
-      />
+      >
+        <span className="otv-agent-launcher-label">{waitingSession ? label : action}</span>
+      </Button>
       {waitingSession && (
         <span className="otv-agent-approval" role="status" aria-label={label}>!</span>
       )}
