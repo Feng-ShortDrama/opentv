@@ -3933,7 +3933,12 @@ describe('Desktop first-launch MCP auto-connect', () => {
       CLAUDE_DESKTOP_CONFIG_FILE: undefined,
       AGY_CONFIG_DIR: undefined,
       CURSOR_CONFIG_DIR: undefined,
+      // The runner may set an XDG directory independent of this fixture's HOME.
+      XDG_CONFIG_HOME: undefined,
+      OPENCODE_CONFIG: undefined,
       OPENCODE_CONFIG_DIR: undefined,
+      HERMES_HOME: undefined,
+      HERMES_DATA_DIR_SUFFIX: undefined,
     };
 
     // Empty home detects zero hosts (especially verifying claude does NOT falsely match $HOME)
@@ -4136,6 +4141,7 @@ describe('Desktop first-launch MCP auto-connect', () => {
 
     // 6. Day-2 new host installed (opencode): connects ONLY opencode and respects agy opt-out
     await mkdir(path.join(fakeUserHome, '.config', 'opencode'), { recursive: true });
+    await writeFile(path.join(fakeUserHome, '.config', 'opencode', 'opencode.json'), '{}');
     const day2Boot = await bootstrapDetectedMcpHosts({
       home,
       projectsDir,

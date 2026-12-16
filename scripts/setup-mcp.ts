@@ -41,7 +41,7 @@ function printHelp(): void {
       '  --config-file <path>   Override target host config file path',
       '  --skills-dir <dir>     Override Skills install directory',
       '  --no-skills            Skip copying OpenDesign TV built-in SKILL.md files',
-      '  --use-cli              Prefer host CLI (e.g. `codex mcp add`) over direct file update',
+      '  --use-cli              Deprecated. Host configuration always uses transactional writes.',
       '  --no-check             Skip post-setup real MCP handshake probe',
       '  --dry-run              Preview planned changes without writing files',
       '  --force                Overwrite an existing non-owned `opentv` MCP entry',

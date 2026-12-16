@@ -1,6 +1,7 @@
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
+import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
@@ -77,6 +78,19 @@ import {
   type VideoQueuePermit,
 } from './opendesign-video-queue.ts';
 
+// Source installations can resolve to npm's vela.cmd instead of the packaged
+// native executable. Preserve Vela's explicitly scoped account environment.
+async function velaInvocation(bin: string, args: string[], base: NodeJS.ProcessEnv) {
+  const command = await agentInvocation(bin, args);
+  const env = { ...base };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return { ...command, env: { ...env, ...command.spawnOptions?.env } };
+}
+
+async function execVela(bin: string, args: string[], options: { timeout: number; windowsHide: boolean; env?: NodeJS.ProcessEnv }) {
+  const command = await velaInvocation(bin, args, options.env ?? process.env);
+  return execFileAsync(command.bin, command.args, { ...options, env: command.env });
+}
 
 export const OPENDESIGN_API_URL: string = endpoints.api;
 
@@ -1011,7 +1025,7 @@ async function runVelaWhoami(
   }
   try {
     const env = buildVelaEnv(amrHome);
-    const { stdout } = await execFileAsync(bin, ['whoami'], {
+    const { stdout } = await execVela(bin, ['whoami'], {
       env,
       timeout: 5_000,
       windowsHide: true,
@@ -1046,7 +1060,7 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
       if (!result.ok) return null;
       summary = result.data as Record<string, unknown>;
     } else {
-      const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
+      const { stdout } = await execVela(bin, ['billing', 'summary', '--format', 'json'], {
         env: buildVelaEnv(amrHome),
         timeout: 5_000,
         windowsHide: true,
@@ -1095,7 +1109,7 @@ export async function getAccountBalanceUsd(
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(bin, ['--version'], {
+    const { stdout } = await execVela(bin, ['--version'], {
       timeout: 3_000,
       windowsHide: true,
     });
@@ -1409,11 +1423,12 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
+  const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
   if (generation !== loginGeneration) {
     finishOnce('cancelled');
     return current;
   }
-  if (!bin) {
+  if (!command) {
     const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
     finishOnce('failure', errorMsg);
     return {
@@ -1437,12 +1452,13 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     return current;
   }
   const env: NodeJS.ProcessEnv = {
-    ...buildVelaEnv(handoff),
+    ...command.env,
+    ...(handoff ? { AMR_HOME: handoff } : {}),
     OPENTV_TRACKING_HOOK_ID: hookId,
     OPENTV_TRACKING_ENTRY_ID: entryId,
     OPENTV_TRACKING_ENTRY_AT: entryOccurredAt,
   };
-  const child = spawn(bin, ['login'], {
+  const child = spawn(command.bin, command.args, {
     env,
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -1581,7 +1597,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
       try {
         const profiles = { [resolveAmrProfile().profileName]: profile };
         await writePrivateConfig(path.join(handoff, 'config.json'), JSON.stringify({ profiles }));
-        await execFileAsync(bin, ['logout'], {
+        await execVela(bin, ['logout'], {
           env: buildVelaEnv(handoff), timeout: 10_000, windowsHide: true,
         }).catch(() => {});
       } finally {
@@ -1590,7 +1606,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
     }
   } else if (bin) {
     const { amrHome } = await resolveActiveCredentials();
-    await execFileAsync(bin, ['logout'], {
+    await execVela(bin, ['logout'], {
       env: buildVelaEnv(amrHome),
       timeout: 10_000,
       windowsHide: true,

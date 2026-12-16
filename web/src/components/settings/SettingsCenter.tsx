@@ -48,6 +48,7 @@ import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { LanguageSelect } from '../common/LanguageSelect';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
+import { LocalIntegrationCleanup } from './LocalIntegrationCleanup';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
@@ -1063,6 +1064,7 @@ export function SettingsCenter() {
                   <span>{isZh ? '配置连接' : 'Set up connection'}</span>
                 </Button>
               </div>
+              {host.surface === 'desktop' && <LocalIntegrationCleanup isZh={isZh} />}
             </div>
 
             {/* Follow-ups */}

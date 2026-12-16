@@ -1,3 +1,4 @@
+import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry } from './child-processes.ts';
 import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
 import { fileValidator } from './file-cache.ts';
@@ -74,7 +75,7 @@ import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
-import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
+import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
   inspectMcpHostStatuses,
@@ -413,6 +414,8 @@ export async function createServer(
     ? { profile: desktopProfileId(providers.configPath), instance: randomUUID() } : undefined;
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
   let startupMcpReady: Promise<void> = Promise.resolve();
+  let failedMcpHosts: string[] = [];
+  let newMcpHosts: string[] = [];
   const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -3485,6 +3488,8 @@ export async function createServer(
       autoConnectedHosts: statusReport.autoConnectedHosts,
       dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
+      failedHosts: failedMcpHosts,
+      newHosts: newMcpHosts.splice(0),
       clients: baseConfig.clients.map((client) => ({
         ...client,
         connection: statusReport.hosts[client.hostId],
@@ -3492,8 +3497,19 @@ export async function createServer(
     });
   });
 
-  const probeStdio = (transport: Parameters<typeof checkStdioMcpTransport>[0]) =>
-    checkStdioMcpTransport(transport, { hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled });
+  // Only our own MCP probes need desktop catalog verification. Keep these
+  // settings out of external agent environments and persisted host entries.
+  const probeStdio = (transport: StdioMcpTransportConfig) => {
+    const packaged = process.env.OPENTV_DESKTOP_APP === '1' && process.env.OPENTV_DESKTOP_PACKAGED === '1';
+    const env = {
+      ...(packaged && { OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' }),
+      ...(process.env.OPENTV_SKILLS_SOURCE && { OPENTV_SKILLS_SOURCE: process.env.OPENTV_SKILLS_SOURCE }),
+      ...transport.env,
+    };
+    return checkStdioMcpTransport({ ...transport, env }, {
+      hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled,
+    });
+  };
 
   api.post('/mcp/check', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
@@ -3548,7 +3564,7 @@ export async function createServer(
       verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
@@ -3581,15 +3597,29 @@ export async function createServer(
       force?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
+    await startupMcpReady;
     const uninstall = await uninstallMcpHost({
       host: body.host,
       repoRoot: REPO_ROOT,
       removeSkills: body.removeSkills ?? true,
       force: body.force ?? false,
     });
+    failedMcpHosts = failedMcpHosts.filter(host => host !== uninstall.host);
+    newMcpHosts = newMcpHosts.filter(host => host !== uninstall.host);
     return c.json({ ok: true, uninstall });
+  });
+
+  api.post('/mcp/cleanup', async (c) => {
+    if (process.env.OPENTV_DESKTOP_APP !== '1' || (await c.req.json<{ confirm?: boolean }>().catch(() => null))?.confirm !== true) {
+      return c.json({ error: 'Desktop cleanup confirmation required.' }, 403);
+    }
+    await startupMcpReady;
+    const result = await cleanupLocalIntegrations();
+    failedMcpHosts = result.failedHosts;
+    newMcpHosts = [];
+    return c.json(result);
   });
 
   api.post('/mcp/sync', async (c) => {
@@ -3598,6 +3628,7 @@ export async function createServer(
       projectsDir: store.projectsRoot,
       appVersion: OPENTV_INSTALLER_APP_VERSION,
     });
+    failedMcpHosts = sync.failedHosts ?? [];
     return c.json({ ok: true, sync });
   });
 
@@ -3844,6 +3875,9 @@ export async function createServer(
           await bootstrapDetectedMcpHosts({
             ...mcpStartupOptions,
             endpoint: localMcpUrl(targetHost, actualPort),
+          }).then(result => {
+            newMcpHosts = result.connectedHosts;
+            failedMcpHosts = result.failedHosts ?? [];
           }).catch((error) => {
             console.warn(
               '[opentv-mcp] Startup auto-connect skipped:',
@@ -3851,7 +3885,9 @@ export async function createServer(
             );
           });
         }
-        await syncInstalledMcpHosts(mcpStartupOptions).catch((error) => {
+        await syncInstalledMcpHosts(mcpStartupOptions).then(result => {
+          failedMcpHosts.push(...result.failedHosts ?? []);
+        }).catch((error) => {
           console.warn(
             '[opentv-mcp] Startup host sync skipped:',
             error instanceof Error ? error.message : String(error),
