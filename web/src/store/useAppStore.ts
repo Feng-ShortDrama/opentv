@@ -3610,6 +3610,7 @@ function createAppStore(
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
       if (res.job) updateJob(res.job);
+      if (res.job?.status === 'error' && res.job.error) get().pushToast(res.job.error, 'error');
       void get().refreshProjectAssets(activeProjectId);
       void get().refreshProjects();
     } catch (err) {

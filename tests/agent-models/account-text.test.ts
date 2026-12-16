@@ -563,6 +563,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   page.setDefaultTimeout(10_000);
   const capture = async (name: string) => {
     if (!screenshots) return;
@@ -883,6 +884,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
   });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
   page.setDefaultTimeout(10_000);
   await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.agent.favorites.v1',
     JSON.stringify([{ agentId: 'codex', modelId: 'obsolete' }])));
@@ -954,8 +956,9 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.click('[data-testid="agent-composer-model-picker"]');
   await page.waitForSelector('.otv-picker-popover [data-picker-model="newer"]', { visible: true });
   assert.deepEqual(sent, ['quick']);
-  await page.click('.otv-picker-popover [data-picker-agent="opentv-native"]');
-  await page.click(`.otv-picker-popover [data-picker-model="${native}"]`);
+  // The recovered catalog can reposition the popover between visibility and click.
+  await page.locator('.otv-picker-popover [data-picker-agent="opentv-native"]').click();
+  await page.locator(`.otv-picker-popover [data-picker-model="${native}"]`).click();
   await page.waitForSelector(`[data-testid="agent-composer-model-picker"][data-value="${native}"]:enabled`);
 
   await page.waitForSelector('.react-flow__pane');

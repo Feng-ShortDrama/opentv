@@ -36,11 +36,11 @@ import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { api } from '@/api/client';
 import { MediaLightbox } from '@/components/canvas/MediaLightbox';
 import { NodeParamDock } from '@/components/canvas/NodeParamDock';
-import { buildWorkspacePath } from '@/router/paths';
+import { buildWorkspacePath, storyboardAdaptReturnPath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
 import { formatShortModelName, openMediaLightbox } from '@/utils/nodeVisuals';
 import { AudioPreviewStage } from './AudioPreviewStage';
@@ -63,6 +63,8 @@ export const StoryboardView: React.FC = () => {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const project = useAppStore((s) => s.getActiveProject());
+  const { search } = useLocation();
+  const adaptPath = storyboardAdaptReturnPath(search, activeCanvasId, project?.adaptationMeta);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const projectAssets = useAppStore((s) => s.projectAssets);
   const models = useAppStore((s) => s.models);
@@ -708,6 +710,18 @@ export const StoryboardView: React.FC = () => {
       {/* Top Bar */}
       <header className="otv-sb-topbar">
         <div className="otv-sb-topbar-left">
+          {adaptPath && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="storyboard-back-to-adapt"
+              icon={<RiArrowLeftLine size={14} aria-hidden="true" />}
+              onClick={() => void navigate(adaptPath)}
+            >
+              {isZh ? '返回改编' : 'Back to Adaptation'}
+            </Button>
+          )}
           <IconButton
             type="button"
             variant="ghost"

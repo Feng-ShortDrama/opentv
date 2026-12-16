@@ -15,6 +15,7 @@ import {
   NotFoundPage,
   PluginsPage,
   ProjectsPage,
+  RemakePage,
   SettingsPage,
   StoryboardPage,
   UsagePage,
@@ -56,6 +57,7 @@ export const appRoutes: RouteObject[] = [
         element: <HomeShell />,
         children: [
           { index: true, element: <HomePage /> },
+          { path: 'remake', element: <RemakePage /> },
           { path: 'projects', element: <ProjectsPage /> },
           { path: 'assets', element: <AssetsPage /> },
           { path: 'mcp-hub', element: <McpPage /> },

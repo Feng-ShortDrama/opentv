@@ -47,9 +47,9 @@ jobs:
           set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
 
-          # Harness advice is advisory and only ever ran on PRs into main.
+          # Harness advice is advisory and opt-in on manual dispatch to keep PR runs fast.
           run_harness=false
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$PR_BASE_REF" = "main" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             run_harness=true
           fi
           echo "run_harness=$run_harness" >> "$GITHUB_OUTPUT"
@@ -64,14 +64,16 @@ jobs:
           # Only skip work on a successful diff with an explicit false output.
           if [[ -z "$BASE_SHA" ]] || ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD --); then
             echo "::warning::No usable diff. Running all checks."
-            printf '%s\n' run_core=true run_desktop=true run_ui_lint=true run_templates=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
+            printf '%s\n' run_core=true run_readme=false run_desktop=true run_product=true run_ui_lint=true run_templates=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
           detect_scope() {
             run_core=false
+            run_readme=false
             run_desktop=false
+            run_product=false
             run_ui_lint=false
             # Template index validation skips only Markdown/docs-only diffs.
             run_templates=false
@@ -80,7 +82,7 @@ jobs:
               [ -z "$file" ] && continue
               case "$file" in
                 README.md|README.zh-CN.md|README.ja.md|README.ko.md|install.md)
-                  run_core=true
+                  run_readme=true
                   ;;
                 *.md|docs/*) continue ;;
                 .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/cache-maintenance.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
@@ -99,6 +101,12 @@ jobs:
               esac
 
               case "$file" in
+                web/*|shared/*|packages/opentv/*|scripts/product-size.mjs|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_product=true
+                  ;;
+              esac
+
+              case "$file" in
                 web/*|packages/opentv/src/*|tests/fixtures/*|odui-lint.config.mjs|scripts/check-icon-imports.ts|.oxlintrc.json|package.json|package-lock.json|.github/workflows/ci.yml)
                   run_ui_lint=true
                   ;;
@@ -106,20 +114,23 @@ jobs:
             done <<< "$1"
           }
 
-          # Guard README-only PRs even when this workflow changes alongside code.
+          # Guard README-only PRs with the fast README checks instead of full FFmpeg/Chrome/product builds.
           for doc in README.md README.zh-CN.md README.ja.md README.ko.md install.md; do
             detect_scope "$doc"
-            echo "$doc alone: run_core=$run_core"
-            [[ "$run_core" == true ]]
+            echo "$doc alone: run_core=$run_core run_readme=$run_readme"
+            [[ "$run_readme" == true ]]
           done
 
           detect_scope "$changed"
-          # Pushes to main always validated templates before the merge; keep that.
+          # Pushes to main always validate templates and the mounted product bundle.
           if [ "$EVENT_NAME" != "pull_request" ]; then
             run_templates=true
+            if [ "$run_core" = "true" ]; then
+              run_product=true
+            fi
           fi
-          printf '%s\n' "run_core=$run_core" "run_desktop=$run_desktop" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_desktop=$run_desktop run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_readme=$run_readme run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
       # Always set up Node: the storage gate runs on docs-only diffs too and
       # needs --experimental-strip-types, which the runner's default Node lacks.
@@ -131,7 +142,7 @@ jobs:
       # reuse main's cache without saturating the 10 GiB repository cache quota.
       - name: Restore npm cache
         id: npm_cache
-        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
+        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_readme == 'true' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -201,9 +212,9 @@ jobs:
         run: npm run storage:check
 
       - id: install
-        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
+        if: steps.scope.outputs.run_core != 'false' || steps.scope.outputs.run_readme == 'true' || steps.scope.outputs.run_templates != 'false' || steps.scope.outputs.run_harness == 'true'
         # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
-        continue-on-error: ${{ steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_templates == 'false' }}
+        continue-on-error: ${{ steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_readme == 'false' && steps.scope.outputs.run_templates == 'false' }}
         run: npm ci --include=optional --no-audit --no-fund
 
       - name: Validate OpenTV templates index
@@ -294,6 +305,12 @@ jobs:
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-test-browser
         if: steps.scope.outputs.run_core != 'false'
+      - name: Run README checks
+        if: steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_readme == 'true'
+        run: |
+          node --experimental-strip-types --test tests/readme.test.ts
+          node --experimental-strip-types --test --test-name-pattern "enforces canonical GitHub referral UTM params" tests/tracert-tracking.test.ts
+
       - name: Run offline core tests
         if: steps.scope.outputs.run_core != 'false'
         env:
@@ -308,7 +325,7 @@ jobs:
           npm --prefix desktop run test:tools
 
       - name: Build and check the OpenDesign product
-        if: steps.scope.outputs.run_core != 'false'
+        if: steps.scope.outputs.run_product != 'false'
         run: |
           npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
           npm --prefix packages/opentv run build
