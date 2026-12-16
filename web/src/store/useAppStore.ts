@@ -1452,13 +1452,18 @@ function createAppStore(
     }, 1_500);
   }
 
-  const standalone = createStandaloneCapabilities(
-    api,
-    () => store.setState({ modal: { kind: 'pricing' } }),
-    () => store.getState().userSettings.defaultModels,
-  );
+  // Mounted builds always receive the shell's session and account capabilities.
+  const standalone = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+    ? undefined
+    : createStandaloneCapabilities(
+        api,
+        () => store.setState({ modal: { kind: 'pricing' } }),
+        () => store.getState().userSettings.defaultModels,
+      );
 
-  const initial = host?.capabilities ?? standalone;
+  const provided = host?.capabilities ?? standalone;
+  if (!provided) throw new Error('Mounted OpenTV requires host capabilities');
+  const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
   let billingVersion = 0;
