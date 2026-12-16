@@ -1,3 +1,5 @@
+import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
+import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
@@ -123,10 +125,9 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from './providers/h3-install.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
   runLocalH3Doctor,
   verifyLocalH3Engine,
 } from './providers/local-video.ts';
@@ -214,6 +215,7 @@ export interface ServerOptions {
   enableWatcher?: boolean;
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
+  runtimeConfig?: RuntimeConfigStore;
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
@@ -333,10 +335,13 @@ export async function createServer(
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
   await store.ensureRoot();
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
+  const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
+  const config = () => runtime?.current() ?? defaultRuntimeConfig;
   const skillStore =
     options.skillStore ??
     new SkillStore({
       ...options.skills,
+      ...(runtime && { hostedCatalogEnabled: () => runtime.current().featureFlags.hostedSkillsCatalogEnabled }),
       ...(options.canAccessProject ? { includeCustom: false } : {}),
     });
 
@@ -2744,8 +2749,6 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-      h3cBin?: string;
-      h3cModelDir?: string;
     };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     const engine =
@@ -2757,15 +2760,9 @@ export async function createServer(
     if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
       return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
     }
-    const baseUrl =
-      body.baseUrl?.trim() ||
-      report.activeEndpoint ||
-      (engine === 'h3c'
-        ? `h3c://${body.h3cBin || 'h3'}`
-        : DEFAULT_LOCAL_H3_URL);
-    const noteParts = [`engine=${engine}`];
-    if (body.h3cBin?.trim()) noteParts.push(`h3cBin=${body.h3cBin.trim()}`);
-    if (body.h3cModelDir?.trim()) noteParts.push(`h3cModelDir=${body.h3cModelDir.trim()}`);
+    const baseUrl = engine === 'h3c'
+      ? report.services.find((item) => item.engine === 'h3c')?.endpoint
+      : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
 
     const provider = await providers.upsertProvider({
       id: 'local-minimax-h3',
@@ -2775,20 +2772,21 @@ export async function createServer(
       baseUrl,
       defaultVideoModel: 'local/minimax-h3-fl2va',
       defaultImageModel: 'local/minimax-h3-image',
-      notes: noteParts.join('; '),
+      notes: `engine=${engine}`,
     });
     return c.json({ provider, report });
   });
 
   api.post('/local-h3/start', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      mirror?: 'default' | 'cn';
-      engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-      port?: number;
-    };
-    const result = await launchLocalH3StartScript(REPO_ROOT, body);
-    return c.json(result);
+    try {
+      const raw = await c.req.text();
+      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
+    } catch {
+      return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
+    }
   });
+
+  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3() }));
 
   api.get('/local-h3/logs', async (c) => {
     const status = await getLocalH3LaunchStatus();
@@ -3503,6 +3501,9 @@ export async function createServer(
     });
   });
 
+  const probeStdio = (transport: Parameters<typeof checkStdioMcpTransport>[0]) =>
+    checkStdioMcpTransport(transport, { hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled });
+
   api.post('/mcp/check', async (c) => {
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -3522,7 +3523,7 @@ export async function createServer(
       mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
       mode === 'http'
         ? Promise.resolve(null)
-        : checkStdioMcpTransport({
+        : probeStdio({
             type: 'stdio',
             command: nodeRuntime.command,
             args: mcpArgs(),
@@ -3577,7 +3578,7 @@ export async function createServer(
       verification =
         result.transport === 'http'
           ? await checkHttpMcpEndpoint(result.endpoint)
-          : await checkStdioMcpTransport(result.transportConfig as any);
+          : await probeStdio(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
   });
@@ -3610,6 +3611,18 @@ export async function createServer(
   });
 
   registerProductCovers(api, webDistDir);
+  app.get(standaloneApiPrefix + '/runtime-config', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (c.req.query('wake') === '1') await runtime?.refresh();
+    return c.json(config());
+  });
+  app.use(standaloneApiPrefix + '/billing/*', async (c, next) => {
+    const unavailable = () => c.json({ error: 'wallet_unavailable' }, 503, { 'Cache-Control': 'no-store' });
+    if (!config().featureFlags.pricingPageEnabled) return unavailable();
+    await next();
+    // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
+    if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
+  });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
@@ -3770,6 +3783,8 @@ export async function createServer(
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    // Bootstrap the same public snapshot before the first route or promo can mount.
+    if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
@@ -3808,6 +3823,7 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    runtime?.start();
     if (shouldWriteRuntimeState) {
       await writeRuntimeState(
         {
@@ -3853,6 +3869,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     eventsShutdown.abort();
+    await runtime?.close();
     await waitForStartupMcpReady();
     await agentRuntime.close();
     cancelPendingLogin();

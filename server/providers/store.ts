@@ -17,6 +17,7 @@ import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.t
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
+import { withProviderConfigLock } from './config-lock.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
@@ -826,7 +827,7 @@ export class ProviderService {
   private async writeConfigFile(
     mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
-    const run = this.writeQueue.then(async () => {
+    const run = this.writeQueue.then(() => withProviderConfigLock(this.configPath, async (assertLocked) => {
       const { config: current, unreadable } = await this.readConfigFileState();
       const next = mutator(current, { unreadable });
       if (!next) return current;
@@ -834,14 +835,14 @@ export class ProviderService {
       const tmp = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
       try {
         await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-        await renameWithRetry(tmp, this.configPath);
+        await renameWithRetry(tmp, this.configPath, { assertLocked });
         this.clearModelCatalogCache();
       } catch (error) {
         await rm(tmp, { force: true }).catch(() => undefined);
         throw error;
       }
       return next;
-    });
+    }));
     this.writeQueue = run.then(
       () => undefined,
       () => undefined,
@@ -1083,7 +1084,8 @@ export class ProviderService {
     if (!id) throw new Error('Provider id is required');
 
     let updatedRecord: ProviderConfig | null = null;
-    await this.writeConfigFile((cfg) => {
+    await this.writeConfigFile((cfg, { unreadable }) => {
+      if (id === 'local-minimax-h3' && unreadable) throw new Error('Cannot register H3 in an unreadable configuration');
       const defaults = buildDefaultProviders();
       const fallback = defaults.find(provider => provider.id === id);
       const existingList = writableProviders(cfg, defaults);

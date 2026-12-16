@@ -78,7 +78,7 @@ function sha256Hex(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-async function readBoundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
+export async function readBoundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} from ${response.url || 'remote endpoint'}`);
   }
