@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -556,8 +557,16 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
     ipcRenderer.invoke = async channel => handlers.get(channel)(event);
     let bridge;
     let menu;
-    const paths = new Map([['appData', os.tmpdir()], ['home', os.homedir()]]);
-    const profile = path.join(os.tmpdir(), 'OpenTV');
+    const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const appData = path.join(home, 'appData');
+    const paths = new Map([['appData', appData], ['home', home]]);
+    const profile = path.join(appData, 'OpenTV');
+    // Exercise both a fresh profile and an upgrade missing Crashpad and logs.
+    if (platform === 'win32') {
+      await mkdir(profile, { recursive: true });
+      await writeFile(path.join(profile, 'Preferences'), 'existing');
+    }
     const names = [];
     const electron = {
       app: Object.assign(new EventEmitter(), {
@@ -567,12 +576,15 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
           assert.equal(paths.get('sessionData'), profile);
           assert.equal(paths.get('crashDumps'), path.join(profile, 'Crashpad'));
           assert.equal(paths.get('logs'), platform === 'darwin'
-            ? path.join(os.homedir(), 'Library', 'Logs', 'OpenTV') : path.join(profile, 'logs'));
+            ? path.join(home, 'Library', 'Logs', 'OpenTV') : path.join(profile, 'logs'));
           return true;
         },
         getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
-        setPath(key, value) { paths.set(key, value); },
+        setPath(key, value) {
+          assert.ok(statSync(value).isDirectory(), key);
+          paths.set(key, value);
+        },
         setName(name) { names.push(name); }, setAppUserModelId() {}, whenReady: async () => {},
       }),
       BrowserWindow: class extends EventEmitter {
@@ -617,6 +629,7 @@ test('menu and main-frame IPC share a localized check and replay progress to Set
       });
     }
     await new Promise(resolve => setImmediate(resolve));
+    if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
     t.after(() => electron.app.emit('will-quit'));
     const handler = handlers.get('opentv:check-for-updates');
