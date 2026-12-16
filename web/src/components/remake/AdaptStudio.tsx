@@ -12,7 +12,6 @@ import ArrowLeft from 'open-design-ui/icons/arrow-left-line';
 import ArrowRight from 'open-design-ui/icons/arrow-right-line';
 import Check from 'open-design-ui/icons/check-line';
 import Close from 'open-design-ui/icons/close-line';
-import Copy from 'open-design-ui/icons/file-copy-line';
 import FileText from 'open-design-ui/icons/file-text-line';
 import Film from 'open-design-ui/icons/film-line';
 import FolderOpen from 'open-design-ui/icons/folder-open-line';
@@ -24,6 +23,7 @@ import RotateCcw from 'open-design-ui/icons/restart-line';
 import Sparkles from 'open-design-ui/icons/sparkling-2-line';
 import Trash2 from 'open-design-ui/icons/delete-bin-line';
 import Upload from 'open-design-ui/icons/upload-line';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -2553,7 +2553,7 @@ export function AdaptStudio() {
                   type="button"
                   variant="secondary"
                   size="sm"
-                  icon={<Copy size={12} aria-hidden="true" />}
+                  icon={<DuplicateIcon size={12} aria-hidden="true" />}
                   loading={duplicating}
                   disabled={castBusy}
                   onClick={() => void handleDuplicateRun()}

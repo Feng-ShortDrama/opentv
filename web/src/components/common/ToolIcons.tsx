@@ -75,3 +75,29 @@ export function ModelAssetIcon(props: IconProps) {
     </ToolGlyph>
   );
 }
+
+export function DuplicateIcon(props: IconProps) {
+  return (
+    <ToolGlyph {...props}>
+      <path d="M8 7V3h13v14h-4" />
+      <rect x="3" y="7" width="14" height="14" rx="1" />
+      <path d="M7 14h6m-3-3v6" />
+    </ToolGlyph>
+  );
+}
+
+export function CompactContextIcon(props: IconProps) {
+  return (
+    <ToolGlyph {...props}>
+      <path d="m8 2 4 4 4-4M3 10h18M3 14h18M8 22l4-4 4 4" />
+    </ToolGlyph>
+  );
+}
+
+export function OverwriteConfigIcon(props: IconProps) {
+  return (
+    <ToolGlyph {...props}>
+      <path d="M19 10V7l-5-5H4v20h15v-4M13 2v6h6M23 14H9m4-4-4 4 4 4" />
+    </ToolGlyph>
+  );
+}

@@ -2,13 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiPushpinLine from 'open-design-ui/icons/pushpin-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
+import { CompactContextIcon } from '@/components/common/ToolIcons';
 import type { AgentSession, AgentTaskSummary } from '@shared/types';
 
 const EMPTY_SESSIONS: AgentSession[] = [];
@@ -328,7 +328,7 @@ export const SessionDrawer: React.FC<SessionDrawerProps> = ({
                       onClick={() => void compactAgentSession(task.projectId, task.id)}
                       title={isZh ? '压缩上下文' : 'Compact context'}
                     >
-                      <RiCollapseDiagonalLine size={11} />
+                      <CompactContextIcon size={11} />
                     </Button>
                     <a
                       className="otv-icon-action"

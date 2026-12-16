@@ -8,7 +8,6 @@ import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line'
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFullscreenLine from 'open-design-ui/icons/fullscreen-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
@@ -19,6 +18,7 @@ import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import RiZoomInLine from 'open-design-ui/icons/zoom-in-line';
 import RiZoomOutLine from 'open-design-ui/icons/zoom-out-line';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
@@ -778,7 +778,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             variant="ghost"
             size="xs"
             disabled={!selectedClip && !selectedSubtitle}
-            icon={<RiFileCopyLine size={13} aria-hidden="true" />}
+            icon={<DuplicateIcon size={13} aria-hidden="true" />}
             title={isZh ? '复制选中项' : 'Duplicate selected'}
             onClick={handleDuplicateSelected}
           >

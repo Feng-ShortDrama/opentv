@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFocus3Line from 'open-design-ui/icons/focus-3-line';
+import RiStopFill from 'open-design-ui/icons/stop-fill';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { NodeStatus, NodeType } from '@shared/types';
@@ -204,7 +204,7 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
             className="nodrag"
             aria-label={isZh ? '取消生成' : 'Cancel generation'}
             title={isZh ? '取消' : 'Cancel'}
-            icon={<RiCloseLine size={12} aria-hidden="true" />}
+            icon={<RiStopFill size={14} aria-hidden="true" />}
             data-testid={`node-cancel-job-${job.id}`}
             onClick={(e) => {
               e.stopPropagation();

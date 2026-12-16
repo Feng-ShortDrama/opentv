@@ -14,7 +14,6 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCrosshair2Line from 'open-design-ui/icons/crosshair-2-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
@@ -30,6 +29,7 @@ import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
 import RiZoomInLine from 'open-design-ui/icons/zoom-in-line';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { ASSET_UPLOAD_ACCEPT, inferAspectRatioFromDimensions } from '@shared/asset-drop';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -1153,7 +1153,7 @@ export const StoryboardView: React.FC = () => {
                           }}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <RiFileCopyLine size={13} aria-hidden="true" />
+                            <DuplicateIcon size={13} aria-hidden="true" />
                             <span>{isZh ? '复制节点' : 'Duplicate Node'}</span>
                           </span>
                         </Button>

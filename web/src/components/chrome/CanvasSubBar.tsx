@@ -10,11 +10,11 @@ import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
 import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
+import RiStopFill from 'open-design-ui/icons/stop-fill';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -611,7 +611,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         onClick={() => void stopAgentSession(task.projectId, task.id)}
                         title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
                         aria-label={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
-                        icon={<RiCloseLine size={12} aria-hidden="true" />}
+                        icon={<RiStopFill size={14} aria-hidden="true" />}
                       />
                     )}
                   </div>
@@ -682,7 +682,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                           }}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
-                          icon={<RiCloseLine size={12} aria-hidden="true" />}
+                          icon={<RiStopFill size={14} aria-hidden="true" />}
                           data-testid={`cancel-job-${j.id}`}
                         />
                       )}

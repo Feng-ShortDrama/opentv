@@ -16,7 +16,6 @@ import RiDragMove2Line from 'open-design-ui/icons/drag-move-2-line';
 import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFocusMode from 'open-design-ui/icons/focus-mode';
 import RiGridLine from 'open-design-ui/icons/grid-line';
@@ -25,7 +24,7 @@ import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutLeftLine from 'open-design-ui/icons/layout-left-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiNodeTree from 'open-design-ui/icons/node-tree';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSave3Line from 'open-design-ui/icons/save-3-line';
 import RiScreenshot2Line from 'open-design-ui/icons/screenshot-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSendPlane2Line from 'open-design-ui/icons/send-plane-2-line';
@@ -35,7 +34,7 @@ import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
-import { DirectorChairIcon } from '@/components/common/ToolIcons';
+import { DirectorChairIcon, DuplicateIcon } from '@/components/common/ToolIcons';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -1599,7 +1598,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             size="xs"
                             onClick={() => handleDuplicateProp(prop)}
                             aria-label={isZh ? '复制' : 'Duplicate'}
-                            icon={<RiFileCopyLine size={12} aria-hidden="true" />}
+                            icon={<DuplicateIcon size={12} aria-hidden="true" />}
                           />
                           <IconButton
                             type="button"
@@ -2774,7 +2773,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<RiRefreshLine size={12} aria-hidden="true" />}
+                  icon={<RiSave3Line size={13} aria-hidden="true" />}
                   onClick={() => handleOverwriteCameraWithCurrentView(selectedCamera.id)}
                 >
                   {isZh ? '覆盖当前视角' : 'Update Pose'}
@@ -2939,7 +2938,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<RiFileCopyLine size={12} aria-hidden="true" />}
+                  icon={<DuplicateIcon size={12} aria-hidden="true" />}
                   onClick={() => handleDuplicateProp(selectedProp)}
                 >
                   {isZh ? '复制道具' : 'Duplicate'}

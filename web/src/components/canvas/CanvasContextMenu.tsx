@@ -7,7 +7,7 @@ import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiSpeedLine from 'open-design-ui/icons/speed-line';
-import RiStackLine from 'open-design-ui/icons/stack-line';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import type { NodeType } from '@shared/types';
@@ -305,7 +305,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
             onClick={() => runAndClose(() => onDuplicateNode(target.nodeId))}
           >
             <span className="otv-ctx-item-main">
-              <RiStackLine size={13} className="otv-ctx-item-icon" aria-hidden="true" />
+              <DuplicateIcon size={13} className="otv-ctx-item-icon" aria-hidden="true" />
               <span>{isZh ? '创建副本' : 'Duplicate'}</span>
             </span>
             <span className="otv-ctx-shortcut">⌘D</span>

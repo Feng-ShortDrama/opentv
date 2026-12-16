@@ -3,7 +3,6 @@ import RiFileList3Line from 'open-design-ui/icons/file-list-3-line';
 import RiListView from 'open-design-ui/icons/list-view';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
@@ -15,6 +14,7 @@ import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTimelineView from 'open-design-ui/icons/timeline-view';
+import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -267,7 +267,7 @@ export const NodeListDrawer: React.FC = () => {
                     size="xs"
                     aria-label={isZh ? '复制节点' : 'Duplicate node'}
                     title={isZh ? '复制节点' : 'Duplicate node'}
-                    icon={<RiFileCopyLine size={12} aria-hidden="true" />}
+                    icon={<DuplicateIcon size={12} aria-hidden="true" />}
                     onClick={() => duplicateNode(node.id)}
                   />
                   <IconButton

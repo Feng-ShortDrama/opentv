@@ -12,7 +12,6 @@ import RiAtLine from 'open-design-ui/icons/at-line';
 import RiAttachment2 from 'open-design-ui/icons/attachment-2';
 import RiBrainLine from 'open-design-ui/icons/brain-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
 import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
@@ -36,6 +35,7 @@ import RiStopFill from 'open-design-ui/icons/stop-fill';
 import RiSubtractLine from 'open-design-ui/icons/subtract-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
+import { CompactContextIcon } from '@/components/common/ToolIcons';
 import type {
   AgentChoiceCardResponse,
   AgentFollowUpMode,
@@ -588,7 +588,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       },
       {
         cmd: '/compact',
-        icon: <RiCollapseDiagonalLine size={13} aria-hidden="true" />,
+        icon: <CompactContextIcon size={13} aria-hidden="true" />,
         label: isZh ? '压缩当前会话上下文' : 'Summarize & compact context',
         action: 'compact',
       },
@@ -1455,7 +1455,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   }}
                   title={isZh ? '压缩上下文' : 'Compact context'}
                   aria-label={isZh ? '压缩上下文' : 'Compact context'}
-                  icon={<RiCollapseDiagonalLine size={13} />}
+                  icon={<CompactContextIcon size={13} />}
                 />
                 <a
                   className="otv-icon-action"
