@@ -60,6 +60,15 @@ describe('createOpenDesignTaskFailureError', () => {
 });
 
 describe('formatUserError', () => {
+  it('falls back to English billing errors for Japanese and Korean', () => {
+    for (const locale of ['ja-JP', 'ko-KR'] as const) {
+      assert.equal(
+        formatUserError('Insufficient balance', locale, { errorCode: 'insufficient_balance' }),
+        formatUserError('Insufficient balance', 'en-US', { errorCode: 'insufficient_balance' }),
+      );
+    }
+  });
+
   it('sanitizes raw OpenDesign poll JSON errors even without errorCode', () => {
     const raw =
       'OpenDesign task failed: {"code":"insufficient_balance","message":"Required credits: 395.","retryable":true}';

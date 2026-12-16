@@ -245,6 +245,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         '/plugins',
         '/skills',
         '/usage',
+        '/pricing',
         '/academy',
         '/featured',
         '/challenge',
@@ -361,6 +362,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.ok(
       jsFiles.some((f) => f.startsWith('PricingModal-')),
       'Expected lazy PricingModal chunk',
+    );
+    assert.ok(
+      jsFiles.some((f) => f.startsWith('PricingPage-')),
+      'Expected lazy PricingPage chunk',
     );
 
     for (const file of jsFiles) {
@@ -1334,17 +1339,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.click('[data-testid="export-modal"] .otv-modal-header button');
 
       // 5. Switch to Storyboard via CanvasBottomBar -> URL updates, reload works, Back/Forward syncs!
-      await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('.otv-canvas-bottom-bar button')];
-        const switcher = btns.find((b) => (b.textContent || '').includes('节点画布'));
-        (switcher as HTMLButtonElement | undefined)?.click();
-      });
-      await page.waitForSelector('.otv-canvas-bottom-bar .otv-popover', { timeout: 5_000 });
-      await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('.otv-canvas-bottom-bar .otv-popover button')];
-        const sb = btns.find((b) => (b.textContent || '').includes('故事板'));
-        (sb as HTMLButtonElement | undefined)?.click();
-      });
+      await page.click('.otv-canvas-bottom-bar button:has(.otv-bar-view-label)');
+      const otherView = '.otv-canvas-bottom-bar .otv-popover button.otv-mention-item:not(.active)';
+      await page.waitForSelector(otherView, { visible: true, timeout: 5_000 });
+      await page.click(otherView);
       await page.waitForSelector('.otv-storyboard', { timeout: 10_000 });
       const storyboardPath = `/projects/${project.id}/storyboard/${canvas2.id}`;
       assert.equal(await page.evaluate(() => window.location.pathname), storyboardPath);
@@ -1481,6 +1479,67 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('loads standalone pricing lazily with a localized offline catalog and keeps the host route private', async (t) => {
+    const chromeBinary = resolveChromeBinary();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromeBinary) {
+      return t.skip('Requires built web/dist and local Chrome/Chromium binary');
+    }
+    const dir = await makeTempDir('opentv-pricing-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
+      configPath: path.join(dir, 'config.json'), webDistDir: WEB_DIST_DIR, enableWatcher: false,
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({
+      executablePath: chromeBinary, headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    });
+    try {
+      const page = await browser.newPage();
+      const requestedAssets: string[] = [];
+      page.on('request', req => requestedAssets.push(req.url()));
+      await page.goto(`${url}/pricing?hostChrome=1`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="not-found-page"]');
+      assert.ok(!requestedAssets.some(p => p.includes('PricingPage') || p.includes('/api/pricing/go')));
+
+      // Test the bundled fallback without depending on the public catalog or CDN.
+      await page.setRequestInterception(true);
+      page.on('request', req => {
+        const target = new URL(req.url());
+        if (target.pathname === '/api/pricing/go') {
+          void req.respond({ contentType: 'application/json', body: '[]' });
+        } else if (target.hostname === 'go.open-design.ai' || target.hostname === 'r.open-design.ai') {
+          void req.abort();
+        } else {
+          void req.continue();
+        }
+      });
+      await page.goto(`${url}/pricing?lang=ja`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.tv-estimates b', { visible: true });
+      assert.equal(await page.evaluate(() => location.pathname), '/pricing');
+      assert.equal(await page.title(), '料金 · OpenDesign TV');
+      assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
+      assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
+      assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
+      assert.equal(await page.$eval('#tv-amount', input => (input as HTMLInputElement).value), '10');
+      assert.equal(await page.$$eval('.tv-rates th', cells => cells.length), 2);
+      for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
+        await page.click('.tv-categories button:nth-child(' + button + ')');
+        await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
+      }
+      const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
+      assert.ok(names.includes('Kling 4.5'));
+      assert.equal(await page.$('.tv-rates a, .tv-caption, .tv-rate-heading a'), null);
+      assert.deepEqual(names.slice(10, 12), ['GPT Image 2.6', 'GPT Image 2.6 Sunburst']);
+      assert.deepEqual(names.slice(7, 10), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
+      assert.ok(names.slice(10, 13).every(name => name?.startsWith('GPT Image')));
+      assert.ok(names.slice(13, 17).every(name => name?.startsWith('Seedream')));
+    } finally {
+      await browser.close();
+      await handle.close();
+    }
+  });
+
   it('keeps HelpModal cards unclipped in short viewports and verifies restored community & pricing entries', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     const chromeBinary = resolveChromeBinary();
@@ -1519,7 +1578,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         'nav-academy',
         'nav-challenge',
         'nav-usage',
-        'sidebar-pricing-btn',
+        process.env.VITE_OPENTV_PRICING === 'true' ? 'nav-pricing' : 'sidebar-pricing-btn',
       ]) {
         assert.ok(
           await page.$(`[data-testid="${restoredTestId}"]`),
@@ -1534,10 +1593,15 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       );
       await page.keyboard.press('Escape');
 
-      // Clicking sidebar-pricing-btn opens PricingModal
-      await page.click('[data-testid="sidebar-pricing-btn"]');
-      await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-      await page.keyboard.press('Escape');
+      if (process.env.VITE_OPENTV_PRICING === 'true') {
+        await page.click('[data-testid="nav-pricing"]');
+        await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
+        assert.equal(new URL(page.url()).pathname, '/pricing');
+      } else {
+        await page.click('[data-testid="sidebar-pricing-btn"]');
+        await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
+        await page.keyboard.press('Escape');
+      }
 
       // Direct navigation to restored routes renders their views cleanly
       for (const [restoredRoute, expectedSelector] of [

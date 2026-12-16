@@ -62,7 +62,7 @@ export function installScriptKey(manifest: Manifest) {
   return `opentv/desktop/${manifest.channel}/install.sh`;
 }
 
-export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true) {
+export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: number) {
   const previous = join(dir, 'previous');
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
@@ -89,22 +89,32 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
   }
   if (!latestRelease) return 'Kept newer GitHub release pointers';
   if (newerVersion) return 'Kept newer latest.json';
-  const { copies, feeds } = channelObjects(manifest, join(dir, 'files'));
+  const objects = channelObjects(manifest, join(dir, 'files'), percentage);
+  writePointers(manifest, objects, dir, store, etag, 'publish');
+  return `Replaced ${replaced} versioned objects. Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`;
+}
+
+export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>,
+  dir: string, store: Store, etag: string | undefined, mode: 'publish' | 'rollback' | 'feeds') {
+  const previous = join(dir, 'previous');
   // Claim the version conditionally before changing any aliases. A partial
   // failure can be repaired by replaying this tag, never by an older tag.
-  store.put(key, join(dir, 'latest.json'), etag, { contentType: 'application/json', cacheControl: 'no-cache' });
-  if (manifest.channel === 'test') {
+  if (mode !== 'feeds') {
+    store.put(latestKey(manifest), join(dir, 'latest.json'), etag, { contentType: 'application/json', cacheControl: 'no-cache' });
+  }
+  if (mode === 'publish' && manifest.channel === 'test') {
     const scriptKey = installScriptKey(manifest);
     const scriptEtag = store.get(scriptKey, previous);
     store.put(scriptKey, testInstallScriptPath, scriptEtag, {
       contentType: 'text/x-shellscript; charset=utf-8', cacheControl: 'no-cache',
     });
   }
-  for (const copy of copies) store.copy(copy.source, copy.key, copy.headers);
+  if (mode !== 'feeds') {
+    for (const copy of copies) store.copy(copy.source, copy.key, copy.headers);
+  }
   for (const feed of feeds) {
     const path = join(dir, feed.name);
     writeFileSync(path, feed.body);
     store.put(feed.key, path, store.get(feed.key, previous), feed.headers);
   }
-  return `Replaced ${replaced} versioned objects. Updated ${key}, ${copies.length} downloads and ${feeds.length} updater feeds`;
 }
