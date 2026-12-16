@@ -1,9 +1,9 @@
 import { NodeToolbar, useStore } from '@xyflow/react';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
-import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiZoomInLine from 'open-design-ui/icons/zoom-in-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -54,7 +54,7 @@ export function NodeActions({ id, busy, hovered, runDisabledReason, onPreview }:
   if (offset === null || shift === null) return null;
 
   const actions = [
-    ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: RiExpandDiagonalLine, click: onPreview }] : []),
+    ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: RiZoomInLine, click: onPreview }] : []),
     {
       label: zh ? '运行此节点' : 'Run node',
       title: runDisabledReason || (zh ? '运行此节点' : 'Run node'),

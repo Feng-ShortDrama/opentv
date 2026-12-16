@@ -1,7 +1,7 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
-import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiHdLine from 'open-design-ui/icons/hd-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
@@ -106,7 +106,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     {
       mode: 'upscale',
       label: isZh ? '图片高清放大' : 'HD Image Upscale',
-      icon: <RiExpandDiagonalLine size={13} aria-hidden="true" />,
+      icon: <RiHdLine size={13} aria-hidden="true" />,
     },
   ];
   const activeImageMode = nodeData.mode ? normalizeImageMode(nodeData.mode) : '';

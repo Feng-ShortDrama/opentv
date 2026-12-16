@@ -16,6 +16,7 @@ import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFocusMode from 'open-design-ui/icons/focus-mode';
 import RiGridLine from 'open-design-ui/icons/grid-line';
 import RiGroupLine from 'open-design-ui/icons/group-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
@@ -1325,7 +1326,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               onClick={() => setViewMode('director')}
               data-testid="d3d-mode-director"
             >
-              <RiExpandDiagonalLine size={12} aria-hidden="true" />
+              <RiFocusMode size={12} aria-hidden="true" />
               <span>{isZh ? '导演视角' : 'Director View'}</span>
             </Button>
             <Button

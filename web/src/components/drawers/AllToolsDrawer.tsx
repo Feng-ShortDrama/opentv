@@ -6,7 +6,7 @@ import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiHdLine from 'open-design-ui/icons/hd-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
@@ -379,7 +379,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'upscale',
           title: isZh ? '高清放大' : 'HD Upscale',
           desc: isZh ? '图片/视频画质超分重构 ($0.01)' : 'Image & video upscaling ($0.01)',
-          icon: <RiMagicLine size={16} aria-hidden="true" />,
+          icon: <RiHdLine size={16} aria-hidden="true" />,
           keywords: 'upscale hd 超分 放大',
           onClick: spawnUpscale,
         },

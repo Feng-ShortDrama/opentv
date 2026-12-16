@@ -24,6 +24,7 @@ import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiHdLine from 'open-design-ui/icons/hd-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiLink from 'open-design-ui/icons/link';
@@ -1225,14 +1226,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         { id: 'video-to-video', label: isZh ? '视频编辑' : 'Video Edit', icon: <RiVideoLine size={13} aria-hidden="true" /> },
         { id: 'video-extend', label: isZh ? '视频续写' : 'Extend', icon: <RiClapperboardLine size={13} aria-hidden="true" /> },
         { id: 'lipsync', label: isZh ? '唇形同步' : 'Lip-Sync', icon: <RiMicLine size={13} aria-hidden="true" /> },
-        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiExpandDiagonalLine size={13} aria-hidden="true" /> },
+        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiHdLine size={13} aria-hidden="true" /> },
       ];
     }
     if (node.type === 'image') {
       return [
         { id: 'text-to-image', label: isZh ? '文生图' : 'Text to Image', icon: <RiText size={13} aria-hidden="true" /> },
         { id: 'image-to-image', label: isZh ? '参考编辑' : 'Image Edit', icon: <RiImageLine size={13} aria-hidden="true" /> },
-        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiExpandDiagonalLine size={13} aria-hidden="true" /> },
+        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiHdLine size={13} aria-hidden="true" /> },
       ];
     }
     if (node.type === 'audio') {
