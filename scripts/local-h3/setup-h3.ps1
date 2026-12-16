@@ -150,7 +150,7 @@ if ($OfflineDir -ne '') {
 
 # 6. Launch FreeVideo.exe and register with OpenTV
 Write-Log "Launching $freeVideoExe ..."
-Start-Process -FilePath $freeVideoExe -WorkingDirectory (Split-Path -Parent $freeVideoExe)
+$engineProcess = Start-Process -PassThru -FilePath $freeVideoExe -WorkingDirectory (Split-Path -Parent $freeVideoExe)
 
 Write-Log "Waiting up to 30s for $baseUrl/system_stats ..."
 $ready = $false
@@ -163,6 +163,12 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 & node (Join-Path $ScriptDir 'register-h3.mjs') --base-url $baseUrl --engine freevideo
+
+if ($env:OPENTV_MANAGED_H3 -eq '1') {
+  Write-Log 'OpenTV supervising engine'
+  $engineProcess.WaitForExit()
+  exit $engineProcess.ExitCode
+}
 
 if ($ready) {
   Write-Host ''

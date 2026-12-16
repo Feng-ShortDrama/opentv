@@ -91,11 +91,11 @@ if ($Engine -eq 'comfyui' -and $comfyDir) {
     'python'
   }
   Write-Log "Starting ComfyUI from $comfyDir ..."
-  Start-Process -FilePath $py -ArgumentList @('main.py', '--listen', '127.0.0.1', '--port', "$Port") -WorkingDirectory $comfyDir
+  $engineProcess = Start-Process -PassThru -FilePath $py -ArgumentList @('main.py', '--listen', '127.0.0.1', '--port', "$Port") -WorkingDirectory $comfyDir
 } elseif ($freeVideoExe) {
   $launchedEngine = 'freevideo'
   Write-Log "Starting $freeVideoExe ..."
-  Start-Process -FilePath $freeVideoExe -WorkingDirectory (Split-Path -Parent $freeVideoExe)
+  $engineProcess = Start-Process -PassThru -FilePath $freeVideoExe -WorkingDirectory (Split-Path -Parent $freeVideoExe)
 } else {
   Write-Log 'FreeVideo.exe not installed yet — running setup-h3.ps1 first...'
   & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir 'setup-h3.ps1') -Mirror $Mirror -Engine $Engine -Port $Port -InstallDir $InstallDir
@@ -114,6 +114,12 @@ for ($i = 0; $i -lt 45; $i++) {
 }
 
 & node (Join-Path $ScriptDir 'register-h3.mjs') --base-url $BaseUrl --engine $launchedEngine
+
+if ($env:OPENTV_MANAGED_H3 -eq '1') {
+  Write-Log 'OpenTV supervising engine'
+  $engineProcess.WaitForExit()
+  exit $engineProcess.ExitCode
+}
 
 if ($ready) {
   Show-ReadyBanner $launchedEngine $BaseUrl

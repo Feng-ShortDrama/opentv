@@ -36,7 +36,7 @@ async function fixture(t: TestContext) {
     return project;
   }
 
-  return { app: server.app, store: server.store, external: path.join(root, 'external'), exportZip, importZip };
+  return { server, app: server.app, store: server.store, external: path.join(root, 'external'), exportZip, importZip };
 }
 
 test('importing an older export keeps the edited linked project visible and independently accessible', async (t) => {
@@ -191,4 +191,35 @@ test('OPEND-7230: check local inputs, history and editing paths without treating
   assert.equal(res.status, 409);
   const body = await res.json();
   assert.deepEqual(body.missingAssets.map((a: { nodeId: string }) => a.nodeId), ['node-0', 'node-1', 'edit']);
+});
+
+test('multipart and streamed desktop imports preserve the original media and optional name', async t => {
+  const { uploadBundle } = await import('../desktop/src/import-bundle.ts');
+  const { writeFile, readFile } = await import('node:fs/promises');
+  const { store, app, exportZip, external, server } = await fixture(t);
+  const { project } = await store.createProject({ name: 'Stream' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: 'big.txt', buffer: Buffer.alloc(2 ** 20, 17) });
+  const bytes = await exportZip(project.id);
+  const body = new FormData();
+  body.append('file', new Blob([bytes]), 'project.zip');
+  body.append('name', 'Multipart');
+  const response = await app.request('/api/projects/import?wait=1', { method: 'POST', body });
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).project.name, 'Multipart');
+  const file = external + '.zip';
+  await writeFile(file, Buffer.from(bytes));
+  const { url } = await server.listen(0);
+  const imported = await uploadBundle(url, file) as { project: ProjectMetadata };
+  const root = await store.resolveProjectRoot(imported.project.id);
+  assert.deepEqual(await readFile(path.join(root, asset.relativePath)), Buffer.alloc(2 ** 20, 17));
+});
+
+test('stream and multipart byte limits include bodies without a Content-Length', async () => {
+  const { receiveArchive, ArchiveTooLarge } = await import('../server/projects/archive-upload.ts');
+  const form = new FormData();
+  form.append('file', new Blob(['12345']), 'too-big.zip');
+  for (const body of [form, new Blob(['12345']).stream()]) {
+    const request = new Request('http://localhost/', { method: 'POST', body, duplex: 'half' } as RequestInit);
+    await assert.rejects(receiveArchive(request, 4), ArchiveTooLarge);
+  }
 });

@@ -157,6 +157,15 @@ export function LocalH3Card() {
     }
   };
 
+  const handleStop = async () => {
+    try {
+      await api.stopLocalH3();
+      await Promise.all([loadStatus(true), loadLaunchLogs()]);
+    } catch (err) {
+      pushToast(formatUserError(String(err), locale), 'error');
+    }
+  };
+
   const handleStartScript = async () => {
     setStarting(true);
     try {
@@ -312,6 +321,12 @@ export function LocalH3Card() {
           >
             <span>{isZh ? '重新检测' : 'Re-scan'}</span>
           </Button>
+
+          {launchState?.managed && (
+            <Button type="button" variant="secondary" size="md" onClick={() => void handleStop()}>
+              {isZh ? '停止本地 H3' : 'Stop local H3'}
+            </Button>
+          )}
 
           {report && isReadyRunning && (
             <Button

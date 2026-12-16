@@ -1,11 +1,10 @@
-import { execFile, spawn } from 'node:child_process';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import type {
   LocalH3DoctorReport,
   ModelDescriptor,
@@ -14,7 +13,6 @@ import type {
 } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
-const execFileAsync = promisify(execFile);
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
 export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
@@ -1035,7 +1033,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       let outputTail = '';
 
       const onAbort = () => {
-        child.kill('SIGTERM');
+        void stopChild(child);
         reject(new Error('h3.c generation cancelled'));
       };
       if (opts.signal) {
@@ -1277,6 +1275,7 @@ export async function verifyLocalH3Engine(report: LocalH3DoctorReport): Promise<
 }
 
 export interface LocalH3LaunchStatus {
+  managed: boolean;
   running: boolean;
   pid?: number;
   exitCode: number | null;
@@ -1290,6 +1289,7 @@ export interface LocalH3LaunchStatus {
 }
 
 let activeH3Launch: {
+  child: import('node:child_process').ChildProcess;
   pid?: number;
   running: boolean;
   exitCode: number | null;
@@ -1297,6 +1297,14 @@ let activeH3Launch: {
   logPath: string;
   startedAt: string;
 } | null = null;
+
+export async function stopLocalH3() {
+  const launch = activeH3Launch;
+  if (!launch?.running) return false;
+  await stopChild(launch.child);
+  clearLocalH3DoctorCache();
+  return true;
+}
 
 function isPidAlive(pid: number | undefined): boolean {
   if (!pid || pid <= 0) return false;
@@ -1461,7 +1469,9 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     : exitCode === 22 || (exitCode === 2 && lines.some((line) => line.includes('h3_metal.o'))) ? 'build'
     : undefined;
   return {
-    running,
+    managed: Boolean(activeH3Launch?.running),
+    running: running && !lines.some(line => line.includes('OpenTV supervising engine') &&
+      lines.lastIndexOf(line) > lines.findLastIndex(item => item.includes('] Launching: '))),
     pid: activeH3Launch?.pid,
     exitCode: running ? null : exitCode,
     failureReason: running ? undefined : failureReason,
@@ -1493,7 +1503,7 @@ export async function launchLocalH3StartScript(
   const logPath = path.join(logDir, 'local-h3.log');
 
   const existingStatus = await getLocalH3LaunchStatus();
-  if (existingStatus.running) {
+  if (existingStatus.running || activeH3Launch?.running) {
     return {
       started: true,
       alreadyRunning: true,
@@ -1548,10 +1558,12 @@ export async function launchLocalH3StartScript(
       stdio: ['ignore', logFd, logFd],
       env: {
         ...process.env,
+        OPENTV_MANAGED_H3: '1',
         ...(mirror === 'cn' ? { HF_ENDPOINT: 'https://hf-mirror.com' } : {}),
       },
     });
     activeH3Launch = {
+      child,
       pid: child.pid,
       running: true,
       exitCode: null,
@@ -1559,14 +1571,16 @@ export async function launchLocalH3StartScript(
       logPath,
       startedAt,
     };
-    child.on('exit', (code) => {
-      if (activeH3Launch && activeH3Launch.pid === child.pid) {
+    child.on('close', (code) => {
+      if (activeH3Launch?.child === child) {
         activeH3Launch.running = false;
         activeH3Launch.exitCode = code;
       }
       clearLocalH3DoctorCache();
     });
-    child.unref();
+    child.once('error', () => {
+      if (activeH3Launch?.child === child) activeH3Launch.running = false;
+    });
   } finally {
     closeSync(logFd);
   }

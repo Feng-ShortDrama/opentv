@@ -27,6 +27,7 @@ declare module 'electron' {
       nodeIntegration?: boolean;
       sandbox?: boolean;
       spellcheck?: boolean;
+      backgroundThrottling?: boolean;
     };
   }
 

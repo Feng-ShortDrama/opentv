@@ -1,14 +1,12 @@
-import { execFile } from 'node:child_process';
+import { runCommand as exec } from '../child-processes.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { RemakeFaceBox, RemakeFaceDetectionStatus, RemakeRoleOccurrence } from '../../shared/remake-types.ts';
 import { probeRemakeInput, resolveMediaBinaries } from '../media/ffmpeg.ts';
 
-const exec = promisify(execFile);
 const source = String.raw`
 import Foundation
 import CoreGraphics

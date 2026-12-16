@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
+import { FileCache } from '../file-cache.ts';
 import { pipeline } from 'node:stream/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import {
@@ -307,6 +308,7 @@ export interface CreateProjectInput {
 }
 
 export interface SaveAssetBufferOptions {
+  signal?: AbortSignal;
   buffer: Buffer;
   filename: string;
   kind?: AssetKind;
@@ -560,9 +562,6 @@ export class ProjectStore {
   }
 
   private async readLinkedRecords(): Promise<LinkedProjectRecord[]> {
-    if (!existsSync(this.linkedRegistryPath)) {
-      return [];
-    }
     try {
       const records = await readJsonFile<LinkedProjectRecord[]>(this.linkedRegistryPath);
       return Array.isArray(records) ? records : [];
@@ -621,6 +620,9 @@ export class ProjectStore {
     throw new Error(`Project not found: ${projectId}`);
   }
 
+  private metadata = new FileCache<ProjectMetadata>(512);
+  private indexes = new FileCache<Record<string, AssetItem>>(64);
+
   async listProjects(onSchemaError?: (message: string) => void): Promise<ProjectMetadata[]> {
     await this.ensureRoot();
     const entries = await readdir(this.projectsRoot, { withFileTypes: true });
@@ -634,11 +636,8 @@ export class ProjectStore {
       }
       if (allowed && !allowed(entry.name)) continue;
       const metaPath = path.join(this.projectsRoot, entry.name, 'project.json');
-      if (!existsSync(metaPath)) {
-        continue;
-      }
       try {
-        const meta = await readProjectFile('project', metaPath);
+        const meta = await this.metadata.read(metaPath, () => readProjectFile('project', metaPath));
         if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = path.join(this.projectsRoot, entry.name);
         projects.push(meta);
@@ -652,9 +651,8 @@ export class ProjectStore {
     for (const record of linked) {
       if (seenIds.has(record.id) || (allowed && !allowed(record.id))) continue;
       const metaPath = path.join(record.rootDir, 'project.json');
-      if (!existsSync(metaPath)) continue;
       try {
-        const meta = await readProjectFile('project', metaPath);
+        const meta = await this.metadata.read(metaPath, () => readProjectFile('project', metaPath));
         if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = record.rootDir;
         meta.linkedExternal = true;
@@ -974,6 +972,10 @@ export class ProjectStore {
 
   async getCanvas(projectId: string, canvasId?: string): Promise<CanvasDocument> {
     const project = await this.getProject(projectId);
+    return this.readCanvas(project, canvasId);
+  }
+
+  async readCanvas(project: ProjectMetadata, canvasId?: string): Promise<CanvasDocument> {
     const targetId = canvasId ?? project.activeCanvasId ?? project.canvases[0]?.id;
     const ref = project.canvases.find((c) => c.id === targetId);
     if (!ref) {
@@ -1440,10 +1442,12 @@ export class ProjectStore {
 
   async readAssetIndex(projectRoot: string): Promise<Record<string, AssetItem>> {
     const indexPath = path.join(projectRoot, 'assets-index.json');
-    if (!existsSync(indexPath)) {
-      return {};
+    try {
+      return await this.indexes.read(indexPath, () => readProjectFile('assets', indexPath));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw error;
     }
-    return readProjectFile('assets', indexPath);
   }
 
   /** Serialize index edits for one project. Return false to skip an unchanged write. */
@@ -1493,7 +1497,13 @@ export class ProjectStore {
     projectId: string,
     filter: { kind?: AssetKind; category?: AssetCategory } = {},
   ): Promise<AssetItem[]> {
-    const project = await this.getProject(projectId);
+    return this.readProjectAssets(await this.getProject(projectId), filter);
+  }
+
+  private async readProjectAssets(
+    project: ProjectMetadata,
+    filter: { kind?: AssetKind; category?: AssetCategory },
+  ): Promise<AssetItem[]> {
     const assetsDir = path.join(project.rootDir, 'assets');
     const diskFiles: Array<{ relativePath: string; sizeBytes: number; mtimeIso: string }> = [];
     await this.walkAssetFiles(assetsDir, project.rootDir, diskFiles);
@@ -1631,13 +1641,16 @@ export class ProjectStore {
     }
     const projects = await this.listProjects();
     const all: AssetItem[] = [];
-    for (const p of projects) {
-      try {
-        const assets = await this.listProjectAssets(p.id, filter);
-        all.push(...assets);
-      } catch (error) {
-        if (!(error instanceof ProjectSchemaError)) throw error;
-      }
+    for (let i = 0; i < projects.length; i += 4) {
+      const batch = await Promise.all(projects.slice(i, i + 4).map(async project => {
+        try {
+          return await this.readProjectAssets(project, filter);
+        } catch (error) {
+          if (!(error instanceof ProjectSchemaError)) throw error;
+          return [];
+        }
+      }));
+      for (const assets of batch) all.push(...assets);
     }
     all.sort(
       (a, b) =>
@@ -1719,7 +1732,7 @@ export class ProjectStore {
       index[item.relativePath] = item;
     });
 
-    await this.ensureProjectCover(project, kind, relativePath, absPath);
+    await this.ensureProjectCover(project, kind, relativePath, absPath, opts.signal);
 
     return item;
   }
@@ -1729,6 +1742,7 @@ export class ProjectStore {
     kind: AssetKind,
     relativePath: string,
     absPath: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (project.coverAssetPath) return;
     if (kind !== 'image' && kind !== 'video') return;
@@ -1743,7 +1757,7 @@ export class ProjectStore {
       const posterRel = `assets/thumbnails/cover-${rawStem}.jpg`;
       const posterAbs = path.join(latest.rootDir, posterRel);
       this.notifyWrite(latest.id);
-      const ok = await extractVideoPosterFrame(absPath, posterAbs);
+      const ok = await extractVideoPosterFrame(absPath, posterAbs, signal);
       if (ok) {
         await this.updateProject(latest.id, { coverAssetPath: posterRel });
       }
@@ -1846,7 +1860,7 @@ export class ProjectStore {
       index[item.relativePath] = item;
     });
 
-    await this.ensureProjectCover(project, kind, relativePath, absPath);
+    await this.ensureProjectCover(project, kind, relativePath, absPath, opened?.signal ?? opts.signal);
 
     return item;
   }

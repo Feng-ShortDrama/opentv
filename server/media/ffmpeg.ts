@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process';
+import { runCommand as execFileAsync } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { REPO_ROOT } from '../paths.ts';
 
-const execFileAsync = promisify(execFile);
 
 const IMAGE_EXTENSIONS = new Set([
   '.png',
@@ -275,13 +273,8 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
 
 async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, signal?: AbortSignal, cwd?: string): Promise<string> {
   signal?.throwIfAborted();
-  const running = execFileAsync(ffmpegBin, args, { cwd, timeout, maxBuffer: 16 * 1024 * 1024 });
-  // execFile's built-in abort rejects before exit. Wait for close before
-  // cleaning temporary files or letting the next writer use the same output.
-  const abort = () => running.child.kill('SIGKILL');
-  signal?.addEventListener('abort', abort, { once: true });
   try {
-    const { stdout } = await running;
+    const { stdout } = await execFileAsync(ffmpegBin, args, { cwd, timeout, signal, maxBuffer: 16 * 1024 * 1024 });
     signal?.throwIfAborted();
     return stdout;
   } catch (error) {
@@ -289,8 +282,6 @@ async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, s
     const err = error as Error & { stderr?: string };
     const stderrTail = err.stderr ? err.stderr.slice(-1200) : err.message;
     throw new Error(`FFmpeg failed: ${stderrTail}`);
-  } finally {
-    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -429,7 +420,7 @@ async function burnSubtitleVideo(
   ffmpeg: string, dir: string, input: string, output: string, srt: string,
   width: number, height: number, videoArgs: string[], signal?: AbortSignal,
 ) {
-  const filters = await runFfmpeg(ffmpeg, ['-hide_banner', '-filters'], 15_000);
+  const filters = await runFfmpeg(ffmpeg, ['-hide_banner', '-filters'], 15_000, signal);
   const size = Math.max(14, Math.round(Math.min(width, height) * 0.055));
   const cues = captionCues(srt, Math.max(1, Math.floor(width * 0.85 / size)));
   const args = ['-y', '-i', input];
@@ -450,7 +441,7 @@ async function burnSubtitleVideo(
       writeFile(path.join(dir, 'captions.json'), JSON.stringify({ width, height, size, texts, arm64: process.arch === 'arm64' })),
       writeFile(path.join(dir, 'captions.txt'), concat),
     ]);
-    await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', renderCaptions], { cwd: dir, timeout: 60_000 });
+    await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', renderCaptions], { cwd: dir, timeout: 60_000, signal });
     args.push('-f', 'concat', '-safe', '0', '-i', 'captions.txt',
       '-filter_complex', '[0:v][1:v]overlay=x=0:y=H*0.93-h[v]', '-map', '[v]');
   } else {
@@ -704,7 +695,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       try {
         const segDurations: number[] = [];
         for (let i = 0; i < normalizedPaths.length; i++) {
-          const segProbe = await probeMedia(normalizedPaths[i]);
+          const segProbe = await probeMedia(normalizedPaths[i], options.signal);
           segDurations.push(Math.max(0.4, segProbe.durationSec || options.clips[i]?.durationSec || 3));
         }
 
@@ -779,9 +770,10 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           '+faststart',
           stitchedVideoPath,
         );
-        await runFfmpeg(ffmpeg, xfadeArgs);
+        await encode(xfadeArgs);
         xfadeSucceeded = true;
       } catch {
+        options.signal?.throwIfAborted();
         xfadeSucceeded = false;
       }
     }
@@ -793,7 +785,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         .join('\n');
       await writeFile(concatListPath, concatContent, 'utf8');
 
-      await runFfmpeg(ffmpeg, [
+      await encode([
         '-y',
         '-f',
         'concat',
@@ -1014,7 +1006,7 @@ export async function alignSequentialAudioTracks(
         dur = 3;
       } else {
         try {
-          const probe = await probeMedia(clip.path);
+          const probe = await probeMedia(clip.path, signal);
           dur = probe.durationSec > 0 ? probe.durationSec : 5;
         } catch {
           dur = 5;
@@ -1068,7 +1060,7 @@ export async function alignSequentialAudioTracks(
     const startSec = Math.max(nextVoiceoverSec, slotStart);
     let audioDur = 3;
     try {
-      const probe = await probeMedia(track.path);
+      const probe = await probeMedia(track.path, signal);
       if (probe.durationSec > 0) {
         audioDur = probe.durationSec;
       }
@@ -1733,6 +1725,7 @@ export async function buildSplitCompareVideo(
 export async function extractVideoPosterFrame(
   videoPath: string,
   outputPath: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   try {
     const { ffmpeg } = await resolveMediaBinaries();
@@ -1756,11 +1749,12 @@ export async function extractVideoPosterFrame(
             '3',
             outputPath,
           ],
-          { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+          { signal, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
         );
         const info = await stat(outputPath);
         return info.isFile() && info.size > 0;
       } catch {
+        signal?.throwIfAborted();
         return false;
       }
     };
@@ -1770,6 +1764,7 @@ export async function extractVideoPosterFrame(
     }
     return await trySeek('0');
   } catch {
+    signal?.throwIfAborted();
     return false;
   }
 }
@@ -1793,6 +1788,7 @@ export async function validateMp4Buffer(buffer: Buffer, ffmpeg: string, signal: 
 export async function transcodeVideoBufferToMp4(
   inputBuffer: Buffer,
   inputExt = '.webm',
+  signal?: AbortSignal,
 ): Promise<Buffer | null> {
   let tmpDir: string | undefined;
   try {
@@ -1805,7 +1801,8 @@ export async function transcodeVideoBufferToMp4(
     await writeFile(inPath, inputBuffer);
     // Keep FFmpeg-only installs working. Dimensions are a bitrate hint for
     // OpenH264; the filter uses the actual frame after automatic rotation.
-    const source = await probeMedia(inPath).catch(() => null);
+    const source = await probeMedia(inPath, signal).catch(() => null);
+    signal?.throwIfAborted();
     const width = Math.max(1280, source?.width || 0);
     const height = source?.width && source.height ? Math.ceil(width * source.height / source.width) : 720;
     const encoder = await videoEncoderArgs(ffmpeg, width, height, 24);
@@ -1818,12 +1815,13 @@ export async function transcodeVideoBufferToMp4(
         ...encoder,
         '-movflags', '+faststart', '-an', outPath,
       ],
-      { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
+      { signal, timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
     );
     const output = await readFile(outPath);
     if (!output.length) throw new Error('Empty MP4');
     return output;
   } catch (error) {
+    signal?.throwIfAborted();
     // Avoid logging FFmpeg stderr, which can include paths and media metadata.
     const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
     console.warn(`MP4 conversion failed (code ${code}). Keeping the original upload.`);
