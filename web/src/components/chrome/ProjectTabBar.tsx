@@ -62,6 +62,7 @@ function GitHubStarLink() {
     <a
       className="otv-github-stars"
       data-odui-component="link-button"
+      data-icon-tooltip-side="bottom"
       data-testid="github-stars-link"
       href={OPENTV_GITHUB_REPOSITORY}
       target="_blank"
