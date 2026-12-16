@@ -9,8 +9,10 @@ export function fileVersion(info: Stats): string {
 export class FileCache<T> {
   private entries = new Map<string, { version: string; value: T }>();
   private limit: number;
+  private cacheable?: (value: T) => boolean;
 
-  constructor(limit: number) {
+  constructor(limit: number, cacheable?: (value: T) => boolean) {
+    this.cacheable = cacheable;
     this.limit = limit;
   }
 
@@ -25,6 +27,7 @@ export class FileCache<T> {
       return structuredClone(cached.value);
     }
     const value = await load();
+    if (this.cacheable && !this.cacheable(value)) return value;
     this.entries.set(key, { version, value: structuredClone(value) });
     if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
     return value;

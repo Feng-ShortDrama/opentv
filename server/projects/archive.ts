@@ -699,9 +699,14 @@ async function importProject(
     const now = new Date().toISOString();
 
     let extracted = 0;
+    let reported = 0;
     for (const [relName, data] of fileMap.entries()) {
       opts.signal?.throwIfAborted();
-      opts.onProgress?.(10 + Math.floor(75 * ++extracted / fileMap.size));
+      const progress = 10 + Math.floor(15 * ++extracted / fileMap.size) * 5;
+      if (progress > reported) {
+        reported = progress;
+        opts.onProgress?.(progress);
+      }
       if (relName === 'project.json' || relName === 'assets-index.json') {
         continue;
       }

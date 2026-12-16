@@ -16,6 +16,7 @@ import {
   generateLocalVideo,
   getLocalH3LaunchStatus,
   launchLocalH3StartScript,
+  stopLocalH3,
   listLocalVideoModels,
   runLocalH3Doctor,
   testLocalVideoConnection,
@@ -75,6 +76,34 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
+  });
+
+  it('stops only a launcher owned by this sidecar without claiming an existing engine', {
+    skip: process.platform === 'win32' && 'Uses a POSIX launcher fixture',
+    timeout: 10000,
+  }, async t => {
+    const root = await makeTempDir('opentv-h3-stop-');
+    t.mock.method(os, 'homedir', () => root);
+    const scripts = path.join(root, 'scripts', 'local-h3');
+    await mkdir(scripts, { recursive: true });
+    await writeFile(path.join(scripts, 'start-h3.sh'), [
+      'test "$OPENTV_MANAGED_H3" = 1 || exit 1',
+      'echo "OpenTV supervising engine"',
+      'exec sleep 30',
+    ].join('\n'));
+    assert.equal(await stopLocalH3(), false);
+    t.after(async () => { await stopLocalH3(); });
+    await launchLocalH3StartScript(root);
+    let state = await getLocalH3LaunchStatus();
+    while (state.running) {
+      await delay(20, undefined, { signal: t.signal });
+      state = await getLocalH3LaunchStatus();
+    }
+    assert.equal(state.managed, true);
+    assert.ok(state.pid);
+    assert.equal(await stopLocalH3(), true);
+    assert.throws(() => process.kill(state.pid!, 0));
+    assert.equal(await stopLocalH3(), false);
   });
 
   it('launches PowerShell from a path with spaces and maps the Unix-only h3c engine to auto', {

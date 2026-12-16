@@ -157,3 +157,23 @@ test('project SSE delays fallback reads and wakes only the matching terminal job
   assert.equal(await result, 'done');
   assert.equal(reads, 2);
 });
+
+test('media health reuses successful probes while execution and edited files still get checked', async t => {
+  const { validateMediaFile } = await import('../server/media/validate-media.ts');
+  const { ChildProcessRegistry } = await import('../server/child-processes.ts');
+  const { makeValidPng } = await import('./fixtures/media.ts');
+  const file = path.join(await temp(t), 'image.png');
+  const registry = new ChildProcessRegistry();
+  const track = t.mock.method(registry, 'track');
+  const check = (cacheHealth = true) => registry.run(() => validateMediaFile(file, 'image', { cacheHealth }));
+  await writeFile(file, makeValidPng(32));
+  assert.equal((await check()).ok, true);
+  const calls = track.mock.callCount();
+  if (!calls) return t.skip('No installed media tools');
+  assert.equal((await check()).ok, true);
+  assert.equal(track.mock.callCount(), calls);
+  assert.equal((await check(false)).ok, true);
+  assert.equal(track.mock.callCount(), 2 * calls);
+  await writeFile(file, 'not an image');
+  assert.equal((await check()).ok, false);
+});

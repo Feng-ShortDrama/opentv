@@ -881,21 +881,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
     await store.readAssetIndex(project.rootDir);
-    const includeAll = c.req.query('includeAllCanvases') === '1';
-    const canvasRefs = [...project.canvases].sort((a, b) => a.order - b.order);
-    if (!includeAll) {
-      const active = canvasRefs.findIndex(ref => ref.id === project.activeCanvasId);
-      if (active > 0) canvasRefs.unshift(...canvasRefs.splice(active, 1));
-    }
-    const canvases: CanvasDocument[] = [];
-    for (const ref of canvasRefs) {
-      const doc = await store.readCanvas(project, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-      if (doc && !includeAll) break;
-    }
+    const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
     return c.json({ project: clientProject(project), canvases, activeCanvas });
@@ -1097,15 +1083,7 @@ export async function createServer(
 
   api.get('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
-    const refs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of refs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(await store.getProject(projectId), true);
     return c.json({ canvases });
   });
 
@@ -1539,8 +1517,8 @@ export async function createServer(
       }
       end = Math.min(end, fileSize - 1);
       const chunkSize = end - start + 1;
-      const nodeStream = createReadStream(absPath, { start, end });
-      const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+      const webStream = c.req.method === 'HEAD' ? null
+        : Readable.toWeb(createReadStream(absPath, { start, end }), { strategy: { highWaterMark: 2 } }) as ReadableStream;
       return new Response(webStream, {
         status: 206,
         headers: {
@@ -1556,7 +1534,7 @@ export async function createServer(
     // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
     const webStream = c.req.method === 'HEAD'
       ? null
-      : Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>;
+      : Readable.toWeb(createReadStream(absPath), { strategy: { highWaterMark: 2 } }) as ReadableStream;
     return new Response(webStream, {
       status: 200,
       headers: {
@@ -3799,7 +3777,9 @@ export async function createServer(
               const validator = fileValidator(c.req.raw, info, safeRel.startsWith('assets/')
                 ? 'public, max-age=31536000, immutable' : 'no-cache');
               if (validator.response) return validator.response;
-              return new Response(Readable.toWeb(createReadStream(candidate)) as ReadableStream, {
+              const stream = c.req.method === 'HEAD' ? null
+                : Readable.toWeb(createReadStream(candidate), { strategy: { highWaterMark: 2 } }) as ReadableStream;
+              return new Response(stream, {
                 headers: { ...validator.headers, 'Content-Type': mime, 'Content-Length': String(info.size) },
               });
             }

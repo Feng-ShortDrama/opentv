@@ -1302,6 +1302,7 @@ export async function stopLocalH3() {
   const launch = activeH3Launch;
   if (!launch?.running) return false;
   await stopChild(launch.child);
+  launch.running = false;
   clearLocalH3DoctorCache();
   return true;
 }
@@ -1401,6 +1402,11 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     const slice = raw.length > 64 * 1024 ? raw.slice(-64 * 1024) : raw;
     const parsed = parseLogTail(slice, 16);
     lines = parsed.lines;
+    // The launcher stays alive while supervising a managed engine. Only the
+    // installation phase needs progress polling and disk usage checks.
+    if (activeH3Launch?.running && slice.lastIndexOf('OpenTV supervising engine') > slice.lastIndexOf('] Launching: ')) {
+      running = false;
+    }
     progressPercent = running ? parsed.progressPercent : undefined;
     progressDetail = running ? parsed.progressDetail : undefined;
   } catch {
@@ -1470,8 +1476,7 @@ export async function getLocalH3LaunchStatus(): Promise<LocalH3LaunchStatus> {
     : undefined;
   return {
     managed: Boolean(activeH3Launch?.running),
-    running: running && !lines.some(line => line.includes('OpenTV supervising engine') &&
-      lines.lastIndexOf(line) > lines.findLastIndex(item => item.includes('] Launching: '))),
+    running,
     pid: activeH3Launch?.pid,
     exitCode: running ? null : exitCode,
     failureReason: running ? undefined : failureReason,

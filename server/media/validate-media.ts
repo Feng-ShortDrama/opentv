@@ -786,7 +786,8 @@ function validateFallbackBuffer(
   return { ok: false, kind, reason: 'corrupt', sizeBytes: totalSize, detail: 'Unrecognized or truncated audio file' };
 }
 
-const healthCache = new FileCache<MediaFileValidationResult>(1024);
+// Probe timeouts and temporary decoder failures must be retried on reopen.
+const healthCache = new FileCache<MediaFileValidationResult>(1024, check => check.ok);
 
 export async function validateMediaFile(
   absPath: string,

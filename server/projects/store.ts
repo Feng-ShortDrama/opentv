@@ -975,6 +975,23 @@ export class ProjectStore {
     return this.readCanvas(project, canvasId);
   }
 
+  async readCanvases(project: ProjectMetadata, includeAll: boolean): Promise<CanvasDocument[]> {
+    const refs = [...project.canvases].sort((a, b) => a.order - b.order);
+    const active = refs.findIndex(ref => ref.id === project.activeCanvasId);
+    if (!includeAll && active > 0) refs.unshift(...refs.splice(active, 1));
+    const canvases: CanvasDocument[] = [];
+    for (const ref of refs) {
+      try {
+        canvases.push(await this.readCanvas(project, ref.id));
+        if (!includeAll) break;
+      } catch (error) {
+        if (error instanceof ProjectSchemaError) throw error;
+        // Preserve fallback to the first readable canvas for incomplete projects.
+      }
+    }
+    return canvases;
+  }
+
   async readCanvas(project: ProjectMetadata, canvasId?: string): Promise<CanvasDocument> {
     const targetId = canvasId ?? project.activeCanvasId ?? project.canvases[0]?.id;
     const ref = project.canvases.find((c) => c.id === targetId);
