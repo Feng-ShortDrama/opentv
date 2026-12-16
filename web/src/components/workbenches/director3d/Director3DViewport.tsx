@@ -50,6 +50,7 @@ export interface Director3DViewportController {
   recordCameraMove: (
     from: Stage3DCameraPose,
     to: Stage3DCameraPose,
+    aspectRatio: DirectorAspectRatio,
     durationMs?: number,
   ) => Promise<{ blob: Blob; mimeType: string } | null>;
   resetView: () => void;
@@ -308,6 +309,7 @@ export const Director3DViewport = React.forwardRef<
       [cameras, activeCameraId],
     );
 
+    const recordFrameRef = useRef<(() => void) | null>(null);
     const engineRef = useRef<{
       scene: THREE.Scene;
       camera: THREE.PerspectiveCamera;
@@ -780,6 +782,7 @@ export const Director3DViewport = React.forwardRef<
           }
         }
         renderer.render(scene, camera);
+        recordFrameRef.current?.();
       };
       rafId = requestAnimationFrame(animate);
 
@@ -1241,7 +1244,7 @@ export const Director3DViewport = React.forwardRef<
           engine.renderer.render(engine.scene, engine.camera);
           return blob;
         },
-        async recordCameraMove(from, to, durationMs = 2800) {
+        async recordCameraMove(from, to, aspectRatio, durationMs = 2800) {
           const engine = engineRef.current;
           if (!engine) return null;
           const canvas = engine.renderer.domElement;
@@ -1249,11 +1252,29 @@ export const Director3DViewport = React.forwardRef<
             return null;
           }
 
-          const prevPose = engine.getPose();
-          const prevCamGroupVisible = engine.camerasGroup.visible;
-          const prevTcVisible = engine.transform.getHelper().visible;
-          engine.camerasGroup.visible = false;
-          engine.transform.getHelper().visible = false;
+          // Keep a fixed, even encoder size while the WebGL viewport can resize or change DPR.
+          const spec =
+            ASPECT_RATIO_OPTIONS.find((o) => o.value === aspectRatio) ?? ASPECT_RATIO_OPTIONS[0];
+          const longEdge = 1280;
+          const even = (px: number) => 2 * Math.round(px / 2);
+          const output = document.createElement('canvas');
+          output.width = even(longEdge * Math.min(1, spec.ratio));
+          output.height = even(longEdge / Math.max(1, spec.ratio));
+          const ctx = output.getContext('2d', { alpha: false });
+          if (!ctx) return null;
+
+          const size = new THREE.Vector2();
+          const drawFrame = () => {
+            // The viewfinder padding is in CSS pixels, drawImage reads drawing-buffer pixels.
+            engine.renderer.getSize(size);
+            const gate = computeCameraGateSize(size.x, size.y, spec.value);
+            const w = gate.width * canvas.width / size.x;
+            const h = gate.height * canvas.height / size.y;
+            ctx.drawImage(
+              canvas, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h,
+              0, 0, output.width, output.height,
+            );
+          };
 
           const preferredTypes = [
             'video/mp4;codecs=avc1',
@@ -1270,50 +1291,55 @@ export const Director3DViewport = React.forwardRef<
               }
             }) || '';
 
-          const stream = canvas.captureStream(30);
-          const chunks: BlobPart[] = [];
-          const recorder = chosenMime
-            ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 4_000_000 })
-            : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
-          recorder.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-          };
-
-          const stopped = new Promise<Blob | null>((resolve) => {
-            recorder.onstop = () => {
-              for (const track of stream.getTracks()) track.stop();
-              if (chunks.length === 0) {
-                resolve(null);
-                return;
-              }
-              resolve(
-                new Blob(chunks, {
-                  type: recorder.mimeType || chosenMime || 'video/webm',
-                }),
-              );
+          const stream = output.captureStream(30);
+          const prevPose = engine.getPose();
+          const prevCamGroupVisible = engine.camerasGroup.visible;
+          const prevTcVisible = engine.transform.getHelper().visible;
+          try {
+            const chunks: BlobPart[] = [];
+            const recorder = chosenMime
+              ? new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 4_000_000 })
+              : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
+            recorder.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
             };
-            recorder.onerror = () => {
-              for (const track of stream.getTracks()) track.stop();
-              resolve(null);
-            };
-          });
 
-          await engine.setPose(from, false);
-          recorder.start(100);
-          await new Promise<void>((r) => window.setTimeout(r, 120));
-          await engine.setPose(to, true, durationMs);
-          await new Promise<void>((r) => window.setTimeout(r, 180));
-          if (recorder.state !== 'inactive') {
-            recorder.stop();
+            const stopped = new Promise<Blob | null>((resolve) => {
+              recorder.onstop = () => {
+                if (chunks.length === 0) {
+                  resolve(null);
+                  return;
+                }
+                resolve(
+                  new Blob(chunks, {
+                    type: recorder.mimeType || chosenMime || 'video/webm',
+                  }),
+                );
+              };
+              recorder.onerror = () => resolve(null);
+            });
+
+            engine.camerasGroup.visible = false;
+            engine.transform.getHelper().visible = false;
+            await engine.setPose(from, false);
+            drawFrame();
+            recordFrameRef.current = drawFrame;
+            recorder.start(100);
+            await new Promise<void>((r) => window.setTimeout(r, 120));
+            await engine.setPose(to, true, durationMs);
+            await new Promise<void>((r) => window.setTimeout(r, 180));
+            if (recorder.state !== 'inactive') recorder.stop();
+            const blob = await stopped;
+            return blob ? { blob, mimeType: blob.type || chosenMime || 'video/webm' } : null;
+          } finally {
+            recordFrameRef.current = null;
+            for (const track of stream.getTracks()) track.stop();
+            if (engineRef.current === engine) {
+              engine.camerasGroup.visible = prevCamGroupVisible;
+              engine.transform.getHelper().visible = prevTcVisible;
+              await engine.setPose(prevPose, false);
+            }
           }
-          const blob = await stopped;
-
-          await engine.setPose(prevPose, false);
-          engine.camerasGroup.visible = prevCamGroupVisible;
-          engine.transform.getHelper().visible = prevTcVisible;
-          engine.renderer.render(engine.scene, engine.camera);
-
-          return blob ? { blob, mimeType: blob.type || chosenMime || 'video/webm' } : null;
         },
         resetView() {
           const engine = engineRef.current;
