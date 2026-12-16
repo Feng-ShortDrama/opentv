@@ -479,7 +479,7 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
     for (const [file, hook] of [
       ['home/HomeShell', 'sidebar_pricing'],
       ['chrome/ProjectTabBar', 'home_banner_pricing'],
-      ['chrome/CanvasSubBar', 'canvas_header_pricing'],
+      ['chrome/GlobalAccountMenu', 'canvas_header_pricing'],
     ]) {
       const component = await source(`components/${file}.tsx`);
       assert.ok(component.includes(`openPricingPage('${hook}'`), file);
