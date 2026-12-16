@@ -2003,6 +2003,8 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     ]);
     assert.equal(runRequests, 1, 'the enabled single-node action must submit once');
     assert.equal(mediaGenerateHits, 0, 'the browser test intercepts submission before any model call');
+    // Count subsequent workspace and voice changes independently of this deliberate click.
+    runRequests = 0;
 
     // Local /api/models HTTP 500 also stays non-blocking.
     forceModelsHttp500 = true;
