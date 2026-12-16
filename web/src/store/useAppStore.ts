@@ -851,6 +851,7 @@ export interface AppState {
     canvasId: string,
     opts?: { preserveViewMode?: boolean },
   ) => Promise<{ ok: boolean; stale?: boolean; canvas?: CanvasDocument; error?: string }>;
+  renameCanvas: (canvas: CanvasDocument, name: string) => Promise<CanvasDocument | null>;
   createCanvas: (projectId: string, name?: string) => Promise<CanvasDocument | undefined>;
   deleteCanvas: (
     projectId: string,
@@ -2145,6 +2146,25 @@ function createAppStore(
       get().pushToast(message, 'error');
       return { ok: false, error: message };
     }
+  },
+
+  renameCanvas: async (canvas, input) => {
+    const { projectId, id, revision } = canvas;
+    const name = input.trim();
+    if (!name || !revision) throw new Error('Invalid canvas name or revision');
+    let result: CanvasDocument;
+    let conflict = false;
+    try {
+      result = await api.renameCanvas(projectId, id, name, revision);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409) throw error;
+      result = await api.getCanvas(projectId, id, AbortSignal.timeout(6000));
+      conflict = true;
+    }
+    // Preserve pending local edits and update both the tab and the switcher.
+    applyRemoteCanvas(projectId, id, result);
+    await get().refreshProjects();
+    return conflict && result.name !== name ? result : null;
   },
 
   createCanvas: async (projectId, name) => {

@@ -429,6 +429,14 @@ export const api = {
     return unwrap<import('@shared/node-validation').MediaHealthMap>(data, 'mediaHealth');
   },
 
+  async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
+    const data = await request<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,
+      { method: 'PUT', signal: AbortSignal.timeout(6000), body: JSON.stringify({ name, expectedRevision }) },
+    );
+    return unwrap<CanvasDocument>(data, 'canvas');
+  },
+
   async saveCanvas(projectId: string, canvas: CanvasDocument, clientSaveId?: string): Promise<CanvasDocument> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.id)}`,
