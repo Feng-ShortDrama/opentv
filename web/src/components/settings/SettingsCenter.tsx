@@ -1511,6 +1511,24 @@ export function SettingsCenter() {
                 <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
+              {host.surface === 'desktop' && host.available(diagnostics) && (
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? '桌面应用日志' : 'Desktop logs'}</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      const result = await host.invoke(diagnostics, 'openLogs');
+                      if (!result.ok) pushToast(isZh ? '无法打开日志文件夹。' : 'Unable to open the logs folder.', 'error');
+                    }}
+                  >
+                    {isZh ? '打开日志文件夹' : 'Open logs folder'}
+                  </Button>
+                </div>
+              )}
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div>

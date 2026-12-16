@@ -66,10 +66,11 @@ if (!singleLock) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
+let shutdown: ReturnType<typeof createShutdown>;
 const diagnostics = startDiagnostics({
   logs, crashDumps, dist: srcDir, channel: candidate ? 'candidate-' + API_ENV : 'stable',
   config: resolveDesktopConfigPath({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env }),
-  zh: usesChinese, window: () => mainWindow, origin: () => sidecarAppUrl, stopping: () => shutdown.active,
+  zh: usesChinese, window: () => mainWindow, origin: () => sidecarAppUrl, stopping: () => shutdown?.active ?? false,
   archive: client => sidecar.archive(client),
 });
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
@@ -177,7 +178,7 @@ async function drainPendingBundleImports(): Promise<void> {
 const updateTracking = app.isPackaged && !candidate
   ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
   : undefined;
-const shutdown = createShutdown(
+shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', usesChinese()

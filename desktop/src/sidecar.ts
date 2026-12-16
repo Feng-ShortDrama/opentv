@@ -309,7 +309,10 @@ export class DesktopSidecarManager {
     this.child = child;
 
     const log = this.diagnostics?.logger;
-    log?.previous('sidecar');
+    if (!this.packaged) {
+      child.stdout?.pipe(process.stderr, { end: false });
+      child.stderr?.pipe(process.stderr, { end: false });
+    }
     log?.log('sidecar', 'info', 'spawn');
     child.on('message', message => this.diagnostics?.message(message));
     child.stdout?.on('data', chunk => log?.output('sidecar', 'info', chunk.toString('utf8')));

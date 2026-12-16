@@ -1,4 +1,4 @@
-import { app, crashReporter, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
+import { app, crashReporter, dialog, ipcMain, shell, type BrowserWindow, type MessageBoxOptions, type SaveDialogOptions } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import { mkdirSync, watchFile, unwatchFile } from 'node:fs';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../
 import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
 import { DesktopLogger } from './logger.ts';
 import { createReporter, endpoints, type Role } from './sentry.ts';
-import { readRecord } from './session-health.ts';
+import { readRecord } from './sentry-session.ts';
 
 declare const __OPENTV_SENTRY_DSN__: string;
 declare const __OPENTV_NATIVE_REPORTS__: boolean;
@@ -94,6 +94,16 @@ export function startDiagnostics(options: {
     reporter.capture(role, reason, fault, id, fatal);
   }
 
+  function showMessage(message: MessageBoxOptions) {
+    const win = options.window();
+    return win && !win.isDestroyed() ? dialog.showMessageBox(win, message) : dialog.showMessageBox(message);
+  }
+
+  function showSaveDialog(save: SaveDialogOptions) {
+    const win = options.window();
+    return win && !win.isDestroyed() ? dialog.showSaveDialog(win, save) : dialog.showSaveDialog(save);
+  }
+
   async function exportArchive(client?: unknown) {
     if (exporting) return;
     exporting = true;
@@ -102,7 +112,7 @@ export function startDiagnostics(options: {
       const incident = marker?.incidentId ?? id;
       let includeMemory = false;
       if (dumps(crashDumps).length) {
-        const choice = await dialog.showMessageBox({
+        const choice = await showMessage({
           type: 'info', message: cn ? '是否包含原始崩溃转储？' : 'Include raw crash dumps?',
           detail: cn ? '转储可能含账号凭据和项目内容。仅通过私密渠道发送给支持人员。'
             : 'Memory may contain credentials and project content. Share dumps only with support in private.',
@@ -112,7 +122,7 @@ export function startDiagnostics(options: {
         if (choice.response === 2) return;
         includeMemory = choice.response === 1;
       }
-      const result = await dialog.showSaveDialog({
+      const result = await showSaveDialog({
         defaultPath: 'OpenDesign-TV-' + incident + (includeMemory ? '-private' : '') + '.zip',
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
       });
@@ -131,13 +141,19 @@ export function startDiagnostics(options: {
     }
   }
 
-  async function recovery(startup: boolean) {
+  let recovering: Promise<void> | undefined;
+  function recovery(startup: boolean) {
+    return recovering ??= showRecovery(startup).finally(() => { recovering = undefined; });
+  }
+
+  async function showRecovery(startup: boolean) {
     const cn = zh();
-    const result = await dialog.showMessageBox({
+    const result = await showMessage({
       type: 'info', title: 'OpenDesign TV',
       message: startup ? (cn ? '无法启动 OpenDesign TV' : 'Unable to start OpenDesign TV')
         : (cn ? '应用进程意外退出' : 'An application process stopped unexpectedly'),
-      detail: (cn ? '诊断编号 ' : 'Incident ID ') + id,
+      detail: (cn ? '诊断编号 ' : 'Incident ID ') + id + (startup ? '' : cn
+        ? '\n请退出并重新打开 OpenDesign TV。' : '\nQuit and restart OpenDesign TV to continue.'),
       buttons: cn ? ['关闭', '导出诊断包…', '打开日志文件夹'] : ['Close', 'Export Diagnostics…', 'Open Logs Folder'],
       defaultId: 0, cancelId: 0,
     });
@@ -158,12 +174,12 @@ export function startDiagnostics(options: {
   process.on('uncaughtException', uncaught);
   process.on('unhandledRejection', rejection);
   app.on('render-process-gone', (_event, contents, details) => {
-    if (options.stopping() || details.reason === 'clean-exit') return;
+    if (options.stopping() || details.reason === 'clean-exit' || details.reason === 'killed') return;
     capture('renderer', details.reason, null, true, details.exitCode);
     if (contents === options.window()?.webContents) void recovery(false);
   });
   app.on('child-process-gone', (_event, details) => {
-    if (options.stopping() || details.reason === 'clean-exit') return;
+    if (options.stopping() || details.reason === 'clean-exit' || details.reason === 'killed') return;
     capture(details.type === 'GPU' ? 'gpu' : 'child', details.reason, null, true, details.exitCode);
   });
   app.on('will-quit', () => {
@@ -185,18 +201,20 @@ export function startDiagnostics(options: {
   let lastError = 0;
   let sidecarFault = false;
   return {
-    logger, exportArchive, openLogs,
+    logger, incidentId: id, exportArchive, openLogs,
     sidecar: {
       logger,
       message(message: unknown) {
-        const entry = message as { type: string; reason: string; fault: unknown; scope: string; category: string; status: number };
+        const entry = message as { type: string; reason: string; fault: unknown; scope: string; category: string; status?: number };
         if (message === 'opentv:consent-changed') refreshConsent();
         if (entry?.type === 'fault' && sidecarFaults.some(reason => reason === entry.reason)) {
           sidecarFault = true;
           capture('sidecar', entry.reason, entry.fault);
         }
         if (entry?.type === 'diagnostic' && /^[a-z_]{1,24}$/.test(entry.scope) && /^[a-z_]{1,32}$/.test(entry.category)) {
-          logger.log('sidecar', 'warn', entry.scope, { category: entry.category, status: Number(entry.status) });
+          logger.log('sidecar', 'warn', entry.scope, {
+            category: entry.category, status: Number.isInteger(entry.status) ? entry.status : undefined,
+          });
         }
       },
       exited(code: number | null, signal: NodeJS.Signals | null) {

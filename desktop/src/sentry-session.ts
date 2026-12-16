@@ -31,7 +31,7 @@ export function sessionHealth(dir: string, release: string, channel: string, sen
       const prev = readRecord(file);
       const did = uuid.test(prev?.did) ? prev.did : randomUUID();
       if (uuid.test(prev?.sid) && Number.isFinite(Date.parse(prev.started)) &&
-          /^opendesign-tv-desktop@\d+\.\d+\.\d+$/.test(prev.release) && prev.channel === channel) {
+          /^opendesign-tv-desktop@\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]{1,64})?$/.test(prev.release) && prev.channel === channel) {
         const crashed = prev.crashed || (!prev.end && hasDump(Date.parse(prev.started)));
         send({
           sid: prev.sid, did, init: false, started: new Date(prev.started).toISOString(),

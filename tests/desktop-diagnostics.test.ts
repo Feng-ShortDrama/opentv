@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import { createDesktopArchive, gpuSnapshot, incidentId, sidecarArchive } from '../desktop/src/diagnostics.ts';
-import { DesktopLogger, logFiles } from '../desktop/src/logger.ts';
+import { DesktopLogger, logFiles, redactDesktopText } from '../desktop/src/logger.ts';
 import { faultSummary, validatedFault } from '../shared/desktop-fault.ts';
 
 function fixture(t: TestContext) {
@@ -89,4 +89,49 @@ test('only known packaged locations survive the fault boundary', () => {
   const summary = validatedFault(faultSummary(error), { 'main.mjs': 'id' });
   assert.deepEqual(summary, { name: 'TypeError', locations: [{ file: 'main.mjs', line: 13, column: 5 }] });
   assert.deepEqual(validatedFault({ name: 'private', locations: [null, { file: 'constructor' }] }, {}), { name: 'Error', locations: [] });
+});
+
+test('fallback redaction covers prefixed credentials on disk and in archived legacy logs', async t => {
+  const logs = fixture(t);
+  const lines = [
+    'access_token=private', '"openai_api_key": "private"', 'client_secret=private',
+    "client-secret: private", 'secret=private', 'Basic private', 'sk_live_private', 'AKIAprivate',
+    'Authorization: Bearer private', 'api-key=private', 'set-cookie: private',
+  ];
+  for (const line of lines) assert.doesNotMatch(redactDesktopText(line), /private/);
+  writeFileSync(join(logs, 'sidecar.previous.log'), ['listening', ...lines].join('\n'));
+  const zip = await JSZip.loadAsync(await createDesktopArchive({
+    logs, crashDumps: logs, incidentId: incidentId(), channel: 'stable', version: '1.0.0', includeMemory: false,
+  }));
+  const text = await zip.file('logs/sidecar.previous.log')!.async('string');
+  assert.match(text, /listening/);
+  assert.doesNotMatch(text, /private/);
+});
+
+test('output keeps only known Error codes and detects the listening line inside a chunk', t => {
+  const logs = fixture(t);
+  const logger = new DesktopLogger(logs);
+  logger.updater.error(Object.assign(new Error('private'), { code: 'ENOSPC' }));
+  logger.updater.error(new Error('EACCES private'));
+  logger.output('sidecar', 'info', 'private\nOpenTV server listening on http://127.0.0.1:41730\n');
+  const updater = readFileSync(join(logs, 'updater.log'), 'utf8');
+  assert.match(updater, /ENOSPC/);
+  assert.match(updater, /EACCES/);
+  assert.doesNotMatch(updater, /private/);
+  const sidecar = readFileSync(join(logs, 'sidecar.log'), 'utf8');
+  assert.match(sidecar, /listening/);
+  assert.doesNotMatch(sidecar, /private|41730/);
+});
+
+test('a candidate session closes against its original prerelease version', async t => {
+  const { sessionHealth } = await import('../desktop/src/sentry-session.ts');
+  const dir = fixture(t);
+  const release = 'opendesign-tv-desktop@0.1.3-rc.1';
+  const first = sessionHealth(dir, release, 'candidate-prod', () => {});
+  first.start(() => false);
+  first.end();
+  const events: object[] = [];
+  sessionHealth(dir, 'opendesign-tv-desktop@0.1.3', 'candidate-prod', item => events.push(item)).start(() => false);
+  assert.equal(events.length, 2);
+  assert.partialDeepStrictEqual(events[0], { status: 'exited', attrs: { release } });
 });

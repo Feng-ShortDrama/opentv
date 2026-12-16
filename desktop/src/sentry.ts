@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Fault } from '../../shared/desktop-fault.ts';
-import { persist, readRecord, sessionHealth } from './session-health.ts';
+import { persist, readRecord, sessionHealth } from './sentry-session.ts';
 
 export function endpoints(dsn: string) {
   try {

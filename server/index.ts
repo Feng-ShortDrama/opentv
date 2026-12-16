@@ -4021,15 +4021,15 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
       if (process.env.OPENTV_DESKTOP_APP === '1' && process.connected) {
         process.on('message', message => {
           if (message === 'opentv:shutdown') void shutdown();
-          else void desktopRequest(handle.app, message);
+          else void desktopRequest(handle.port, message);
         });
         process.once('disconnect', shutdown);
       }
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })
-    .catch((err) => {
-      desktopFault('startup_failed', err);
+    .catch(async (err) => {
+      await desktopFault('startup_failed', err);
       console.error('Failed to start OpenTV server:', err);
       process.exit(1);
     });

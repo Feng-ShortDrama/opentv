@@ -15,6 +15,7 @@ interface Preload {
   insetLeft?: number;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  openLogsDir?: () => Promise<void>;
   exportDiagnostics?: (client?: unknown) => Promise<void>;
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
@@ -107,10 +108,11 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
-  const { exportDiagnostics, rendererError } = desktop ?? {};
-  if (exportDiagnostics && rendererError) providers.push({
+  const { exportDiagnostics, rendererError, openLogsDir } = desktop ?? {};
+  if (exportDiagnostics && rendererError && openLogsDir) providers.push({
     id: diagnostics,
     methods: {
+      openLogs: async () => hostOk(await openLogsDir()),
       export: async ({ client }) => hostOk(await exportDiagnostics(client)),
       error: async ({ reason, fault }) => hostOk(await rendererError(reason, fault)),
     },

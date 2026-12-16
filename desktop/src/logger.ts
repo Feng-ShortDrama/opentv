@@ -14,18 +14,20 @@ export const logFiles = [
 
 export function redactDesktopText(text: string) {
   const sanitized = text.replace(/(?:https?|file):\/\/\S+|(?:[A-Za-z]:)?[/\\][^\r\n]*/gi, '[path]')
-    .replace(/\b(?:authorization|cookie|set-cookie|password|api[_-]?key|token|prompt|dialogue|script)\b["']?\s*[:=].*/gi, '[redacted]')
-    .replace(/\b(?:Bearer\s+|sk-|eyJ|gh[pousr]_|github_pat_)\S+/gi, '[redacted]');
+    .replace(/(?<![a-z0-9_-])[a-z0-9_-]*?(?:authorization|cookie|password|secret|api[_-]?key|token|prompt|dialogue|script)\b["']?\s*[:=].*/gi, '[redacted]')
+    .replace(/\b(?:Bearer\s+|Basic\s+|sk[-_]|eyJ|gh[pousr]_|github_pat_|AKIA)\S+/gi, '[redacted]');
   return sanitized.includes('@') ? sanitized.replace(/\S{1,128}@\S+/g, '[email]') : sanitized;
 }
 
 // Process output can contain arbitrary scripts, multi-line prompts and split credentials.
 // Project it to known signals before writing anything, even in debug mode.
 function signal(value: unknown) {
-  const text = typeof value === 'string' ? value.slice(0, 4096) : '';
+  const text = value instanceof Error
+    ? String((value as NodeJS.ErrnoException).code ?? '').slice(0, 64) + ' ' + value.message.slice(0, 4096)
+    : typeof value === 'string' ? value.slice(0, 4096) : '';
   const code = /\b(ENOSPC|EACCES|EPERM|EADDRINUSE|EROFS|EMFILE|ENOENT|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ECONNRESET|ENOMEM)\b/.exec(text);
   if (code) return code[1];
-  if (/^OpenTV server listening/.test(text)) return 'listening';
+  if (/^OpenTV server listening/m.test(text)) return 'listening';
   if (/^Differential download:/.test(text)) return 'differential';
   if (/^Cannot download differentially/.test(text)) return 'full_fallback';
   if (/^Checking for update/.test(text)) return 'checking';
@@ -47,7 +49,7 @@ export class DesktopLogger {
     for (const stream of streams) this.previous(stream);
   }
 
-  previous(stream: Stream) {
+  private previous(stream: Stream) {
     try {
       renameSync(path.join(this.dir, stream + '.log'), path.join(this.dir, stream + '.previous.log'));
     } catch { /* Missing or locked. Keep appending to the original file. */ }

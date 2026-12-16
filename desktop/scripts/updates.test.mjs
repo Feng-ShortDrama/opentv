@@ -565,6 +565,7 @@ describe('desktop update entry points', () => {
     let activate;
     let toast;
     let sidecarDir;
+    let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: {}, getURL: () => 'http://localhost/',
@@ -652,7 +653,7 @@ describe('desktop update entry points', () => {
       electron,
       './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
-        constructor(options) { sidecarDir = options.projectsDir; }
+        constructor(options) { sidecarDir = options.projectsDir; sidecarDiagnostics = options.diagnostics; }
         async stop() { actions.push('stop'); }
         async start() { return { appUrl: 'http://localhost' }; }
       } },
@@ -664,6 +665,7 @@ describe('desktop update entry points', () => {
       },
     };
     const runtime = Object.assign(new EventEmitter(), { platform, versions: {}, env, argv: [] });
+    const rethrows = [];
     for (const entry of ['preload', 'observability', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
@@ -673,7 +675,8 @@ describe('desktop update entry points', () => {
       });
       const module = {};
       runInNewContext(code, {
-        module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout, setImmediate,
+        module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout,
+        setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
       });
       mocks['./' + entry + '.ts'] = module.exports;
     }
@@ -683,7 +686,7 @@ describe('desktop update entry points', () => {
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
-      electron, logs: paths.get('logs'),
+      electron, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
@@ -713,6 +716,65 @@ describe('desktop update entry points', () => {
     const marker = JSON.parse(await readFile(path.join(logs, 'crash-marker.json'), 'utf8'));
     assert.equal(marker.incidentId, electron.crashOptions.globalExtra['sentry[tags][incident_id]']);
     assert.equal(marker.role, 'gpu');
+  });
+
+  test('known network noise is ignored and fatal exceptions rethrow only after removing the handler', async t => {
+    const { runtime, rethrows, logs } = await desktopFixture(t, 'linux', false);
+    runtime.emit('uncaughtException', new Error('setTypeOfService EINVAL'));
+    assert.equal(rethrows.length, 0);
+    assert.equal(runtime.listenerCount('uncaughtException'), 1);
+    const fatal = new Error('private');
+    runtime.emit('uncaughtException', fatal);
+    assert.equal(runtime.listenerCount('uncaughtException'), 0);
+    assert.equal(rethrows.length, 1);
+    assert.throws(rethrows[0], error => error === fatal);
+    const log = await readFile(path.join(logs, 'main.log'), 'utf8');
+    assert.match(log, /uncaught_exception/);
+    assert.doesNotMatch(log, /private|EINVAL/);
+  });
+
+  test('killed processes leave no marker and simultaneous crashes share one recovery dialog', async t => {
+    const { electron, logs, event, sidecarDiagnostics } = await desktopFixture(t, 'win32', false);
+    const pending = Promise.withResolvers();
+    const shown = [];
+    electron.dialog.showMessageBox = (win, options) => {
+      shown.push({ win, options });
+      return pending.promise;
+    };
+    const rendererGone = reason => electron.app.emit('render-process-gone', {}, event.sender, { reason, exitCode: 1 });
+    for (const reason of ['clean-exit', 'killed']) {
+      rendererGone(reason);
+      electron.app.emit('child-process-gone', {}, { reason, type: 'GPU', exitCode: 1 });
+    }
+    assert.equal(shown.length, 0);
+    await assert.rejects(readFile(path.join(logs, 'crash-marker.json')), { code: 'ENOENT' });
+    rendererGone('crashed');
+    sidecarDiagnostics.exited(1, null);
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].win.webContents, event.sender);
+    assert.match(shown[0].options.detail, /restart/i);
+    assert.ok(shown[0].options.detail.includes(electron.crashOptions.globalExtra['sentry[tags][incident_id]']));
+    pending.resolve({ response: 0 });
+    await new Promise(resolve => setImmediate(resolve));
+    rendererGone('oom');
+    assert.equal(shown.length, 2);
+  });
+
+  test('Windows logs IPC uses a fixed path and sidecar events omit absent HTTP status', async t => {
+    const { electron, event, bridge, logs, handlers, sidecarDiagnostics } = await desktopFixture(t, 'win32', false);
+    const opened = [];
+    electron.shell = { async openPath(target) { opened.push(target); return ''; } };
+    await handlers.get('opentv:open-logs-dir')({ ...event, senderFrame: {} });
+    await bridge.openLogsDir('ignored');
+    assert.deepEqual(opened, [logs]);
+    for (const scope of ['job', 'mcp', 'template_sync', 'pricing_sync', 'remake']) {
+      sidecarDiagnostics.message({ type: 'diagnostic', scope, category: 'runtime' });
+    }
+    sidecarDiagnostics.message({ type: 'diagnostic', scope: 'http', category: 'runtime', status: 502 });
+    const text = await readFile(path.join(logs, 'sidecar.log'), 'utf8');
+    assert.doesNotMatch(text, /"status":null/);
+    assert.match(text, /"status":502/);
+    assert.equal(text.match(/"category":"runtime"/g).length, 6);
   });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
@@ -1057,4 +1119,41 @@ test('quit and update start shutdown only after approval, reload approval expire
   assert.equal(f.veto(), false);
   f.shutdown();
   assert.equal(f.veto(), true);
+});
+
+test('only development sidecars mirror stdout and stderr, and restarts retain the previous launch', async t => {
+  const { DesktopLogger } = await import('../src/logger.ts');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-sidecar-logs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server', 'index.mjs'), `
+    import { createServer } from 'node:http';
+    createServer((_req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1', () => {
+      console.log('OpenTV server listening private-stdout');
+      console.error('ENOSPC private-stderr');
+    });
+    process.on('message', () => process.exit(0));
+  `);
+  const logger = new DesktopLogger(root);
+  await writeFile(path.join(root, 'sidecar.previous.log'), 'prior launch');
+  const mirrored = [];
+  const write = process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    if (!String(chunk).includes('private-')) return write(chunk, ...args);
+    mirrored.push(String(chunk).trim());
+    return true;
+  });
+  for (const packaged of [true, false]) {
+    const manager = new DesktopSidecarManager({
+      appRoot: root, projectsDir: root, preferredPort: 0, packaged,
+      diagnostics: { logger, message() {}, exited: assert.fail },
+    });
+    try { await manager.start(); } finally { await manager.stop(); }
+    assert.deepEqual(mirrored.sort(), packaged ? [] : ['ENOSPC private-stderr', 'OpenTV server listening private-stdout']);
+  }
+  assert.equal(await readFile(path.join(root, 'sidecar.previous.log'), 'utf8'), 'prior launch');
+  const log = await readFile(path.join(root, 'sidecar.log'), 'utf8');
+  assert.match(log, /ENOSPC/);
+  assert.match(log, /listening/);
+  assert.doesNotMatch(log, /private/);
 });
