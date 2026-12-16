@@ -289,8 +289,8 @@
   width: 34px;
   height: 34px;
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
+  background: var(--otv-surface-3);
+  color: var(--otv-text-1);
   flex-shrink: 0;
 }
 
