@@ -1,12 +1,11 @@
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
 import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup } from '../../shared/storage.ts';
 import { createInventory } from './storage.ts';
-import { findActivation, parseLink, type Activation } from './activation.ts';
+import { bundleBody, findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,12 +133,10 @@ async function drainActivations(): Promise<void> {
           await navigateTo(mainWindow, activation.route);
           continue;
         }
-        const filePath = activation.file;
-        const bytes = await readFile(filePath);
         const res = await fetch(`${sidecarAppUrl}/api/projects/import?wait=1`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/zip' },
-          body: new Uint8Array(bytes),
+          body: await bundleBody(activation.file),
         });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);

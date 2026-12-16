@@ -1,4 +1,5 @@
-import { lstatSync } from 'node:fs';
+import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
+import { lstatSync, openAsBlob } from 'node:fs';
 import path from 'node:path';
 
 export type Activation = { route: string } | { file: string };
@@ -24,4 +25,12 @@ export function findActivation(args: string[], candidate: boolean, cwd = process
       // A removable volume or another user's file can be inaccessible.
     }
   }
+}
+
+// Use a file-backed body so a large archive does not require two in-memory
+// copies in the main process. Node rejects a read if the file changes.
+export async function bundleBody(file: string) {
+  const body = await openAsBlob(file, { type: 'application/zip' });
+  if (body.size > MAX_ARCHIVE_BYTES) throw new Error('ZIP > 512 MiB');
+  return body;
 }

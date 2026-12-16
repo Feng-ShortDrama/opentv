@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '../server/mcp/runtime-state.ts';
-import { findActivation, parseLink } from '../desktop/src/activation.ts';
+import { bundleBody, findActivation, parseLink } from '../desktop/src/activation.ts';
 import { createInventory, storageLayout } from '../desktop/src/storage.ts';
 import { pruneCache, readLogTail, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
@@ -42,6 +42,18 @@ test('activation permits only channel-local canvas and preview routes', async t 
     assert.deepEqual(findActivation(['--', name], false, cwd), name === 'a.zip' ? undefined : { file });
     assert.equal(findActivation(['opendesign-tv://open?project=x%0a', name], false, cwd), undefined);
   }
+});
+
+test('desktop imports use a file-backed ZIP and reject oversized archives before upload', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bundle-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'project.odtv');
+  await writeFile(file, 'small');
+  const body = await bundleBody(file);
+  assert.equal(body.type, 'application/zip');
+  assert.equal(await body.text(), 'small');
+  await truncate(file, 512 * 1024 * 1024 + 1);
+  await assert.rejects(bundleBody(file), /512 MiB/);
 });
 
 async function fixture(t: TestContext) {

@@ -1,3 +1,4 @@
+import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { createReadStream, existsSync } from 'node:fs';
@@ -34,7 +35,7 @@ import {
   readProjectFile,
 } from './schema.ts';
 
-export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024; // 512 MB
+export { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 
 function isSafeArchiveRelativePath(rel: string): boolean {
   if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
