@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { Hono, type Context } from 'hono';
+import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { checkSize, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
@@ -14,6 +15,7 @@ import { cutToNextSchema } from './shot-continuity.ts';
 import { RemakeService, type UploadedFilePayload } from './service.ts';
 import { extractRequestTrackingContext, type OpenTvTracker } from '../tracking.ts';
 export interface RegisterRemakeRoutesOptions {
+  hosted?: boolean;
   store: ProjectStore;
   providers: ProviderService;
   remakeService?: RemakeService;
@@ -246,11 +248,6 @@ const buildAdaptWorkflowSchema = z.object({
   draft: adaptDraftPayloadSchema.optional(),
 }).strict();
 
-function loopback(host: string) {
-  const match = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i.exec(host);
-  return !!match && (!match[1] || (Number(match[1]) > 0 && Number(match[1]) <= 65535));
-}
-
 function mediaType(c: Context) {
   return c.req.header('content-type')?.split(';', 1)[0].trim().toLowerCase();
 }
@@ -298,13 +295,13 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
   });
   // Reject untrusted writes before buffering even a chunked upload.
   api.use('*', async (c, next) => {
-    if (!['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method)) return next();
-    if (!loopback(c.req.header('host') ?? '')) {
+    if (opts.hosted || !['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method)) return next();
+    if (!loopbackPort(c.req.header('host') ?? '')) {
       return c.json({ error: 'Expected a loopback host.', code: 'FORBIDDEN_HOST' }, 403);
     }
     const origin = c.req.header('origin');
     if (c.req.header('sec-fetch-site')?.toLowerCase() === 'cross-site' ||
-        (origin !== undefined && !loopback(/^https?:\/\/(.+)$/i.exec(origin)?.[1] ?? ''))) {
+        (origin !== undefined && !loopbackPort(/^https?:\/\/(.+)$/i.exec(origin)?.[1] ?? ''))) {
       return c.json({ error: 'Expected a local origin.', code: 'FORBIDDEN_ORIGIN' }, 403);
     }
     return next();

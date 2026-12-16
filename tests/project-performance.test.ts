@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import JSZip from 'jszip';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { ProjectWatcher } from '../server/projects/watcher.ts';
 import { importProjectZip } from '../server/projects/archive.ts';

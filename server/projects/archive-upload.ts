@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import busboy from 'busboy';
+import { mediaType } from '../request-guard.ts';
 
 export class ArchiveTooLarge extends Error {
   constructor() { super('Archive exceeds maximum allowed size'); }
@@ -23,10 +24,10 @@ function limitBytes(limit: number) {
 // pipeline instead, including multipart overhead and unrecognized fields.
 export async function receiveArchive(request: Request, maxBytes: number, incoming?: Readable) {
   const type = request.headers.get('content-type') ?? '';
-  const multipart = /^multipart\/form-data/i.test(type);
+  const multipart = mediaType(request) === 'multipart/form-data';
   const limit = maxBytes + (multipart ? 1024 * 1024 : 0);
   if (Number(request.headers.get('content-length')) > limit) throw new ArchiveTooLarge();
-  if (!incoming && !request.body) throw new Error('Missing ZIP body');
+  if (!incoming?.iterator && !request.body) throw new Error('Missing ZIP body');
   const directory = await mkdtemp(path.join(tmpdir(), 'opentv-import-'));
   const file = path.join(directory, 'bundle.zip');
   const dispose = () => rm(directory, { recursive: true, force: true, maxRetries: 3 });
@@ -37,7 +38,7 @@ export async function receiveArchive(request: Request, maxBytes: number, incomin
     // The Node adapter's toWeb(incoming) counts chunks with a byte-sized
     // high water mark. Read the native iterator to preserve backpressure.
     // Let the adapter drain rejected uploads after sending the 413 response.
-    const input = incoming
+    const input = incoming?.iterator
       ? incoming.iterator({ destroyOnReturn: false })
       : Readable.fromWeb(request.body as import('node:stream/web').ReadableStream<Uint8Array>);
     const options = { signal: request.signal };
