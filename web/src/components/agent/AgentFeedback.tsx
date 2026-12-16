@@ -1,6 +1,7 @@
 import { safeRechargeUrl } from '@shared/link-billing';
 import { external, getHost } from '@/host';
 import { getTranslations } from '@/i18n';
+import { workspaceUnavailable } from '@/i18n/pricing';
 import { Button } from 'open-design-ui/button';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
 import type { AgentTurnError } from '@shared/types';
@@ -41,6 +42,7 @@ export function AgentErrorNotice({ error }: { error: AgentTurnError }) {
   if (error.code === 'rate_limited') {
     return <div role="alert">{copy.slow}</div>;
   }
+  if (error.code === 'workspace_unavailable') return <div role="alert">{workspaceUnavailable[locale]}</div>;
   if (error.code === 'model_unavailable') {
     return <div role="alert">{copy.model}</div>;
   }

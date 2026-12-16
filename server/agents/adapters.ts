@@ -17,6 +17,7 @@ import type {
   AgentUsage,
 } from '../../shared/agent-types.ts';
 import {
+  classifyAgentErrorCode,
   buildUnifiedDiffPreview,
   CANVAS_EDIT_DECLINED,
   classifyAgentTool,
@@ -255,6 +256,15 @@ function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
   ];
 }
 
+function codexNeedsLogin(message: unknown): boolean {
+  return typeof message === 'string' && (
+    classifyAgentErrorCode(message) === 'AUTH_ERROR' ||
+    /\b(?:not signed in|run [`'"]?codex login|token (?:has )?expired)\b/i.test(message)
+  );
+}
+
+const CODEX_LOGIN_REQUIRED = 'Codex is not logged in. Run codex login in your terminal.';
+
 export async function runCodexTurnAdapter(opts: {
   bin: string;
   cwd: string;
@@ -280,6 +290,7 @@ export async function runCodexTurnAdapter(opts: {
     if (opts.signal.aborted || appServerStartedTurn) {
       throw error;
     }
+    if (error instanceof Error && codexNeedsLogin(error.message)) throw new Error(CODEX_LOGIN_REQUIRED);
     // Fallback cleanly to `codex exec --json` if app-server fails before turn begins
     await runCodexExecJsonTurn(opts);
   }
@@ -665,7 +676,7 @@ async function runCodexAppServerTurn(
       if (method === 'turn/completed') {
         const turnErr = p.turn?.error?.message || (typeof p.error === 'string' ? p.error : undefined);
         if (turnErr || p.turn?.status === 'failed') {
-          fail(new Error(turnErr || 'Codex turn failed'));
+          fail(new Error(codexNeedsLogin(turnErr) ? CODEX_LOGIN_REQUIRED : turnErr || 'Codex turn failed'));
           return;
         }
         finish();
@@ -861,6 +872,8 @@ async function runCodexExecJsonTurn(opts: {
     );
     let settled = false;
     let stderr = '';
+    let turnFailed = false;
+    let loginRequired = false;
     const msgId = randomUUID();
     let finalText = '';
     const toolStartedAt = new Map<string, number>();
@@ -896,7 +909,12 @@ async function runCodexExecJsonTurn(opts: {
         return;
       }
       queue = queue.then(async () => {
-        if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
+        // Only protocol failures describe the session. Tool output and replies
+        // may quote login errors from unrelated programs.
+        if (ev.type === 'turn.failed' || ev.type === 'error') {
+          turnFailed ||= ev.type === 'turn.failed';
+          loginRequired ||= codexNeedsLogin(ev.error?.message ?? ev.error ?? ev.message);
+        } else if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
           await opts.callbacks.onThreadId(ev.thread_id);
         } else if (ev.type === 'item.started' && ev.item) {
           const item = ev.item;
@@ -973,9 +991,13 @@ async function runCodexExecJsonTurn(opts: {
       void queue.then(() => {
         if (settled) return;
         settled = true;
-        if (code && code !== 0 && !finalText.trim()) {
+        if (turnFailed || (code && !finalText.trim())) {
+          if (loginRequired || codexNeedsLogin(stderr)) {
+            reject(agentExitError(CODEX_LOGIN_REQUIRED, code));
+            return;
+          }
           const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          reject(agentExitError(msg || `Codex exited (${code})`, code));
+          reject(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${code})`), code));
         } else {
           resolve();
         }

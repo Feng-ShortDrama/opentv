@@ -4,11 +4,10 @@ import { ChevronRight, Image as ImageIcon, Maximize2 } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
-import { api } from '@/api/client';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
 import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
-import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { useMediaPreviewUrl } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
@@ -25,11 +24,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
 
   const output = nodeData.outputAssets?.[0];
-  const imgUrl = output
-    ? api.getAssetFileUrl(activeProjectId, output)
-    : nodeData.uploadState === 'uploading'
-      ? (getUploadPreviewUrl(id) ?? '')
-      : '';
+  const { url: imgUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
   const eyebrowRight =
     output?.width && output?.height ? `${output.width} × ${output.height}` : undefined;
 
@@ -104,6 +99,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     <NodeFrame
       id={id}
       nodeType="image"
+      retryPreview={retryPreview}
       data={nodeData}
       selected={selected}
       onPreview={imgUrl ? preview : undefined}

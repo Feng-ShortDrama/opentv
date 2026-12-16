@@ -993,3 +993,16 @@
   object-fit: cover;
   flex-shrink: 0;
 }
+
+/* Collapse bottom-bar auto-layout label on narrow canvas stages so controls never crowd. */
+@container canvas-stage (max-width: 640px) {
+  .otv-bar-layout-label {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .otv-workspace[data-agent-open='true'] .otv-bar-layout-label {
+    display: none;
+  }
+}
