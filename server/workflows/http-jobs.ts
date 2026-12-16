@@ -10,6 +10,7 @@ import { AgentImportError } from '../agents/turn-policy.ts';
 import { AgentTurnError } from '../agents/turn-error.ts';
 import { AgentTurnNotSavedError, SessionCanvasMismatchError, SessionProviderMismatchError, StaleAgentSelectionError, TurnInProgressError } from '../agents/runtime.ts';
 import { AgentSettingsConflict } from '../agents/turn-decisions.ts';
+import { MissingArchiveAssetsError } from '../projects/archive.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
@@ -23,6 +24,9 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
   if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
   if (error instanceof AgentSettingsConflict) return { status: 409, code: 'agent_settings_conflict' };
   if (error instanceof StaleAgentSelectionError) return { status: 409, code: 'stale_agent_selection' };
+  if (error instanceof MissingArchiveAssetsError) {
+    return { status: 409, code: 'missing_archive_assets', missingAssets: error.missingAssets };
+  }
   if (error instanceof CanvasRevisionConflictError) {
     return {
       status: 409, code: error.code,

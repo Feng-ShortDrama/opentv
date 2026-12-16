@@ -8,9 +8,12 @@ import JSZip from 'jszip';
 import type {
   AgentSession,
   AssetItem,
+  AssetRef,
   CanvasDocument,
+  MissingArchiveAsset,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { isExternalAssetUrl, isSafeRelativeAssetPath } from '../../shared/asset-urls.ts';
 import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './session-files.ts';
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
@@ -113,12 +116,62 @@ async function archiveSerializer(projectRoot: string) {
   return (value: unknown) => JSON.stringify(value, redact, 2);
 }
 
+export class MissingArchiveAssetsError extends Error {
+  readonly missingAssets: MissingArchiveAsset[];
+
+  constructor(missingAssets: MissingArchiveAsset[]) {
+    super('Project bundle is missing referenced files. Restore them and retry.');
+    this.missingAssets = missingAssets;
+  }
+}
+
+// Compare the exact canvas snapshot with ZIP entries, never the (possibly stale)
+// asset index. Neither a dangling symlink nor a hidden file is packaged.
+function checkCanvasAssets(
+  canvas: CanvasDocument,
+  hasFile: (relativePath: string) => boolean,
+  missing: MissingArchiveAsset[],
+  importing = false,
+) {
+  for (const { id, data } of canvas.nodes) {
+    const paths = new Set<string>();
+    const check = (path?: string) => {
+      if (path && isSafeRelativeAssetPath(path) && path.startsWith('assets/') && !hasFile(path)) paths.add(path);
+    };
+    const checkRef = (ref: AssetRef) => {
+      if (!ref.sourceProjectId && !isExternalAssetUrl(ref.url)) check(ref.relativePath);
+    };
+    data.inputAssets?.forEach(checkRef);
+    data.outputAssets?.forEach(checkRef);
+    const stage = data.stage3d;
+    check(stage?.glbRelativePath);
+    check(stage?.backdropImagePath);
+    stage?.props?.forEach(prop => check(prop.glbRelativePath));
+    stage?.cameras?.forEach(cam => {
+      if (!isExternalAssetUrl(cam.lastCaptureUrl)) check(cam.lastCapturePath);
+    });
+    stage?.snapshots?.forEach(snap => check(snap.assetPath));
+    check(data.editorTimeline?.lastRenderedAssetPath);
+    data.editorTimeline?.clips?.forEach(clip => check(clip.assetPath));
+
+    // Keep the reference and index so Locate original can restore the file.
+    // A missing historical take alone does not invalidate the current result.
+    if (importing && paths.size && data.status === 'completed') data.status = 'idle';
+    data.takeHistory?.forEach(take => take.outputAssets?.forEach(checkRef));
+    for (const relativePath of paths) {
+      missing.push({
+        canvasId: canvas.id, canvasName: canvas.name, nodeId: id, nodeLabel: data.label, relativePath,
+      });
+    }
+  }
+}
+
 async function addDirectoryToZip(
   zipFolder: JSZip,
   projectRoot: string,
   relPrefix: string,
   serialize: (value: unknown) => string,
-  canvasFiles?: Set<string>,
+  canvases?: { files: Set<string>; missing: MissingArchiveAsset[] },
 ): Promise<void> {
   const absDir = path.join(projectRoot, relPrefix);
   if (!existsSync(absDir)) return;
@@ -130,16 +183,17 @@ async function addDirectoryToZip(
     const full = path.join(absDir, entry.name);
     const rel = `${relPrefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      await addDirectoryToZip(zipFolder, projectRoot, rel, serialize, canvasFiles);
+      await addDirectoryToZip(zipFolder, projectRoot, rel, serialize, canvases);
     } else if (entry.isFile()) {
       if (rel.startsWith('assets/')) {
         // Open each input only as JSZip consumes it, even with thousands of clips.
         zipFolder.file(rel, Readable.from((async function* () {
           yield* createReadStream(full);
         })(), { objectMode: false }));
-      } else if (canvasFiles && (rel.endsWith('.canvas.json') || canvasFiles.has(rel))) {
-        const canvas = await readProjectFile('canvas', full);
-        zipFolder.file(rel, serialize(storedCanvas(canvas)));
+      } else if (canvases && (rel.endsWith('.canvas.json') || canvases.files.has(rel))) {
+        const canvas = storedCanvas(await readProjectFile('canvas', full));
+        checkCanvasAssets(canvas, name => !!zipFolder.file(name), canvases.missing);
+        zipFolder.file(rel, serialize(canvas));
       } else if (rel.startsWith('sessions/') && rel.endsWith('.json')) {
         const session = sessionDocument(await readFile(full));
         if (session !== undefined) zipFolder.file(rel, serialize(session));
@@ -217,14 +271,13 @@ async function projectArchive(store: ProjectStore, projectId: string, mode: Arch
     }
   }
 
-  await addDirectoryToZip(
-    rootFolder,
-    project.rootDir,
-    'canvases',
-    serialize,
-    new Set(project.canvases?.map((ref) => ref.file)),
-  );
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
+  const missingAssets: MissingArchiveAsset[] = [];
+  await addDirectoryToZip(rootFolder, project.rootDir, 'canvases', serialize, {
+    files: new Set(project.canvases?.map((ref) => ref.file)),
+    missing: missingAssets,
+  });
+  if (missingAssets.length) throw new MissingArchiveAssetsError(missingAssets);
   // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
   if (mode === 'backup-with-sessions') {
     await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
@@ -376,8 +429,12 @@ export async function importProjectZip(
   store: ProjectStore,
   zipBuffer: Buffer,
   opts: { name?: string; onProgress?: (percent: number) => void } = {},
-): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
+): Promise<{ project: ProjectMetadata; canvas: CanvasDocument; missingAssets?: MissingArchiveAsset[] }> {
   const { fileMap, parsedMeta, parsedIndex, canvases } = await parseArchiveZip(zipBuffer, opts.onProgress);
+  const missingAssets: MissingArchiveAsset[] = [];
+  for (const canvas of canvases.values()) {
+    checkCanvasAssets(canvas, name => fileMap.has(name), missingAssets, true);
+  }
   const { id: newProjectId, rootDir: destRoot } = await store.reserveImportRoot(parsedMeta.id);
   opts.onProgress?.(70);
   await store.ensureProjectLayout(destRoot);
@@ -462,7 +519,7 @@ export async function importProjectZip(
   if (!info.isFile()) {
     throw new Error('Failed to finalize imported project');
   }
-  return { project: importedMeta, canvas };
+  return { project: importedMeta, canvas, ...(missingAssets.length > 0 && { missingAssets }) };
 }
 
 export async function importCanvasFromZip(

@@ -191,6 +191,14 @@ export interface ScriptShot {
   audioNodeId?: string;
 }
 
+export interface MissingArchiveAsset {
+  canvasId: string;
+  canvasName: string;
+  nodeId: string;
+  nodeLabel: string;
+  relativePath: string;
+}
+
 export interface AssetRef {
   id: string;
   relativePath: string;

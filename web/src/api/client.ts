@@ -26,6 +26,7 @@ import type {
   LocalAgentInfo,
   LocalH3DoctorReport,
   MentionItem,
+  MissingArchiveAsset,
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
@@ -381,14 +382,17 @@ export const api = {
     return { project, canvas };
   },
 
-  async importProjectZip(file: File): Promise<{ project: ProjectMetadata }> {
+  async importProjectZip(file: File): Promise<{ project: ProjectMetadata; missingAssets?: MissingArchiveAsset[] }> {
     const form = new FormData();
     form.append('file', file);
     const data = await requestJob<Record<string, unknown>>('/projects/import', {
       method: 'POST',
       body: form,
     });
-    return { project: unwrap<ProjectMetadata>(data, 'project') };
+    return {
+      project: unwrap<ProjectMetadata>(data, 'project'),
+      missingAssets: Array.isArray(data.missingAssets) ? data.missingAssets : undefined,
+    };
   },
 
   async exportProject(projectId: string, signal?: AbortSignal): Promise<{ downloadUrl: string; filename: string }> {
