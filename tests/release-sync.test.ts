@@ -146,8 +146,15 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       const text = JSON.stringify(card);
       assert.ok(text.includes('Linux 运行 `chmod +x OpenTV-*.AppImage`'));
       assert.equal(text.includes('测试版不自动更新'), prerelease);
-      assert.equal(text.includes('跳过 Apple 公证'), prerelease);
-      assert.equal(text.includes('macOS 已签名并公证'), !prerelease);
+      assert.doesNotMatch(text, /跳过 Apple 公证/);
+      if (prerelease) {
+        assert.match(text, /macOS 测试版默认签名并通过 Apple 公证/);
+        assert.match(text, /拖入「应用程序」后直接打开/);
+        assert.match(text, /仅当发布者确认该包未公证且首次打开被拦截时[^。]*`xattr -dr com\.apple\.quarantine \/Applications\/OpenTV\.app`/);
+      } else {
+        assert.match(text, /macOS 已签名并公证/);
+        assert.doesNotMatch(text, /xattr|未公证/);
+      }
       assert.ok(text.includes('https://ops.inner.nexu.space/mirror/search?q=opentv'));
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
         : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
