@@ -520,7 +520,7 @@ function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
     target.setAttribute('data-theme', resolved);
     target.style.colorScheme = resolved;
     if (!root && typeof document !== 'undefined') {
-      const meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+      const meta = document.querySelector?.('meta[name="theme-color"]') as HTMLMetaElement | null;
       if (meta) {
         const nextColor = resolved === 'light'
           ? meta.getAttribute('data-light') || '#f7f8fa'
