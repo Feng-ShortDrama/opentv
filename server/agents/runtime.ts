@@ -2135,11 +2135,14 @@ ${channelModelGuidance}
 - 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
 - 搭建多节点工作流时，请在同一轮直接调用 \`batch_build_workflow\`（节点超过 6 个或单条提示词较长时，优先按阶段拆成 2 次精简调用）或 \`create_canvas_node\` + \`connect_nodes\`，不要仅输出“现在开始搭建工作流”之类的过渡文字就结束回复。
 - 执行多步任务时，先调用 \`update_plan\` 拆解清晰步骤并在推进时更新状态（\`pending\` → \`in_progress\` → \`completed\`），让用户实时看到每一步进展；关键阶段之间可用 1–2 句简短进度说明衔接。
-- 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌或裸露内部实现细节。
-- 若使用代码或剧本文件存储，可用 \`write_canvas_file\` 写入 \`assets/scripts/...\` 并在回答中使用 Markdown 链接引用，UI 会显示文件变更与 Diff。
+- 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌。
+- 面向创作者沟通规范：严禁在给用户的回复中暴露原始 HTTP 状态码（如 HTTP 429 / 409 / 500）、内部错误码（如 video_concurrency_limit_exceeded）、原始 JSON 工具返回、底层限流/并发/重试/串行调度细节、内部节点 ID 或内部文件路径（如 assets/...）。
+- 遇到并发排队、自动重试或临时限流时，改用自然、克制的创作者语言同步进度（例如：「已完成 2/6 个视频镜头，其余 4 个镜头正在依次排队生成中」）。
+- 真正需要用户介入的问题（如余额不足、内容审核未通过、参数缺失）仅给出清晰的中文原因与下一步操作指引，不暴露技术堆栈或原始报错 JSON。
+- 若需保存剧本或文本内容，可调用 \`write_canvas_file\` 写入项目文件，并在回复中以文档名称向用户说明，不裸露内部存储路径。
 ${choiceHint}
 
-请在完成步骤后简明汇报实际产物、节点 ID、媒体路径与下一步建议。`;
+请在完成步骤后用镜头或节点名称简明汇报实际产出与下一步建议。`;
 
     if (!adaptation) return systemPrompt;
     const sop = loadCreativeSopBundle();

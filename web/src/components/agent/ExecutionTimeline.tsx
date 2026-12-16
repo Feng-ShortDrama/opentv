@@ -705,7 +705,7 @@ const ToolStepRow = React.memo<{
             </div>
           ) : null}
           {(ev.inputPreview || ev.outputPreview) && (
-            <details className="otv-tool-raw-details" open={ev.status === 'failed'}>
+            <details className="otv-tool-raw-details">
               <summary className="otv-tool-raw-summary">
                 <span>{isZh ? '查看技术详情' : 'View technical details'}</span>
                 <RiArrowDownSLine size={12} />
