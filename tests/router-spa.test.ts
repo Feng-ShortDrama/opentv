@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { eventBus } from '../server/events.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
