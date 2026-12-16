@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkPricing } from './pricing.mjs';
-import { _electron } from 'playwright';
+import { chromium } from 'playwright';
 import pkg from '../package.json' with { type: 'json' };
 
 const executablePath = resolve(process.argv[2]);
@@ -18,7 +19,7 @@ async function smoke(attempt) {
   const home = await mkdtemp(join(tmpdir(), 'opentv-ui-'));
   const projects = join(home, 'projects');
   let step = 'launch';
-  let app, page, video;
+  let app, browser, page, video;
   let generated = false;
   const errors = [];
   // Same SGLang protocol as tests/local-h3.test.ts. Only the upstream model is simulated.
@@ -61,9 +62,13 @@ async function smoke(attempt) {
       await mkdir(join(home, 'AppData', 'Roaming'), { recursive: true });
       await mkdir(join(home, 'AppData', 'Local'), { recursive: true });
     }
-    app = await _electron.launch({
-      executablePath,
-      args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs'],
+    // Playwright's Electron launcher needs the Node inspector. The signed binary
+    // permits Chromium CDP only. Keep the port ephemeral and loopback-only.
+    app = spawn(executablePath, [
+      '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs',
+    ], {
+      stdio: ['ignore', 'ignore', 'pipe'],
       env: {
         ...process.env, HOME: home, USERPROFILE: home, AMR_HOME: join(home, 'vela'),
         ...(process.platform === 'win32' ? {
@@ -72,20 +77,32 @@ async function smoke(attempt) {
         OPENTV_CONFIG_PATH: config, OPENTV_PROJECTS_DIR: projects,
         OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off',
       },
-      timeout: 45000,
     });
-    app.context().on('weberror', e => errors.push(e.error().message));
-    await app.evaluate(() => {
-      process.on('uncaughtExceptionMonitor', error => console.error('Uncaught exception:', error.message));
+    const endpoint = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for Chromium')), 45000);
+      let log = '';
+      app.once('error', error => { clearTimeout(timer); reject(error); });
+      app.once('exit', code => {
+        clearTimeout(timer);
+        reject(new Error('Early Electron exit ' + code));
+      });
+      app.stderr.on('data', chunk => {
+        log = (log + chunk).slice(-4096);
+        const ws = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\da-f-]+)\s/.exec(log);
+        if (ws) {
+          clearTimeout(timer);
+          resolve(ws[1]);
+        }
+      });
     });
-    app.on('console', message => {
-      if (message.text().startsWith('Uncaught exception:')) errors.push(message.text());
-    });
-    page = await app.firstWindow({ timeout: 60000 });
+    browser = await chromium.connectOverCDP(endpoint, { isLocal: true, timeout: 30000 });
+    const context = browser.contexts()[0];
+    context.on('weberror', e => errors.push(e.error().message));
+    page = context.pages()[0] ?? await context.waitForEvent('page', { timeout: 60000 });
     page.setDefaultTimeout(30000);
     const ui = id => page.getByTestId(id);
     await ui('home-view').waitFor();
-    assert.ok(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()));
+    assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
     const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
     assert.equal(info.isPackaged, true);
     assert.equal(info.projectsDir, projects);
@@ -99,25 +116,13 @@ async function smoke(attempt) {
     await checkPricing(page, capture);
 
     start('help');
-    const checkMenus = async zh => {
-      const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
-        .filter(item => item.visible).map(item => [item.label, item.submenu.items.filter(i => i.visible).map(i => i.label)]));
-      for (const name of zh ? ['文件', '编辑', '显示'] : ['File', 'Edit', 'View']) {
-        assert.ok(menus.some(([label]) => label === name), name);
-      }
-      if (process.platform === 'darwin') {
-        assert.ok(menus[0][1].includes(zh ? '检查更新…' : 'Check for Updates…'));
-        assert.ok(menus.some(([label]) => label === (zh ? '窗口' : 'Window')));
-      }
-    };
-    await checkMenus(false);
+    // Native application menus are covered by scripts/updates.test.mjs.
     // Windows uses a hidden title bar. Exercise the actual in-window Help and update entries.
     await ui('sidebar-user-btn').click();
     await ui('locale-zh-btn').click();
     await ui('sidebar-settings-btn').click();
     await ui('settings-nav-help').getByText('帮助', { exact: true }).click();
     await page.getByRole('heading', { name: '帮助', exact: true }).waitFor();
-    await checkMenus(true);
     await capture();
 
     start('about');
@@ -180,23 +185,17 @@ async function smoke(attempt) {
 
     start('export');
     await ui('export-settings-btn').click();
-    const file = join(home, 'export.mp4');
-    // Electron owns the native Save As dialog. Redirect just this download and await disk completion.
-    const download = await app.evaluateHandle(({ BrowserWindow }, file) => ({
-      done: new Promise(resolve => {
-        const timer = setTimeout(() => resolve('timeout'), 90000);
-        BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
-          item.setSavePath(file);
-          item.once('done', (_, state) => {
-            clearTimeout(timer);
-            resolve(state);
-          });
-        });
-      }),
-    }), file);
-    await ui('export-confirm').click();
+    // A candidate uses its own persistent partition. Playwright only sets the
+    // download policy for the default browser context when attaching via CDP.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: home });
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 90000 }),
+      ui('export-confirm').click(),
+    ]);
     await ui('export-download').waitFor({ timeout: 60000 });
-    assert.equal(await download.evaluate(handle => handle.done), 'completed');
+    assert.equal(await download.failure(), null);
+    const file = join(home, download.suggestedFilename());
     const probe = execFileSync(health.ffprobePath, [
       '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'json', file,
     ]);
@@ -211,7 +210,13 @@ async function smoke(attempt) {
     throw error;
   } finally {
     try {
-      await app?.close();
+      await browser?.close();
+      if (app?.pid && app.exitCode === null && !app.signalCode) {
+        const exited = once(app, 'exit');
+        const kill = setTimeout(() => app.kill('SIGKILL'), 8000);
+        app.kill();
+        await exited.finally(() => clearTimeout(kill));
+      }
     } finally {
       provider.close();
       await rm(home, { recursive: true, force: true, maxRetries: 5 });

@@ -4,7 +4,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import lockfile from 'proper-lockfile';
 import { renameWithRetry } from '../../rename-with-retry.ts';
 import { SwitchError } from '../error.ts';
 
@@ -25,6 +24,7 @@ export async function withConfigLock<T>(home: string, work: () => Promise<T>): P
   const dir = stateDir(home);
   await mkdir(dir, { mode: 0o700, recursive: true });
   const lock = { home, lost: false };
+  const { default: lockfile } = await import('proper-lockfile');
   const release = await lockfile.lock(dir, {
     onCompromised: () => { lock.lost = true; },
     stale: 15_000,
@@ -67,7 +67,7 @@ type Run = (command: string, args: string[], options: { windowsHide: boolean; ti
 const runCommand = promisify(execFile);
 const sids = new WeakMap<Run, Promise<string>>();
 
-export async function restrictWindows(file: string, run: Run = runCommand) {
+export async function restrictWindows(file: string, run: Run = runCommand, directory = false) {
   const system = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
   const options = { windowsHide: true, timeout: 5000 };
   let cached = sids.get(run);
@@ -82,11 +82,13 @@ export async function restrictWindows(file: string, run: Run = runCommand) {
     cached.catch(() => sids.delete(run));
   }
   const sid = await cached;
-  await run(path.win32.join(system, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', '*' + sid + ':F'], options);
+  await run(path.win32.join(system, 'icacls.exe'), [file, '/inheritance:r', '/grant:r', '*' + sid + (directory ? ':(OI)(CI)F' : ':F')], options);
 }
 
+const platformAcl = process.platform === 'win32' ? restrictWindows : undefined;
+
 export async function atomicWrite(file: string, data: Buffer | string, beforeRename?: () => Promise<void>,
-  isPrivate = false, restrict = process.platform === 'win32' ? restrictWindows : undefined) {
+  isPrivate: boolean | 'required' = false, restrict = platformAcl) {
   assertLocked();
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + '.tmp-' + randomUUID();
@@ -94,7 +96,8 @@ export async function atomicWrite(file: string, data: Buffer | string, beforeRen
   try {
     try {
       if (isPrivate && restrict) {
-        await restrict(temp).catch(() => {
+        await restrict(temp).catch(error => {
+          if (isPrivate === 'required') throw error;
           const lock = currentLock.getStore();
           if (lock) aclFailures.add(lock.home);
         });

@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createPackage } from '@electron/asar';
+import { flipFuses, FuseV1Options, FuseVersion, getCurrentFuseWire } from '@electron/fuses';
+import { NtExecutable, NtExecutableResource } from 'resedit';
+import { readAsarHeader } from 'app-builder-lib/out/asar/asar.js';
+import { savePlistFile } from 'app-builder-lib/out/util/plist.js';
+import { rendererPolicy } from '../../server/renderer-policy.ts';
+import { secureWindow } from '../src/window-security.ts';
+import { attachSecretBridge } from '../src/secret-bridge.ts';
+import security from './security.cjs';
+
+test('pre-sign fuses keep RunAsNode, leave newer options untouched and detect drift', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'opentv-fuses-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const binary = join(dir, 'opentv');
+  await writeFile(binary, 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x09101100011');
+  await security.harden(binary, 'linux');
+  const wire = await getCurrentFuseWire(binary);
+  assert.equal(Object.values(wire).slice(0, 9).map(n => String.fromCharCode(n)).join(''), '100011001');
+  await flipFuses(binary, { version: FuseVersion.V1, [FuseV1Options.EnableNodeCliInspectArguments]: true });
+  await assert.rejects(security.verify(binary, 'linux'), /EnableNodeCliInspectArguments/);
+});
+
+test('verify macOS plist and Windows PE integrity against the actual ASAR header', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'opentv-asar-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const resources = join(dir, 'resources');
+  const input = join(dir, 'input');
+  const mac = join(dir, 'Test.app');
+  const macRes = join(mac, 'Contents', 'Resources');
+  await mkdir(macRes, { recursive: true });
+  await mkdir(resources);
+  await mkdir(input);
+  await writeFile(join(input, 'main.js'), 'original');
+  const archive = join(resources, 'app.asar');
+  await createPackage(input, archive);
+  const { header } = await readAsarHeader(archive);
+  const hash = createHash('sha256').update(header).digest('hex');
+  await writeFile(join(macRes, 'app.asar'), await readFile(archive));
+  await savePlistFile(join(mac, 'Contents', 'Info.plist'), {
+    ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
+  });
+  const binary = join(dir, 'OpenTV.exe');
+  const exe = NtExecutable.createEmpty(false, false);
+  const resource = NtExecutableResource.from(exe);
+  resource.entries.push({
+    type: 'INTEGRITY', id: 'ELECTRONASAR', lang: 1033, codepage: 0,
+    bin: Buffer.from(JSON.stringify([{ file: 'resources\\app.asar', alg: 'SHA256', value: hash }])),
+  });
+  resource.outputResource(exe);
+  await writeFile(binary, Buffer.from(exe.generate()));
+  await security.checkIntegrity(mac, true);
+  await security.checkIntegrity(binary, false);
+  await writeFile(join(input, 'main.js'), 'modified-content');
+  await createPackage(input, archive);
+  await assert.rejects(security.checkIntegrity(binary, false));
+});
+
+test('only the bootstrap script receives a hash, with narrowly scoped connections', () => {
+  const html = '<script data-otv-theme-boot>theme()\r\n</script><script>other()</script>';
+  const policy = rendererPolicy(html, 'https://collector.invalid/events');
+  const hash = createHash('sha256').update('theme()\n').digest('base64');
+  assert.ok(policy.includes("script-src 'self' 'sha256-" + hash + "';"));
+  assert.match(policy, /connect-src [^;]*https:\/\/collector.invalid;/);
+  assert.doesNotMatch(rendererPolicy(html, 'http://unsafe.invalid'), /unsafe.invalid/);
+  assert.match(policy, /base-uri 'none'/);
+  assert.match(policy, /object-src 'none'/);
+});
+
+test('default and candidate sessions reject devices, foreign requests, redirects and embedded windows', () => {
+  const origin = 'http://127.0.0.1:45678';
+  const session = () => ({
+    setPermissionRequestHandler(fn) { this.request = fn; },
+    setPermissionCheckHandler(fn) { this.check = fn; },
+    setDevicePermissionHandler(fn) { this.device = fn; },
+  });
+  const standard = session();
+  const webContents = Object.assign(new EventEmitter(), {
+    session: session(), setWindowOpenHandler(fn) { this.popup = fn; },
+  });
+  const opened = [];
+  secureWindow({ webContents }, origin, standard, async url => { opened.push(url); });
+  for (const ses of [standard, webContents.session]) {
+    assert.equal(ses.device({}), false);
+    for (const permission of ['media', 'notifications', 'clipboard-read', 'serial', 'hid', 'geolocation', 'unknown']) {
+      assert.equal(ses.check(webContents, permission, origin, { isMainFrame: true }), false);
+      ses.request(webContents, permission, allowed => assert.equal(allowed, false), { isMainFrame: true, requestingUrl: origin });
+    }
+    for (const permission of ['clipboard-sanitized-write', 'fullscreen']) {
+      assert.equal(ses.check(webContents, permission, origin, { isMainFrame: true }), true);
+      assert.equal(ses.check({}, permission, origin, { isMainFrame: true }), false);
+      assert.equal(ses.check(webContents, permission, 'https://elsewhere.invalid', { isMainFrame: true }), false);
+      for (const isMainFrame of [true, false]) {
+        ses.request(webContents, permission, result => assert.equal(result, isMainFrame), { isMainFrame, requestingUrl: origin });
+      }
+    }
+  }
+  for (const event of ['will-navigate', 'will-redirect', 'will-attach-webview']) {
+    for (const url of [origin, 'broken', 'blob:' + origin + '/id', 'https://elsewhere.invalid', 'file:///home', origin + '0']) {
+      let denied = false;
+      webContents.emit(event, { url, preventDefault() { denied = true; } });
+      assert.equal(denied, event === 'will-attach-webview' || url !== origin);
+    }
+  }
+  for (const url of ['https://github.com/', 'https://github.com.invalid/', 'https://other@github.com/', 'file:///home', 'invalid']) {
+    assert.deepEqual(webContents.popup({ url }), { action: 'deny' });
+  }
+  assert.deepEqual(opened, ['https://github.com/']);
+});
+
+test('a locked keychain never echoes input or native exceptions to the child', async () => {
+  const child = Object.assign(new EventEmitter(), { connected: true, send: message => child.emit('reply', message) });
+  attachSecretBridge(child, {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptStringAsync: async value => { throw new Error(value); },
+  });
+  const result = new Promise(resolve => child.once('reply', resolve));
+  child.emit('message', { type: 'opentv:secret', id: '1', operation: 'seal', data: 'fixture' });
+  assert.deepEqual(await result, { type: 'opentv:secret-result', id: '1', result: undefined });
+});

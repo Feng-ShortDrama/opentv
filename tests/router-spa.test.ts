@@ -270,6 +270,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           'no-store, no-cache, must-revalidate',
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
+        const csp = res.headers.get('content-security-policy') || '';
+        assert.match(csp, /script-src 'self';/);
+        assert.match(csp, /frame-ancestors 'none'/);
+        assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
         assert.ok(body.includes('<div id="root">SPA</div>'), `Expected index.html for ${route}`);
       }
 

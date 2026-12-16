@@ -1,0 +1,187 @@
+import { once } from 'node:events';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { ProviderService } from '../server/providers/store.ts';
+import { DesktopAccount } from '../server/providers/desktop-account.ts';
+import { type SecretBox } from '../server/providers/desktop-secrets.ts';
+import { atomicWrite, restrictWindows } from '../server/agent-models/engine/io.ts';
+import { preparePrivateDirectory, writePrivateConfig } from '../server/providers/private-config.ts';
+
+async function fixture(t: TestContext) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'opentv-private-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'config.json');
+  const values = new Map<string, string>();
+  const box: SecretBox = async (operation, value) => {
+    if (operation === 'seal') {
+      const id = 'ciphertext-' + values.size;
+      values.set(id, value);
+      return id;
+    }
+    if (!values.has(value)) throw new Error('Locked');
+    return values.get(value)!;
+  };
+  return { dir, file, box, values };
+}
+
+const provider = { id: 'private-stub', kind: 'openai-compatible', enabled: true, baseUrl: 'https://stub.invalid/v1' } as const;
+
+test('desktop migrates once, binds the key to the endpoint and preserves it during unrelated CLI writes', async t => {
+  const { file, box, values } = await fixture(t);
+  const apiKey = 'test-provider-value';
+  await writeFile(file, JSON.stringify({ providers: [{ ...provider, apiKey }], other: 123 }));
+  const desktop = new ProviderService(file, box);
+  await Promise.all([desktop.listProviders(), desktop.listProviders()]);
+  assert.equal(values.size, 1);
+  const disk = await readFile(file, 'utf8');
+  assert.ok(!disk.includes(apiKey));
+  assert.equal(JSON.parse(disk).other, 123);
+  assert.equal(JSON.parse(disk).providers[0].encryptedApiKey, 'ciphertext-0');
+  const cli = new ProviderService(file);
+  assert.equal(await cli.getAgentProviderApiKey(provider), '');
+  await assert.rejects(cli.upsertProvider({ ...provider, apiKey: 'replacement' }), /Desktop/);
+  await cli.updateUserSettings({ locale: 'en-US' });
+  const reopened = new ProviderService(file, box);
+  assert.equal(await reopened.getAgentProviderApiKey(provider), apiKey);
+  const saved = await reopened.upsertProvider({ ...provider, name: 'New title' });
+  assert.equal(saved.hasApiKey, true);
+  assert.ok(!('encryptedApiKey' in saved) && !('apiKey' in saved));
+  await assert.rejects(reopened.upsertProvider({ ...provider, baseUrl: 'https://another.invalid' }), /Re-enter/);
+  await reopened.upsertProvider({ ...provider, apiKey: 'changed-test-value' });
+  assert.equal(await reopened.getAgentProviderApiKey(provider), 'changed-test-value');
+  assert.ok(!(await readFile(file, 'utf8')).includes('changed-test-value'));
+  const data = JSON.parse(await readFile(file, 'utf8'));
+  data.providers[0].baseUrl = 'https://different.invalid';
+  await writeFile(file, JSON.stringify(data));
+  await assert.rejects(reopened.listProviders(), /endpoint/);
+  await reopened.upsertProvider({ ...provider, apiKey: '' });
+  assert.equal(await reopened.getAgentProviderApiKey(provider), '');
+  assert.ok(!(await readFile(file, 'utf8')).includes('encryptedApiKey'));
+});
+
+test('failed migration and failed private ACL do not overwrite the previous record', async t => {
+  const { file, dir } = await fixture(t);
+  const old = JSON.stringify({ providers: [{ ...provider, apiKey: 'legacy-fixture' }] });
+  await writeFile(file, old);
+  const locked = async () => { throw new Error('Locked'); };
+  const service = new ProviderService(file, locked);
+  await assert.rejects(service.listProviders(), /Locked/);
+  await assert.rejects(service.upsertProvider({ ...provider, apiKey: 'new-fixture' }), /Locked/);
+  await assert.rejects(atomicWrite(file, 'new', undefined, 'required', locked), /Locked/);
+  assert.equal(await readFile(file, 'utf8'), old);
+  assert.deepEqual(await readdir(dir), ['config.json']);
+});
+
+test('private directories and files are restricted and reject symlink destinations', async t => {
+  const { dir, file } = await fixture(t);
+  await writePrivateConfig(file, 'original');
+  const args: string[][] = [];
+  await restrictWindows(dir, async (_command, params) => {
+    args.push(params);
+    return { stdout: 'S-1-5-123' };
+  }, true);
+  assert.deepEqual(args[1], [dir, '/inheritance:r', '/grant:r', '*S-1-5-123:(OI)(CI)F']);
+  if (process.platform === 'win32') return;
+  assert.equal((await stat(dir)).mode & 0o777, 0o700);
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  const link = path.join(dir, 'link');
+  await symlink(file, link);
+  await assert.rejects(new ProviderService(link).updateUserSettings({}), /symbolic link/i);
+  const alias = path.join(dir, 'alias');
+  await symlink(dir, alias);
+  await assert.rejects(preparePrivateDirectory(alias), /symbolic link/i);
+  assert.equal(await readFile(file, 'utf8'), 'original');
+});
+
+test('desktop account migrates private Vela profiles, cleans interrupted handoffs and never reimports after logout', async t => {
+  const { file, dir, box } = await fixture(t);
+  const profile = { controlKey: 'fixture-control', runtimeKey: 'fixture-runtime' };
+  await writeFile(file, JSON.stringify({ profiles: { prod: profile } }));
+  const account = () => new DesktopAccount<typeof profile>(dir, box);
+  const first = account();
+  assert.deepEqual(await first.read(async privateFile => { assert.ok(privateFile); return profile; }), profile);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /fixture-control|fixture-runtime/);
+  const handoff = await first.handoff();
+  await writeFile(path.join(handoff, 'config.json'), 'unfinished');
+  const restarted = account();
+  const unexpected = async () => assert.fail('unexpected shared profile fallback');
+  assert.deepEqual(await restarted.read(unexpected), profile);
+  assert.deepEqual(await readdir(dir), ['config.json']);
+  await restarted.save(null);
+  await restarted.save(profile, () => false);
+  assert.equal(await account().read(unexpected), null);
+});
+
+test('standalone writes remain usable without Electron', async t => {
+  const { file } = await fixture(t);
+  await new ProviderService(file).upsertProvider({ ...provider, apiKey: 'cli-fixture' });
+  assert.equal(await new ProviderService(file).getAgentProviderApiKey(provider), 'cli-fixture');
+});
+
+test('desktop login, account refresh and logout use the private child channel and never touch shared Vela state',
+  { skip: process.platform === 'win32', timeout: 30000 }, async t => {
+    const { fork } = await import('node:child_process');
+    const { attachSecretBridge } = await import('../desktop/src/secret-bridge.ts');
+    const { dir } = await fixture(t);
+    const vela = path.join(dir, 'mock-vela');
+    const shared = path.join(dir, '.amr');
+    await preparePrivateDirectory(shared);
+    await writeFile(path.join(shared, 'config.json'), '{}');
+    await writeFile(vela, `#!/bin/sh
+case "$1" in
+  --version) echo mock ;;
+  login)
+    echo '{"profiles":{"prod":{"controlKey":"control-fixture","runtimeKey":"runtime-fixture"}}}' > "$AMR_HOME/config.json" ;;
+  logout)
+    grep -q 'control-fixture' "$AMR_HOME/config.json" && touch "$HOME/logout-called" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    const script = path.join(dir, 'login.mjs');
+    await writeFile(script, `
+      import assert from 'node:assert/strict';
+      import { readFile, readdir } from 'node:fs/promises';
+      import { join } from 'node:path';
+      import { startLogin, getAccountStatus, logoutOpenDesign } from '${new URL('../server/providers/opendesign.ts', import.meta.url).href}';
+      let verified = false;
+      globalThis.fetch = async (url, init) => {
+        assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer control-fixture');
+        const route = new URL(url).pathname;
+        if (route === '/api/v1/me') {
+          verified = true;
+          return Response.json({ id: 'fixture-id' });
+        }
+        return Response.json(route.endsWith('/workspaces') ? { items: [] } : { balanceUsd: 1 });
+      };
+      await startLogin();
+      const status = await getAccountStatus(true);
+      assert.ok(verified && status.signedIn);
+      assert.equal(status.userId, 'fixture-id');
+      const home = join(process.env.HOME, '.opentv', 'prod', 'desktop-account');
+      assert.deepEqual(await readdir(home), ['config.json']);
+      const raw = await readFile(join(home, 'config.json'), 'utf8');
+      assert.ok(JSON.parse(raw).encryptedProfile);
+      assert.doesNotMatch(raw, /control-fixture|runtime-fixture/);
+      assert.equal((await logoutOpenDesign()).signedIn, false);
+      assert.deepEqual(await readdir(home), ['config.json']);
+      process.disconnect();
+    `);
+    const child = fork(script, [], {
+      execArgv: ['--experimental-strip-types'],
+      env: { HOME: dir, PATH: process.env.PATH, AMR_HOME: shared, OPENTV_API_ENV: 'prod',
+        OPENTV_SAFE_STORAGE: '1', OPENTV_VELA_BIN: vela, OPENTV_TELEMETRY: '0' },
+    });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    attachSecretBridge(child, {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
+      encryptStringAsync: async value => Buffer.from(value),
+      decryptStringAsync: async value => ({ result: value.toString() }),
+    });
+    assert.equal((await once(child, 'exit'))[0], 0);
+    assert.equal(await readFile(path.join(shared, 'config.json'), 'utf8'), '{}');
+    assert.equal(await readFile(path.join(dir, 'logout-called'), 'utf8'), '');
+  });

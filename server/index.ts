@@ -1,3 +1,4 @@
+import { rendererPolicy } from './renderer-policy.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -3825,6 +3826,7 @@ export async function createServer(
 
     const noStoreHtmlHeaders = {
       'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': rendererPolicy(''),
       'Cache-Control': 'no-store, no-cache, must-revalidate',
     };
     const escapedDistDir = webDistDir
@@ -3860,12 +3862,14 @@ export async function createServer(
       }
       throw err;
     }
+    const trackingConfig = tracker.getBrowserRuntimeConfig();
+    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint);
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
-    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
+    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), trackingConfig);
     return new Response(html, {
       status: 200,
       headers: noStoreHtmlHeaders,

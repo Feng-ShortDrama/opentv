@@ -1,3 +1,4 @@
+import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-bridge.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -172,6 +173,7 @@ export async function waitForServerHealth(
 }
 
 export class DesktopSidecarManager {
+  private readonly storage?: DesktopStorage;
   readonly appRoot: string;
   readonly packaged: boolean;
   readonly projectsDir: string;
@@ -185,6 +187,7 @@ export class DesktopSidecarManager {
   private _appUrl = '';
 
   constructor(options: {
+    storage?: DesktopStorage;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -192,6 +195,7 @@ export class DesktopSidecarManager {
     appVersion?: string;
     isPackaged?: boolean;
   }) {
+    this.storage = options.storage;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -271,6 +275,7 @@ export class DesktopSidecarManager {
         OPENTV_CONFIG_PATH: path.join(desktopEnvironment.candidate.home, 'config.json'),
       } : {}),
       OPENTV_DESKTOP_APP: '1',
+      OPENTV_SAFE_STORAGE: this.storage ? '1' : undefined,
       OPENTV_DESKTOP_PACKAGED: this.packaged ? '1' : '0',
       OPENTV_WRITE_RUNTIME_STATE: '1',
       OPENTV_PARENT_PID: String(process.pid),
@@ -292,12 +297,9 @@ export class DesktopSidecarManager {
     });
     this.child = child;
 
-    child.stdout?.on('data', chunk => {
-      process.stderr.write(`[opentv-sidecar] ${chunk.toString('utf8')}`);
-    });
-    child.stderr?.on('data', chunk => {
-      process.stderr.write(`[opentv-sidecar:err] ${chunk.toString('utf8')}`);
-    });
+    if (this.storage) attachSecretBridge(child, this.storage);
+    if (child.stdout) forwardLogs(child.stdout, '[opentv-sidecar] ');
+    if (child.stderr) forwardLogs(child.stderr, '[opentv-sidecar:err] ');
 
     let spawnError: Error | undefined;
     child.on('error', error => {
