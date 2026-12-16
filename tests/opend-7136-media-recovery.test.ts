@@ -127,7 +127,12 @@ test('OPEND-7136: canvas isolates broken previews and recovers local media witho
   assert.ok(!existsSync(paths.audio));
   await writeFile(path.join(home, names.audio), bytes.audio);
   await selectCopy();
-  await page.waitForSelector(selector('audio') + 'audio');
+  await page.waitForFunction(sel => {
+    const audio = document.querySelector<HTMLAudioElement>(sel);
+    return audio && audio.readyState >= 1 && new URL(audio.currentSrc).searchParams.has('retry');
+  }, {}, selector('audio') + 'audio');
+  assert.equal(await page.$eval(selector('neighbor') + 'audio', el =>
+    new URL((el as HTMLAudioElement).currentSrc).searchParams.has('retry')), false);
   await rename(path.join(home, names.image), paths.image);
   await writeFile(paths.video, bytes.video);
   for (const id of ['image', 'video']) await page.locator(selector(id) + '.otv-asset-recovery button').click();

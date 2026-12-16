@@ -5,11 +5,13 @@ import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
+import { api } from '@/api/client';
 import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
-import { useMediaPreviewUrl } from './RecoverableMedia';
+import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
+import { usePreviewRetry } from './RecoverableMedia';
 import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
@@ -44,7 +46,12 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const [duration, setDuration] = useState(0);
 
   const output = nodeData.outputAssets?.[0];
-  const { url: audioUrl, retryPreview } = useMediaPreviewUrl(activeProjectId, id, nodeData);
+  const src = output
+    ? api.getAssetFileUrl(activeProjectId, output)
+    : nodeData.uploadState === 'uploading'
+      ? (getUploadPreviewUrl(id) ?? '')
+      : '';
+  const { url: audioUrl, retryPreview } = usePreviewRetry(src);
 
   const model = useAppStore(state => selectAudioNodeModel(state, nodeData.model, nodeData.providerId));
   const mode = model?.supportedModes?.length === 1 ? model.supportedModes[0] : nodeData.mode;

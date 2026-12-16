@@ -8,10 +8,14 @@ import { useAppStore } from '@/store/useAppStore';
 import './recoverable-media.css';
 
 export function useMediaPreviewUrl(projectId: string | null, id: string, data: CanvasNodeData) {
-  const [retry, setRetry] = useState(0);
   const asset = data.outputAssets?.[0];
   const src = asset ? api.getAssetFileUrl(projectId, asset)
     : data.uploadState === 'uploading' ? getUploadPreviewUrl(id) ?? '' : '';
+  return usePreviewRetry(src);
+}
+
+export function usePreviewRetry(src: string) {
+  const [retry, setRetry] = useState(0);
   // Reusing the exact URL can attach a retry to the browser's still-pending request.
   const url = retry && src && !isExternalAssetUrl(src) ? src + '&retry=' + retry : src;
   return { url, retryPreview: () => setRetry(Date.now()) };
