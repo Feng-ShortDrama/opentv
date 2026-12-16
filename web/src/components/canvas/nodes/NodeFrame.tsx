@@ -49,13 +49,19 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   children,
 }) => {
   const locale = useAppStore((s) => s.locale);
-  const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
-  const activeCanvas = useAppStore((s) => s.getActiveCanvas());
-  const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const activeCanvas = useAppStore((s) =>
+    s.activeProjectId && s.activeCanvasId
+      ? s.canvases[`${s.activeProjectId}:${s.activeCanvasId}`]
+      : undefined,
+  );
+  const activeEntities = useAppStore((s) =>
+    s.activeProjectId
+      ? s.projects.find((p) => p.id === s.activeProjectId)?.entities
+      : undefined,
+  );
   const canvasMediaHealth = useAppStore((s) =>
-    activeProjectId && activeCanvasId
-      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+    s.activeProjectId && s.activeCanvasId
+      ? s.canvasMediaHealth[`${s.activeProjectId}:${s.activeCanvasId}`]
       : undefined,
   );
   const openSettings = useAppStore((s) => s.openSettings);
