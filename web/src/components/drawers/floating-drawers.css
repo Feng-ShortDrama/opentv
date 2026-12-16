@@ -185,8 +185,17 @@
 
 .otv-drawer-row-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--od-space-6);
+}
+
+.otv-asset-scope {
+  flex: 1 0 max-content;
+}
+
+.otv-asset-scope [role='tab'] {
+  flex: 1 0 auto;
 }
 
 .otv-drawer-badge-sm {

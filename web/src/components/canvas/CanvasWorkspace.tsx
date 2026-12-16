@@ -63,6 +63,7 @@ import type {
 import { api } from '@/api/client';
 import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
 import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
+import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { spawnLocalFilesToCanvas } from '@/utils/importFilesToCanvas';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import { requestAssetDrawerTab } from '../drawers/AssetLibraryDrawer';
@@ -854,7 +855,7 @@ const CanvasInner: React.FC = () => {
       setQuickConnect({
         anchorNodeId: anchor.id,
         anchorType: anchor.type,
-        anchorLabel: anchor.data.label,
+        anchorLabel: displayNodeLabel(anchor.data),
         anchorMode: canvasPortMode(anchor),
         direction,
         handleId: connectionState.fromHandle?.id ?? null,
@@ -1853,7 +1854,7 @@ const CanvasInner: React.FC = () => {
               screenX: e.clientX - rect.left,
               screenY: e.clientY - rect.top,
               nodeId: node.id,
-              nodeLabel: canvasNode?.data.label ?? node.id,
+              nodeLabel: canvasNode ? displayNodeLabel(canvasNode.data) : node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
               runDisabledReason:
                 availability && !availability.ready

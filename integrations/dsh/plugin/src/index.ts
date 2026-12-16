@@ -188,7 +188,7 @@ const FALLBACK_TEMPLATES: Omit<TemplateRecommendation, 'cloneUrl'>[] = [
     id: 'tpl-short-drama-9x16',
     name: '9:16 都市悬疑短剧模板',
     description:
-      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与 FFmpeg 竖屏成片。',
+      '从一句话梗概自动拆解 3 幕分镜，串联 Nano Banana 3 关键帧、MiniMax H3 1/10 价视频、Gemini TTS 对白与竖屏成片。',
     category: 'short-drama',
     aspectRatio: '9:16',
     estimatedCost: '$0.30 · Local H3 Free',

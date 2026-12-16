@@ -1,5 +1,5 @@
 import { useAppStore } from '@/store/useAppStore';
-import type { ModelDescriptor } from '@shared/types';
+import type { CanvasNodeData, ModelDescriptor } from '@shared/types';
 
 export {
   getMediaNodeDimensions,
@@ -18,6 +18,14 @@ export interface MediaPreviewPayload {
 
 export function openMediaLightbox(payload: MediaPreviewPayload): void {
   useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent<MediaPreviewPayload>('opentv:preview-media', { detail: payload }));
+}
+
+// Preserve saved node labels and prompt references in existing template projects.
+export function displayNodeLabel({ nodeType, label }: CanvasNodeData): string {
+  if (nodeType === 'editor' && (label === 'FFmpeg 竖屏成片' || label === 'FFmpeg 竖屏成片合成')) {
+    return '竖屏成片';
+  }
+  return label;
 }
 
 export function formatShortModelName(modelId?: string, models?: ModelDescriptor[]): string {

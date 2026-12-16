@@ -241,14 +241,14 @@ export const AssetLibraryDrawer: React.FC = () => {
           size="sm"
           value={scope}
           onValueChange={(value) => setScope(value as 'project' | 'all')}
-          className="flex-1 min-w-0"
+          className="otv-asset-scope"
         >
           <TabsList className="w-full" aria-label={isZh ? '素材范围' : 'Asset scope'}>
             <TabsIndicator />
-            <TabsTrigger value="project" className="flex-1">
+            <TabsTrigger value="project" className="px-2">
               {isZh ? '本项目' : 'Project'}
             </TabsTrigger>
-            <TabsTrigger value="all" className="flex-1">
+            <TabsTrigger value="all" className="px-2">
               {isZh ? '全部项目' : 'All Projects'}
             </TabsTrigger>
           </TabsList>

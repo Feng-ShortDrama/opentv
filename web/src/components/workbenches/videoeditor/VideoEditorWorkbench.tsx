@@ -29,7 +29,7 @@ import type {
 } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
-import { openMediaLightbox } from '@/utils/nodeVisuals';
+import { displayNodeLabel, openMediaLightbox } from '@/utils/nodeVisuals';
 import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
 import { EditorTimeline, type EditorSelection } from './EditorTimeline';
@@ -760,7 +760,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       ? api.getAssetFileUrl(activeProjectId, latestAssetRef)
       : '';
 
-  const nodeTitle = editorNode?.data.label || (isZh ? '多轨剪辑器' : 'Video Editor');
+  const nodeTitle = (editorNode && displayNodeLabel(editorNode.data)) || (isZh ? '多轨剪辑器' : 'Video Editor');
 
   const handleRenderExport = async () => {
     const videoClips = timeline.clips.filter((c) => c.track === 'video');
