@@ -2809,7 +2809,7 @@ export async function createServer(
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': 'attachment; filename="opentv-diagnostics.zip"',
+        'Content-Disposition': 'attachment; filename="opendesign-tv-diagnostics.zip"',
         'Cache-Control': 'no-store',
       },
     });

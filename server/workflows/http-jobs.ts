@@ -131,12 +131,13 @@ export async function cleanAbandonedExports(root = tmpdir()) {
 
 export function archiveDisposition(filename: string, projectId: string) {
   const safeFilename = filename.toWellFormed();
+  const ext = /\.opentv\.zip$/i.test(safeFilename) ? '.opentv.zip' : '.opendesign-tv.zip';
   const asciiStem =
     safeFilename
-      .replace(/\.opentv\.zip$/i, '')
+      .replace(/\.(?:opendesign-tv|opentv)\.zip$/i, '')
       .replace(/[^A-Za-z0-9._-]+/g, '-')
       .replace(/^-+|-+$/g, '') || projectId;
-  const asciiFilename = `${asciiStem}.opentv.zip`;
+  const asciiFilename = `${asciiStem}${ext}`;
   const encodedFilename = encodeURIComponent(safeFilename).replace(
     /[!'()*]/g,
     (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,

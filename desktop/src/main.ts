@@ -62,10 +62,15 @@ let sidecarAppUrl: string | null = null;
 let drainingBundles = false;
 const pendingBundlePaths: string[] = [];
 
+function isBundleFilePath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith('.opendesign-tv.zip') || lower.endsWith('.opentv.zip');
+}
+
 function findBundleArg(argv: string[]): string | null {
   for (const arg of argv) {
     if (typeof arg !== 'string' || arg.startsWith('-')) continue;
-    if (arg.toLowerCase().endsWith('.opentv.zip') && existsSync(arg)) {
+    if (isBundleFilePath(arg) && existsSync(arg)) {
       return arg;
     }
   }
@@ -472,7 +477,7 @@ async function openMainWindow(): Promise<void> {
 }
 
 app.on('open-file', (event, filePath) => {
-  if (!filePath.toLowerCase().endsWith('.opentv.zip') || !existsSync(filePath)) return;
+  if (!isBundleFilePath(filePath) || !existsSync(filePath)) return;
   event.preventDefault();
   pendingBundlePaths.push(filePath);
   if (app.isReady()) {

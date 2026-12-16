@@ -493,7 +493,7 @@ async function projectArchive(
     await addWorkflowRecords(rootFolder, project, serialize);
   }
 
-  return { zip, filename: `${slug}.opentv.zip` };
+  return { zip, filename: `${slug}.opendesign-tv.zip` };
 }
 
 const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;

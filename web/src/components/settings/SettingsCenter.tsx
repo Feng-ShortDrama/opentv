@@ -1368,7 +1368,7 @@ export function SettingsCenter() {
                 </div>
                 <a
                   href={api.getDiagnosticsExportUrl()}
-                  download="opentv-diagnostics.zip"
+                  download="opendesign-tv-diagnostics.zip"
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
@@ -1472,7 +1472,7 @@ export function SettingsCenter() {
                 </div>
                 <a
                   href={api.getDiagnosticsExportUrl()}
-                  download="opentv-diagnostics.zip"
+                  download="opendesign-tv-diagnostics.zip"
                   data-odui-component="button"
                   className={buttonClasses('secondary', buttonSizes.sm)}
                 >
