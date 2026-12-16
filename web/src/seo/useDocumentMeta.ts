@@ -2,6 +2,7 @@ import { pricingLabels } from '../i18n/pricing';
 import { PortalContainer } from '../productRoot';
 import { use, useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
+import { getHost, nativeTheme } from '../host';
 import { useAppStore } from '../store/useAppStore';
 
 function upsertMeta(attrName: 'name' | 'property', key: string, content: string): void {
@@ -33,7 +34,7 @@ export function useDocumentMeta(): void {
   const preference = useAppStore((s) => s.languagePreference);
   useEffect(() => {
     if (productRoot || preference !== 'system') return;
-    const sync = () => setLocale('system');
+    const sync = () => setLocale('system', { persist: false });
     window.addEventListener('languagechange', sync);
     return () => window.removeEventListener('languagechange', sync);
   }, [productRoot, preference, setLocale]);
@@ -112,7 +113,7 @@ export function useDocumentMeta(): void {
     document.title = title;
     document.documentElement.setAttribute('lang', locale === 'en-US' ? 'en' : locale);
 
-    const syncThemeColor = () => {
+    const syncThemeColor = (notifyNative = false) => {
       const resolvedTheme = resolveThemeMode(theme);
       document.documentElement.setAttribute('data-theme', resolvedTheme);
       document.documentElement.style.colorScheme = resolvedTheme;
@@ -123,13 +124,20 @@ export function useDocumentMeta(): void {
           : themeColorMeta.getAttribute('data-dark') || '#0d0d10';
         themeColorMeta.setAttribute('content', nextColor);
       }
+      if (notifyNative) {
+        const host = getHost();
+        if (host.available(nativeTheme)) {
+          void host.invoke(nativeTheme, 'setTheme', { theme: resolvedTheme, source: theme });
+        }
+      }
     };
     syncThemeColor();
 
     let mq: MediaQueryList | null = null;
+    const onSystemThemeChange = () => syncThemeColor(true);
     if (theme === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       mq = window.matchMedia('(prefers-color-scheme: dark)');
-      mq.addEventListener('change', syncThemeColor);
+      mq.addEventListener('change', onSystemThemeChange);
     }
 
     upsertMeta('name', 'description', description);
@@ -158,7 +166,7 @@ export function useDocumentMeta(): void {
     );
 
     return () => {
-      mq?.removeEventListener('change', syncThemeColor);
+      mq?.removeEventListener('change', onSystemThemeChange);
     };
   }, [productRoot, locale, theme, route, homeTab, viewMode, activeProjectId, projects]);
 }

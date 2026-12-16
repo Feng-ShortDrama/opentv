@@ -147,6 +147,10 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
+import {
+  injectUiPreferencesIntoHtml,
+  parseUiPreferenceSource,
+} from '../shared/ui-preferences.ts';
 import { registerRemakeRoutes } from './remake/routes.ts';
 import { RemakeService } from './remake/service.ts';
 import { AdaptService } from './remake/adapt.ts';
@@ -2800,7 +2804,11 @@ export async function createServer(
         }
       }
     }
-    const settings = await providers.updateUserSettings(body);
+    const uiPreferenceSource = parseUiPreferenceSource(c.req.header('X-OpenTV-Settings-Source'));
+    const settings = await providers.updateUserSettings(
+      body,
+      uiPreferenceSource ? { uiPreferenceSource } : undefined,
+    );
     if (body.telemetryEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
     }
@@ -3700,6 +3708,8 @@ export async function createServer(
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
+    const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
       status: 200,

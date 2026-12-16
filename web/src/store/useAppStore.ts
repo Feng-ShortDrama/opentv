@@ -10,6 +10,7 @@ import {
 import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../platform/models';
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
+import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
@@ -513,14 +514,31 @@ function resolveTheme(theme: ThemeMode): 'dark' | 'light' {
 }
 
 function applyThemeToDom(theme: ThemeMode, root?: HTMLElement) {
+  const applyResolved = (resolved: 'dark' | 'light') => {
+    const target = root ?? document.documentElement;
+    target.setAttribute('data-theme', resolved);
+    target.style.colorScheme = resolved;
+    if (!root && typeof document !== 'undefined') {
+      const meta = document.querySelector?.('meta[name="theme-color"]') as HTMLMetaElement | null;
+      if (meta) {
+        const nextColor = resolved === 'light'
+          ? meta.getAttribute('data-light') || '#f7f8fa'
+          : meta.getAttribute('data-dark') || '#0d0d10';
+        meta.setAttribute('content', nextColor);
+      }
+    }
+  };
   const resolved = resolveTheme(theme);
-  const target = root ?? document.documentElement;
-  target.setAttribute('data-theme', resolved);
-  target.style.colorScheme = resolved;
+  applyResolved(resolved);
   if (root) return;
   const host = getHost();
   if (host.available(nativeTheme)) {
-    void host.invoke(nativeTheme, 'setTheme', { theme: resolved });
+    void host.invoke(nativeTheme, 'setTheme', { theme: resolved, source: theme }).then(() => {
+      if (theme === 'system' && activeStore?.getState().theme === 'system') {
+        const updated = resolveTheme('system');
+        if (updated !== resolved) applyResolved(updated);
+      }
+    });
   }
 }
 
@@ -817,9 +835,9 @@ export interface AppState {
 
   // Actions
   bootstrap: () => Promise<void>;
-  setTheme: (theme: ThemeMode) => void;
+  setTheme: (theme: ThemeMode, options?: { persist?: boolean }) => void;
   toggleTheme: () => void;
-  setLocale: (locale: LanguagePreference) => void;
+  setLocale: (locale: LanguagePreference, options?: { persist?: boolean }) => void;
   setDefaultAspectRatio: (ratio: AspectRatio) => void;
   setDefaultResolution: (res: '720p' | '1080p') => void;
   dismissAnnouncement: () => void;
@@ -1567,6 +1585,31 @@ function createAppStore(
       : settings;
   }
 
+  // Mounted builds delegate UI preferences to the host shell and omit local config persistence.
+  const uiPrefsSync =
+    typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+      ? undefined
+      : host
+        ? undefined
+        : createUiPreferencesSync({
+            preferences,
+            storageKeys: {
+              theme: STORAGE_THEME,
+              locale: STORAGE_LOCALE,
+              canvasInputMode: STORAGE_CANVAS_INPUT,
+              canvasScrollbarMode: STORAGE_CANVAS_SCROLLBARS,
+              canvasMinimapVisible: STORAGE_CANVAS_MINIMAP,
+              drawerPinned: STORAGE_DRAWER_PINNED,
+            },
+            signal,
+            onPersistedUiPrefs: (persisted) => {
+              // Merge only confirmed UI preference fields so concurrent non-UI setting updates are never clobbered.
+              store.setState((state) => ({
+                userSettings: { ...state.userSettings, ...persisted },
+              }));
+            },
+          });
+
   let pendingCheckout = false;
   let checkout: ReturnType<typeof planCheckout> | undefined;
   function cancelCheckout() {
@@ -1645,14 +1688,18 @@ function createAppStore(
     for (const timer of toastTimers.values()) window.clearTimeout(timer);
   }, { once: true });
 
-  const initialLanguage = host ? productLocale(host.locale) : readLanguagePreference(preferences);
+  const initialLanguage = host
+    ? productLocale(host.locale)
+    : uiPrefsSync
+      ? uiPrefsSync.initial.languagePreference
+      : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
   confirmCanvasLeave,
   // Standalone also accepts existing browser integration events on window.
   preferences,
   uiEvents: host ? new EventTarget() : window,
-  theme: readStoredTheme(preferences),
+  theme: uiPrefsSync ? uiPrefsSync.initial.theme : readStoredTheme(preferences),
   locale: initialLanguage === 'system' ? systemLocale() : initialLanguage,
   languagePreference: initialLanguage,
   bootstrapped: false,
@@ -1689,7 +1736,7 @@ function createAppStore(
   selectedNodeIds: [],
   selectedEdgeIds: [],
   clipboard: null,
-  minimapVisible: readStoredMinimapVisible(preferences),
+  minimapVisible: uiPrefsSync ? uiPrefsSync.initial.canvasMinimapVisible : readStoredMinimapVisible(preferences),
 
   projectAssets: {},
   canvasMediaHealth: {},
@@ -1730,13 +1777,13 @@ function createAppStore(
   canRedo: false,
 
   activeDrawer: null,
-  drawerPinned: readStoredDrawerPinned(preferences),
+  drawerPinned: uiPrefsSync ? uiPrefsSync.initial.drawerPinned : readStoredDrawerPinned(preferences),
   drawerExpanded: false,
   viewMode: 'canvas',
   agentDock: 'sidebar',
   canvasToolMode: 'select',
-  canvasInputMode: readStoredCanvasInputMode(preferences),
-  canvasScrollbarMode: readStoredCanvasScrollbarMode(preferences),
+  canvasInputMode: uiPrefsSync ? uiPrefsSync.initial.canvasInputMode : readStoredCanvasInputMode(preferences),
+  canvasScrollbarMode: uiPrefsSync ? uiPrefsSync.initial.canvasScrollbarMode : readStoredCanvasScrollbarMode(preferences),
   syncState: 'synced',
   modal: null,
   toasts: [],
@@ -1794,6 +1841,16 @@ function createAppStore(
           };
         });
         if (host) return;
+        if (uiPrefsSync && settingsR.status === 'fulfilled') {
+          uiPrefsSync.reconcileSettings(settingsR.value, {
+            applyPatch: (patch) => set(patch),
+            applyTheme: (mode) => applyThemeToDom(mode),
+            applyLocale: (loc) => {
+              if (typeof document !== 'undefined') document.documentElement.lang = loc;
+              syncTrackingLocale(loc);
+            },
+          });
+        }
         const currentState = get();
         if (accountAtStart === accountRequest && currentState.accountStatus?.loginPending) {
           startLoginPoll(currentState.accountStatus);
@@ -1839,12 +1896,17 @@ function createAppStore(
     return run;
   },
 
-  setTheme: (theme) => {
+  setTheme: (theme, options) => {
     applyThemeToDom(theme, host?.root);
-    try {
-      preferences.set(STORAGE_THEME, theme);
-    } catch {
-      // ignore
+    const persist = options?.persist !== false;
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('theme', STORAGE_THEME, theme, persist);
+    } else if (persist) {
+      try {
+        preferences.set(STORAGE_THEME, theme);
+      } catch {
+        // ignore
+      }
     }
     set({ theme });
   },
@@ -1854,16 +1916,21 @@ function createAppStore(
     get().setTheme(resolved === 'dark' ? 'light' : 'dark');
   },
 
-  setLocale: (languagePreference) => {
+  setLocale: (languagePreference, options) => {
     const locale = languagePreference === 'system' ? systemLocale() : languagePreference;
     if (host) {
       host.setLocale(locale);
       return;
     }
-    try {
-      preferences.set(STORAGE_LOCALE, languagePreference);
-    } catch {
-      // ignore
+    const persist = options?.persist !== false;
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('locale', STORAGE_LOCALE, languagePreference, persist);
+    } else if (persist) {
+      try {
+        preferences.set(STORAGE_LOCALE, languagePreference);
+      } catch {
+        // ignore
+      }
     }
     document.documentElement.lang = locale;
     set({ locale, languagePreference });
@@ -3261,10 +3328,14 @@ function createAppStore(
 
   toggleMinimap: () => {
     const next = !get().minimapVisible;
-    try {
-      preferences.set(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('canvasMinimapVisible', STORAGE_CANVAS_MINIMAP, next);
+    } else {
+      try {
+        preferences.set(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ minimapVisible: next });
   },
@@ -5102,19 +5173,27 @@ function createAppStore(
       };
     }),
   setDrawerPinned: (pinned) => {
-    try {
-      preferences.set(STORAGE_DRAWER_PINNED, pinned ? '1' : '0');
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('drawerPinned', STORAGE_DRAWER_PINNED, pinned);
+    } else {
+      try {
+        preferences.set(STORAGE_DRAWER_PINNED, pinned ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ drawerPinned: pinned });
   },
   toggleDrawerPinned: () => {
     const next = !get().drawerPinned;
-    try {
-      preferences.set(STORAGE_DRAWER_PINNED, next ? '1' : '0');
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('drawerPinned', STORAGE_DRAWER_PINNED, next);
+    } else {
+      try {
+        preferences.set(STORAGE_DRAWER_PINNED, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
     }
     set({ drawerPinned: next });
   },
@@ -5133,18 +5212,26 @@ function createAppStore(
   setAgentDock: (agentDock) => set({ agentDock }),
   setCanvasToolMode: (canvasToolMode) => set({ canvasToolMode }),
   setCanvasInputMode: (canvasInputMode) => {
-    try {
-      preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('canvasInputMode', STORAGE_CANVAS_INPUT, canvasInputMode);
+    } else {
+      try {
+        preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
+      } catch {
+        // ignore
+      }
     }
     set({ canvasInputMode });
   },
   setCanvasScrollbarMode: (canvasScrollbarMode) => {
-    try {
-      preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
-    } catch {
-      // ignore
+    if (uiPrefsSync) {
+      uiPrefsSync.recordWrite('canvasScrollbarMode', STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
+    } else {
+      try {
+        preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
+      } catch {
+        // ignore
+      }
     }
     set({ canvasScrollbarMode });
   },

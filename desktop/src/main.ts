@@ -10,6 +10,7 @@ import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/exte
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
+import { readPersistedDesktopTheme, resolveDesktopStartupTheme } from './preferences.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -57,7 +58,7 @@ const sidecar = new DesktopSidecarManager({
 });
 
 let mainWindow: BrowserWindow | null = null;
-let currentTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 let drainingBundles = false;
 const pendingBundlePaths: string[] = [];
@@ -306,29 +307,38 @@ function registerIpc(): void {
     projectsDir,
   }));
 
-  ipcMain.handle('opentv:set-theme', (_event, theme: 'light' | 'dark') => {
-    currentTheme = theme === 'light' ? 'light' : 'dark';
-    nativeTheme.themeSource = currentTheme;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      const bg = currentTheme === 'light' ? '#f7f7f8' : '#080808';
-      try {
-        mainWindow.setBackgroundColor(bg);
-      } catch {
-        // Ignore on unsupported Electron platforms.
+  ipcMain.handle(
+    'opentv:set-theme',
+    (_event, theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => {
+      if (themeSource === 'system') {
+        // Restore OS theme tracking before reading shouldUseDarkColors so window chrome matches OS immediately.
+        nativeTheme.themeSource = 'system';
+        currentTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+      } else {
+        currentTheme = theme === 'light' ? 'light' : 'dark';
+        nativeTheme.themeSource = currentTheme;
       }
-      if (platform === 'win32') {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const bg = currentTheme === 'light' ? '#f7f7f8' : '#080808';
         try {
-          mainWindow.setTitleBarOverlay({
-            color: bg,
-            symbolColor: currentTheme === 'light' ? '#111111' : '#f5f5f5',
-            height: 40,
-          });
+          mainWindow.setBackgroundColor(bg);
         } catch {
           // Ignore on unsupported Electron platforms.
         }
+        if (platform === 'win32') {
+          try {
+            mainWindow.setTitleBarOverlay({
+              color: bg,
+              symbolColor: currentTheme === 'light' ? '#111111' : '#f5f5f5',
+              height: 40,
+            });
+          } catch {
+            // Ignore on unsupported Electron platforms.
+          }
+        }
       }
-    }
-  });
+    },
+  );
 
   ipcMain.handle('opentv:open-external', async (_event, url: string) => {
     if (!isAllowedExternalUrl(url)) {
@@ -446,6 +456,18 @@ async function openMainWindow(): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
   const started = await sidecar.start();
   sidecarAppUrl = started.appUrl;
+
+  const savedTheme = readPersistedDesktopTheme({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot });
+  if (savedTheme === 'system' || savedTheme === undefined) {
+    // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
+    nativeTheme.themeSource = 'system';
+  }
+  const startupTheme = resolveDesktopStartupTheme(
+    savedTheme,
+    Boolean(nativeTheme.shouldUseDarkColors),
+  );
+  currentTheme = startupTheme.resolved;
+  nativeTheme.themeSource = startupTheme.themeSource;
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   const uiOrigin = new URL(started.appUrl).origin;
