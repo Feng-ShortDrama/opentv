@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
@@ -299,6 +299,54 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     }
   });
 
+  function useLocalTestAccount(t: TestContext, home: string) {
+    const env = t.mock.property(process, 'env');
+    env.env = {
+      PATH: env.env.PATH, SystemRoot: env.env.SystemRoot, NODE_TEST_CONTEXT: env.env.NODE_TEST_CONTEXT,
+      HOME: home, USERPROFILE: home, AMR_HOME: path.join(home, '.amr'),
+      OPENTV_HOME: home, OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off',
+    };
+  }
+
+  it('unchanged regeneration clears the node badge and shows feedback for plain text', async t => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const root = await makeTempDir('opentv-regenerate-');
+    useLocalTestAccount(t, root);
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), prismCatalog: { env: 'off' }, tracking: { spmA: null },
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const { project, canvas } = await handle.store.createProject({ name: 'Regenerate' });
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: [{
+        id: 'story', type: 'text', position: { x: 0, y: 0 },
+        data: { label: 'Story', nodeType: 'text', status: 'completed', stale: true, prompt: 'Rain', outputText: 'Rain' },
+      }],
+      edges: [],
+    });
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(async () => { await browser.close(); await handle.close(); });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
+    page.setDefaultTimeout(10000);
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, { waitUntil: 'networkidle2' });
+    const button = '[data-id="story"] .otv-node-stale-pill';
+    await page.waitForSelector(button, { visible: true });
+    await page.locator(button).click();
+    await page.waitForFunction(() => /已重新生成，内容无变化|Regenerated. The content is unchanged/.test(document.body.innerText));
+    assert.equal(await page.$(button), null);
+    const saved = await handle.store.getCanvas(project.id, canvas.id);
+    assert.equal(saved.nodes[0].data.outputText, 'Rain');
+    assert.equal(saved.nodes[0].data.stale, false);
+    assert.equal(saved.nodes[0].data.lastCostUsd, 0);
+  });
+
   it('OPEND-7349: locates each invalid image without covering the node actions or dock', async t => {
     const chromePath = resolveChromePath();
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
@@ -306,23 +354,26 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       return;
     }
     const root = await makeTempDir('opentv-workflow-errors-');
+    useLocalTestAccount(t, root);
     const handle = await createServer({
       port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
       projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
       templatesPath: path.join(root, 'templates.json'), prismCatalog: { env: 'off' }, tracking: { spmA: null },
     });
-    t.after(() => handle.close());
     const { url } = await handle.listen(0, '127.0.0.1');
     const { project, canvas } = await handle.store.createProject({ name: 'Workflow errors' });
     await handle.store.updateCanvas(project.id, canvas.id, {
-      nodes: ['first', 'second'].map((id, index) => ({
-        id, type: 'image', position: { x: index * 1500, y: 0 },
-        data: { label: 'image', nodeType: 'image', status: 'completed', stale: index === 1, aspectRatio: '16:9' },
+      nodes: ['first', 'second', 'valid'].map((id, index) => ({
+        id, type: 'image', position: { x: index === 2 ? 750 : index * 1500, y: 0 },
+        data: {
+          label: 'image', nodeType: 'image', status: 'completed', stale: id !== 'first',
+          aspectRatio: '16:9', prompt: id === 'valid' ? 'A rainy street' : '',
+        },
       })),
       edges: [],
     });
     const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    t.after(async () => { await browser.close(); await handle.close(); });
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
     page.setDefaultTimeout(6000);
@@ -350,14 +401,36 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       });
       assert.deepEqual(layout, { clear: true, label: `#${number} image`, title: `#${number} image` });
     };
+    await page.waitForSelector('.otv-bar-run-btn:enabled');
     await page.click('.otv-bar-run-btn');
     await check('first', 1);
     await page.click(`${action}:nth-child(2)`);
     await check('second', 2);
-    await page.click('.otv-canvas-bottom-bar .otv-badge-stale');
+    assert.equal(await page.$('.otv-canvas-bottom-bar .otv-badge-stale'), null);
+    assert.equal(await page.$('[data-id="first"] .otv-node-stale-pill'), null);
+    await page.$eval('.react-flow__pane', pane => pane.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: 400, clientY: 320,
+    })));
+    const batch = '.otv-ctx-menu .otv-ctx-item.warning';
+    await page.waitForSelector(batch, { visible: true });
+    assert.match(await page.$eval(batch, el => el.textContent ?? ''), /重新生成 2 个节点|Regenerate 2 Nodes/);
+    await page.click(batch);
     await page.waitForSelector(`${action}:only-child`);
     await check('second', 2);
     assert.equal(await page.$$eval('.preflight-error', nodes => nodes.length), 1);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('c');
+    await page.keyboard.up('Control');
+    await page.waitForSelector('.otv-app > .otv-toast-stack .otv-toast', { visible: true });
+    const gap = (selector: string) => page.evaluate(origin =>
+      document.querySelector('.otv-app > .otv-toast-stack .otv-toast')!.getBoundingClientRect().top -
+      document.querySelector(origin)!.getBoundingClientRect().bottom, selector);
+    assert.ok(await gap('.otv-workflow-errors .otv-toast') >= 8, 'workflow notice');
+    await page.addStyleTag({ content: '.otv-row2,.otv-workflow-errors{anchor-name:none!important}' });
+    assert.ok(await gap('.otv-workflow-errors .otv-toast') >= 8, 'workflow notice without anchors');
+    await page.click('.otv-workflow-errors [data-slot="alert-close"]');
+    await page.waitForSelector('.otv-workflow-errors', { hidden: true });
+    assert.equal(await gap('.otv-row2'), 12, 'released space after dismissal');
     assert.deepEqual(submissions, []);
   });
 
@@ -429,7 +502,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           await page.keyboard.sendCharacter('A slow dolly through the rain. '.repeat(20).slice(0, 588));
           await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
           await page.$eval('.otv-dock-prompt-input', editor => {
-            const text = editor.firstChild!;
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+            const text = walker.nextNode() ?? editor.firstChild!;
             window.getSelection()!.setBaseAndExtent(text, 0, text, 80);
           });
           await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -608,7 +682,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await inspect('selected');
       if (type === 'image') {
         const before = await page.$eval('.otv-node-error-strip', strip => strip.clientHeight);
-        await page.$eval('.otv-node-error-strip span', span => { span.textContent = span.textContent!.repeat(3); });
+        await page.$eval('.otv-node-error-summary', span => { span.textContent = span.textContent!.repeat(3); });
+        assert.ok(await page.$eval('.otv-node-error-summary', span => span.scrollWidth > span.clientWidth));
+        assert.equal(await page.$eval('.otv-node-error-strip', strip => strip.clientHeight), before);
+        await page.$eval('.otv-node-error-strip', strip => { (strip as HTMLElement).style.minHeight = '72px'; });
         await page.waitForFunction(height => document.querySelector('.otv-node-error-strip')!.clientHeight > height, {}, before);
         await inspect('expanded error');
         await page.locator('.otv-bar-zoom-btn').click();
@@ -1224,7 +1301,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     }
 
     const root = await makeTempDir('opentv-style-preset-sync-');
+    useLocalTestAccount(t, root);
     const handle = await createServer({
+      writeRuntimeState: false,
       port: 0,
       host: '127.0.0.1',
       webDistDir: WEB_DIST_DIR,
@@ -1234,7 +1313,6 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    t.after(() => handle.close());
 
     const { project, canvas } = await handle.store.createProject({ name: 'OPEND-7292 Preset Sync' });
     await handle.store.updateCanvas(project.id, canvas.id, {
@@ -1254,7 +1332,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
 
     const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    t.after(async () => { await browser.close(); await handle.close(); });
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const pageErrors: string[] = [];
@@ -1346,6 +1424,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     // 1. Same-category multi-select in Style tab: 1 -> 2
     assert.equal(await readBadge(), '');
     await openPresets();
+    const tabs = await page.$$eval('[data-testid^="dock-preset-tab-"]', buttons =>
+      buttons.map(button => ({ label: button.textContent?.trim(), icon: !!button.querySelector('svg') })));
+    assert.equal(tabs.length, 7);
+    assert.ok(tabs.every(tab => tab.label && !tab.icon), 'Preset tabs should show text without icons');
     await clickPresetByNames([styleA.name, styleA.nameEn]);
     assert.equal(await readBadge(), '1');
 

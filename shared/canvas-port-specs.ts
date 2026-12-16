@@ -2,6 +2,17 @@ import type { NodeType } from './types.ts';
 
 export type PortChannel = 'text' | 'image' | 'video' | 'audio';
 
+export const NODE_CONNECTION_WHITELIST: Record<NodeType, readonly NodeType[]> = {
+  text: ['text', 'image', 'video', 'stage3d', 'audio', 'script', 'director'],
+  script: ['text', 'image', 'video', 'stage3d', 'audio', 'script', 'director'],
+  director: ['text', 'image', 'video', 'stage3d', 'audio', 'script'],
+  image: ['text', 'image', 'video', 'editor', 'stage3d', 'script', 'director'],
+  stage3d: ['text', 'image', 'video', 'editor', 'stage3d', 'script', 'director'],
+  video: ['text', 'video', 'editor', 'audio', 'script'],
+  editor: ['text', 'video', 'editor', 'audio', 'script'],
+  audio: ['video', 'editor', 'audio'],
+};
+
 export interface PortSpec {
   id: string;
   channel: PortChannel;
@@ -17,10 +28,14 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
     case 'text':
       return [
         { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
+        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+        { id: 'video', channel: 'video', labelZh: '参考视频', labelEn: 'Ref Video', multiple: true },
       ];
     case 'script':
       return [
         { id: 'prompt', channel: 'text', labelZh: '创意/文本', labelEn: 'Brief', multiple: true },
+        { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Ref Image', multiple: true },
+        { id: 'video', channel: 'video', labelZh: '参考视频', labelEn: 'Ref Video', multiple: true },
       ];
     case 'director':
       return [
@@ -103,6 +118,8 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
     case 'audio':
       return [
         { id: 'prompt', channel: 'text', labelZh: '台词/文本', labelEn: 'Script/Text', multiple: true },
+        { id: 'audio', channel: 'audio', labelZh: '参考音频', labelEn: 'Ref Audio', multiple: true },
+        { id: 'video', channel: 'video', labelZh: '参考视频', labelEn: 'Ref Video', multiple: true },
       ];
     case 'editor':
       return [

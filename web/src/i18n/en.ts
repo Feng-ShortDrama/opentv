@@ -251,6 +251,10 @@ export const en = {
     autoLayoutTooltip: 'Auto-Layout DAG (Shift+L)',
     autoLayoutDesc: 'Auto-layout canvas nodes',
     runAll: 'Run Workflow',
+    regenerate: 'Regenerate',
+    regenerateNodes: (count: number) => `Regenerate ${count} Nodes`,
+    regenerateNodeHint: (reason?: string) =>
+      `${reason || 'Inputs changed'}. Regenerate only this node.`,
     presetsSelectedSingle: '1 preset selected',
     presetsSelectedPlural: '{count} presets selected',
     clearPresetCategory: 'Clear tab',

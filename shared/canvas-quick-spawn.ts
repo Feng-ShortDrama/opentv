@@ -1,5 +1,11 @@
 import type { NodeType } from './types.ts';
-import { getNodeInputPorts, getNodeOutputPorts, type PortChannel, type PortSpec } from './canvas-port-specs.ts';
+import {
+  NODE_CONNECTION_WHITELIST,
+  getNodeInputPorts,
+  getNodeOutputPorts,
+  type PortChannel,
+  type PortSpec,
+} from './canvas-port-specs.ts';
 
 export interface QuickSpawnOption {
   id: string;
@@ -12,6 +18,13 @@ export interface QuickSpawnOption {
   channel: PortChannel;
   targetHandle?: string;
   sourceHandle?: string;
+}
+
+export interface UniversalQuickSpawnItem extends QuickSpawnOption {
+  disabled?: boolean;
+  disabledReasonZh?: string;
+  disabledReasonEn?: string;
+  badge?: string;
 }
 
 function buildUpstreamOptionsForPort(port: PortSpec): QuickSpawnOption[] {
@@ -372,6 +385,29 @@ export function getQuickSpawnOptions(
           targetHandle: 'ref_image',
         },
         {
+          id: 'down-text-from-image',
+          nodeType: 'text',
+          labelZh: '文本节点',
+          labelEn: 'Text Node',
+          descZh: '基于此图片反推提示词或延续剧情描述',
+          descEn: 'Analyze image into prompt or continue story text',
+          channel: 'image',
+          sourceHandle,
+          targetHandle: 'ref_image',
+        },
+        {
+          id: 'down-script-from-image',
+          nodeType: 'script',
+          mode: 'chat',
+          labelZh: '剧本分镜',
+          labelEn: 'Storyboard Script',
+          descZh: '基于此参考图拆解分镜脚本',
+          descEn: 'Generate storyboard script referencing this image',
+          channel: 'image',
+          sourceHandle,
+          targetHandle: 'ref_image',
+        },
+        {
           id: 'down-stage3d-ref',
           nodeType: 'stage3d',
           labelZh: '3D 虚拟片场',
@@ -444,9 +480,56 @@ export function getQuickSpawnOptions(
           sourceHandle,
           targetHandle: 'video',
         },
+        {
+          id: 'down-text-from-video',
+          nodeType: 'text',
+          labelZh: '文本节点',
+          labelEn: 'Text Node',
+          descZh: '引用此视频编写旁白、提示词或文字说明',
+          descEn: 'Write prompt or narration referencing this video',
+          channel: 'video',
+          sourceHandle,
+          targetHandle: 'video',
+        },
+        {
+          id: 'down-script-from-video',
+          nodeType: 'script',
+          mode: 'chat',
+          labelZh: '剧本分镜',
+          labelEn: 'Storyboard Script',
+          descZh: '引用此视频生成后续分镜脚本',
+          descEn: 'Generate follow-up script referencing this video',
+          channel: 'video',
+          sourceHandle,
+          targetHandle: 'video',
+        },
+        {
+          id: 'down-audio-from-video',
+          nodeType: 'audio',
+          mode: 'text-to-sfx',
+          labelZh: '音频 / 配乐',
+          labelEn: 'Audio / SFX',
+          descZh: '为当前视频配音、配乐或添加音效',
+          descEn: 'Add voiceover, BGM, or SFX for this video',
+          channel: 'video',
+          sourceHandle,
+          targetHandle: 'video',
+        },
       ];
     case 'audio':
       return [
+        {
+          id: 'down-video-lipsync-audio',
+          nodeType: 'video',
+          mode: 'lipsync',
+          labelZh: '驱动唇形同步',
+          labelEn: 'Drive Lip-Sync',
+          descZh: '使用此配音驱动视频人物口型同步',
+          descEn: 'Drive lip-sync on a talking video clip',
+          channel: 'audio',
+          sourceHandle,
+          targetHandle: 'audio',
+        },
         {
           id: 'down-editor-audio',
           nodeType: 'editor',
@@ -459,13 +542,13 @@ export function getQuickSpawnOptions(
           targetHandle: 'audio',
         },
         {
-          id: 'down-video-lipsync-audio',
-          nodeType: 'video',
-          mode: 'lipsync',
-          labelZh: '驱动唇形同步',
-          labelEn: 'Drive Lip-Sync',
-          descZh: '使用此配音驱动视频人物口型同步',
-          descEn: 'Drive lip-sync on a talking video clip',
+          id: 'down-audio-ref',
+          nodeType: 'audio',
+          mode: 'text-to-speech',
+          labelZh: '音频节点',
+          labelEn: 'Audio Node',
+          descZh: '参考当前音频继续生成配音或混音',
+          descEn: 'Generate follow-up audio referencing this track',
           channel: 'audio',
           sourceHandle,
           targetHandle: 'audio',
@@ -538,4 +621,121 @@ export function getQuickSpawnOptions(
         },
       ];
   }
+}
+
+const UNIVERSAL_DOWNSTREAM_ORDER: Array<{
+  nodeType: NodeType;
+  labelZh: string;
+  labelEn: string;
+  badge?: string;
+}> = [
+  { nodeType: 'text', labelZh: '文本', labelEn: 'Text' },
+  { nodeType: 'image', labelZh: '图片', labelEn: 'Image' },
+  { nodeType: 'video', labelZh: '视频', labelEn: 'Video' },
+  { nodeType: 'editor', labelZh: '剪辑器', labelEn: 'Editor' },
+  { nodeType: 'stage3d', labelZh: '3D 导演台', labelEn: '3D Director Stage', badge: 'NEW' },
+  { nodeType: 'audio', labelZh: '音频', labelEn: 'Audio' },
+  { nodeType: 'script', labelZh: '脚本', labelEn: 'Script' },
+  { nodeType: 'director', labelZh: 'AI 分镜导演', labelEn: 'AI Director' },
+];
+
+function defaultModeForSpawn(
+  anchorType: NodeType,
+  targetType: NodeType,
+  channel: PortChannel,
+): string | undefined {
+  if (targetType === 'video') {
+    if (channel === 'video') return 'video-to-video';
+    if (channel === 'audio') return 'lipsync';
+    if (channel === 'image') return 'image-to-video';
+    return 'text-to-video';
+  }
+  if (targetType === 'image') {
+    return channel === 'image' ? 'image-to-image' : 'text-to-image';
+  }
+  if (targetType === 'audio') {
+    return anchorType === 'video' || anchorType === 'editor' ? 'text-to-sfx' : 'text-to-speech';
+  }
+  if (targetType === 'script') return 'chat';
+  if (targetType === 'director') return 'director';
+  return undefined;
+}
+
+function defaultTargetHandleForChannel(channel: PortChannel): string {
+  switch (channel) {
+    case 'text':
+      return 'prompt';
+    case 'image':
+      return 'ref_image';
+    case 'video':
+      return 'video';
+    case 'audio':
+      return 'audio';
+  }
+}
+
+export function getUniversalQuickSpawnCatalog(
+  anchorType: NodeType,
+  direction: 'downstream' | 'upstream',
+  handleId?: string | null,
+  anchorMode?: string,
+): UniversalQuickSpawnItem[] {
+  const compatible = getQuickSpawnOptions(anchorType, direction, handleId, anchorMode);
+  if (direction === 'upstream') {
+    return compatible.map((opt) => ({ ...opt, disabled: false }));
+  }
+
+  const outPort = getNodeOutputPorts(anchorType)[0];
+  const outChannel: PortChannel = outPort?.channel ?? 'text';
+  const sourceHandle = outPort?.id ?? 'out_text';
+  const whitelist = new Set(NODE_CONNECTION_WHITELIST[anchorType]);
+
+  const primaryByType = new Map<NodeType, QuickSpawnOption>();
+  for (const opt of compatible) {
+    if (!primaryByType.has(opt.nodeType)) {
+      primaryByType.set(opt.nodeType, opt);
+    }
+  }
+
+  return UNIVERSAL_DOWNSTREAM_ORDER.map((entry) => {
+    if (whitelist.has(entry.nodeType)) {
+      const matched = primaryByType.get(entry.nodeType);
+      if (matched) {
+        return {
+          ...matched,
+          labelZh: entry.labelZh,
+          labelEn: entry.labelEn,
+          badge: entry.badge,
+          disabled: false,
+        };
+      }
+      return {
+        id: `universal-${anchorType}-${entry.nodeType}`,
+        nodeType: entry.nodeType,
+        mode: defaultModeForSpawn(anchorType, entry.nodeType, outChannel),
+        labelZh: entry.labelZh,
+        labelEn: entry.labelEn,
+        descZh: `引用当前节点生成${entry.labelZh}`,
+        descEn: `Generate ${entry.labelEn} referencing this node`,
+        channel: outChannel,
+        sourceHandle,
+        targetHandle: defaultTargetHandleForChannel(outChannel),
+        badge: entry.badge,
+        disabled: false,
+      };
+    }
+    return {
+      id: `universal-disabled-${anchorType}-${entry.nodeType}`,
+      nodeType: entry.nodeType,
+      labelZh: entry.labelZh,
+      labelEn: entry.labelEn,
+      descZh: '当前节点不支持连接到此类型',
+      descEn: 'This node cannot connect directly to this target',
+      channel: outChannel,
+      badge: entry.badge,
+      disabled: true,
+      disabledReasonZh: `暂不支持从当前节点连接到「${entry.labelZh}」`,
+      disabledReasonEn: `Cannot connect directly to ${entry.labelEn}`,
+    };
+  });
 }

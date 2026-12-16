@@ -18,10 +18,13 @@ export function getDefaultNodeDimensions(
 ): { width: number; height: number } {
   if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
     if (aspectRatio === '9:16') return { width: 312, height: 555 };
+    if (aspectRatio === '2:3') return { width: 336, height: 504 };
     if (aspectRatio === '3:4') return { width: 356, height: 475 };
     if (aspectRatio === '1:1') return { width: 420, height: 420 };
     if (aspectRatio === '4:3') return { width: 460, height: 345 };
+    if (aspectRatio === '3:2') return { width: 480, height: 320 };
     if (aspectRatio === '16:9') return { width: 520, height: 293 };
+    if (aspectRatio === '21:9') return { width: 540, height: 232 };
     if (aspectRatio === 'auto') return { width: 500, height: 282 };
     return { width: 500, height: 282 };
   }
@@ -188,7 +191,16 @@ export function markDownstreamStale(
   reason: string,
   nowIso?: string,
 ): { nodes: CanvasNode[]; staleIds: string[] } {
-  const downstreamIds = findDownstreamNodeIds(edges, changedNodeIds);
+  return markCompletedStale(nodes, findDownstreamNodeIds(edges, changedNodeIds), reason, nowIso);
+}
+
+export function markInputsStale(
+  nodes: CanvasNode[], edges: CanvasEdge[], targetIds: string[], reason: string, nowIso: string,
+) {
+  return markCompletedStale(nodes, [...targetIds, ...findDownstreamNodeIds(edges, targetIds)], reason, nowIso);
+}
+
+function markCompletedStale(nodes: CanvasNode[], downstreamIds: string[], reason: string, nowIso?: string) {
   if (downstreamIds.length === 0) {
     return { nodes, staleIds: [] };
   }

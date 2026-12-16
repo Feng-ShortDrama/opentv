@@ -7,10 +7,15 @@ import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
+import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { useAppStore } from '@/store/useAppStore';
-import { formatShortModelName, openMediaLightbox, resolveMediaStageLayout } from '@/utils/nodeVisuals';
+import {
+  formatShortModelName,
+  getEmptyMediaNodeLayout,
+  openMediaLightbox,
+  resolveMediaStageLayout,
+} from '@/utils/nodeVisuals';
 import { useMediaPreviewUrl } from './RecoverableMedia';
-import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 
@@ -19,6 +24,9 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
+  const accountStatus = useAppStore((s) => s.accountStatus);
+  const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
   const isZh = locale === 'zh-CN';
@@ -53,11 +61,13 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   }, [imgUrl, syncNaturalDimensions]);
 
   const activeNatural = naturalDims?.url === imgUrl ? naturalDims : null;
-  const { width, cssAspect, mediaWidth, mediaHeight } = resolveMediaStageLayout({
-    aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
-    asset: imgUrl ? output : null,
-    natural: activeNatural,
-  });
+  const { width, cssAspect, mediaWidth, mediaHeight } = imgUrl
+    ? resolveMediaStageLayout({
+        aspectRatio: take?.aspectRatio ?? nodeData.aspectRatio,
+        asset: output,
+        natural: activeNatural,
+      })
+    : getEmptyMediaNodeLayout('image');
   const previewSubtitle = [
     formatShortModelName(take?.modelId, models),
     measuredSpecs('image', isZh, mediaWidth, mediaHeight),
@@ -69,13 +79,16 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     openMediaLightbox({ kind: 'image', url: imgUrl, title: nodeData.label, subtitle: previewSubtitle });
   };
 
-  const applyQuickMode = (mode: 'image-to-image' | 'upscale', fallbackModel: string) => {
-    const currentModel = models.find((m) => m.id === nodeData.model);
-    const supported = (currentModel?.supportedModes ?? []).map((m) => normalizeImageMode(m));
-    const patch: Partial<CanvasNodeData> = { mode };
-    if (!supported.includes(mode)) {
-      patch.model = fallbackModel;
-    }
+  const applyQuickMode = (mode: 'image-to-image' | 'upscale') => {
+    const patch = resolveNodeModeSwitchPatch({
+      nodeType: 'image',
+      nodeData,
+      modeId: mode,
+      models,
+      providers,
+      accountStatus,
+      defaultModels,
+    });
     updateNode(id, patch);
     selectNode(id);
   };
@@ -83,22 +96,20 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const quickTryItems: Array<{
     mode: 'image-to-image' | 'upscale';
     label: string;
-    model: string;
     icon: React.ReactNode;
   }> = [
     {
       mode: 'image-to-image',
-      label: isZh ? '图生图参考' : 'Image-to-Image Reference',
-      model: 'google/nano-banana-3/edit',
+      label: isZh ? '图生图' : 'Image-to-Image',
       icon: getMaterialCategoryIcon('style', 13),
     },
     {
       mode: 'upscale',
       label: isZh ? '图片高清放大' : 'HD Image Upscale',
-      model: 'atlascloud/image-upscaler',
       icon: <RiExpandDiagonalLine size={13} aria-hidden="true" />,
     },
   ];
+  const activeImageMode = nodeData.mode ? normalizeImageMode(nodeData.mode) : '';
 
   return (
     <NodeFrame
@@ -149,10 +160,10 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   variant="plain"
                   size="xs"
                   className="otv-empty-try-row"
-                  data-active={nodeData.mode === item.mode ? 'true' : 'false'}
+                  data-active={activeImageMode === item.mode ? 'true' : 'false'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    applyQuickMode(item.mode, item.model);
+                    applyQuickMode(item.mode);
                   }}
                 >
                   {item.icon}

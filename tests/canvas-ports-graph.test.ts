@@ -15,7 +15,9 @@ import {
   markDownstreamStale,
 } from '../shared/canvas-graph.ts';
 import {
+  NODE_CONNECTION_WHITELIST,
   canConnectPorts,
+  canNodesConnect,
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
@@ -88,11 +90,19 @@ describe('shared/canvas-ports', () => {
   it('returns expected input ports across node types and modes', () => {
     assert.deepEqual(
       getNodeInputPorts('text').map((p) => [p.id, p.channel]),
-      [['prompt', 'text']],
+      [
+        ['prompt', 'text'],
+        ['ref_image', 'image'],
+        ['video', 'video'],
+      ],
     );
     assert.deepEqual(
       getNodeInputPorts('script').map((p) => [p.id, p.channel]),
-      [['prompt', 'text']],
+      [
+        ['prompt', 'text'],
+        ['ref_image', 'image'],
+        ['video', 'video'],
+      ],
     );
     assert.deepEqual(
       getNodeInputPorts('director').map((p) => [p.id, p.channel]),
@@ -173,7 +183,11 @@ describe('shared/canvas-ports', () => {
     // Audio & Editor
     assert.deepEqual(
       getNodeInputPorts('audio').map((p) => [p.id, p.channel]),
-      [['prompt', 'text']],
+      [
+        ['prompt', 'text'],
+        ['audio', 'audio'],
+        ['video', 'video'],
+      ],
     );
     assert.deepEqual(
       getNodeInputPorts('editor').map((p) => [p.id, p.channel]),
@@ -402,6 +416,17 @@ describe('shared/canvas-ports', () => {
       ['text-to-speech', 'text-to-music', 'text-to-sfx'],
     );
     assert.ok(audioUp.every((o) => o.targetHandle === 'audio' && o.sourceHandle === 'out_audio'));
+  });
+
+  it('enforces explicit NODE_CONNECTION_WHITELIST across video->video and reference workflows', () => {
+    assert.equal(canNodesConnect('video', 'video'), true);
+    assert.equal(canNodesConnect('audio', 'video'), true);
+    assert.equal(canNodesConnect('image', 'text'), true);
+    assert.equal(canNodesConnect('video', 'image'), false);
+    assert.equal(canNodesConnect('audio', 'image'), false);
+    assert.equal(NODE_CONNECTION_WHITELIST.video.includes('video'), true);
+    assert.equal(NODE_CONNECTION_WHITELIST.audio.includes('video'), true);
+    assert.equal(NODE_CONNECTION_WHITELIST.audio.includes('image'), false);
   });
 
   it('computes localized semantic edge badges', () => {
@@ -1019,6 +1044,9 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
     const rerunBottom = await executor.runNode(project.id, canvas.id, imgBottom.id);
     assert.equal(rerunBottom.node.data.stale, false);
     assert.equal(rerunBottom.node.data.takeHistory?.length, 2);
+    const images = rerunBottom.node.data.takeHistory!;
+    assert.ok(images[0].outputDigest);
+    assert.notEqual(images[0].outputDigest, images[1].outputDigest);
 
     const afterRerunCanvas = await store.getCanvas(project.id, canvas.id);
     const vidAfterRerun = afterRerunCanvas.nodes.find((n) => n.id === vidNode.id)!;
@@ -1031,6 +1059,9 @@ describe('WorkflowExecutor handle routing & stale propagation', () => {
     // Re-running vidNode clears its own stale state
     const vidRefresh = await executor.runNode(project.id, canvas.id, vidNode.id);
     assert.equal(vidRefresh.node.data.stale, false);
+    const clips = vidRefresh.node.data.takeHistory!;
+    assert.ok(clips[0].outputDigest);
+    assert.equal(clips[0].outputDigest, clips[1].outputDigest, 'identical bytes across different takes');
     assert.equal(vidRefresh.node.data.staleReason, undefined);
     assert.equal(vidRefresh.node.data.staleSince, undefined);
 

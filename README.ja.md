@@ -94,11 +94,64 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="showcase"></a>
 
-## 🎬 実機レンダリング事例・内蔵テンプレート & Studio プレビュー
+## 🎬 210+ 動画テンプレート & 実機レンダリング事例
 
-実機で完走した完成作品（[`examples/`](examples/)）、ワンクリック複製可能な 8 種テンプレート（[`featuredCases.ts`](web/src/data/featuredCases.ts)）、5 種の純 Rust **Sculta** 3D セット（[`examples/sets/`](examples/sets/)）、16 種の監督 Skills（[`skills/`](skills/)）を同梱。
+OpenDesign TV には **210+ 種の複製可能な動画テンプレート**（ショートドラマ・モーションコミック・AI 短編映画・MV・CM・ペット IP）、実機完成作品（[`examples/`](examples/)）、5 種の純 Rust **Sculta** 3D セット（[`examples/sets/`](examples/sets/)）、16 種の監督 Skills（[`skills/`](skills/)）が収録されています。
 
-### 実機完成作品 & 3D セット
+### 210+ 動画テンプレートからの厳選プレビュー
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="The Peephole — サスペンス短編"></a><br>
+<strong>The Peephole（猫眼）</strong> · <code>サスペンス短編</code> · by Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="GRID — SF 短編映画"></a><br>
+<strong>GRID（格子）</strong> · <code>AI 短編映画 · 01:58</code> · by 星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">動画プレビューを視聴 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="換骨 — 東洋幻想アニメ"></a><br>
+<strong>換骨（Bone Swap）</strong> · <code>東洋幻想アニメ · 03:31</code> · by 都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI MV"></a><br>
+<strong>UnTouchable</strong> · <code>AI 音楽 MV · 02:38</code> · by Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">動画プレビューを視聴 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA Ep.4 — ファンタジー大作"></a><br>
+<strong>GAEA 第 4 話・昇龍</strong> · <code>ファンタジー漫劇 · 04:01</code> · by Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="薄情郡主 — 時代劇ロマンス"></a><br>
+<strong>薄情郡主・摂政王の計略</strong> · <code>時代劇ロマンス · 00:59</code> · by 短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">動画プレビューを視聴 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="アクションカメラ TVC"></a><br>
+<strong>アクションカメラ TVC</strong> · <code>商用プロダクト CM · 00:41</code> · by 小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">動画プレビューを視聴 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="茶トラ猫ドウドウの一家 — ペット IP アニメ"></a><br>
+<strong>茶トラ猫ドウドウの一家</strong> · <code>癒やしペット IP アニメ</code> · by 大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">動画プレビューを視聴 →</a>
+</td>
+</tr>
+</table>
+
+### 実機完成作品
 
 <table width="100%">
 <tr>
@@ -115,85 +168,9 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 <a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 を視聴</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">コスト明細 →</a>
 </td>
 </tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/crossing.webp" width="100%" alt="Last Ferry — 3D 補助サスペンス短編"><br>
-<strong>Last Ferry（最終フェリー）</strong> · <code>16:9 サスペンス · 3D 小道具 + .opentv.zip</code><br>
-ストーリーボード 3 枚と Sculta 3D カセット（<code>cassette.glb</code>）の 2 アングルを組み合わせた即導入パッケージ。<br>
-<a href="examples/last-ferry/README.md">解説を読む</a> · <a href="examples/last-ferry/last-ferry.opentv.zip">.opentv.zip を取得 →</a>
-</td>
-<td width="50%" valign="top">
-<img src="examples/sets/tang-pavilion-base.png" width="100%" alt="Rust Sculta 3D セット"><br>
-<strong>5 種の GPU 不要 Sculta 3D セット</strong> · <code>.glb + 多視点構図</code><br>
-唐風楼閣、サイバー街灯、室内ステージ、SF エアロック、プロップ台座を <code>stage3d</code> へそのまま展開。<br>
-<a href="examples/sets/README.md">5 つの 3D セットを見る →</a>
-</td>
-</tr>
 </table>
 
-### ワンクリック複製できる 8 種テンプレート
-
-<table width="100%">
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/neon-rain.jpg" width="100%" alt="Neon Rain"><br><strong>ネオンレイン</strong><br><code>9:16 · ~$0.21</code> · 都市ミステリー</td>
-<td width="25%" valign="top"><img src="web/public/covers/cyber-changan.jpg" width="100%" alt="Cyber Chang'an"><br><strong>サイバー長安</strong><br><code>16:9 · ~$0.34</code> · 中華サイバー漫劇</td>
-<td width="25%" valign="top"><img src="web/public/covers/xianxia-sword.jpg" width="100%" alt="Cloudbreaker"><br><strong>青鋒破雲</strong><br><code>9:16 · ~$0.26</code> · 仙侠モーション漫劇</td>
-<td width="25%" valign="top"><img src="web/public/covers/twist-revenge.jpg" width="100%" alt="Black Card Reveal"><br><strong>ブラックカード逆転</strong><br><code>9:16 · ~$0.24</code> · 逆転爽快ドラマ</td>
-</tr>
-<tr>
-<td width="25%" valign="top"><img src="web/public/covers/digital-lipsync.jpg" width="100%" alt="Digital Lip-Sync"><br><strong>デジタルリップシンク</strong><br><code>9:16 · ~$0.18</code> · UGC 広告・解説</td>
-<td width="25%" valign="top"><img src="web/public/covers/ab-compare.jpg" width="100%" alt="H3 vs HappyWan"><br><strong>H3 vs HappyWan</strong><br><code>9:16 · ~$0.31</code> · 同カット A/B 比較</td>
-<td width="25%" valign="top"><img src="web/public/covers/mecha-wasteland.jpg" width="100%" alt="Iron Dome"><br><strong>アイアンドーム</strong><br><code>16:9 · ~$0.20</code> · 終末メカ漫劇</td>
-<td width="25%" valign="top"><img src="web/public/covers/midnight-call.jpg" width="100%" alt="Midnight Call"><br><strong>深夜の着信</strong><br><code>9:16 · ~$0.14</code> · 心理スリラー</td>
-</tr>
-</table>
-
-### Studio コア画面
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 無限キャンバス DAG"><br>
-<strong>無限キャンバス DAG</strong> · 8 種ノード（<code>stage3d</code> 含む）、A/B 比較、v1/v2 テイク管理、リアルタイムコスト計測。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV ストーリーボード"><br>
-<strong>ストーリーボード &amp; 一貫性ロック</strong> · キャラ・画風を全カット固定し、ローカル FFmpeg で 1080p + SRT 出力。
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="examples/last-ferry/stage.webp" width="100%" alt="OpenDesign TV Stage3D"><br>
-<strong>Stage3D · Rust Sculta 3D 配置</strong> · GPU 不要でカメラワーク（<code>A → B</code>）を組み、キーフレームと動画生成へ直結。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/remake/studio-entry.png" width="100%" alt="OpenDesign TV リメイクスタジオ"><br>
-<strong>ワンクリック短編ドラマ翻案スタジオ</strong> · バズ動画や短編小説を入れるだけで構成解析・配役・翻案・書き出しまで完結。
-</td>
-</tr>
-</table>
-
-<details>
-<summary><strong>その他 6 枚の画面スクリーンショットとテンプレート / Skill 一覧を展開</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="ホーム画面"><br><strong>ホーム &amp; テンプレート集</strong> · フォルダ直開き、<code>.opentv.zip</code> 移行、8 種テンプレート即起動。</td>
-<td width="50%" valign="top"><img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent パネル"><br><strong>BYOA Agent コパイロット</strong> · <code>@model / @node / @asset</code> 参照に対応。サイドバー／フローティング切替可。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV パラメータドック"><br><strong>フローティング設定ドック</strong> · モデル・比率・秒数・リップシンク・Ref2V・見積り費用を即座に調整。</td>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="コスト分析"><br><strong>10 倍コスト削減アナリティクス</strong> · フラグシップ基準との差額をリアルタイム可視化。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-default-models-en.png" width="100%" alt="モデル設定"><br><strong>デフォルトモデル &amp; プロバイダ</strong> · OpenDesign Go ログイン＋AtlasCloud / Fal / WaveSpeed BYOK。</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="ライトテーマ"><br><strong>ダーク / ライト両対応</strong> · キャンバス・ストーリーボード・翻案・設定画面まで完全対応。</td>
-</tr>
-</table>
-
-> 全 16 種の組み込み監督 Skills は [`skills/catalog.json`](skills/catalog.json)、ワークフローテンプレート定義は [`server/projects/templates.ts`](server/projects/templates.ts) を参照してください。
-
-</details>
+> さらに **[Last Ferry](examples/last-ferry/README.md)**（そのまま読み込める 3D サスペンス `.opentv.zip`）、**[5 種の GPU 不要 Rust Sculta 3D セット](examples/sets/README.md)**、**[16 種の監督 Skills](skills/catalog.json)** も同梱。
 
 <a id="features"></a>
 

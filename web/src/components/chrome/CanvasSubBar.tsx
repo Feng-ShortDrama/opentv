@@ -12,7 +12,6 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiPulseLine from 'open-design-ui/icons/pulse-line';
-import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
@@ -31,12 +30,15 @@ import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { trackUiClick } from '../../tracking/tracert';
+import { useElementViewed } from '../../tracking/useElementViewed';
 import '../../styles/loading.css';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { RenameCanvasDialog } from './RenameCanvasDialog';
-import './canvas-subbar.css';
+import { LazyStyle } from '../common/LazyStyle';
+import canvasSubbarCss from './canvas-subbar.css?inline';
 
 interface PendingCanvasDelete {
   projectId: string;
@@ -66,6 +68,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const locale = useAppStore((s) => s.locale);
   const projects = useAppStore((s) => s.projects);
   const project = useAppStore((s) => s.getActiveProject());
+  const activeProjectId = project?.id;
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const loadedCanvases = useAppStore((s) => s.canvases);
@@ -79,13 +82,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
-  const agentDock = useAppStore((s) => s.agentDock);
-  const waitingSession = useAppStore(s => agentDock === 'closed' && project && activeCanvasId
-    ? s.sessions[project.id]?.find(session => session.canvasId === activeCanvasId && session.approvals?.length)?.id
-    : undefined);
-  const reopenLabel = waitingSession
-    ? locale === 'zh-CN' ? '等待确认' : 'Awaiting approval'
-    : locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent';
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
 
@@ -97,7 +93,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
   const [recovering, setRecovering] = useState<string>();
   const saveTemplate = useAppStore((s) => s.saveTemplate);
-  const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
   const portalContainer = use(PortalContainer);
 
@@ -131,6 +126,21 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       setDeleteError(null);
     }
   }, [pendingDelete, deletingCanvas, project]);
+
+  useElementViewed(
+    Boolean(project && jobsMenuOpen),
+    project && jobsMenuOpen ? `canvas_header:jobs:${project.id}` : null,
+    'canvas_header',
+    'jobs_popover',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
+  useElementViewed(
+    Boolean(project && saveTemplateOpen),
+    project && saveTemplateOpen ? `canvas_header:save_template:${project.id}` : null,
+    'canvas_header',
+    'save_template_popover',
+    activeProjectId ? { work_id: activeProjectId } : undefined,
+  );
 
   if (!project) return null;
 
@@ -168,6 +178,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         setDeleteError(result.error || cd.deleteErrorFallback);
         return;
       }
+      trackUiClick('canvas_header', 'delete_canvas', { work_id: target.projectId });
       setPendingDelete(null);
       setDeleteError(null);
       if (target.canvasId === activeCanvasId && result.activeCanvasId) {
@@ -208,6 +219,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       data-popover-open={anyPopoverOpen ? 'true' : undefined}
     >
       <div className="otv-row2-inner">
+      <LazyStyle id="canvas-subbar" css={canvasSubbarCss} />
       <div className="otv-row2-left">
         {!hostChrome && (
         <div
@@ -229,6 +241,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               value={project.id}
               ariaLabel={locale === 'zh-CN' ? '切换项目' : 'Switch project'}
               onValueChange={(nextId) => {
+                trackUiClick('project_tab_bar', 'switch_project_tab', {
+                  work_id: nextId,
+                  trigger: 'host_select',
+                });
                 void navigate(buildWorkspacePath(nextId, viewMode));
               }}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
@@ -242,6 +258,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               icon={<RiAddLine size={13} aria-hidden="true" />}
               onClick={async () => {
                 if (!await confirmCanvasLeave()) return;
+                trackUiClick('project_create', 'create_blank', { trigger: 'host_subbar' });
                 const created = await createProject({
                   name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
                   kind: 'short-drama',
@@ -272,6 +289,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           loading={creatingCanvas}
           onClick={async () => {
             setCanvasMenuOpen(false);
+            trackUiClick('canvas_header', 'create_canvas', {
+              work_id: project.id,
+              trigger: 'header_bar',
+            });
             setCreatingCanvas(true);
             try {
               const created = await createCanvas(project.id);
@@ -281,7 +302,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             }
           }}
         />
-        <Popover open={canvasMenuOpen} onOpenChange={setCanvasMenuOpen}>
+        <Popover
+          open={canvasMenuOpen}
+          onOpenChange={(nextOpen) => {
+            if (nextOpen) {
+              trackUiClick('canvas_header', 'open_canvas_switcher', { work_id: project.id });
+            }
+            setCanvasMenuOpen(nextOpen);
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -332,6 +361,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     data-testid={`canvas-menu-item-${c.id}`}
                     onClick={() => {
                       setCanvasMenuOpen(false);
+                      if (!isActive) {
+                        trackUiClick('canvas_header', 'switch_canvas', {
+                          work_id: project.id,
+                          trigger: 'switcher_menu',
+                        });
+                      }
                       void navigate(buildWorkspacePath(project.id, viewMode, c.id));
                     }}
                   >
@@ -395,7 +430,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="sm"
           className="otv-subbar-undo-btn"
           disabled={!canUndo}
-          onClick={undo}
+          onClick={() => {
+            trackUiClick('canvas_header', 'undo', { work_id: project.id });
+            undo();
+          }}
           title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
           aria-label={t.workspace.undo}
           icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
@@ -408,7 +446,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           size="sm"
           className="otv-subbar-redo-btn"
           disabled={!canRedo}
-          onClick={redo}
+          onClick={() => {
+            trackUiClick('canvas_header', 'redo', { work_id: project.id });
+            redo();
+          }}
           title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
           aria-label={t.workspace.redo}
           icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
@@ -421,7 +462,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="plain"
             className="otv-badge otv-badge-danger otv-subbar-sync-error-btn"
             data-testid="retry-canvas-save"
-            onClick={() => void flushCanvasSaves()}
+            onClick={() => {
+              trackUiClick('canvas_header', 'retry_sync', { work_id: project.id });
+              void flushCanvasSaves();
+            }}
           >
             {saveFailed} · {locale === 'zh-CN' ? '重试' : 'Retry'}
           </Button>
@@ -449,6 +493,9 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Popover
           open={jobsMenuOpen}
           onOpenChange={(nextOpen) => {
+            if (nextOpen) {
+              trackUiClick('canvas_header', 'open_jobs', { work_id: project.id });
+            }
             setJobsMenuOpen(nextOpen);
             if (!nextOpen && overflowAnchor === 'jobs') {
               setOverflowAnchor(null);
@@ -619,7 +666,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                           type="button"
                           variant="ghost"
                           size="xs"
-                          onClick={() => void cancelJob(j.id)}
+                          onClick={() => {
+                            trackUiClick('canvas_run', 'cancel_job', {
+                              option_value: j.kind,
+                              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                            });
+                            void cancelJob(j.id);
+                          }}
                           title={t.workspace.cancelJob}
                           aria-label={t.workspace.cancelJob}
                           icon={<RiCloseLine size={12} aria-hidden="true" />}
@@ -650,25 +703,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
           </PopoverContent>
         </Popover>
-
-        {!hostChrome && agentDock === 'closed' && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="otv-subbar-agent-btn"
-            icon={<RiRobot2Line size={14} aria-hidden="true" />}
-            onClick={() => {
-              if (waitingSession && project && activeCanvasId) useAppStore.getState().setActiveSession(project.id, waitingSession, activeCanvasId);
-              setAgentDock('sidebar');
-            }}
-            title={reopenLabel}
-            aria-label={reopenLabel}
-            data-testid="reopen-agent-btn"
-          >
-            {waitingSession ? <span role="status">{reopenLabel}</span> : <span className="otv-subbar-label-actions">Agent</span>}
-          </Button>
-        )}
 
         <Popover open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
           <PopoverContent
@@ -716,10 +750,15 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 className="otv-btn-primary"
                 onClick={async () => {
                   if (!templateName.trim()) return;
+                  const category = project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama';
+                  trackUiClick('canvas_header', 'save_template', {
+                    option_value: category,
+                    work_id: project.id,
+                  });
                   await saveTemplate({
                     name: templateName.trim(),
                     description: templateDesc.trim() || undefined,
-                    category: project.kind === 'comic-drama' ? 'comic-drama' : 'short-drama',
+                    category,
                   });
                   setSaveTemplateOpen(false);
                 }}
@@ -736,7 +775,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             variant="secondary"
             size="sm"
             className="otv-subbar-share-btn"
-            onClick={() => openModal('export', 'bundle')}
+            onClick={() => {
+              trackUiClick('canvas_header', 'open_export', {
+                option_value: 'bundle',
+                ...(activeProjectId ? { work_id: activeProjectId } : {}),
+              });
+              openModal('export', 'bundle');
+            }}
             title={t.modals.exportTitle}
             aria-label={t.modals.exportTitle}
             data-testid="share-bundle-btn"
@@ -750,7 +795,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           variant="primary"
           size={hostChrome ? 'xs' : 'sm'}
           className="otv-subbar-export-btn"
-          onClick={() => openModal('export', 'video')}
+          onClick={() => {
+            trackUiClick('canvas_header', 'open_export', {
+              option_value: 'video',
+              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+            });
+            openModal('export', 'video');
+          }}
           title={t.workspace.exportSettings}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
@@ -761,8 +812,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         <Dropdown
           open={moreMenuOpen}
           onOpenChange={(open) => {
-            if (open && row2El) {
-              setMoreMenuWidth(row2El.clientWidth);
+            if (open) {
+              trackUiClick('canvas_header', 'open_more_menu', { work_id: project.id });
+              if (row2El) {
+                setMoreMenuWidth(row2El.clientWidth);
+              }
             }
             setMoreMenuOpen(open);
           }}
@@ -811,6 +865,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   data-testid="more-menu-undo"
                   onClick={() => {
                     setMoreMenuOpen(false);
+                    trackUiClick('canvas_header', 'undo', {
+                      work_id: project.id,
+                      trigger: 'more_menu',
+                    });
                     undo();
                   }}
                 >
@@ -822,6 +880,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   data-testid="more-menu-redo"
                   onClick={() => {
                     setMoreMenuOpen(false);
+                    trackUiClick('canvas_header', 'redo', {
+                      work_id: project.id,
+                      trigger: 'more_menu',
+                    });
                     redo();
                   }}
                 >
@@ -837,6 +899,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 data-testid="more-menu-jobs"
                 onClick={() => {
                   setMoreMenuOpen(false);
+                  trackUiClick('canvas_header', 'open_jobs', {
+                    work_id: project.id,
+                    trigger: 'more_menu',
+                  });
                   setOverflowAnchor('jobs');
                   setJobsMenuOpen(true);
                 }}
@@ -849,6 +915,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               data-testid="more-menu-save-template"
               onClick={() => {
                 setMoreMenuOpen(false);
+                trackUiClick('canvas_header', 'open_save_template', {
+                  work_id: project.id,
+                  trigger: 'more_menu',
+                });
                 setTemplateName(`${project.name} 模板`);
                 setTemplateDesc(project.description ?? '');
                 setSaveTemplateOpen(true);
@@ -862,6 +932,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 data-testid="more-menu-share"
                 onClick={() => {
                   setMoreMenuOpen(false);
+                  trackUiClick('canvas_header', 'open_export', {
+                    option_value: 'bundle',
+                    trigger: 'more_menu',
+                    work_id: project.id,
+                  });
                   openModal('export', 'bundle');
                 }}
               >
@@ -873,6 +948,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               data-testid="more-menu-models"
               onClick={() => {
                 setMoreMenuOpen(false);
+                trackUiClick('canvas_header', 'open_budget_models', {
+                  work_id: project.id,
+                  trigger: 'more_menu',
+                });
                 openModal('settings', 'models');
               }}
             >

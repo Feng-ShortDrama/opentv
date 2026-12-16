@@ -16,7 +16,14 @@ export interface PromptMentionRef {
   fullTitle: string;
   kind: PromptMentionKind;
   thumbUrl?: string;
+  mediaUrl?: string;
   slotIndex?: number;
+  nodeId?: string;
+  nodeType?: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  promptSnippet?: string;
 }
 
 export type PromptMentionSegment =
