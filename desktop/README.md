@@ -184,10 +184,11 @@ are silent. Development and test-environment builds never check the feed.
   Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
   alongside the regular `OpenDesign TV Helper` so an existing Agent can run
   `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
-- The per-user Windows installer runs silently on exit. Until publisher
-  verification is configured, Windows trusts the stable HTTPS feed and
-  checks the installer against its SHA-512 digest. Anyone able to replace
-  both the feed and installer can distribute a matching update.
+- The per-user Windows installer runs silently on exit. For new downloads,
+  electron-updater checks the SHA-512 digest and verifies the Authenticode
+  signer against `publisherName` in the installed `resources/app-update.yml`.
+  Older clients without that field gain the signer check only after upgrading.
+  Every check disables downgrades, including when the feed points to 0.1.0.
 - Portable Windows and Linux AppImage builds only prompt. Opening the
   fixed R2 installer link, deferring, or skipping a version does not
   trigger automatic installation. Unpacked Linux builds skip checks.
@@ -321,7 +322,31 @@ Trusted third-party files retain their signatures and must match their
 pre-install SHA-256 hashes. OpenDesign TV, its bundled tools and the NSIS installer
 and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
 and a timestamp issued under `Certum Timestamping 2021 CA`.
-Also check the UAC publisher on a clean Windows 11 VM.
+The signed candidate job runs `scripts/windows-signing/Verify-Installer.ps1`
+after packaging. It installs the NSIS package and compares the signer CN
+with both `resources/app-update.yml` and the per-user uninstall Publisher.
+Builder 26.18.1 reads `win.signtoolOptions.publisherName` for the custom hook.
+If the CN changes, ship a transition release signed by the current signer
+with both reviewed names in the list. Update the exact-list assertion in
+`verify-windows-publisher.mjs` and the tests before switching certificates.
+
+#### Signed Windows update acceptance
+
+1. Check that the signed candidate job passed the installer verification step.
+   On a clean Windows 11 VM, inspect the UAC dialog and cancel it. Expect
+   **OpenDesign TV** and **上海智启心源人工智能科技有限公司**. Install per user and
+   confirm the same publisher in Installed apps.
+2. Start from a signed release-profile build that already contains the pin.
+   Test-profile builds disable updates. In an isolated VM, serve the stable
+   HTTPS URL through a trusted local test proxy with no production writes.
+   Save a clean snapshot before launch. Serve a higher signed version with
+   its version-relative setup file, block map and matching `latest.yml`.
+   Check for updates in Settings, restart and verify the new version.
+3. Restore the snapshot for each negative case. Serve an unsigned or
+   differently signed installer with its own correct SHA-512 and size.
+   Expect a download failure, no restart offer and no installation on quit.
+   Serve an older signed version and confirm the app reports it is current
+   without downloading the installer.
 
 #### Manual fallback on Windows
 
