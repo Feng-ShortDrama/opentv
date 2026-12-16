@@ -762,19 +762,12 @@ function focusMainWindow(win: BrowserWindow): void {
 let windowsUpdateToast: { notification: Notification; uri?: string; restart: () => void } | undefined;
 
 app.on('second-instance', (_event, argv, cwd, data) => {
-  if (platform === 'win32') {
-    // Electron 43 adds this switch in PreSandboxStartup. Check both the
-    // original payload and forwarded argv, including any extra arguments.
-    const args = argv.slice(argv[1] === '--allow-file-access-from-files' ? 2 : 1);
-    const received = toastRequest(args);
-    const forwarded = data && typeof data === 'object' && 'updateToast' in data;
-    if (received || forwarded) {
-      if (forwarded && windowsUpdateToast?.uri && received?.updateToast === windowsUpdateToast.uri &&
-          data.updateToast === windowsUpdateToast.uri) windowsUpdateToast.restart();
-      return;
-    }
-  }
   const args = argv.slice(1);
+  const request = platform === 'win32' ? toastRequest(args, data) : undefined;
+  if (request) {
+    if (request.updateToast && request.updateToast === windowsUpdateToast?.uri) windowsUpdateToast.restart();
+    return;
+  }
   const target = parseOpenTargetArgs(args);
   const activation = target ? { route: desktopTargetRoute(target) } : findActivation(args, isolated, cwd);
   if (activation) enqueue(activation);

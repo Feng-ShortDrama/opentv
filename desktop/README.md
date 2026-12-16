@@ -309,8 +309,11 @@ The optional portable target has its own filename and only prompts for updates.
   Repeat with `-Scope HKLM` after switching to an all-users install. Verify
   that only the selected hive contains the command. Let the banner expire, then
   click the retained card in Notification Center. Expect a brief second
-  OpenTV process with an `opentv-update://restart/` URI, one canvas save
+  OpenTV process with an `opentv-update://restart/` URI (or
+  `opentv-update-candidate://restart/` for isolated builds), one canvas save
   and one restart into the new version. Repeat with the live banner.
+  During generation, expect one busy warning and no restart, even if both
+  a native callback and a second process deliver the click.
   Check that stale, mixed-case and multi-argument protocol launches never
   focus the window, navigate or install. With the app closed, a protocol
   launch must exit without a window or sidecar. If the handler cannot be

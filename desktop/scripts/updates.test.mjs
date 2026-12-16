@@ -26,6 +26,8 @@ import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
 const toastUri = 'opentv-update://restart/' + toastId;
+// second-instance on NexuWin after a Notification Center click.
+const nexuWinArgv = ['C:\\Open TV\\OpenTV.exe', '--allow-file-access-from-files', '--source-app-id', '--', toastUri];
 
 const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
 
@@ -1272,6 +1274,39 @@ describe('desktop update entry points', () => {
     }
   });
 
+  test('Windows accepts NexuWin Chromium switches before the separator, with or without lock data', async t => {
+    for (const [argv, data] of [
+      [nexuWinArgv, { updateToast: toastUri }],
+      [nexuWinArgv, undefined],
+      [nexuWinArgv, {}],
+      [['OpenTV.exe', '--source-app-id=io.opentv.desktop', '--original-process-start-time=13419045140000000',
+        '--allow-file-access-from-files', '--', toastUri], { updateToast: toastUri }],
+      [['OpenTV.exe', '--original-process-start-time', '--', toastUri], undefined],
+    ]) {
+      const f = await desktopFixture(t, 'win32', false, 'show');
+      f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
+      await f.updates.check('startup');
+      f.toast.emit('close', { reason: 'timedOut' });
+      f.app.emit('second-instance', {}, argv, '', data);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.actions, ['notify', 'save', 'stop', 'restart']);
+    }
+  });
+
+  test('Windows candidates use a separate update protocol even with the same notification ID', async t => {
+    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { channel: 'test' });
+    f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
+    await f.updates.check('startup');
+    const uri = 'opentv-update-candidate://restart/' + toastId;
+    assert.ok(f.toast.toastXml.includes('launch="' + uri + '"'));
+    f.app.emit('second-instance', {}, nexuWinArgv, '', { updateToast: toastUri });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify']);
+    f.app.emit('second-instance', {}, ['OpenTV.exe', '--', uri], '', { updateToast: uri });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['notify', 'save', 'stop', 'restart']);
+  });
+
   test('Windows routes a retained toast URI through the singleton and the one-shot restart guard', async t => {
     for (const first of ['history', 'banner']) {
       const fixture = await desktopFixture(t, 'win32', false, 'show');
@@ -1298,8 +1333,20 @@ describe('desktop update entry points', () => {
       second(uri.toUpperCase());
       second('--', uri);
       app.emit('second-instance', {}, ['OpenTV.exe', 'OpenTV-Update:bad', '--open-project=other']);
-      app.emit('second-instance', {}, ['OpenTV.exe', '--extra', '--', uri], '', { updateToast: uri });
-      app.emit('second-instance', {}, ['OpenTV.exe', '--', uri], '', { updateToast: null });
+      for (const args of [
+        [uri], ['--extra', '--', uri], ['--source-app-id', uri], ['--source-app-id', '--source-app-id', '--', uri],
+        ['--allow-file-access-from-files=true', '--', uri], ['--source-app-id=' + uri, '--', uri],
+        ['--original-process-start-time=bad', '--', uri], ['--', uri, uri], ['--', uri, '--source-app-id'],
+        ['--', uri, 'opendesign-tv://open?project=p2'], ['--', uri + '?extra'], ['--', uri.toUpperCase()],
+      ]) {
+        for (const data of [undefined, { updateToast: uri }]) {
+          app.emit('second-instance', {}, ['OpenTV.exe', ...args], '', data);
+        }
+      }
+      for (const updateToast of [null, undefined, true, uri + '?extra', uri.replace(/.$/, 'x')]) {
+        app.emit('second-instance', {}, nexuWinArgv, '', { updateToast });
+      }
+      app.emit('second-instance', {}, ['OpenTV.exe', '--open-project=other'], '', { updateToast: uri });
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(fixture.navigations, ['http://localhost/']);
       assert.deepEqual(actions, ['notify']);
@@ -1348,17 +1395,27 @@ describe('desktop update entry points', () => {
     assert.deepEqual(f.actions, ['notify']);
   });
 
-  test('Windows protocol clicks respect running jobs and consume duplicate clicks', async t => {
-    const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { readiness: ['busy'] });
-    f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
-    await f.updates.check('startup');
-    const uri = f.toast.toastXml.match(/launch="([^"]+)"/)[1];
-    f.app.emit('second-instance', {}, ['OpenTV.exe', '--', uri], '', toastRequest(['--', uri]));
-    f.toast.emit('click');
-    f.app.emit('second-instance', {}, ['OpenTV.exe', uri], '', toastRequest([uri]));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['notify', 'error']);
-    assert.match(f.errors[0], /Wait for generation/);
+  test('Windows native and protocol callbacks 169 ms apart check for running jobs exactly once in either order', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const first of ['native', 'protocol']) {
+      const readiness = ['busy', 'idle'];
+      const f = await desktopFixture(t, 'win32', false, 'show', {}, 'system', { readiness });
+      f.result.resolve({ ...requiredOffer, updateInfo: { version: '0.1.1' } });
+      await f.updates.check('startup');
+      const protocol = () => f.app.emit('second-instance', {}, nexuWinArgv, '', { updateToast: toastUri });
+      const native = () => f.toast.emit('click');
+      const [one, two] = first === 'native' ? [native, protocol] : [protocol, native];
+      one();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.actions, ['notify', 'error']);
+      assert.match(f.errors[0], /Wait for generation/);
+      setTimeout(two, 169);
+      t.mock.timers.tick(169);
+      f.activate({ type: 'click', arguments: toastUri });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(readiness, ['idle']);
+      assert.deepEqual(f.actions, ['notify', 'error']);
+    }
   });
 
   test('Windows verifies the effective handler and exact command for user and machine installs', async () => {
