@@ -202,6 +202,9 @@ export const en = {
     allTools: 'All Tools',
     canvasMode: 'Canvas',
     storyboardMode: 'Storyboard',
+    autoLayout: 'Auto-Layout',
+    autoLayoutTooltip: 'Auto-Layout DAG (Shift+L)',
+    autoLayoutDesc: 'Auto-layout canvas nodes',
     runAll: 'Run Workflow',
   },
   usage: {

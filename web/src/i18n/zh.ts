@@ -202,6 +202,9 @@ export const zh = {
     allTools: '全部功能',
     canvasMode: '节点画布',
     storyboardMode: '故事板',
+    autoLayout: '整理布局',
+    autoLayoutTooltip: '自动整理节点布局 (Shift+L)',
+    autoLayoutDesc: '自动整理节点布局',
     runAll: '运行工作流',
   },
   usage: {
