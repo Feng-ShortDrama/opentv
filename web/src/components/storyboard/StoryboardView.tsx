@@ -1,35 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowUpDown,
-  AudioLines,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Copy,
-  Crosshair,
-  Download,
-  Film,
-  GitBranch,
-  Image as ImageIcon,
-  Loader2,
-  Maximize2,
-  MessageSquarePlus,
-  Mic,
-  MoreHorizontal,
-  Music,
-  Play,
-  Plus,
-  Scissors,
-  Search,
-  Sparkles,
-  Trash2,
-  Upload,
-  Video,
-  X,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiArrowUpDownLine from 'open-design-ui/icons/arrow-up-down-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiChatNewLine from 'open-design-ui/icons/chat-new-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCrosshair2Line from 'open-design-ui/icons/crosshair-2-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
+import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
 import { ASSET_UPLOAD_ACCEPT, inferAspectRatioFromDimensions } from '@shared/asset-drop';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -395,10 +393,10 @@ export const StoryboardView: React.FC = () => {
   };
 
   const renderAudioIcon = (role?: MediaBrowserItem['audioRole']) => {
-    if (role === 'bgm') return <Music size={13} className="otv-subtle" aria-hidden="true" />;
-    if (role === 'sfx') return <AudioLines size={13} className="otv-subtle" aria-hidden="true" />;
-    if (role === 'voiceover') return <Mic size={13} className="otv-subtle" aria-hidden="true" />;
-    return <Music size={13} className="otv-subtle" aria-hidden="true" />;
+    if (role === 'bgm') return <RiMusic2Line size={13} className="otv-subtle" aria-hidden="true" />;
+    if (role === 'sfx') return <RiRhythmLine size={13} className="otv-subtle" aria-hidden="true" />;
+    if (role === 'voiceover') return <RiMicLine size={13} className="otv-subtle" aria-hidden="true" />;
+    return <RiMusic2Line size={13} className="otv-subtle" aria-hidden="true" />;
   };
 
   const renderAudioSection = (compact: boolean) => (
@@ -416,7 +414,7 @@ export const StoryboardView: React.FC = () => {
           size="xs"
           aria-expanded={audioExpanded}
           aria-label={audioExpanded ? (isZh ? '收起音频' : 'Collapse audio') : isZh ? '展开音频' : 'Expand audio'}
-          icon={audioExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
+          icon={audioExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
           onClick={() => setAudioExpanded((v) => !v)}
         />
       </div>
@@ -447,7 +445,7 @@ export const StoryboardView: React.FC = () => {
                   >
                     <span className="otv-sb-audio-row-main">
                       {isBusy ? (
-                        <Loader2 size={13} className="otv-spin" aria-hidden="true" />
+                        <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
                       ) : (
                         renderAudioIcon(item.audioRole)
                       )}
@@ -511,7 +509,7 @@ export const StoryboardView: React.FC = () => {
           size="xs"
           aria-expanded={imagesExpanded}
           aria-label={imagesExpanded ? (isZh ? '收起图片' : 'Collapse images') : isZh ? '展开图片' : 'Expand images'}
-          icon={imagesExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
+          icon={imagesExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
           onClick={() => setImagesExpanded((v) => !v)}
         />
       </div>
@@ -545,13 +543,13 @@ export const StoryboardView: React.FC = () => {
                       {url ? (
                         <img src={url} alt={item.title} loading="lazy" />
                       ) : isBusy ? (
-                        <Loader2 size={18} className="otv-spin" aria-hidden="true" />
+                        <RiLoader4Line size={18} className="otv-spin" aria-hidden="true" />
                       ) : (
-                        <ImageIcon size={18} className="otv-subtle" aria-hidden="true" />
+                        <RiImageLine size={18} className="otv-subtle" aria-hidden="true" />
                       )}
                       {isBusy && url && (
                         <span className="otv-sb-media-pill-tl">
-                          <Loader2 size={11} className="otv-spin" aria-hidden="true" />
+                          <RiLoader4Line size={11} className="otv-spin" aria-hidden="true" />
                         </span>
                       )}
                     </div>
@@ -608,7 +606,7 @@ export const StoryboardView: React.FC = () => {
           size="xs"
           aria-expanded={videosExpanded}
           aria-label={videosExpanded ? (isZh ? '收起视频' : 'Collapse videos') : isZh ? '展开视频' : 'Expand videos'}
-          icon={videosExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
+          icon={videosExpanded ? <RiArrowDownSLine size={14} aria-hidden="true" /> : <RiArrowUpSLine size={14} aria-hidden="true" />}
           onClick={() => setVideosExpanded((v) => !v)}
         />
       </div>
@@ -645,13 +643,13 @@ export const StoryboardView: React.FC = () => {
                         <>
                           <video src={url} muted preload="metadata" playsInline />
                           <span className="otv-sb-play-badge" aria-hidden="true">
-                            <Play size={14} />
+                            <RiPlayLine size={14} />
                           </span>
                         </>
                       ) : isBusy ? (
-                        <Loader2 size={20} className="otv-spin" aria-hidden="true" />
+                        <RiLoader4Line size={20} className="otv-spin" aria-hidden="true" />
                       ) : (
-                        <Film size={20} className="otv-subtle" aria-hidden="true" />
+                        <RiFilmLine size={20} className="otv-subtle" aria-hidden="true" />
                       )}
                       {item.videoCategory === 'final' && (
                         <span className="otv-sb-media-pill-tl">{isZh ? '成片' : 'Final'}</span>
@@ -722,7 +720,7 @@ export const StoryboardView: React.FC = () => {
             onClick={goBack}
             title={isZh ? '后退' : 'Back'}
             aria-label={isZh ? '后退' : 'Back'}
-            icon={<ChevronLeft size={15} aria-hidden="true" />}
+            icon={<RiArrowLeftSLine size={15} aria-hidden="true" />}
           />
           <IconButton
             type="button"
@@ -732,7 +730,7 @@ export const StoryboardView: React.FC = () => {
             onClick={goForward}
             title={isZh ? '前进' : 'Forward'}
             aria-label={isZh ? '前进' : 'Forward'}
-            icon={<ChevronRight size={15} aria-hidden="true" />}
+            icon={<RiArrowRightSLine size={15} aria-hidden="true" />}
           />
           <h2 className="otv-sb-topbar-title">{isZh ? '项目素材' : 'Project Media'}</h2>
         </div>
@@ -740,7 +738,7 @@ export const StoryboardView: React.FC = () => {
         <div className="otv-sb-topbar-right">
           {searchOpen || searchQuery ? (
             <div className="otv-sb-search-box">
-              <Search size={13} className="otv-subtle" aria-hidden="true" />
+              <RiSearchLine size={13} className="otv-subtle" aria-hidden="true" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -761,7 +759,7 @@ export const StoryboardView: React.FC = () => {
                 variant="ghost"
                 size="xs"
                 aria-label={isZh ? '清除搜索' : 'Clear search'}
-                icon={<X size={12} aria-hidden="true" />}
+                icon={<RiCloseLine size={12} aria-hidden="true" />}
                 onClick={() => {
                   setSearchQuery('');
                   setSearchOpen(false);
@@ -775,7 +773,7 @@ export const StoryboardView: React.FC = () => {
               size="xs"
               title={isZh ? '搜索素材' : 'Search media'}
               aria-label={isZh ? '搜索素材' : 'Search media'}
-              icon={<Search size={14} aria-hidden="true" />}
+              icon={<RiSearchLine size={14} aria-hidden="true" />}
               onClick={() => {
                 setSearchOpen(true);
                 window.setTimeout(() => searchInputRef.current?.focus(), 20);
@@ -795,9 +793,9 @@ export const StoryboardView: React.FC = () => {
                   aria-label={isZh ? '新建节点或上传素材' : 'Create node or upload'}
                   icon={
                     uploading || stitching ? (
-                      <Loader2 size={15} className="otv-spin" aria-hidden="true" />
+                      <RiLoader4Line size={15} className="otv-spin" aria-hidden="true" />
                     ) : (
-                      <Plus size={15} aria-hidden="true" />
+                      <RiAddLine size={15} aria-hidden="true" />
                     )
                   }
                 />
@@ -821,7 +819,7 @@ export const StoryboardView: React.FC = () => {
                 }}
               >
                 <span className="otv-sb-menu-item-main">
-                  <Upload size={13} aria-hidden="true" />
+                  <RiUpload2Line size={13} aria-hidden="true" />
                   <span>{isZh ? '上传本地音视频/图片' : 'Upload local media'}</span>
                 </span>
               </Button>
@@ -833,7 +831,7 @@ export const StoryboardView: React.FC = () => {
                 onClick={() => handleCreateMediaNode('image')}
               >
                 <span className="otv-sb-menu-item-main">
-                  <ImageIcon size={13} aria-hidden="true" />
+                  <RiImageLine size={13} aria-hidden="true" />
                   <span>{isZh ? '新建图片节点' : 'New Image Node'}</span>
                 </span>
               </Button>
@@ -844,7 +842,7 @@ export const StoryboardView: React.FC = () => {
                 onClick={() => handleCreateMediaNode('video')}
               >
                 <span className="otv-sb-menu-item-main">
-                  <Video size={13} aria-hidden="true" />
+                  <RiVidiconLine size={13} aria-hidden="true" />
                   <span>{isZh ? '新建视频节点' : 'New Video Node'}</span>
                 </span>
               </Button>
@@ -855,7 +853,7 @@ export const StoryboardView: React.FC = () => {
                 onClick={() => handleCreateMediaNode('audio')}
               >
                 <span className="otv-sb-menu-item-main">
-                  <Mic size={13} aria-hidden="true" />
+                  <RiMicLine size={13} aria-hidden="true" />
                   <span>{isZh ? '新建音频节点' : 'New Audio Node'}</span>
                 </span>
               </Button>
@@ -868,7 +866,7 @@ export const StoryboardView: React.FC = () => {
                 onClick={() => void handleStitchAll()}
               >
                 <span className="otv-sb-menu-item-main">
-                  <Scissors size={13} aria-hidden="true" />
+                  <RiScissorsCutLine size={13} aria-hidden="true" />
                   <span>{isZh ? '一键合成成片 (FFmpeg)' : 'Stitch Final MP4'}</span>
                 </span>
               </Button>
@@ -884,7 +882,7 @@ export const StoryboardView: React.FC = () => {
                   size="xs"
                   title={isZh ? '排序方式' : 'Sort media'}
                   aria-label={isZh ? '排序方式' : 'Sort media'}
-                  icon={<ArrowUpDown size={14} aria-hidden="true" />}
+                  icon={<RiArrowUpDownLine size={14} aria-hidden="true" />}
                 />
               }
             />
@@ -914,7 +912,7 @@ export const StoryboardView: React.FC = () => {
                   }}
                 >
                   <span>{opt.label}</span>
-                  {sortBy === opt.id && <Check size={13} aria-hidden="true" />}
+                  {sortBy === opt.id && <RiCheckLine size={13} aria-hidden="true" />}
                 </Button>
               ))}
             </PopoverContent>
@@ -937,7 +935,7 @@ export const StoryboardView: React.FC = () => {
               type="button"
               variant="plain"
               className="otv-sb-back-pill"
-              icon={<ArrowLeft size={13} aria-hidden="true" />}
+              icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
               onClick={returnToCanvas}
             >
               <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
@@ -957,7 +955,7 @@ export const StoryboardView: React.FC = () => {
                 type="button"
                 variant="plain"
                 className="otv-sb-back-pill"
-                icon={<ArrowLeft size={13} aria-hidden="true" />}
+                icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
                 onClick={returnToCanvas}
               >
                 <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
@@ -1010,7 +1008,7 @@ export const StoryboardView: React.FC = () => {
                   size="xs"
                   title={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
                   aria-label={isZh ? '引用到右侧对话' : 'Quote in Agent chat'}
-                  icon={<MessageSquarePlus size={15} aria-hidden="true" />}
+                  icon={<RiChatNewLine size={15} aria-hidden="true" />}
                   onClick={() => handleQuoteItem(selectedItem)}
                 />
 
@@ -1021,7 +1019,7 @@ export const StoryboardView: React.FC = () => {
                     size="xs"
                     title={isZh ? '放大预览' : 'Expand preview'}
                     aria-label={isZh ? '放大预览' : 'Expand preview'}
-                    icon={<Maximize2 size={14} aria-hidden="true" />}
+                    icon={<RiExpandDiagonalLine size={14} aria-hidden="true" />}
                     onClick={() =>
                       openMediaLightbox({
                         kind: selectedItem.kind === 'video' ? 'video' : 'image',
@@ -1042,7 +1040,7 @@ export const StoryboardView: React.FC = () => {
                     title={isZh ? '下载素材' : 'Download'}
                     aria-label={isZh ? '下载素材' : 'Download'}
                   >
-                    <Download size={14} aria-hidden="true" />
+                    <RiDownload2Line size={14} aria-hidden="true" />
                   </a>
                 )}
 
@@ -1055,7 +1053,7 @@ export const StoryboardView: React.FC = () => {
                         size="xs"
                         title={isZh ? '更多操作' : 'More actions'}
                         aria-label={isZh ? '更多操作' : 'More actions'}
-                        icon={<MoreHorizontal size={15} aria-hidden="true" />}
+                        icon={<RiMoreLine size={15} aria-hidden="true" />}
                       />
                     }
                   />
@@ -1079,7 +1077,7 @@ export const StoryboardView: React.FC = () => {
                           }}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <Crosshair size={13} aria-hidden="true" />
+                            <RiCrosshair2Line size={13} aria-hidden="true" />
                             <span>{isZh ? '在画布中定位节点' : 'Locate on Canvas'}</span>
                           </span>
                         </Button>
@@ -1097,7 +1095,7 @@ export const StoryboardView: React.FC = () => {
                           }}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <Copy size={13} aria-hidden="true" />
+                            <RiFileCopyLine size={13} aria-hidden="true" />
                             <span>{isZh ? '复制节点' : 'Duplicate Node'}</span>
                           </span>
                         </Button>
@@ -1115,7 +1113,7 @@ export const StoryboardView: React.FC = () => {
                           }}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <GitBranch size={13} aria-hidden="true" />
+                            <RiGitBranchLine size={13} aria-hidden="true" />
                             <span>{isZh ? 'A/B 分支对比' : 'Branch A/B'}</span>
                           </span>
                         </Button>
@@ -1127,7 +1125,7 @@ export const StoryboardView: React.FC = () => {
                           onClick={() => void handleDeleteSelected()}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <Trash2 size={13} aria-hidden="true" />
+                            <RiDeleteBinLine size={13} aria-hidden="true" />
                             <span>{isZh ? '删除节点' : 'Delete Node'}</span>
                           </span>
                         </Button>
@@ -1144,7 +1142,7 @@ export const StoryboardView: React.FC = () => {
                           }}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <Sparkles size={13} aria-hidden="true" />
+                            <RiSparkling2Line size={13} aria-hidden="true" />
                             <span>{isZh ? '转为可编辑节点' : 'Convert to Node'}</span>
                           </span>
                         </Button>
@@ -1156,7 +1154,7 @@ export const StoryboardView: React.FC = () => {
                           onClick={() => void handleDeleteSelected()}
                         >
                           <span className="otv-sb-menu-item-main">
-                            <Trash2 size={13} aria-hidden="true" />
+                            <RiDeleteBinLine size={13} aria-hidden="true" />
                             <span>{isZh ? '删除本地素材' : 'Delete Asset'}</span>
                           </span>
                         </Button>
@@ -1171,7 +1169,7 @@ export const StoryboardView: React.FC = () => {
                   size="xs"
                   title={isZh ? '关闭预览' : 'Close preview'}
                   aria-label={isZh ? '关闭预览' : 'Close preview'}
-                  icon={<X size={15} aria-hidden="true" />}
+                  icon={<RiCloseLine size={15} aria-hidden="true" />}
                   onClick={closeDetail}
                 />
               </div>
@@ -1204,9 +1202,9 @@ export const StoryboardView: React.FC = () => {
                       ) : (
                         <div className="otv-sb-visual-empty">
                           {selectedIsBusy ? (
-                            <Loader2 size={24} className="otv-spin" aria-hidden="true" />
+                            <RiLoader4Line size={24} className="otv-spin" aria-hidden="true" />
                           ) : (
-                            <Film size={24} className="otv-subtle" aria-hidden="true" />
+                            <RiFilmLine size={24} className="otv-subtle" aria-hidden="true" />
                           )}
                           <span>
                             {selectedIsBusy
@@ -1236,9 +1234,9 @@ export const StoryboardView: React.FC = () => {
                     ) : (
                       <div className="otv-sb-visual-empty">
                         {selectedIsBusy ? (
-                          <Loader2 size={24} className="otv-spin" aria-hidden="true" />
+                          <RiLoader4Line size={24} className="otv-spin" aria-hidden="true" />
                         ) : (
-                          <ImageIcon size={24} className="otv-subtle" aria-hidden="true" />
+                          <RiImageLine size={24} className="otv-subtle" aria-hidden="true" />
                         )}
                         <span>
                           {selectedIsBusy
@@ -1254,7 +1252,7 @@ export const StoryboardView: React.FC = () => {
 
                     {selectedIsBusy && selectedUrl && (
                       <div className="otv-sb-generating-overlay" role="status">
-                        <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                        <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
                         <span>{isZh ? '生成中…' : 'Generating…'}</span>
                       </div>
                     )}
@@ -1289,7 +1287,7 @@ export const StoryboardView: React.FC = () => {
                           type="button"
                           variant="secondary"
                           size="sm"
-                          icon={<Video size={13} aria-hidden="true" />}
+                          icon={<RiVidiconLine size={13} aria-hidden="true" />}
                           onClick={() => handleConvertAssetToNode(selectedItem, true)}
                         >
                           <span>{isZh ? '作为首帧新建视频节点' : 'Use as Video First Frame'}</span>
@@ -1299,7 +1297,7 @@ export const StoryboardView: React.FC = () => {
                         type="button"
                         variant="primary"
                         size="sm"
-                        icon={<Sparkles size={13} aria-hidden="true" />}
+                        icon={<RiSparkling2Line size={13} aria-hidden="true" />}
                         onClick={() => handleConvertAssetToNode(selectedItem, false)}
                       >
                         <span>{isZh ? '转为可编辑节点并继续生成' : 'Convert to Editable Node'}</span>

@@ -1,24 +1,22 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowUp,
-  Compass,
-  Cpu,
-  FileArchive,
-  FileUp,
-  Film,
-  Folder,
-  FolderOpen,
-  FolderUp,
-  Layers,
-  Plus,
-  ShieldCheck,
-  SlidersHorizontal,
-  Upload,
-  Wand2,
-  Workflow,
-  X,
-  Zap,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
+import RiCpuLine from 'open-design-ui/icons/cpu-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFileUploadLine from 'open-design-ui/icons/file-upload-line';
+import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
+import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiFolderFill from 'open-design-ui/icons/folder-fill';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFolderUploadLine from 'open-design-ui/icons/folder-upload-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
+import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { PortalContainer } from '../../productRoot';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -231,19 +229,19 @@ export function HomeView() {
     () => [
       {
         cmd: '/plan',
-        icon: <Compass size={13} aria-hidden="true" />,
+        icon: <RiCompass3Line size={13} aria-hidden="true" />,
         label: isZh ? '切换方案规划模式' : 'Switch to Plan mode',
         action: 'mode:plan' as const,
       },
       {
         cmd: '/ask',
-        icon: <ShieldCheck size={13} aria-hidden="true" />,
+        icon: <RiShieldCheckLine size={13} aria-hidden="true" />,
         label: isZh ? '开启逐步确认操作模式' : 'Enable step-by-step approvals',
         action: 'perm:on-request' as const,
       },
       {
         cmd: '/story',
-        icon: <Film size={13} aria-hidden="true" />,
+        icon: <RiFilmLine size={13} aria-hidden="true" />,
         label: isZh ? '创建古风短剧分镜工作流' : 'Create short-drama workflow',
         text: isZh
           ? '为我策划一部 4 个镜头的古风短剧分镜，先和我分步确认风格、节奏和配音方案，再搭建完整画布。'
@@ -251,7 +249,7 @@ export function HomeView() {
       },
       {
         cmd: '/storyboard',
-        icon: <Wand2 size={13} aria-hidden="true" />,
+        icon: <RiMagicLine size={13} aria-hidden="true" />,
         label: isZh ? '策划多镜分镜并搭建链路' : 'Plan storyboard & wire pipeline',
         text: isZh
           ? '围绕我的创意拆解分镜与人物视觉设定，列出清晰步骤并逐步补全画面、视频与配音剪辑链路。'
@@ -593,7 +591,7 @@ export function HomeView() {
           data-testid="new-canvas-card"
         >
           <span className="otv-hero-plus-tile" aria-hidden="true">
-            <Plus size={22} strokeWidth={2.2} />
+            <RiAddLine size={22} />
           </span>
           <span className="otv-hero-title">{t.home.newCanvasTitle}</span>
         </Button>
@@ -633,10 +631,8 @@ export function HomeView() {
             title={t.home.importFilesHint}
             data-testid="import-files-card"
           >
-            <Folder
+            <RiFolderFill
               size={32}
-              fill="currentColor"
-              strokeWidth={1.4}
               className="otv-hero-folder-icon"
               aria-hidden="true"
             />
@@ -696,7 +692,7 @@ export function HomeView() {
           >
             {composerDragging && (
               <div className="otv-composer-drop-overlay" aria-hidden="true">
-                <Upload size={20} />
+                <RiUpload2Line size={20} />
                 <span>{t.home.composerDropHint}</span>
               </div>
             )}
@@ -720,7 +716,7 @@ export function HomeView() {
                     }}
                     title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
                   >
-                    <ShieldCheck size={11} />
+                    <RiShieldCheckLine size={11} />
                     <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
                   </Button>
                 )}
@@ -749,7 +745,7 @@ export function HomeView() {
                 )}
                 {mentions.map((m) => (
                   <span key={`${m.kind}:${m.id}`} className="otv-user-mention-tag">
-                    <Cpu size={10} aria-hidden="true" />
+                    <RiCpuLine size={10} aria-hidden="true" />
                     <span>{m.label}</span>
                     <Button
                       variant="plain"
@@ -762,7 +758,7 @@ export function HomeView() {
                         )
                       }
                     >
-                      <X size={10} />
+                      <RiCloseLine size={10} />
                     </Button>
                   </span>
                 ))}
@@ -820,7 +816,7 @@ export function HomeView() {
                         title={t.home.importLocalTitle}
                         aria-label={t.home.importLocalTitle}
                         data-testid="home-import-menu"
-                        icon={<Plus size={20} strokeWidth={1.8} aria-hidden="true" />}
+                        icon={<RiAddLine size={20} aria-hidden="true" />}
                       />
                     }
                   />
@@ -829,35 +825,35 @@ export function HomeView() {
                       data-testid="home-attach-files"
                       onClick={() => attachFilesInputRef.current?.click()}
                     >
-                      <FileUp size={15} aria-hidden="true" />
+                      <RiFileUploadLine size={15} aria-hidden="true" />
                       {t.home.attachFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-attach-folder"
                       onClick={() => attachFolderInputRef.current?.click()}
                     >
-                      <FolderUp size={15} aria-hidden="true" />
+                      <RiFolderUploadLine size={15} aria-hidden="true" />
                       {t.home.attachFolderMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-import-files"
                       onClick={() => filesInputRef.current?.click()}
                     >
-                      <Layers size={15} aria-hidden="true" />
+                      <RiStackLine size={15} aria-hidden="true" />
                       {t.home.importFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="link-folder-btn"
                       onClick={() => openModal('link-folder')}
                     >
-                      <FolderOpen size={15} aria-hidden="true" />
+                      <RiFolderOpenLine size={15} aria-hidden="true" />
                       {t.home.linkFolder}
                     </DropdownItem>
                     <DropdownItem
                       data-testid="home-import-zip"
                       onClick={() => zipInputRef.current?.click()}
                     >
-                      <FileArchive size={15} aria-hidden="true" />
+                      <RiFileZipLine size={15} aria-hidden="true" />
                       {t.home.importZip}
                     </DropdownItem>
                   </DropdownContent>
@@ -906,7 +902,7 @@ export function HomeView() {
                   title={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
                   aria-label={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
                   data-testid="home-mention-btn"
-                  icon={<Workflow size={14} strokeWidth={1.75} />}
+                  icon={<RiFlowChart size={14} />}
                 />
                 <IconButton
                   variant="plain"
@@ -920,7 +916,7 @@ export function HomeView() {
                   title={isZh ? '快捷指令' : 'Quick commands'}
                   aria-label={isZh ? '快捷指令' : 'Quick commands'}
                   data-testid="home-slash-btn"
-                  icon={<Zap size={14} strokeWidth={1.75} />}
+                  icon={<RiFlashlightLine size={14} />}
                 />
                 <AgentModelPicker
                   agentId={selectedAgentId}
@@ -953,7 +949,7 @@ export function HomeView() {
                   aria-label={isZh ? '确认策略、工作模式与画面比例' : 'Confirmation, workflow mode & ratio'}
                   aria-expanded={settingsOpen}
                 >
-                  <SlidersHorizontal size={14} strokeWidth={1.7} />
+                  <RiEqualizerLine size={14} />
                 </Button>
                 <IconButton
                   type="button"
@@ -964,7 +960,7 @@ export function HomeView() {
                   onClick={() => void handleComposerLaunch()}
                   title={t.home.composerLaunch}
                   aria-label={t.home.composerLaunch}
-                  icon={<ArrowUp size={17} strokeWidth={2.2} aria-hidden="true" />}
+                  icon={<RiArrowUpLine size={17} aria-hidden="true" />}
                   data-testid="home-composer-launch"
                 />
               </div>
@@ -980,7 +976,7 @@ export function HomeView() {
                     className={`otv-mention-tab ${mentionTab === 'model' ? 'is-active' : ''}`}
                     onClick={() => setMentionTab('model')}
                   >
-                    <Cpu size={12} aria-hidden="true" />
+                    <RiCpuLine size={12} aria-hidden="true" />
                     <span>{isZh ? '生成模型' : 'Generation models'}</span>
                   </Button>
                   <Button
@@ -989,7 +985,7 @@ export function HomeView() {
                     className={`otv-mention-tab ${mentionTab === 'file' ? 'is-active' : ''}`}
                     onClick={() => setMentionTab('file')}
                   >
-                    <FolderOpen size={12} aria-hidden="true" />
+                    <RiFolderOpenLine size={12} aria-hidden="true" />
                     <span>{isZh ? '本地文件' : 'Local files'}</span>
                   </Button>
                 </div>
@@ -1006,7 +1002,7 @@ export function HomeView() {
                         }}
                       >
                         <span className="otv-home-mention-lead">
-                          <FileUp size={13} aria-hidden="true" />
+                          <RiFileUploadLine size={13} aria-hidden="true" />
                           <span className="otv-truncate">{t.home.attachFilesMenuItem}</span>
                         </span>
                       </Button>
@@ -1020,7 +1016,7 @@ export function HomeView() {
                         }}
                       >
                         <span className="otv-home-mention-lead">
-                          <FolderUp size={13} aria-hidden="true" />
+                          <RiFolderUploadLine size={13} aria-hidden="true" />
                           <span className="otv-truncate">{t.home.attachFolderMenuItem}</span>
                         </span>
                       </Button>

@@ -46,6 +46,92 @@
       "rules": {
         "od/no-cjk-literal": "off"
       }
+    },
+    {
+      "files": ["web/src/**/*.{ts,tsx}", "packages/opentv/src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "lucide-react",
+                "message": "Use direct subpath imports from 'open-design-ui/icons/<name>' instead of 'lucide-react'."
+              },
+              {
+                "name": "open-design-ui/icons",
+                "allowTypeImports": true,
+                "message": "Import icons directly via 'open-design-ui/icons/<name>' (e.g. 'open-design-ui/icons/close-line') instead of the barrel entry."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "lucide-react/*",
+                  "react-icons",
+                  "react-icons/*",
+                  "@heroicons/*",
+                  "@radix-ui/react-icons",
+                  "@tabler/icons-react",
+                  "@phosphor-icons/*",
+                  "@remixicon/react",
+                  "@lobehub/icons",
+                  "@lobehub/icons/*"
+                ],
+                "message": "Use direct subpath imports from 'open-design-ui/icons/<name>' for UI icons."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "web/src/components/agent/ExecutionTimeline.tsx",
+        "web/src/components/canvas/CanvasContextMenu.tsx",
+        "web/src/components/canvas/CanvasWorkspace.tsx",
+        "web/src/components/canvas/MultiSelectBar.tsx",
+        "web/src/components/chrome/CanvasSubBar.tsx",
+        "web/src/components/drawers/NodeListDrawer.tsx",
+        "web/src/components/home/HomeShell.tsx",
+        "web/src/components/home/McpView.tsx",
+        "web/src/components/home/PluginsView.tsx",
+        "web/src/components/settings/SettingsCenter.tsx",
+        "web/src/components/workbenches/videoeditor/EditorTimeline.tsx",
+        "web/src/layouts/WorkspaceLayout.tsx",
+        "web/src/pages/NotFoundPage.tsx"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "open-design-ui/icons",
+                "allowTypeImports": true,
+                "message": "Import icons directly via 'open-design-ui/icons/<name>' (e.g. 'open-design-ui/icons/close-line') instead of the barrel entry."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "lucide-react/*",
+                  "react-icons",
+                  "react-icons/*",
+                  "@heroicons/*",
+                  "@radix-ui/react-icons",
+                  "@tabler/icons-react",
+                  "@phosphor-icons/*",
+                  "@remixicon/react",
+                  "@lobehub/icons",
+                  "@lobehub/icons/*"
+                ],
+                "message": "Use direct subpath imports from 'open-design-ui/icons/<name>' for UI icons."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

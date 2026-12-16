@@ -48,6 +48,7 @@
     "typecheck:web": "tsc -p web/tsconfig.json --noEmit",
     "lint:ui": "odui-lint --changed",
     "lint:ui:all": "odui-lint --all",
+    "lint:icons": "node --experimental-strip-types scripts/check-icon-imports.ts",
     "storage:check": "node --experimental-strip-types scripts/check-repository-storage.ts",
     "templates:check": "node --experimental-strip-types scripts/template-publication.ts --check-index",
     "test": "node --experimental-strip-types --test tests/*.test.ts tests/agent-models/*.test.ts tests/agents/*.test.ts",

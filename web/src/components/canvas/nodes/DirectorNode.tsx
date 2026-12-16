@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { FileText } from 'lucide-react';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import { Button } from 'open-design-ui/button';
 import type { AssetRef, CanvasNode, CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
@@ -110,7 +110,7 @@ export const DirectorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-node-inputs-strip nodrag">
           {upstreamText && (
             <span className="otv-node-input-chip" title={upstreamText}>
-              <FileText size={11} aria-hidden="true" />
+              <RiFileTextLine size={11} aria-hidden="true" />
               <span>{isZh ? '已接入剧本/文本' : 'Text Brief'}</span>
             </span>
           )}

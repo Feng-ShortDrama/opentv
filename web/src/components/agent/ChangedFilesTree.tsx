@@ -1,5 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FileCode2, FileMinus2, FilePlus2, FolderOpen } from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiFileAddLine from 'open-design-ui/icons/file-add-line';
+import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
+import RiFileReduceLine from 'open-design-ui/icons/file-reduce-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import type { AgentFileOperation } from '@shared/agent-types';
 import { useAppStore } from '@/store/useAppStore';
 import { Button } from 'open-design-ui/button';
@@ -11,9 +16,9 @@ export interface ChangedFilesTreeProps {
 }
 
 function actionIcon(action: AgentFileOperation['action']) {
-  if (action === 'create') return <FilePlus2 size={13} className="otv-file-icon is-create" />;
-  if (action === 'delete') return <FileMinus2 size={13} className="otv-file-icon is-delete" />;
-  return <FileCode2 size={13} className="otv-file-icon is-edit" />;
+  if (action === 'create') return <RiFileAddLine size={13} className="otv-file-icon is-create" />;
+  if (action === 'delete') return <RiFileReduceLine size={13} className="otv-file-icon is-delete" />;
+  return <RiFileCodeLine size={13} className="otv-file-icon is-edit" />;
 }
 
 export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, projectId, isZh = true }) => {
@@ -53,7 +58,7 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
         onClick={() => setCardExpanded((v) => !v)}
       >
         <span className="otv-files-changed-title">
-          {cardExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {cardExpanded ? <RiArrowDownSLine size={14} /> : <RiArrowRightSLine size={14} />}
           <span>
             {isZh ? `文件变更 (${files.length})` : `Changed Files (${files.length})`}
           </span>
@@ -70,7 +75,7 @@ export const ChangedFilesTree: React.FC<ChangedFilesTreeProps> = ({ files, proje
             <div key={dir} className="otv-files-dir-group">
               {dir !== '.' && (
                 <div className="otv-files-dir-label">
-                  <FolderOpen size={12} />
+                  <RiFolderOpenLine size={12} />
                   <span>{dir}</span>
                 </div>
               )}

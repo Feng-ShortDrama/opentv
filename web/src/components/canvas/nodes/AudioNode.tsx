@@ -1,6 +1,13 @@
 import React, { useCallback, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { AudioLines, ChevronRight, Mic, Music, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
@@ -142,21 +149,21 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       audioTrackKind: 'voiceover',
       model: 'google/gemini-2.5-flash-tts',
       label: isZh ? '配音旁白' : 'Voiceover TTS',
-      icon: <Mic size={13} aria-hidden="true" />,
+      icon: <RiMicLine size={13} aria-hidden="true" />,
     },
     {
       mode: 'text-to-music',
       audioTrackKind: 'bgm',
       model: 'minimax/music-3.0',
       label: isZh ? '音乐配乐' : 'Background Music',
-      icon: <Music size={13} aria-hidden="true" />,
+      icon: <RiMusic2Line size={13} aria-hidden="true" />,
     },
     {
       mode: 'text-to-sfx',
       audioTrackKind: 'sfx',
       model: 'elevenlabs/sfx-v3/text-to-sound-effects',
       label: isZh ? '场景音效' : 'Scene SFX',
-      icon: <AudioLines size={13} aria-hidden="true" />,
+      icon: <RiRhythmLine size={13} aria-hidden="true" />,
     },
   ];
 
@@ -204,7 +211,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             onClick={togglePlay}
             aria-label={playing ? (isZh ? '暂停音频' : 'Pause audio') : (isZh ? '播放音频' : 'Play audio')}
           >
-            {playing ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+            {playing ? <RiPauseLine size={13} aria-hidden="true" /> : <RiPlayLine size={13} aria-hidden="true" />}
           </Button>
 
           <div className="otv-audio-wave-wrap">
@@ -249,7 +256,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               variant="ghost"
               size="sm"
               className="otv-audio-mute-btn"
-              icon={muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              icon={muted ? <RiVolumeMuteLine size={16} /> : <RiVolumeUpLine size={16} />}
               aria-label={muteLabel}
               title={muteLabel}
               onClick={(event) => {
@@ -264,11 +271,11 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           <div className="otv-empty-header">
             <span className="otv-empty-icon-badge otv-empty-icon-badge--audio" aria-hidden="true">
               {activeAudioMode === 'text-to-music' ? (
-                <Music size={16} strokeWidth={1.7} />
+                <RiMusic2Line size={16} />
               ) : activeAudioMode === 'text-to-sfx' ? (
                 getMaterialCategoryIcon('rhythm', 16)
               ) : (
-                <Volume2 size={16} strokeWidth={1.7} />
+                <RiVolumeUpLine size={16} />
               )}
             </span>
             <span className="otv-empty-title">
@@ -299,7 +306,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   {item.icon}
                   <span className="otv-empty-try-label">{item.label}</span>
-                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                  <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>
               ))}
             </div>

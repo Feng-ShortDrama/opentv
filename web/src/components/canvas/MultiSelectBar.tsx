@@ -1,14 +1,12 @@
 import React from 'react';
-import {
-  AlignCenterHorizontal,
-  AlignHorizontalSpaceAround,
-  AlignStartHorizontal,
-  AlignStartVertical,
-  Copy,
-  Play,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { AlignHorizontalSpaceAround } from 'lucide-react';
+import RiAlignItemLeftLine from 'open-design-ui/icons/align-item-left-line';
+import RiAlignItemTopLine from 'open-design-ui/icons/align-item-top-line';
+import RiAlignItemVerticalCenterLine from 'open-design-ui/icons/align-item-vertical-center-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -60,7 +58,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '左对齐' : 'Align Left'}
         aria-label={isZh ? '左对齐' : 'Align Left'}
-        icon={<AlignStartVertical size={14} aria-hidden="true" />}
+        icon={<RiAlignItemLeftLine size={14} aria-hidden="true" />}
         onClick={() => onAlign('left')}
       />
       <IconButton
@@ -69,7 +67,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '顶对齐' : 'Align Top'}
         aria-label={isZh ? '顶对齐' : 'Align Top'}
-        icon={<AlignStartHorizontal size={14} aria-hidden="true" />}
+        icon={<RiAlignItemTopLine size={14} aria-hidden="true" />}
         onClick={() => onAlign('top')}
       />
       <IconButton
@@ -78,7 +76,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '垂直居中对齐' : 'Center Vertically'}
         aria-label={isZh ? '垂直居中对齐' : 'Center Vertically'}
-        icon={<AlignCenterHorizontal size={14} aria-hidden="true" />}
+        icon={<RiAlignItemVerticalCenterLine size={14} aria-hidden="true" />}
         onClick={() => onAlign('center-y')}
       />
       <IconButton
@@ -102,7 +100,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         type="button"
         variant="primary"
         size="xs"
-        icon={<Play size={12} aria-hidden="true" />}
+        icon={<RiPlayLine size={12} aria-hidden="true" />}
         disabled={Boolean(runDisabledReason)}
         onClick={onRunSelected}
         title={runDisabledReason ?? (isZh ? '按顺序批量运行所选节点' : 'Run selected nodes in order')}
@@ -116,7 +114,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '复制所选节点 (⌘D)' : 'Duplicate Selected (⌘D)'}
         aria-label={isZh ? '复制所选节点' : 'Duplicate Selected'}
-        icon={<Copy size={14} aria-hidden="true" />}
+        icon={<RiFileCopyLine size={14} aria-hidden="true" />}
         onClick={onDuplicateSelected}
       />
 
@@ -127,7 +125,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         className="otv-multiselect-danger"
         title={isZh ? '删除所选节点 (Del)' : 'Delete Selected (Del)'}
         aria-label={isZh ? '删除所选节点' : 'Delete Selected'}
-        icon={<Trash2 size={14} aria-hidden="true" />}
+        icon={<RiDeleteBinLine size={14} aria-hidden="true" />}
         onClick={onDeleteSelected}
       />
 
@@ -144,7 +142,7 @@ export const MultiSelectBar: React.FC<MultiSelectBarProps> = ({
         size="xs"
         title={isZh ? '取消多选' : 'Clear Selection'}
         aria-label={isZh ? '取消多选' : 'Clear Selection'}
-        icon={<X size={14} aria-hidden="true" />}
+        icon={<RiCloseLine size={14} aria-hidden="true" />}
         onClick={onClearSelection}
       />
     </div>

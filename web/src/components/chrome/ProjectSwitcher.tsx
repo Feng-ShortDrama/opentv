@@ -1,5 +1,7 @@
 import { use, type ReactElement } from 'react';
-import { FolderOpen, GitBranch, Plus } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -36,13 +38,13 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
       >
         <DropdownItem
           disabled={creating}
-          icon={<Plus size={14} aria-hidden="true" />}
+          icon={<RiAddLine size={14} aria-hidden="true" />}
           onClick={() => void handleQuickNew()}
         >
           {t.app.newProject}
         </DropdownItem>
         <DropdownItem
-          icon={<FolderOpen size={14} aria-hidden="true" />}
+          icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
           onClick={() => openModal('link-folder')}
         >
           {t.home.linkFolder}
@@ -55,7 +57,7 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
               {projects.slice(0, 8).map((p) => (
                 <DropdownItem
                   key={p.id}
-                  icon={<GitBranch size={13} aria-hidden="true" />}
+                  icon={<RiGitBranchLine size={13} aria-hidden="true" />}
                   onClick={() => navigateToProject(p.id)}
                 >
                   <span className="otv-tab-label">{p.name}</span>

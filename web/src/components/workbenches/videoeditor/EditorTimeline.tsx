@@ -1,26 +1,24 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlignStartHorizontal,
-  Captions,
-  Copy,
-  Eye,
-  EyeOff,
-  Film,
-  Image as ImageIcon,
-  Magnet,
-  Maximize,
-  Mic,
-  Music,
-  Plus,
-  Redo2,
-  Scissors,
-  Trash2,
-  Undo2,
-  Volume2,
-  VolumeX,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+import { Magnet } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiAlignItemLeftLine from 'open-design-ui/icons/align-item-left-line';
+import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
+import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
+import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiEyeLine from 'open-design-ui/icons/eye-line';
+import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFullscreenLine from 'open-design-ui/icons/fullscreen-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
+import RiZoomInLine from 'open-design-ui/icons/zoom-in-line';
+import RiZoomOutLine from 'open-design-ui/icons/zoom-out-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
@@ -783,7 +781,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             variant="ghost"
             size="xs"
             disabled={!canSplit}
-            icon={<Scissors size={13} aria-hidden="true" />}
+            icon={<RiScissorsCutLine size={13} aria-hidden="true" />}
             title={isZh ? '在播放头位置分割选中片段 (S)' : 'Split selected at playhead (S)'}
             onClick={handleSplitSelected}
           >
@@ -794,7 +792,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             variant="ghost"
             size="xs"
             disabled={!selectedClip && !selectedSubtitle}
-            icon={<Copy size={13} aria-hidden="true" />}
+            icon={<RiFileCopyLine size={13} aria-hidden="true" />}
             title={isZh ? '复制选中项' : 'Duplicate selected'}
             onClick={handleDuplicateSelected}
           >
@@ -805,7 +803,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             variant="ghost"
             size="xs"
             disabled={!selectedClip && !selectedSubtitle}
-            icon={<Trash2 size={13} aria-hidden="true" />}
+            icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
             title={isZh ? '删除选中项 (Delete)' : 'Delete selected (Delete)'}
             onClick={handleDeleteSelected}
           >
@@ -817,7 +815,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             variant="ghost"
             size="xs"
             disabled={videoClips.length < 2}
-            icon={<AlignStartHorizontal size={13} aria-hidden="true" />}
+            icon={<RiAlignItemLeftLine size={13} aria-hidden="true" />}
             title={isZh ? '紧凑对齐视频轨，消除片段间空隙' : 'Ripple close gaps on video track'}
             onClick={handleRippleCompact}
           >
@@ -827,7 +825,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             type="button"
             variant="ghost"
             size="xs"
-            icon={<Captions size={13} aria-hidden="true" />}
+            icon={<RiClosedCaptioningLine size={13} aria-hidden="true" />}
             title={isZh ? '在播放头位置添加字幕' : 'Add subtitle at playhead'}
             onClick={handleAddSubtitleAtPlayhead}
           >
@@ -841,7 +839,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             disabled={!canUndo}
             aria-label={isZh ? '撤销' : 'Undo'}
             title={isZh ? '撤销 (Cmd/Ctrl+Z)' : 'Undo (Cmd/Ctrl+Z)'}
-            icon={<Undo2 size={13} aria-hidden="true" />}
+            icon={<RiArrowGoBackLine size={13} aria-hidden="true" />}
             onClick={onUndo}
           />
           <IconButton
@@ -851,7 +849,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
             disabled={!canRedo}
             aria-label={isZh ? '重做' : 'Redo'}
             title={isZh ? '重做 (Cmd/Ctrl+Shift+Z)' : 'Redo (Cmd/Ctrl+Shift+Z)'}
-            icon={<Redo2 size={13} aria-hidden="true" />}
+            icon={<RiArrowGoForwardLine size={13} aria-hidden="true" />}
             onClick={onRedo}
           />
         </div>
@@ -878,7 +876,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               disabled={pxPerSec <= MIN_TIMELINE_PX_PER_SEC + 0.1}
               aria-label={isZh ? '缩小时间轴' : 'Zoom out timeline'}
               title={isZh ? '缩小时间轴 (Cmd/Ctrl+-)' : 'Zoom out (Cmd/Ctrl+-)'}
-              icon={<ZoomOut size={13} aria-hidden="true" />}
+              icon={<RiZoomOutLine size={13} aria-hidden="true" />}
               onClick={() => zoomTo(pxPerSec / 1.35)}
             />
             <div className="otv-ve-zoom-slider">
@@ -899,14 +897,14 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
               disabled={pxPerSec >= MAX_TIMELINE_PX_PER_SEC - 0.1}
               aria-label={isZh ? '放大时间轴' : 'Zoom in timeline'}
               title={isZh ? '放大时间轴 (Cmd/Ctrl+=)' : 'Zoom in (Cmd/Ctrl+=)'}
-              icon={<ZoomIn size={13} aria-hidden="true" />}
+              icon={<RiZoomInLine size={13} aria-hidden="true" />}
               onClick={() => zoomTo(pxPerSec * 1.35)}
             />
             <Button
               type="button"
               variant="ghost"
               size="xs"
-              icon={<Maximize size={12} aria-hidden="true" />}
+              icon={<RiFullscreenLine size={12} aria-hidden="true" />}
               title={isZh ? '适配全部时间线 (Cmd/Ctrl+0)' : 'Fit entire timeline (Cmd/Ctrl+0)'}
               onClick={handleFitAll}
             >
@@ -975,7 +973,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
           <div className="otv-ve-tl-row is-video">
             <div className="otv-ve-track-header">
               <div className="otv-ve-track-title">
-                <Film size={13} aria-hidden="true" />
+                <RiFilmLine size={13} aria-hidden="true" />
                 <span>{isZh ? 'V1 视频轨' : 'V1 Video'}</span>
               </div>
               <div className="otv-ve-track-actions">
@@ -987,9 +985,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   title={isZh ? '静音原片音频' : 'Mute video track audio'}
                   icon={
                     isTrackMuted(['video']) ? (
-                      <VolumeX size={12} aria-hidden="true" />
+                      <RiVolumeMuteLine size={12} aria-hidden="true" />
                     ) : (
-                      <Volume2 size={12} aria-hidden="true" />
+                      <RiVolumeUpLine size={12} aria-hidden="true" />
                     )
                   }
                   onClick={() => toggleTrackMute(['video'])}
@@ -1000,7 +998,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   size="xs"
                   aria-label={isZh ? '添加视频或图片片段' : 'Add video or image clip'}
                   title={isZh ? '添加画面片段' : 'Add visual clip'}
-                  icon={<Plus size={12} aria-hidden="true" />}
+                  icon={<RiAddLine size={12} aria-hidden="true" />}
                   onClick={() => onRequestAddMedia('video')}
                 />
               </div>
@@ -1073,9 +1071,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                         ) : clip.thumbnailUrl && clip.kind === 'video' && widthPx >= 64 ? (
                           <video src={clip.thumbnailUrl} muted preload="metadata" />
                         ) : clip.kind === 'image' ? (
-                          <ImageIcon size={13} aria-hidden="true" />
+                          <RiImageLine size={13} aria-hidden="true" />
                         ) : (
-                          <Film size={13} aria-hidden="true" />
+                          <RiFilmLine size={13} aria-hidden="true" />
                         )}
                       </div>
                       <div className="otv-ve-clip-info">
@@ -1107,7 +1105,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
           <div className="otv-ve-tl-row is-subtitle">
             <div className="otv-ve-track-header">
               <div className="otv-ve-track-title">
-                <Captions size={13} aria-hidden="true" />
+                <RiClosedCaptioningLine size={13} aria-hidden="true" />
                 <span>{isZh ? 'T1 字幕轨' : 'T1 Subtitles'}</span>
               </div>
               <div className="otv-ve-track-actions">
@@ -1119,9 +1117,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   title={isZh ? '切换字幕显隐' : 'Toggle subtitle visibility'}
                   icon={
                     subtitleTrackHidden ? (
-                      <EyeOff size={12} aria-hidden="true" />
+                      <RiEyeOffLine size={12} aria-hidden="true" />
                     ) : (
-                      <Eye size={12} aria-hidden="true" />
+                      <RiEyeLine size={12} aria-hidden="true" />
                     )
                   }
                   onClick={() => {
@@ -1134,7 +1132,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   size="xs"
                   aria-label={isZh ? '添加字幕' : 'Add subtitle'}
                   title={isZh ? '在播放头处添加字幕' : 'Add subtitle at playhead'}
-                  icon={<Plus size={12} aria-hidden="true" />}
+                  icon={<RiAddLine size={12} aria-hidden="true" />}
                   onClick={handleAddSubtitleAtPlayhead}
                 />
               </div>
@@ -1201,7 +1199,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
           <div className="otv-ve-tl-row is-audio">
             <div className="otv-ve-track-header">
               <div className="otv-ve-track-title">
-                <Mic size={13} aria-hidden="true" />
+                <RiMicLine size={13} aria-hidden="true" />
                 <span>{isZh ? 'A1 配音轨' : 'A1 Voiceover'}</span>
               </div>
               <div className="otv-ve-track-actions">
@@ -1213,9 +1211,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   title={isZh ? '静音配音轨' : 'Mute voiceover track'}
                   icon={
                     isTrackMuted(['audio-vo']) ? (
-                      <VolumeX size={12} aria-hidden="true" />
+                      <RiVolumeMuteLine size={12} aria-hidden="true" />
                     ) : (
-                      <Volume2 size={12} aria-hidden="true" />
+                      <RiVolumeUpLine size={12} aria-hidden="true" />
                     )
                   }
                   onClick={() => toggleTrackMute(['audio-vo'])}
@@ -1226,7 +1224,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   size="xs"
                   aria-label={isZh ? '添加配音素材' : 'Add voiceover clip'}
                   title={isZh ? '添加配音音频' : 'Add voiceover'}
-                  icon={<Plus size={12} aria-hidden="true" />}
+                  icon={<RiAddLine size={12} aria-hidden="true" />}
                   onClick={() => onRequestAddMedia('audio')}
                 />
               </div>
@@ -1245,7 +1243,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
           <div className="otv-ve-tl-row is-audio">
             <div className="otv-ve-track-header">
               <div className="otv-ve-track-title">
-                <Music size={13} aria-hidden="true" />
+                <RiMusic2Line size={13} aria-hidden="true" />
                 <span>{isZh ? 'A2 配乐/音效轨' : 'A2 BGM / SFX'}</span>
               </div>
               <div className="otv-ve-track-actions">
@@ -1257,9 +1255,9 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   title={isZh ? '静音配乐/音效轨' : 'Mute BGM/SFX track'}
                   icon={
                     isTrackMuted(['audio-bgm', 'audio-sfx']) ? (
-                      <VolumeX size={12} aria-hidden="true" />
+                      <RiVolumeMuteLine size={12} aria-hidden="true" />
                     ) : (
-                      <Volume2 size={12} aria-hidden="true" />
+                      <RiVolumeUpLine size={12} aria-hidden="true" />
                     )
                   }
                   onClick={() => toggleTrackMute(['audio-bgm', 'audio-sfx'])}
@@ -1270,7 +1268,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   size="xs"
                   aria-label={isZh ? '添加配乐或音效' : 'Add BGM or SFX'}
                   title={isZh ? '添加配乐或音效' : 'Add BGM or SFX'}
-                  icon={<Plus size={12} aria-hidden="true" />}
+                  icon={<RiAddLine size={12} aria-hidden="true" />}
                   onClick={() => onRequestAddMedia('audio')}
                 />
               </div>

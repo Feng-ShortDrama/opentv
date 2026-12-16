@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react';
-import {
-  ArrowUpRight,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Music,
-  RefreshCw,
-  Search,
-} from 'lucide-react';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { useNavigate } from 'react-router';
@@ -77,7 +75,7 @@ export function AssetsView() {
           type="button"
           variant="secondary"
           size="sm"
-          icon={<RefreshCw size={14} aria-hidden="true" />}
+          icon={<RiRefreshLine size={14} aria-hidden="true" />}
           onClick={() => void refreshAllAssets()}
         >
           <span>{t.app.refresh}</span>
@@ -112,7 +110,7 @@ export function AssetsView() {
         </Tabs>
 
         <div className="otv-search-wrap" style={{ width: 'min(240px, 100%)', maxWidth: '100%' }}>
-          <Search size={14} className="otv-subtle" />
+          <RiSearchLine size={14} className="otv-subtle" />
           <input
             type="text"
             placeholder={t.app.search}
@@ -124,7 +122,7 @@ export function AssetsView() {
 
       {filtered.length === 0 ? (
         <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
-          <ImageIcon size={24} className="otv-subtle" />
+          <RiImageLine size={24} className="otv-subtle" />
           <p className="otv-muted" style={{ margin: 0 }}>{t.assets.empty}</p>
         </div>
       ) : (
@@ -148,7 +146,7 @@ export function AssetsView() {
                   )}
                   {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (
                     <div className="otv-script-stage">
-                      <FileText size={20} className="otv-muted" />
+                      <RiFileTextLine size={20} className="otv-muted" />
                       <div className="otv-script-lines" aria-hidden="true">
                         <span style={{ width: '82%' }} />
                         <span style={{ width: '64%' }} />
@@ -158,11 +156,11 @@ export function AssetsView() {
                   )}
 
                   <span className="otv-media-badge">
-                    {asset.kind === 'image' && <ImageIcon size={11} />}
-                    {asset.kind === 'video' && <Film size={11} />}
-                    {asset.kind === 'audio' && <Music size={11} />}
+                    {asset.kind === 'image' && <RiImageLine size={11} />}
+                    {asset.kind === 'video' && <RiFilmLine size={11} />}
+                    {asset.kind === 'audio' && <RiMusic2Line size={11} />}
                     {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (
-                      <FileText size={11} />
+                      <RiFileTextLine size={11} />
                     )}
                     <span>{badgeLabel(asset.kind, asset.category)}</span>
                   </span>
@@ -203,7 +201,7 @@ export function AssetsView() {
                       }
                     >
                       <span>{locale === 'zh-CN' ? '打开项目' : 'Open'}</span>
-                      <ArrowUpRight size={12} aria-hidden="true" />
+                      <RiArrowRightUpLine size={12} aria-hidden="true" />
                     </Button>
                   </div>
                 </div>

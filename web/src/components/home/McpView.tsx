@@ -2,22 +2,20 @@ import { useScopedTimeout } from '../common/useScopedTimeout';
 import { external, getHost } from '../../host';
 import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Copy,
-  Download,
-  ExternalLink,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Unplug,
-  X,
-} from 'lucide-react';
+import { Unplug } from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
+import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -782,7 +780,7 @@ export function McpView() {
                   size="xs"
                   loading={syncingAll}
                   disabled={anyHostBusy}
-                  icon={syncingAll ? undefined : <RefreshCw size={12} aria-hidden="true" />}
+                  icon={syncingAll ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
                   onClick={() => void syncAllHosts()}
                   data-testid="mcp-sync-all-btn"
                 >
@@ -927,7 +925,7 @@ export function McpView() {
                       variant="primary"
                       size="xs"
                       className="otv-mcp-copy-config-btn"
-                      icon={copiedId === 'dsh-plugin-start' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                      icon={copiedId === 'dsh-plugin-start' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                       onClick={() => void copyText('dsh-plugin-start', activeClient.nativePlugin!.startCommand)}
                     >
                       <span>{copiedId === 'dsh-plugin-start' ? t.app.copied : isZh ? '复制命令' : 'Copy Cmd'}</span>
@@ -943,7 +941,7 @@ export function McpView() {
                         variant="secondary"
                         size="xs"
                         className="otv-mcp-copy-config-btn"
-                        icon={copiedId === 'dsh-plugin-cfg' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                        icon={copiedId === 'dsh-plugin-cfg' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                         onClick={() => void copyText('dsh-plugin-cfg', activeClient.nativePlugin!.configText)}
                       >
                         <span>{copiedId === 'dsh-plugin-cfg' ? t.app.copied : t.plugins.copyConfig}</span>
@@ -982,7 +980,7 @@ export function McpView() {
                         size="sm"
                         loading={installingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                        icon={installingHostId === activeClient.id ? undefined : <Download size={14} aria-hidden="true" />}
+                        icon={installingHostId === activeClient.id ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
                         onClick={() => void installToHost(activeClient, { force: true })}
                         data-testid="mcp-conflict-overwrite-btn"
                       >
@@ -995,7 +993,7 @@ export function McpView() {
                         size="sm"
                         loading={installingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                        icon={installingHostId === activeClient.id ? undefined : <Download size={14} aria-hidden="true" />}
+                        icon={installingHostId === activeClient.id ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
                         onClick={() => void installToHost(activeClient)}
                         data-testid="mcp-install-host-btn"
                       >
@@ -1024,7 +1022,7 @@ export function McpView() {
                         size="sm"
                         loading={deeplinkingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                        icon={deeplinkingHostId === activeClient.id ? undefined : <ExternalLink size={14} aria-hidden="true" />}
+                        icon={deeplinkingHostId === activeClient.id ? undefined : <RiExternalLinkLine size={14} aria-hidden="true" />}
                         onClick={() => void openHostDeeplink(activeClient)}
                         data-testid="mcp-deeplink-btn"
                       >
@@ -1037,7 +1035,7 @@ export function McpView() {
                           variant="primary"
                           size="sm"
                           className="otv-mcp-copy-config-btn"
-                          icon={copiedId === activeClient.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                          icon={copiedId === activeClient.id ? <RiCheckLine size={14} aria-hidden="true" /> : <RiFileCopyLine size={14} aria-hidden="true" />}
                           onClick={() => void copyText(activeClient.id, activeConfigText)}
                         >
                           <span>{copiedId === activeClient.id ? t.app.copied : t.plugins.copyConfig}</span>
@@ -1048,7 +1046,7 @@ export function McpView() {
                           size="sm"
                           loading={installingHostId === activeClient.id}
                           disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                          icon={installingHostId === activeClient.id ? undefined : <Download size={13} aria-hidden="true" />}
+                          icon={installingHostId === activeClient.id ? undefined : <RiDownload2Line size={13} aria-hidden="true" />}
                           onClick={() => void installToHost(activeClient)}
                           data-testid="mcp-install-host-btn"
                         >
@@ -1066,7 +1064,7 @@ export function McpView() {
                           size="sm"
                           loading={deeplinkingHostId === activeClient.id}
                           disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                          icon={deeplinkingHostId === activeClient.id ? undefined : <ExternalLink size={13} aria-hidden="true" />}
+                          icon={deeplinkingHostId === activeClient.id ? undefined : <RiExternalLinkLine size={13} aria-hidden="true" />}
                           onClick={() => void openHostDeeplink(activeClient)}
                           data-testid="mcp-deeplink-btn"
                         >
@@ -1097,7 +1095,7 @@ export function McpView() {
                         variant="secondary"
                         size="sm"
                         className="otv-mcp-copy-config-btn"
-                        icon={copiedId === activeClient.id ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                        icon={copiedId === activeClient.id ? <RiCheckLine size={13} aria-hidden="true" /> : <RiFileCopyLine size={13} aria-hidden="true" />}
                         onClick={() => void copyText(activeClient.id, activeConfigText)}
                       >
                         <span>{copiedId === activeClient.id ? t.app.copied : t.plugins.copyConfig}</span>
@@ -1163,7 +1161,7 @@ export function McpView() {
                         variant="outline"
                         size="xs"
                         className="otv-mcp-copy-btn"
-                        icon={copiedId === 'starter-prompt' ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
+                        icon={copiedId === 'starter-prompt' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
                         onClick={() => void copyText('starter-prompt', starterPrompt)}
                         data-testid="mcp-starter-prompt-copy"
                       >
@@ -1183,13 +1181,13 @@ export function McpView() {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    icon={<SlidersHorizontal size={13} aria-hidden="true" />}
+                    icon={<RiEqualizerLine size={13} aria-hidden="true" />}
                     aria-expanded={advancedOpen}
                     onClick={() => setAdvancedOpen((v) => !v)}
                     data-testid="mcp-advanced-toggle"
                   >
                     <span>{isZh ? '高级与手动配置' : 'Advanced & manual setup'}</span>
-                    <ChevronDown
+                    <RiArrowDownSLine
                       size={13}
                       aria-hidden="true"
                       className="otv-mcp-toggle-chevron"
@@ -1261,7 +1259,7 @@ export function McpView() {
                             variant="outline"
                             size="xs"
                             className="otv-mcp-copy-btn"
-                            icon={copiedId === `plugin-${activeClient.id}` ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            icon={copiedId === `plugin-${activeClient.id}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() =>
                               void copyText(`plugin-${activeClient.id}`, activeClient.pluginInstallCommand!)
                             }
@@ -1282,7 +1280,7 @@ export function McpView() {
                             variant="outline"
                             size="xs"
                             className="otv-mcp-copy-btn"
-                            icon={copiedId === `cmd-${activeClient.id}` ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            icon={copiedId === `cmd-${activeClient.id}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() => void copyText(`cmd-${activeClient.id}`, activeSetupCommand)}
                           >
                             <span>{copiedId === `cmd-${activeClient.id}` ? t.app.copied : t.app.copy}</span>
@@ -1310,7 +1308,7 @@ export function McpView() {
                             variant="outline"
                             size="xs"
                             className="otv-mcp-copy-btn"
-                            icon={copiedId === 'endpoint' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            icon={copiedId === 'endpoint' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() => void copyText('endpoint', endpointUrl)}
                           >
                             <span>{copiedId === 'endpoint' ? t.app.copied : t.app.copy}</span>
@@ -1326,7 +1324,7 @@ export function McpView() {
                             variant="outline"
                             size="xs"
                             className="otv-mcp-copy-btn"
-                            icon={copiedId === 'stdio' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            icon={copiedId === 'stdio' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() => void copyText('stdio', stdioCmd)}
                           >
                             <span>{copiedId === 'stdio' ? t.app.copied : t.app.copy}</span>
@@ -1345,7 +1343,7 @@ export function McpView() {
                         variant="secondary"
                         size="sm"
                         loading={checkingMcp}
-                        icon={checkingMcp ? undefined : <ShieldCheck size={13} aria-hidden="true" />}
+                        icon={checkingMcp ? undefined : <RiShieldCheckLine size={13} aria-hidden="true" />}
                         onClick={() => void runMcpSelfCheck()}
                         data-testid="mcp-self-check-btn"
                       >
@@ -1366,9 +1364,9 @@ export function McpView() {
                         <div className="otv-form-row">
                           <div className="otv-mcp-check-title-wrap">
                             {mcpCheck?.ok && !mcpCheckError ? (
-                              <CheckCircle2 size={14} className="otv-mcp-icon-success" />
+                              <RiCheckboxCircleLine size={14} className="otv-mcp-icon-success" />
                             ) : (
-                              <AlertCircle size={14} className="otv-mcp-icon-danger" />
+                              <RiErrorWarningLine size={14} className="otv-mcp-icon-danger" />
                             )}
                             <strong className="otv-mcp-check-title">
                               {isZh
@@ -1390,7 +1388,7 @@ export function McpView() {
                               type="button"
                               variant="ghost"
                               size="xs"
-                              icon={<X size={12} aria-hidden="true" />}
+                              icon={<RiCloseLine size={12} aria-hidden="true" />}
                               aria-label={isZh ? '关闭诊断结果' : 'Dismiss diagnostics'}
                               onClick={() => {
                                 setMcpCheck(null);
@@ -1471,7 +1469,7 @@ export function McpView() {
                   ? '展开查看'
                   : 'Explore'}
             </span>
-            <ChevronDown
+            <RiArrowDownSLine
               size={13}
               aria-hidden="true"
               className="otv-mcp-toggle-chevron"
@@ -1500,7 +1498,7 @@ export function McpView() {
               </Tabs>
 
               <div className="otv-mcp-search-box">
-                <Search size={13} className="otv-mcp-search-icon" aria-hidden="true" />
+                <RiSearchLine size={13} className="otv-mcp-search-icon" aria-hidden="true" />
                 <input
                   type="text"
                   className="otv-input otv-mcp-search-input"
@@ -1619,7 +1617,7 @@ export function McpView() {
                             type="button"
                             variant="secondary"
                             size="sm"
-                            icon={copiedId === `prompt-${res.uri}` ? <Check size={12} aria-hidden="true" /> : <Sparkles size={12} aria-hidden="true" />}
+                            icon={copiedId === `prompt-${res.uri}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
                             onClick={() => void copyText(`prompt-${res.uri}`, promptText)}
                           >
                             <span>
@@ -1634,7 +1632,7 @@ export function McpView() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            icon={copiedId === res.uri ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            icon={copiedId === res.uri ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() => void copyText(res.uri, res.uri)}
                           >
                             <span>{copiedId === res.uri ? t.app.copied : 'URI'}</span>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { RefreshCw, Undo2 } from 'lucide-react';
+import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {
@@ -202,9 +203,9 @@ export function AgentModelsPanel({ status, setStatus }: {
           <div className="otv-sc-row-actions">
             <h2 className="otv-sc-card-title">{zh ? '本机 Agent' : 'Local Agents'}</h2>
             <IconButton variant="ghost" size="sm" title={refreshLabel} aria-label={refreshLabel}
-              icon={<RefreshCw size={13} />} disabled={busy} onClick={() => setRefresh((n) => n + 1)} />
+              icon={<RiRefreshLine size={13} />} disabled={busy} onClick={() => setRefresh((n) => n + 1)} />
           </div>
-          <Button variant="secondary" icon={<Undo2 size={13} />}
+          <Button variant="secondary" icon={<RiArrowGoBackLine size={13} />}
             disabled={writing || !status?.agents.some(canRestore)} onClick={() => void restore('all')}>
             {zh ? '全部恢复' : 'Restore all'}
           </Button>

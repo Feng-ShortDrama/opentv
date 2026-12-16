@@ -1,6 +1,7 @@
 import { folder, getHost } from '../../host';
 import { useState } from 'react';
-import { FolderOpen, X } from 'lucide-react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
@@ -61,7 +62,7 @@ export function LinkFolderModal() {
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FolderOpen size={16} />
+            <RiFolderOpenLine size={16} />
             <h2 className="otv-modal-title">{t.modals.linkFolderTitle}</h2>
           </div>
           <IconButton
@@ -69,7 +70,7 @@ export function LinkFolderModal() {
             variant="ghost"
             size="xs"
             aria-label={locale === 'zh-CN' ? '关闭' : 'Close'}
-            icon={<X size={16} aria-hidden="true" />}
+            icon={<RiCloseLine size={16} aria-hidden="true" />}
             onClick={closeModal}
           />
         </div>

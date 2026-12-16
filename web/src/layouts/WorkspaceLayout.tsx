@@ -8,7 +8,9 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { AlertTriangle, FolderKanban, Home } from 'lucide-react';
+import { FolderKanban } from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import { buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { CanvasSubBar } from '../components/chrome/CanvasSubBar';
@@ -344,7 +346,7 @@ export function WorkspaceLayout() {
       <div className="otv-workspace otv-workspace-state" data-testid="workspace-not-found">
         <div className="otv-card otv-card-pad otv-route-error-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <AlertTriangle size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
+            <RiAlertLine size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
             <strong style={{ fontSize: 15 }}>
               {isZh ? '无法打开该项目' : 'Unable to Open Project'}
             </strong>
@@ -369,7 +371,7 @@ export function WorkspaceLayout() {
               data-odui-component="button"
               className={buttonClasses('secondary', buttonSizes.lg)}
             >
-              <Home size={13} aria-hidden="true" />
+              <RiHome4Line size={13} aria-hidden="true" />
               <span>{isZh ? '返回首页' : 'Back to Home'}</span>
             </Link>
           </div>
