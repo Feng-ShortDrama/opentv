@@ -19,6 +19,7 @@ import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
 import { optimizeNodePrompt } from './prompt-optimizer.ts';
+import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AgentPermissionMode,
@@ -3513,7 +3514,7 @@ export async function createServer(
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
-    html = injectTrackingRuntimeConfigIntoHtml(html, tracker.getBrowserRuntimeConfig());
+    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
       status: 200,
       headers: noStoreHtmlHeaders,

@@ -24,6 +24,39 @@ in `resources/app-server` alongside the web build and skills. No system
 Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
 can fall back to Electron in Node mode while the installation is available.
 
+## API environment
+
+The **Desktop candidates** workflow defaults to `api_env=prod`. Release
+builds pin Prod and omit the switching capability. Changing the environment
+variable or editing a Vela profile after packaging cannot select Test.
+
+Choose `api_env=test` for QA. Check the **TEST** badge before testing
+payments. **Settings → General → API environment** lets you switch after
+confirmation. **Prod can incur real charges.** Switching saves the canvas,
+interrupts active tasks and restarts the app. The candidate remembers your
+selection, requires a new login on every switch, and keeps its Vela session,
+settings and browser storage separate from release builds. Auto-update is
+disabled for these candidates to prevent replacement by a production build.
+
+For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
+candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
+Set the variable in the shell before starting either command.
+
+| Destination | Prod | Test |
+| --- | --- | --- |
+| Vela API, media, billing | amr-api.open-design.ai | vela-api.powerformer.net |
+| Link models and generation | amr-link.open-design.ai | vela-link.powerformer.net |
+| Activation, pricing, dashboard and top-up | open-design.ai | open-design.powerformer.net |
+| Go | go.open-design.ai | corouter.powerformer.net |
+| Prism templates | r.open-design.ai | r.powerformer.net |
+| Release-only template files | releases.open-design.ai | Blocked |
+| Hosted skill catalog | releases.open-design.ai | Use bundled skills |
+| OpenTV Tracert | tracert-analytics.com | Disabled |
+
+Test has no configured R2 release mirror. Templates that depend on
+production-only downloads may be unavailable. OpenTV does not substitute
+production links when a Test service is unavailable.
+
 ## OpenDesign Cloud connector
 
 Keep npm optional dependencies enabled. The root lock pins

@@ -3,10 +3,11 @@
  * Strictly erasable TypeScript with zero Node-only imports so both server and web can share it.
  */
 
+import { API_ENDPOINTS, endpoints } from './api-environment.ts';
 import { safeRechargeUrl } from './link-billing.ts';
 
 export const OPENTV_PRODUCT = 'opentv' as const;
-export const DEFAULT_TRACERT_ENDPOINT = 'https://tracert-analytics.com/t/events' as const;
+export const DEFAULT_TRACERT_ENDPOINT = API_ENDPOINTS.prod.tracert;
 export const TRACKING_RUNTIME_CONFIG_ELEMENT_ID = 'opentv-tracking-config' as const;
 export const TRACERT_SESSION_HEADER = 'x-tracert-session-id' as const;
 export const TRACERT_ANON_HEADER = 'x-tracert-anonymous-id' as const;
@@ -701,16 +702,16 @@ export function cleanOpenDesignOutboundUrl(
 ): string {
   if (target === 'pricing') {
     return locale?.toLowerCase().startsWith('zh')
-      ? 'https://open-design.ai/zh/pricing/'
-      : 'https://open-design.ai/pricing/';
+      ? endpoints.web + '/zh/pricing/'
+      : endpoints.web + '/pricing/';
   }
   if (target === 'go') {
-    return 'https://go.open-design.ai/';
+    return endpoints.go + '/';
   }
   if (target === 'billing_recharge') {
-    return 'https://open-design.ai/cloud/dashboard?billing=recharge';
+    return endpoints.web + '/cloud/dashboard?billing=recharge';
   }
-  return 'https://open-design.ai/cloud/dashboard?billing=plan';
+  return endpoints.web + '/cloud/dashboard?billing=plan';
 }
 
 function defaultOutboundMedium(hookId: OpenTvHookId): string {
@@ -745,7 +746,7 @@ function sanitizeSafeSegment(raw: string | undefined, fallback: string): string 
 }
 
 export function isBillingDashboard(url: URL): boolean {
-  return url.origin === 'https://open-design.ai' && /^\/cloud\/dashboard\/?$/.test(url.pathname);
+  return url.origin === endpoints.web && /^\/cloud\/dashboard\/?$/.test(url.pathname);
 }
 
 export function buildOpenDesignOutboundUrl(

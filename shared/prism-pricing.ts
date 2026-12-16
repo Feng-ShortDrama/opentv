@@ -1,3 +1,4 @@
+import { API_ENV, desktopEnvironment } from './api-environment.ts';
 import { z } from 'zod';
 
 /**
@@ -104,6 +105,8 @@ export function buildFallbackPricingConfig(
 export function resolvePricingPrismEnv(override?: string): PricingPrismEnv {
   const raw = (override ?? process.env.OPENTV_PRISM_ENV ?? 'prod').trim().toLowerCase();
   if (raw === 'off' || raw === '0' || raw === 'false' || raw === 'disabled') return 'off';
+  if (API_ENV === 'test') return 'dev';
+  if (desktopEnvironment) return 'prod';
   if (raw === 'dev') return 'dev';
   return 'prod';
 }

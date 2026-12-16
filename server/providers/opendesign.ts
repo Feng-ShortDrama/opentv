@@ -1,3 +1,4 @@
+import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -7,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { emitEvent } from '../events.ts';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
@@ -64,26 +66,18 @@ import { mimeTypeFromPath, type ChatMessage } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const OPENDESIGN_API_URL = AMR_PROFILE_ENDPOINTS.prod.apiUrl;
+export const OPENDESIGN_API_URL: string = endpoints.api;
 
+// Pair the control API, Link and browser login for the wallet handoff.
 export function resolveAmrProfile(): AmrProfileEndpoints {
-  const profileName = parseAmrProfileName(
-    process.env.OPENTV_AMR_PROFILE ||
-      process.env.VELA_PROFILE ||
-      process.env.OPEN_DESIGN_AMR_PROFILE,
-  );
-  return AMR_PROFILE_ENDPOINTS[profileName];
+  // Releases and candidates pin the entire handoff at startup. Only source
+  // development without an API environment can opt into an individual profile.
+  const selected = desktopEnvironment || process.env.OPENTV_API_ENV
+    ? API_ENV
+    : parseAmrProfileName(process.env.OPENTV_AMR_PROFILE);
+  return AMR_PROFILE_ENDPOINTS[selected];
 }
 
-function buildVelaEnv(amrHome?: string): NodeJS.ProcessEnv {
-  const { profileName } = resolveAmrProfile();
-  return {
-    ...process.env,
-    ...(amrHome ? { AMR_HOME: amrHome } : {}),
-    OPEN_DESIGN_AMR_PROFILE: profileName,
-    VELA_PROFILE: profileName,
-  };
-}
 export const OPENDESIGN_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
 export const OPENDESIGN_WORKSPACES_PATH = '/api/v1/workspaces';
 export const OPENDESIGN_BILLING_SUMMARY_PATH = '/api/v1/billing/summary';
@@ -792,6 +786,37 @@ export async function resolveVelaBinary(): Promise<string | null> {
   ])) ?? null;
 }
 
+function isolatedVelaHome() {
+  if (desktopEnvironment?.candidate) return desktopEnvironment.candidate.velaHome;
+  const { profileName } = resolveAmrProfile();
+  if (profileName !== 'prod') return process.env.AMR_HOME || path.join(resolveHomeDir(), '.opentv', profileName, 'vela');
+  if (!desktopEnvironment && process.env.OPENTV_DESKTOP_APP === '1') return process.env.AMR_HOME;
+}
+
+function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
+  // Keep loopback fixtures on the same upstream as the source provider.
+  const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
+  const pin = desktopEnvironment || profileName !== 'prod';
+  return {
+    ...process.env,
+    ...(amrHome ? { AMR_HOME: amrHome } : {}),
+    OPEN_DESIGN_AMR_PROFILE: profileName,
+    VELA_PROFILE: profileName,
+    VELA_API_URL: pin ? apiUrl : undefined,
+    VELA_LINK_URL: pin ? linkUrl : undefined,
+    VELA_RUNTIME_KEY: undefined,
+    VELA_CONTROL_KEY: undefined,
+  };
+}
+
+function matchesEndpoint(value: unknown, expected: string) {
+  const url = nonEmptyString(value)?.replace(/\/$/, '');
+  if (!url || url === expected) return true;
+  // Source tests use local mock upstreams. Packaged clients never honor URL overrides.
+  return !desktopEnvironment && resolveAmrProfile().profileName === 'prod' && URL.canParse(url) &&
+    /^(127\.0\.0\.1|localhost|.*\.invalid)$/.test(new URL(url).hostname);
+}
+
 async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
   try {
     const raw = await readFile(path.join(dir, 'config.json'), 'utf8');
@@ -799,11 +824,17 @@ async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const profiles = (parsed as VelaConfigFile).profiles;
     if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
-    const { profileName } = resolveAmrProfile();
+    const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
     const active = profiles[profileName];
     if (!active || typeof active !== 'object' || Array.isArray(active)) return null;
+    if (!matchesEndpoint(active.apiUrl, apiUrl) ||
+        !matchesEndpoint(active.linkUrl, linkUrl) ||
+        !matchesEndpoint(active.linkBaseUrl, linkUrl)) {
+      throw new MissingProviderCredentialsError('Vela profile endpoints do not match the API environment.');
+    }
     return active;
-  } catch {
+  } catch (error) {
+    if (error instanceof MissingProviderCredentialsError) throw error;
     return null;
   }
 }
@@ -812,6 +843,8 @@ async function resolveActiveCredentials(): Promise<{
   amrHome?: string;
   profile: VelaProfile | null;
 }> {
+  const isolated = isolatedVelaHome();
+  if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated) };
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
   const defaultProfile = await readVelaConfigAt(defaultAmrDir);
   if (nonEmptyString(defaultProfile?.controlKey) && !defaultProfile?.pendingLogin) {
@@ -1235,7 +1268,7 @@ export function authorizationUrl(value?: string): string | undefined {
   const url = new URL(value);
   const profile = resolveAmrProfile();
   const trusted = profile.profileName === 'prod'
-    ? /(^|\.)open-design\.ai$/i.test(url.hostname)
+    ? isProductionHost(url.hostname)
     : url.origin === new URL(profile.loginUrl).origin;
   if (url.protocol !== 'https:' || !trusted || url.port ||
       url.username || url.password || url.hash ||
@@ -1397,6 +1430,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       void getAccountStatus(true, options?.accountScope)
         .then((after) => {
           if (after.signedIn) {
+            emitEvent({ type: 'account:updated' });
             finishOnce('success');
           } else {
             finishOnce('failure', 'credentials_not_persisted');

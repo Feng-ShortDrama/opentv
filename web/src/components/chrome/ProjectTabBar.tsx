@@ -1,3 +1,5 @@
+import { API_ENV } from '@shared/api-environment';
+import { Badge } from 'open-design-ui/badge';
 import { PortalContainer } from "../../productRoot";
 import { getHost, titleBar } from '../../host';
 import { use, useEffect, useState } from 'react';
@@ -116,7 +118,7 @@ export function ProjectTabBar() {
   const tabBar = (
     <header
       className={homeTab ? 'otv-row1 otv-row1-with-sidebar' : 'otv-row1'}
-      data-sidebar-only={sidebarOnly || undefined}
+      data-sidebar-only={(sidebarOnly && API_ENV !== 'test') || undefined}
       style={showAnnouncement ? undefined : { paddingRight: windowInsets?.paddingRight }}
       data-testid="project-tab-bar"
     >
@@ -151,6 +153,9 @@ export function ProjectTabBar() {
             />
           )}
         </div>
+        {API_ENV === 'test' && <Badge variant="warning" size="sm" data-testid="api-environment-badge">
+          {locale === 'zh-CN' ? 'TEST 环境' : 'TEST'}
+        </Badge>}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {

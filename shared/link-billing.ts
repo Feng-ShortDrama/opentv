@@ -1,3 +1,5 @@
+import { API_ENDPOINTS, API_ENV, endpoints, isOpenDesignWebUrl } from './api-environment.ts';
+
 export interface LinkBilling {
   code: 'insufficient_balance' | 'tier_limit_exceeded';
   resetAt?: string;
@@ -16,15 +18,15 @@ export interface AmrProfileEndpoints {
 export const AMR_PROFILE_ENDPOINTS: Record<AmrProfileName, AmrProfileEndpoints> = {
   prod: {
     profileName: 'prod',
-    apiUrl: 'https://amr-api.open-design.ai',
-    linkUrl: 'https://amr-link.open-design.ai',
-    loginUrl: 'https://open-design.ai/cloud/login',
+    apiUrl: API_ENDPOINTS.prod.api,
+    linkUrl: API_ENDPOINTS.prod.link,
+    loginUrl: API_ENDPOINTS.prod.web + '/cloud/login',
   },
   test: {
     profileName: 'test',
-    apiUrl: 'https://vela-api.powerformer.net',
-    linkUrl: 'https://vela-link.powerformer.net',
-    loginUrl: 'https://open-design.powerformer.net/cloud/login',
+    apiUrl: API_ENDPOINTS.test.api,
+    linkUrl: API_ENDPOINTS.test.link,
+    loginUrl: API_ENDPOINTS.test.web + '/cloud/login',
   },
   'feature-test': {
     profileName: 'feature-test',
@@ -41,12 +43,12 @@ export function parseAmrProfileName(raw?: string): AmrProfileName {
   return 'prod';
 }
 
-export function safeRechargeUrl(value: unknown, fallback = 'https://go.open-design.ai/'): string {
+export function safeRechargeUrl(value: unknown, fallback = endpoints.go + '/'): string {
   if (typeof value !== 'string' || value.length > 2048) return fallback;
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return fallback;
-    if (url.hostname === 'open-design.ai' || url.hostname.endsWith('.open-design.ai')) return url.href;
+    if (isOpenDesignWebUrl(url)) return url.href;
   } catch {
     // fail-open: missing or malformed destinations use the public plans page.
   }
@@ -55,11 +57,11 @@ export function safeRechargeUrl(value: unknown, fallback = 'https://go.open-desi
 
 // Authentication intents must not carry marketing parameters or a desktop credential.
 export function rechargeIntentUrl(intentId: string, loginBaseUrl?: string): string {
-  const base =
-    typeof loginBaseUrl === 'string' && Object.values(AMR_PROFILE_ENDPOINTS).some(({ loginUrl }) => loginUrl === loginBaseUrl)
-      ? loginBaseUrl
-      : AMR_PROFILE_ENDPOINTS.prod.loginUrl;
-  const url = new URL(base);
+  const expected = AMR_PROFILE_ENDPOINTS[API_ENV].loginUrl;
+  if (loginBaseUrl !== undefined && loginBaseUrl !== expected) {
+    throw new Error('Recharge login environment mismatch');
+  }
+  const url = new URL(expected);
   url.searchParams.set('intentId', intentId);
   return url.href;
 }

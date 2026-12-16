@@ -154,13 +154,10 @@ test('supports explicit OPENTV_AMR_PROFILE=test and feature-test while blocking 
     loginBaseUrl: AMR_PROFILE_ENDPOINTS['feature-test'].loginUrl,
   });
 
-  // rechargeIntentUrl accepts only allowlisted AMR login origins.
-  assert.equal(
-    rechargeIntentUrl('id-1', AMR_PROFILE_ENDPOINTS.test.loginUrl),
-    'https://open-design.powerformer.net/cloud/login?intentId=id-1',
-  );
-  assert.equal(
-    rechargeIntentUrl('id-2', 'https://evil.example/login'),
-    'https://open-design.ai/cloud/login?intentId=id-2',
-  );
+  // This process booted with the production renderer. A development
+  // override on the server must not redirect its login intent elsewhere.
+  for (const url of [AMR_PROFILE_ENDPOINTS.test.loginUrl, 'https://evil.example/login']) {
+    assert.throws(() => rechargeIntentUrl('id-1', url), /environment mismatch/);
+  }
+  assert.equal(rechargeIntentUrl('id-2'), 'https://open-design.ai/cloud/login?intentId=id-2');
 });
