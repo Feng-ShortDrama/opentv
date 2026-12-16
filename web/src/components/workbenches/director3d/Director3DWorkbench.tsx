@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
+import RiAiGenerate3dLine from 'open-design-ui/icons/ai-generate-3d-line';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
@@ -34,6 +35,7 @@ import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
+import { DirectorChairIcon } from '@/components/common/ToolIcons';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -1273,7 +1275,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           />
           <div className="otv-d3d-title-wrap">
             <span className="otv-d3d-brand-dot">
-              <RiBox3Line size={14} aria-hidden="true" />
+              <DirectorChairIcon size={14} />
             </span>
             <span className="otv-d3d-title">
               {isZh ? '3D 导演台' : '3D Director Desk'}
@@ -2341,7 +2343,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 handleBuildScenePrompt();
               }}
             >
-              <RiSparkling2Line size={14} className="otv-d3d-prompt-icon" aria-hidden="true" />
+              <RiAiGenerate3dLine size={14} className="otv-d3d-prompt-icon" aria-hidden="true" />
               <input
                 type="text"
                 className="otv-d3d-prompt-input"

@@ -4,15 +4,14 @@ import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiPauseLine from 'open-design-ui/icons/pause-line';
 import RiPlayFill from 'open-design-ui/icons/play-fill';
 import RiPlayLine from 'open-design-ui/icons/play-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeVideoMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
-import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
+import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { videoOrders } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
@@ -212,22 +211,18 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const quickTryItems: Array<{
     mode: 'image-to-video' | 'first-last-frame' | 'reference-to-video';
     label: string;
-    icon: React.ReactNode;
   }> = [
     {
       mode: 'first-last-frame',
       label: isZh ? '首尾帧生成视频' : 'First & Last Frame',
-      icon: getMaterialCategoryIcon('camera', 13),
     },
     {
       mode: 'image-to-video',
       label: isZh ? '首帧生成视频' : 'First Frame to Video',
-      icon: getMaterialCategoryIcon('composition', 13),
     },
     {
       mode: 'reference-to-video',
       label: isZh ? '参考图生视频' : 'Reference to Video',
-      icon: <RiSparkling2Line size={13} aria-hidden="true" />,
     },
   ];
   const activeVideoMode = nodeData.mode ? normalizeVideoMode(nodeData.mode) : '';
@@ -320,7 +315,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     applyQuickMode(item.mode);
                   }}
                 >
-                  {item.icon}
+                  <GenerationModeIcon mode={item.mode} />
                   <span className="otv-empty-try-label">{item.label}</span>
                   <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>

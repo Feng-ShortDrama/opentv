@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
+import RiFileList3Line from 'open-design-ui/icons/file-list-3-line';
 import RiListView from 'open-design-ui/icons/list-view';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
@@ -51,7 +51,7 @@ export function getNodeTypeIcon(nodeType: NodeType) {
     case 'text':
       return <RiFileTextLine size={13} aria-hidden="true" />;
     case 'script':
-      return <RiClapperboardLine size={13} aria-hidden="true" />;
+      return <RiFileList3Line size={13} aria-hidden="true" />;
     case 'image':
       return <RiImageLine size={13} aria-hidden="true" />;
     case 'video':

@@ -990,6 +990,17 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           return { x: dock.right - 6, y: dock.bottom - 6 };
         });
 
+      const checkQuickModeIcons = async (nodeId: string, expected: string[]) => {
+        const readIcons = (selector: string) => page.$$eval(selector, rows =>
+          rows.map(row => row.querySelector('svg')?.getAttribute('data-odui-icon')),
+        );
+        const quickIcons = await readIcons(`[data-id="${nodeId}"] .otv-empty-try-row`);
+        const menuIcons = await readIcons('[data-testid="dock-modes-popover"] .otv-mention-item');
+        for (const icon of expected) {
+          assert.ok(quickIcons.includes(icon) && menuIcons.includes(icon), `${nodeId} must share ${icon} with its mode menu`);
+        }
+      };
+
       // ---- OPEND-7065: Video node popovers + Escape + preset selection ----
       await page.click('[data-id="node-video-1"]');
       await page.waitForSelector('.otv-param-dock');
@@ -1016,6 +1027,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
         assert.ok(info.inCanvas && info.clearOfActions, `${kind} must clear canvas and node controls (OPEND-7327)`);
         assert.deepEqual(info.hits, [true, true, true], `${triggerId} popover must be 100% hittable`);
 
+        if (kind === 'modes') {
+          await checkQuickModeIcons('node-video-1', ['image-line', 'film-line', 'sparkling-2-line']);
+        }
         if (kind === 'at-ref') {
           const menu = '[data-testid="dock-at-ref-popover"]';
           assert.ok(await page.$(menu + ' .otv-mention-item'), 'The single node group must remain selectable');
@@ -1183,6 +1197,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
 
       // 2. Direct menu switching: from models -> single click modes -> single click params
       await clickTrigger('dock-modes-btn', 'modes');
+      await checkQuickModeIcons('node-image-1', ['image-edit-line', 'hd-line']);
       assert.equal(await page.$$eval('.otv-dock-popover', (els) => els.length), 1);
       await clickTrigger('dock-params-btn', 'params');
       assert.equal(await page.$$eval('.otv-dock-popover', (els) => els.length), 1);

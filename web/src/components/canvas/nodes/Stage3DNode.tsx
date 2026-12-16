@@ -2,12 +2,12 @@ import React, { useMemo, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
-import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiNodeTree from 'open-design-ui/icons/node-tree';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
+import { DirectorChairIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import type {
@@ -414,7 +414,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               openDirector3D(id);
             }}
             data-testid="open-director-3d-btn"
-            icon={<RiExpandDiagonalLine size={13} aria-hidden="true" />}
+            icon={<DirectorChairIcon size={13} />}
           >
             <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director Desk'}</span>
           </Button>

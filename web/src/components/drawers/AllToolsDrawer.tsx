@@ -1,18 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
-import RiBox3Line from 'open-design-ui/icons/box-3-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiFilmAiLine from 'open-design-ui/icons/film-ai-line';
-import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiHdLine from 'open-design-ui/icons/hd-line';
+import RiMovieAiLine from 'open-design-ui/icons/movie-ai-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
-import { LipSyncIcon } from '@/components/common/LipSyncIcon';
+import { ComicIcon, DirectorChairIcon, VideoStitchIcon } from '@/components/common/ToolIcons';
+import { GenerationModeIcon } from '../canvas/GenerationModeIcon';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
@@ -379,7 +375,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'upscale',
           title: isZh ? '高清放大' : 'HD Upscale',
           desc: isZh ? '图片/视频画质超分重构 ($0.01)' : 'Image & video upscaling ($0.01)',
-          icon: <RiHdLine size={16} aria-hidden="true" />,
+          icon: <GenerationModeIcon mode="upscale" size={16} />,
           keywords: 'upscale hd 超分 放大',
           onClick: spawnUpscale,
         },
@@ -387,7 +383,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'flf',
           title: isZh ? '首尾帧过渡' : 'First & Last Frame',
           desc: isZh ? '连接首尾帧图片生成丝滑转场 (FLUX 3)' : 'Interpolate start & end keyframes',
-          icon: <RiFilmLine size={16} aria-hidden="true" />,
+          icon: <GenerationModeIcon mode="first-last-frame" size={16} />,
           keywords: 'first last frame transition 首尾帧 过渡',
           onClick: spawnFirstLastVideo,
         },
@@ -395,31 +391,23 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'extend',
           title: isZh ? '视频续写' : 'Video Extend',
           desc: isZh ? '延续镜头动作与景别扩展时长 (HappyWan)' : 'Extend shot seamlessly ($0.045/s)',
-          icon: <RiAddLine size={16} aria-hidden="true" />,
-          keywords: 'extend happywan 续写 延长',
+          icon: <GenerationModeIcon mode="video-extend" size={16} />,
+          keywords: 'extend video continue happywan 续写 延长 视频 原片',
           onClick: spawnVideoExtend,
         },
         {
           id: 'lipsync',
           title: isZh ? '口型同步 (Lip-Sync)' : 'Lip-Sync Dialogue',
           desc: isZh ? '人物视频 + 配音音轨精准对口型 ($0.013)' : 'Sync mouth motion to speech ($0.013)',
-          icon: <LipSyncIcon size={16} />,
+          icon: <GenerationModeIcon mode="lipsync" size={16} />,
           keywords: 'lipsync veed 口型 对口型 配音',
           onClick: spawnLipSync,
-        },
-        {
-          id: 'extend',
-          title: isZh ? '视频续写' : 'Video Extend',
-          desc: isZh ? '延续原片的镜头动作与景别' : 'Continue the motion and framing of the source clip',
-          icon: <RiAddLine size={16} aria-hidden="true" />,
-          keywords: 'extend video continue 续写 延长 视频',
-          onClick: spawnVideoExtend,
         },
         {
           id: 'stitch',
           title: isZh ? '视频快速拼接' : 'Quick Video Stitch',
           desc: isZh ? '将画布中的视频和音轨合成为成片' : 'Combine canvas clips and audio into one video',
-          icon: <RiTimelineView size={16} aria-hidden="true" />,
+          icon: <VideoStitchIcon size={16} />,
           keywords: 'stitch ffmpeg concat 拼接 合成',
           onClick: wireStitcher,
         },
@@ -435,7 +423,7 @@ export const AllToolsDrawer: React.FC = () => {
           desc: isZh
             ? '新建 3D 片场节点并打开交互式搭景、角色走位与多机位工作台'
             : 'Create a 3D Stage node and open the interactive 3D director workbench',
-          icon: <RiBox3Line size={16} aria-hidden="true" />,
+          icon: <DirectorChairIcon size={16} />,
           keywords: '3d director stage mannequin blocking 导演台 虚拟片场',
           onClick: openNewDirector3D,
         },
@@ -480,7 +468,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'short-drama',
           title: isZh ? '短剧一键成片' : 'One-Click Short Drama',
           desc: isZh ? '剧本 -> 9:16 关键帧 -> H3 $0.015/s -> 配音合成' : '9:16 drama pipeline with 1/10-cost models',
-          icon: <RiClapperboardLine size={16} aria-hidden="true" />,
+          icon: <RiMovieAiLine size={16} aria-hidden="true" />,
           keywords: 'short drama 9:16 短剧 成片',
           onClick: () => spawnDramaPipeline('short'),
         },
@@ -488,7 +476,7 @@ export const AllToolsDrawer: React.FC = () => {
           id: 'comic-drama',
           title: isZh ? '漫剧一键成片' : 'One-Click Motion Comic',
           desc: isZh ? '国风赛博漫剧画风 -> 动效视频 -> TTS 成片' : 'Motion comic panels -> I2V -> TTS -> MP4',
-          icon: <RiSparkling2Line size={16} aria-hidden="true" />,
+          icon: <ComicIcon size={16} />,
           keywords: 'comic donghua 漫剧 国风 赛博',
           onClick: () => spawnDramaPipeline('comic'),
         },

@@ -16,7 +16,6 @@ import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -1179,7 +1178,7 @@ export function McpView() {
                         variant="outline"
                         size="xs"
                         className="otv-mcp-copy-btn"
-                        icon={copiedId === 'starter-prompt' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
+                        icon={copiedId === 'starter-prompt' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                         onClick={() => void copyText('starter-prompt', starterPrompt)}
                         data-testid="mcp-starter-prompt-copy"
                       >
@@ -1635,7 +1634,7 @@ export function McpView() {
                             type="button"
                             variant="secondary"
                             size="sm"
-                            icon={copiedId === `prompt-${res.uri}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
+                            icon={copiedId === `prompt-${res.uri}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() => void copyText(`prompt-${res.uri}`, promptText)}
                           >
                             <span>

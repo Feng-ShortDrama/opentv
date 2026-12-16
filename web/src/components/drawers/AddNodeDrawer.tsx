@@ -1,7 +1,7 @@
 import React from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiFileList3Line from 'open-design-ui/icons/file-list-3-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
@@ -41,7 +41,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '结构化分镜脚本（镜头/台词/时长）',
     descEn: 'Structured shotlist with camera & dialogue',
     isNew: true,
-    icon: <RiClapperboardLine size={16} aria-hidden="true" />,
+    icon: <RiFileList3Line size={16} aria-hidden="true" />,
   },
   {
     type: 'image',

@@ -3,6 +3,7 @@ import { PortalContainer } from '../../productRoot';
 import { formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
 import RiArtboard2Line from 'open-design-ui/icons/artboard-2-line';
 import RiListCheck3 from 'open-design-ui/icons/list-check-3';
 import RiListUnordered from 'open-design-ui/icons/list-unordered';
@@ -14,7 +15,6 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -951,7 +951,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               </DropdownItem>
             )}
             <DropdownItem
-              icon={<RiSparkling2Line size={14} aria-hidden="true" />}
+              icon={<RiArchiveStackLine size={14} aria-hidden="true" />}
               data-testid="more-menu-models"
               onClick={() => {
                 setMoreMenuOpen(false);
