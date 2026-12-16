@@ -1,5 +1,7 @@
 import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
+import desktop from '../package.json' with { type: 'json' };
+import { updateConfig } from './update-config.mjs';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
@@ -12,7 +14,9 @@ for (const dir of ['dist', '.stage']) {
 }
 
 const apiEnv = process.env.OPENTV_API_ENV || 'prod';
-if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
+const updates = updateConfig(apiEnv, desktop.version);
+await mkdir('dist');
+await writeFile('dist/update-config.json', JSON.stringify(updates));
 const candidate = apiEnv === 'test';
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
@@ -22,7 +26,11 @@ for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'c
   await build({
     ...common,
     ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    define: {
+      ...environment.define,
+      __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+      __OPENTV_UPDATE_URL__: JSON.stringify(updates.publish.url),
+    },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,

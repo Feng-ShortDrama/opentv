@@ -11,6 +11,8 @@ import { checkDesktopUpdate, createShutdown } from './updates.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
+declare const __OPENTV_UPDATE_URL__: string;
+
 const __filename = fileURLToPath(import.meta.url);
 const srcDir = path.dirname(__filename);
 
@@ -507,9 +509,9 @@ void app.whenReady().then(async () => {
   registerIpc();
   installMenu();
   await openMainWindow();
-  if (candidate) return; // A release update would replace this build with a production-only app.
   const zh = app.getLocale().startsWith('zh');
   void checkDesktopUpdate({
+    updateUrl: __OPENTV_UPDATE_URL__,
     packaged: app.isPackaged,
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
@@ -518,8 +520,8 @@ void app.whenReady().then(async () => {
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'info',
         message: zh ? `发现新版本 OpenTV ${version}` : `OpenTV ${version} is available`,
-        detail: zh ? '可在 GitHub 发布页手动下载。' : 'Download manually from GitHub Releases.',
-        buttons: zh ? ['打开下载页', '稍后', '不再提示这个版本'] : ['Open download page', 'Later', 'Skip this version'],
+        detail: zh ? '可通过浏览器下载安装包，手动更新。' : 'Download the installer in your browser to update manually.',
+        buttons: zh ? ['下载新版本', '稍后', '不再提示这个版本'] : ['Download update', 'Later', 'Skip this version'],
         defaultId: 1,
         cancelId: 1,
       });

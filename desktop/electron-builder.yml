@@ -3,10 +3,7 @@ productName: OpenTV
 copyright: Copyright © OpenTV Contributors
 artifactName: OpenTV-${version}-${os}-${arch}.${ext}
 
-publish:
-  provider: github
-  owner: nexu-io
-  repo: opendesign-tv
+extends: dist/update-config.json
 
 directories:
   output: release
@@ -14,6 +11,7 @@ directories:
 
 files:
   - dist/**/*
+  - "!dist/update-config.json"
   - package.json
 
 beforePack: scripts/check-media.cjs
