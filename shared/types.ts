@@ -191,6 +191,14 @@ export interface ScriptShot {
   audioNodeId?: string;
 }
 
+export interface MissingArchiveAsset {
+  canvasId: string;
+  canvasName: string;
+  nodeId: string;
+  nodeLabel: string;
+  relativePath: string;
+}
+
 export interface AssetRef {
   id: string;
   relativePath: string;
@@ -1034,6 +1042,7 @@ export interface MaterialPreset {
 
 export type AppEventType =
   | 'connected'
+  | 'account:updated'
   | 'project:updated'
   | 'canvas:updated'
   | 'assets:updated'

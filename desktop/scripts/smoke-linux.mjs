@@ -16,6 +16,7 @@ const projects = path.join(home, 'projects');
 const mediaDir = path.join(home, 'OpenTV', 'resources', 'app-server', 'media');
 const media = !process.argv.includes('--missing');
 const override = process.argv.includes('--media');
+const candidate = process.env.OPENTV_API_ENV === 'test';
 
 async function checkAccount(page, origin) {
   const response = await fetch(origin + '/api/account/status?refresh=true', {
@@ -25,6 +26,10 @@ async function checkAccount(page, origin) {
   assert.equal(account.signedIn, false);
   assert.equal(account.connectorInstalled, true);
   assert.equal(account.connectorVersion, '0.1.14');
+
+  await page.goto(origin + '/settings/general');
+  await page.waitForSelector('[data-testid="settings-modal"]');
+  assert.equal(Boolean(await page.$('[data-testid="settings-api-environment"]')), candidate);
 
   // Exercise the real settings button up to the POST boundary. Never send
   // the login request to the server or start a live authorization session.
@@ -103,6 +108,8 @@ async function launch(previous) {
     PATH: '',
     LANG: 'C.UTF-8',
     OPENTV_PROJECTS_DIR: projects,
+    // Runtime variables must not override either build's default.
+    OPENTV_API_ENV: candidate ? 'prod' : 'test',
     OPENTV_TELEMETRY: '0',
   };
   if (process.env.LD_LIBRARY_PATH) env.LD_LIBRARY_PATH = process.env.LD_LIBRARY_PATH;
@@ -150,6 +157,8 @@ async function launch(previous) {
     const target = await browser.waitForTarget(t => t.url().startsWith(origin + '/'));
     const page = await target.page();
     await page.waitForSelector('[data-testid="home-view"]', { visible: true });
+    assert.equal(Boolean(await page.$('[data-testid="api-environment-badge"]')), candidate);
+    assert.equal(await page.evaluate(() => typeof window.__OPENTV_DESKTOP__.switchApiEnvironment === 'function'), candidate);
     const homeMs = Math.round(performance.now() - start);
     assert.ok(await page.evaluate(async () =>
       typeof window.opentvDesktop?.selectFolder === 'function' &&

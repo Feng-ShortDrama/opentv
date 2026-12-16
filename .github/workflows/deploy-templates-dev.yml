@@ -59,7 +59,7 @@ jobs:
 
   deploy:
     needs: stage
-    if: (github.repository == 'nexu-io/opentv' || github.repository == 'nexu-io/opendesign-tv') && github.ref == 'refs/heads/main' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
+    if: github.repository == 'nexu-io/opendesign-tv' && github.ref == 'refs/heads/main' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
     runs-on: ubuntu-latest
     environment: ${{ vars.OPENTV_TEMPLATE_ENVIRONMENT }}
     steps:

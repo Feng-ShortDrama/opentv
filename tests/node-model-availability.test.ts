@@ -1293,29 +1293,30 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
       refreshProjects: async () => {},
     });
 
-    const lastToastWarning = () => {
-      const toasts = useAppStore.getState().toasts;
-      return toasts.some((toast: { kind?: string; message?: string }) => toast.kind === 'warning' && /OpenDesign/.test(toast.message ?? ''));
+    const checkWarning = () => {
+      const { workflowErrors, focusNodeId, dismissWorkflowErrors } = useAppStore.getState();
+      assert.equal(focusNodeId, blockedNode.id);
+      assert.equal(workflowErrors.issues[0].nodeId, blockedNode.id);
+      assert.match(workflowErrors.issues[0].message, /OpenDesign/);
+      dismissWorkflowErrors();
     };
 
     await useAppStore.getState().runWorkflow({ all: true });
     assert.equal(calls.length, 0, 'runWorkflow must not call API when any target node is unavailable');
-    assert.equal(lastToastWarning(), true);
+    checkWarning();
     assert.equal(
       useAppStore.getState().getActiveCanvas()?.nodes.find((n: CanvasNode) => n.id === blockedNode.id)?.data.status,
       'completed',
       'blocked workflow must not turn completed nodes into Error',
     );
 
-    useAppStore.setState({ toasts: [] });
     await useAppStore.getState().runFromNode(blockedNode.id);
     assert.equal(calls.length, 0, 'runFromNode must not call API when target node is unavailable');
-    assert.equal(lastToastWarning(), true);
+    checkWarning();
 
-    useAppStore.setState({ toasts: [] });
     await useAppStore.getState().runStaleNodes();
     assert.equal(calls.length, 0, 'runStaleNodes must not call API when stale node is unavailable');
-    assert.equal(lastToastWarning(), true);
+    checkWarning();
 
     // Sanity check: an available local-only target still runs.
     await useAppStore.getState().runWorkflow({ nodeIds: [plainTextNode.id] });

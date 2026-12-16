@@ -1,3 +1,4 @@
+import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type BrowserWindowConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -18,6 +19,7 @@ function normalizePlatform(raw: NodeJS.Platform = process.platform): DesktopPlat
 }
 
 const platform = normalizePlatform(process.platform);
+const candidate = desktopEnvironment?.candidate;
 
 app.setName('OpenTV');
 
@@ -44,6 +46,7 @@ const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
 const sidecar = new DesktopSidecarManager({
   appRoot,
+  packaged: app.isPackaged,
   projectsDir,
   appVersion: app.getVersion(),
 });
@@ -95,6 +98,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     backgroundColor,
     webPreferences: {
       preload: preloadPath,
+      ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -139,6 +143,30 @@ function dispatchMenuAction(action: DesktopMenuAction): void {
 }
 
 function registerIpc(): void {
+  if (candidate) {
+    ipcMain.handle('opentv:switch-api-environment', async (event, next: unknown) => {
+      const win = mainWindow;
+      if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
+          (next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
+      const zh = app.getLocale().startsWith('zh');
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'info',
+        message: zh ? `切换到 ${next.toUpperCase()} 环境并重启？` : `Restart in ${next.toUpperCase()}?`,
+        detail: (next === 'prod' ? (zh ? '生产环境会真实扣款。' : 'Production charges are real. ') : '') +
+          (zh ? '运行中的任务会中断，重启后需要重新登录。' : 'Running tasks will stop. Sign in again after restart.'),
+        buttons: zh ? ['取消', '切换并重启'] : ['Cancel', 'Switch and restart'],
+        defaultId: 0, cancelId: 0,
+      });
+      if (response !== 1 || win !== mainWindow || shutdown.active) return;
+      await afterCanvasSave('quit', () => {
+        candidate.saveSelection(next);
+        app.relaunch();
+        win.hide();
+        void shutdown.quit();
+      });
+    });
+  }
+
   ipcMain.handle('opentv:select-folder', async () => {
     const parent = BrowserWindow.getFocusedWindow() ?? mainWindow;
     const options = {
@@ -387,6 +415,7 @@ void app.whenReady().then(async () => {
   registerIpc();
   installMenu();
   await openMainWindow();
+  if (candidate) return; // A release update would replace this build with a production-only app.
   const zh = app.getLocale().startsWith('zh');
   void checkDesktopUpdate({
     packaged: app.isPackaged,

@@ -1,3 +1,4 @@
+import { endpoints } from '../../shared/api-environment.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -441,6 +442,8 @@ export class SkillStore {
   }
 
   private resolveEffectiveSourceMode(): 'repository' | 'hosted' {
+    // Without a release mirror, stick to the catalog shipped with the app.
+    if (!endpoints.releases) return 'repository';
     if (this.configuredSourceMode === 'repository') return 'repository';
     if (this.configuredSourceMode === 'hosted') return 'hosted';
     if (this.configuredCatalogUrl) return 'hosted';

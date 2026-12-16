@@ -1,3 +1,5 @@
+import { API_ENV } from '@shared/api-environment';
+import { Badge } from 'open-design-ui/badge';
 import { PortalContainer } from "../../productRoot";
 import { getHost, titleBar } from '../../host';
 import { use, useEffect, useState } from 'react';
@@ -27,7 +29,7 @@ let starRequest: { expires: number; count: Promise<number | undefined> } | undef
 
 function getGitHubStars() {
   if (starRequest && starRequest.expires > Date.now()) return starRequest.count;
-  const count = fetch('https://api.github.com/repos/nexu-io/opentv', {
+  const count = fetch('https://api.github.com/repos/nexu-io/opendesign-tv', {
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
     signal: AbortSignal.timeout(5000),
@@ -61,7 +63,7 @@ function GitHubStarLink() {
     <a
       className={buttonClasses('ghost', buttonSizes.xs, 'otv-github-stars')}
       data-odui-component="link-button"
-      href="https://github.com/nexu-io/opentv"
+      href="https://github.com/nexu-io/opendesign-tv"
       target="_blank"
       rel="noopener noreferrer"
       title={label}
@@ -113,7 +115,7 @@ export function ProjectTabBar() {
   const tabBar = (
     <header
       className={homeTab ? 'otv-row1 otv-row1-with-sidebar' : 'otv-row1'}
-      data-sidebar-only={sidebarOnly || undefined}
+      data-sidebar-only={(sidebarOnly && API_ENV !== 'test') || undefined}
       style={showAnnouncement ? undefined : { paddingRight: windowInsets?.paddingRight }}
       data-testid="project-tab-bar"
     >
@@ -148,6 +150,9 @@ export function ProjectTabBar() {
             />
           )}
         </div>
+        {API_ENV === 'test' && <Badge variant="warning" size="sm" data-testid="api-environment-badge">
+          {locale === 'zh-CN' ? 'TEST 环境' : 'TEST'}
+        </Badge>}
 
         <div className="otv-row1-tabs" role="tablist" aria-label="Open projects">
           {openProjectIds.map((pid) => {
