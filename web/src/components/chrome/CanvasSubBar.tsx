@@ -3,7 +3,7 @@ import { PortalContainer } from '../../productRoot';
 import { formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiArtboard2Line from 'open-design-ui/icons/artboard-2-line';
 import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
@@ -281,7 +281,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         {currentCanvas && (
           <div className="otv-current-canvas" title={currentCanvas.name}>
-            <RiLayoutGridLine size={14} aria-hidden="true" />
+            <RiArtboard2Line size={14} aria-hidden="true" />
             <span className="otv-tab-label">{currentCanvas.name}</span>
           </div>
         )}
@@ -378,7 +378,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     }}
                   >
                     <span className="otv-canvas-switcher-name-group">
-                      <RiLayoutGridLine size={14} aria-hidden="true" />
+                      <RiArtboard2Line size={14} aria-hidden="true" />
                       <span className="otv-tab-label">{c.name}</span>
                       {hasDuplicateName && (
                         <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
