@@ -312,7 +312,7 @@ async function recoveryFixture(t) {
     await recovery.stop();
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   });
-  const save = guardCanvasLeave(win, () => stopping, async () => { trace.push('discard'); return false; }, recovery.canFlush);
+  const save = guardCanvasLeave(win, () => stopping, async () => { trace.push('discard'); return false; }, { canFlush: recovery.canFlush });
   await recovery.open(win, save);
   async function fail(service = false) {
     if (service) {

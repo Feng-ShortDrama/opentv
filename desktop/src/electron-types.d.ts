@@ -162,7 +162,7 @@ declare module 'electron' {
   }
 
   export const powerMonitor: {
-    on(event: 'resume', listener: () => void): void;
+    on(event: 'resume' | 'shutdown', listener: () => void): void;
     removeListener(event: 'resume', listener: () => void): void;
   };
 

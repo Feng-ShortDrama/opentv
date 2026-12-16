@@ -9,6 +9,8 @@ import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './prelo
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/external-urls.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { createDesktopTracker } from './desktopTracking.ts';
+import { createSessionHealth } from './sessionHealth.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
@@ -88,6 +90,7 @@ function usesChinese(): boolean {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let startupFailed = false;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 let drainingBundles = false;
@@ -168,17 +171,26 @@ async function drainPendingBundleImports(): Promise<void> {
   }
 }
 // Installation errors can arrive after the sidecar has exited.
-const updateTracking = app.isPackaged && !candidate
-  ? createUpdateTracking(appRoot, app.getPath('userData'), app.getVersion())
+const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
+const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), candidate ? 'candidate' : 'stable');
+app.on('quit', () => health?.end());
+const updateTracking = tracker && !candidate
+  ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
   : undefined;
 const recovery = desktopRecovery({
   app, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
-  chinese: usesChinese, shuttingDown: () => shutdown.active,
+  chinese: usesChinese, shuttingDown: () => startupFailed || shutdown.active,
+  rendererGone: reason => { health?.rendererGone(reason); },
   publish: url => { sidecarAppUrl = url; },
   ready: () => { void drainPendingBundleImports(); },
 });
 const shutdown = createShutdown(
-  recovery.stop,
+  () => {
+    // Shutdown has been approved. Stopping the sidecar can reject startup
+    // before Electron emits quit, while the final telemetry flush is pending.
+    health?.cancelLaunch();
+    return recovery.stop();
+  },
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
@@ -503,7 +515,7 @@ function installMenu(): void {
   menuUsesChinese = zh;
 }
 
-async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
+async function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
 
   const savedTheme = preferences.theme;
@@ -523,8 +535,12 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
+  let closing = false;
+  win.on('session-end', () => health?.end());
   win.once('ready-to-show', () => {
+    if (closing || startupFailed || shutdown.active) return;
     win.show();
+    health?.windowRevealed();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
@@ -534,10 +550,21 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     }
   });
 
-  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win), recovery.canFlush);
+  // On macOS closing a window can abort navigation before 'closed' without
+  // quitting the app. A cancelled save prompt must leave startup untouched.
+  afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win), {
+    canFlush: recovery.canFlush,
+    onCloseApproved() {
+      closing = true;
+      health?.cancelLaunch();
+    },
+  });
 
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      health?.cancelLaunch();
+    }
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -547,7 +574,14 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     return { action: 'deny' };
   });
 
-  await recovery.open(win, afterCanvasSave);
+  await recovery.open(win, afterCanvasSave, {
+    closing: () => closing,
+    launch: initial ? {
+      sidecarReady: () => health?.sidecarReady(),
+      loaded: () => health?.loaded(),
+      failed: failStartup,
+    } : undefined,
+  });
 }
 
 app.on('open-file', (event, filePath) => {
@@ -615,7 +649,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', event => {
-  if (!mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
+  if (startupFailed || !mainWindow || mainWindow.isDestroyed() || shutdown.active) return shutdown.beforeQuit(event);
   event.preventDefault();
   const win = mainWindow;
   void afterCanvasSave('quit', () => {
@@ -744,16 +778,27 @@ function createUpdates() {
 }
 
 void app.whenReady().then(async () => {
+  health?.electronReady();
+  if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
   updates = createUpdates();
   registerIpc();
   installMenu();
-  await openMainWindow(startupPreferences);
+  await openMainWindow(startupPreferences, true);
+  if (startupFailed || shutdown.active) return;
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
-}).catch(error => {
+}).catch(failStartup);
+
+// A renderer crash can also reject loadURL, or arrive after it resolves but
+// before the first paint. Report and shut down once for either ordering.
+async function failStartup(error: unknown) {
+  if (startupFailed || shutdown.active) return;
+  startupFailed = true;
+  await health?.failed(error);
   dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? `无法启动 OpenDesign TV：${String(error)}`
     : `Unable to start OpenDesign TV: ${String(error)}`);
-  app.quit();
-});
+  // The failed window cannot service a canvas save request.
+  await shutdown.quit();
+}

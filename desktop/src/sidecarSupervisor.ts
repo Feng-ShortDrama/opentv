@@ -29,7 +29,8 @@ export function superviseSidecar(manager: Manager, events: {
     timer.unref();
   }
 
-  async function launch(restarting: boolean): Promise<Started | undefined> {
+  async function launch(mode: 'initial' | 'restart' | 'retry'): Promise<Started | undefined> {
+    const restarting = mode === 'restart';
     let failures = 0;
     while (!shutdown.signal.aborted) {
       if (restarting) {
@@ -47,8 +48,13 @@ export function superviseSidecar(manager: Manager, events: {
         started = await manager.start(shutdown.signal);
         if (shutdown.signal.aborted) return;
         if (started.managed && !manager.isRunning()) throw new Error('Exited during startup');
-      } catch {
+      } catch (error) {
         if (shutdown.signal.aborted) return;
+        // Preserve the original startup error for launch-stage classification.
+        if (mode === 'initial') {
+          paused = true;
+          throw error;
+        }
         console.warn('[opentv-sidecar] startup failed');
         if (!restarting) break;
         failures++;
@@ -75,7 +81,7 @@ export function superviseSidecar(manager: Manager, events: {
     clearTimeout(timer);
     events.offline(reason);
     // Do not spawn over a process that could still be writing to the same store.
-    pending = manager.stop().then(() => launch(true), () => {
+    pending = manager.stop().then(() => launch('restart'), () => {
       pause();
       return undefined;
     });
@@ -86,13 +92,13 @@ export function superviseSidecar(manager: Manager, events: {
     get url() { return current?.appUrl; },
     get paused() { return paused; },
     start() {
-      return pending ??= launch(false);
+      return pending ??= launch('initial');
     },
     async retry() {
       if (!paused || shutdown.signal.aborted) return pending;
       paused = false;
       attempts = [];
-      pending = launch(false);
+      pending = launch('retry');
       return pending;
     },
     stop() {

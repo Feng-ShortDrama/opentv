@@ -14,6 +14,7 @@ export function desktopRecovery(options: {
   shuttingDown: () => boolean;
   publish: (url: string | null) => void;
   ready: () => void;
+  rendererGone?: (reason: string) => void;
 }) {
   const { app, Window, dialogs, chinese, shuttingDown } = options;
   const diagnostics = localDiagnostics(app.getPath('logs'), app.getVersion());
@@ -32,10 +33,20 @@ export function desktopRecovery(options: {
     exhausted() { view?.unavailable(); },
   });
 
-  async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>) {
-    const live = () => !shuttingDown() && !win.isDestroyed();
+  async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>, {
+    closing, launch,
+  }: {
+    closing?: () => boolean;
+    launch?: { sidecarReady(): void; loaded(): void; failed(error: unknown): void };
+  } = {}) {
+    const live = () => !shuttingDown() && !closing?.() && !win.isDestroyed();
+    // Only the first window has a launch. Until both milestones, failStartup
+    // owns failures even in builds where telemetry is disabled.
+    let revealed = false;
+    if (launch) win.once('ready-to-show', () => { revealed = true; });
     let page: BrowserWindow | undefined;
     let loadedUrl: string | undefined;
+    const awaitingWorkspace = () => !revealed || !loadedUrl;
     let needsLoad = true;
     let paused = false;
     let retrying: Promise<void> | undefined;
@@ -58,6 +69,8 @@ export function desktopRecovery(options: {
     }
 
     function unavailable() {
+      if (!live()) return;
+      if (launch && awaitingWorkspace()) return launch.failed(new Error('Local service unavailable'));
       show(diagnostics.record({ type: 'Sidecar', reason: 'unavailable' }));
     }
 
@@ -78,15 +91,17 @@ export function desktopRecovery(options: {
       options.publish(url);
       try {
         await win.loadURL(target.href);
-      } catch {
+      } catch (error) {
         // A crash or a concurrent service restart owns its own recovery path.
         if (live() && attempt === navigation && service.url === url && !paused) {
+          if (launch && awaitingWorkspace()) return launch.failed(error);
           show(diagnostics.record({ type: 'Renderer', reason: 'load-failed' }));
         }
         return;
       }
       if (!live() || attempt !== navigation) return;
       if (service.url !== url || paused) return;
+      if (!loadedUrl) launch?.loaded();
       loadedUrl = url;
       needsLoad = false;
       options.ready();
@@ -142,6 +157,8 @@ export function desktopRecovery(options: {
       },
       hung: () => diagnostics.record({ type: 'Renderer', reason: 'unresponsive' }),
       crashed(reason, exitCode, pause) {
+        if (launch && awaitingWorkspace()) return launch.failed(new Error('Renderer crashed'));
+        options.rendererGone?.(reason);
         const incident = diagnostics.record({ type: 'Renderer', reason, exitCode });
         navigation++;
         needsLoad = true;
@@ -158,10 +175,21 @@ export function desktopRecovery(options: {
       dismiss();
     });
 
-    const started = await service.start();
+    let started;
+    try {
+      started = await service.start();
+    } catch (error) {
+      if (!live()) return;
+      if (launch) return launch.failed(error);
+    }
     if (!live()) return;
-    view = { canFlush: () => !needsLoad, resume, unavailable, reload };
+    // A live renderer can already have edits before the initial load resolves.
+    view = {
+      canFlush: () => live() && (!needsLoad || (!!launch && awaitingWorkspace())),
+      resume, unavailable, reload,
+    };
     if (!started) return unavailable();
+    launch?.sidecarReady();
     await navigate(started.appUrl, false);
   }
 

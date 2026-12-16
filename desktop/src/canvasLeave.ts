@@ -6,7 +6,10 @@ export function guardCanvasLeave(
   win: BrowserWindow,
   shuttingDown: () => boolean,
   confirmDiscard: () => Promise<boolean>,
-  canFlush: () => boolean = () => true,
+  { canFlush = () => true, onCloseApproved }: {
+    canFlush?: () => boolean;
+    onCloseApproved?: () => void;
+  } = {},
 ) {
   let checking = false;
   let closing = false;
@@ -40,6 +43,7 @@ export function guardCanvasLeave(
       // A hung renderer may never dispatch beforeunload. Start shutdown first
       // so window-all-closed cannot race the updater's quitAndInstall.
       try {
+        if (action === 'close') onCloseApproved?.();
         if (!unresponsive || action !== 'close') proceed();
       } catch (error) {
         closing = reloading = false;
