@@ -162,6 +162,7 @@ export interface ImageGenerationRequest {
   outscale?: number;
   mode?: string;
   referenceImages?: Array<string | Buffer>;
+  consistencyImagePaths?: string[];
   extraParams?: Record<string, unknown>;
   saveToPath?: string;
   idempotencyKey?: string;
@@ -215,6 +216,7 @@ export interface ResolveModelContext {
   requireTextModel?: boolean;
   requireProvider?: boolean;
   imagePaths?: string[];
+  consistencyImagePaths?: string[];
   missingImageInput?: boolean;
   aspectRatio?: AspectRatio;
   mode?: string;
@@ -413,6 +415,16 @@ class UnavailableSessionModelError extends ModelUnavailableError {
   constructor(id: string) {
     super(id, 'Select an available model and provider.');
   }
+}
+
+function withConsistencyImages<T extends string | Buffer>(
+  model: ModelDescriptor, provider: ProviderConfig, direct: T[] | undefined, locked?: string[],
+) {
+  if (!locked?.length) return direct;
+  const supported = provider.kind === 'openai-compatible'
+    ? !compatibleImageSpec(provider.id, provider.baseUrl ?? '', model, {}, 1).error
+    : modelMatchesMediaMode(model, 'image', 'image-to-image');
+  return supported ? [...(direct ?? []), ...locked] : direct;
 }
 
 function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderConfig, mode?: string) {
@@ -2550,6 +2562,7 @@ export class ProviderService {
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     checkProviderSupport(provider, 'image');
+    req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
@@ -3118,18 +3131,22 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           }
           return binding;
         };
-        if (type === 'image' && imageProviders.length && !rawModel.startsWith('opendesign:') &&
-            (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
-              imageProviders.some(provider => provider.id === data.providerId))) {
-          const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages]);
+        // Resolve every image with direct inputs before any upstream dispatch, including
+        // AtlasCloud BYOK and bare media catalog IDs. Compatible routes also check sizes.
+        const checkCompatibleImage = imageProviders.length && !rawModel.startsWith('opendesign:') &&
+          (!data.providerId || (data.providerId === 'atlascloud' && !atlasHasKey) ||
+            imageProviders.some(provider => provider.id === data.providerId));
+        if (type === 'image' && (context.hasReferenceImages || context.consistencyImagePaths?.length || checkCompatibleImage)) {
+          const key = JSON.stringify([data.providerId, rawModel, context.mode, context.hasReferenceImages, context.requireProvider]);
           const binding = imageBindings.get(key) ?? await resolveBinding();
+          imageBindings.set(key, binding);
           if (binding.provider.kind === 'openai-compatible') {
-            imageBindings.set(key, binding);
+            const paths = withConsistencyImages(binding.model, binding.provider, context.imagePaths, context.consistencyImagePaths);
             if (context.missingImageInput) throw new ModelUnavailableError(binding.model.id, 'Missing source image. 请检查原图文件或先生成上游图片。');
             const { error } = compatibleImageSpec(binding.provider.id, binding.provider.baseUrl ?? '', binding.model,
-              { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, context.imagePaths?.length);
+              { ...data, aspectRatio: context.aspectRatio ?? data.aspectRatio }, paths?.length);
             if (error) throw new ModelUnavailableError(binding.model.id, error);
-            for (const path of context.imagePaths ?? []) {
+            for (const path of paths ?? []) {
               if (!path.startsWith('__planned_image__:')) await arkImageInput(path, true);
             }
           }
@@ -3221,6 +3238,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       resolution?: string;
       outscale?: number;
       imagePaths?: string[];
+      consistencyImagePaths?: string[];
       seed?: number;
       mode?: string;
       idempotencyKey?: string;
@@ -3238,6 +3256,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         outscale: input.outscale,
         mode: input.mode,
         referenceImages: input.imagePaths,
+        consistencyImagePaths: input.consistencyImagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
         idempotencyKey: input.idempotencyKey,
         signal: input.signal,

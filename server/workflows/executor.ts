@@ -68,6 +68,7 @@ export interface GeneratedMediaOutput {
 export interface NodeModelValidationContext {
   requireProvider?: boolean;
   imagePaths?: string[];
+  consistencyImagePaths?: string[];
   missingImageInput?: boolean;
   aspectRatio?: AspectRatio;
   mode?: string;
@@ -136,6 +137,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     resolution?: string;
     outscale?: number;
     imagePaths?: string[];
+    consistencyImagePaths?: string[];
     seed?: number;
     mode?: string;
     idempotencyKey?: string;
@@ -1262,12 +1264,15 @@ export class WorkflowExecutor {
   ): NodeModelValidationContext {
     if (node.type === 'image') {
       const imageMode = normalizeImageMode(node.data.mode, node.data.model);
-      const imagePaths =
-        imageMode === 'upscale' ? upstream.directImagePaths : upstream.referenceImagePaths;
+      // Optional lock images must not force an edit model or mask a missing direct input.
+      const direct = new Set(upstream.directImagePaths);
+      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : [...direct];
+      const consistencyImagePaths = imageMode === 'upscale' ? [] : upstream.referenceImagePaths.filter(path => !direct.has(path));
       return {
         mode: node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
         imagePaths,
+        consistencyImagePaths,
         missingImageInput: upstream.missingImageInput,
         aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
       };
@@ -1414,6 +1419,7 @@ export class WorkflowExecutor {
     await assertValidMediaInputs(mediaItems, { signal });
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
+      deferImageModelCheck: Boolean(this.providers.validateMediaBindings),
       videoMode,
       combinedPrompt,
       directImageCount: upstream.directImagePaths.length,
@@ -1856,10 +1862,6 @@ export class WorkflowExecutor {
             ? combinedPrompt ||
               'refine and enhance the input image while preserving subject and composition'
             : combinedPrompt;
-        const imagePaths =
-          imageMode === 'upscale'
-            ? upstream.directImagePaths
-            : upstream.referenceImagePaths;
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateImage({
           beforeDispatch,
@@ -1870,7 +1872,8 @@ export class WorkflowExecutor {
           aspectRatio,
           resolution: effectiveNode.data.resolution,
           outscale: effectiveNode.data.outscale,
-          imagePaths,
+          imagePaths: validationContext.imagePaths,
+          consistencyImagePaths: validationContext.consistencyImagePaths,
           seed: effectiveNode.data.seed,
           mode: effectiveNode.data.mode || imageMode,
           idempotencyKey: executionIdempotencyKey,

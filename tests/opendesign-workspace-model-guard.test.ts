@@ -1464,7 +1464,7 @@ test('OPEND-7222: Magi-2 dock follows duration changes and clears the last quote
   clearOpenDesignCaches();
   const reopened = await openDock('sand-ai/magi-2/text-to-video', 'atlascloud');
   await reopened.waitForSelector('[data-testid="dock-catalog-error-notice"]');
-  assert.equal(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent?.trim()), '生成');
+  assert.equal(await reopened.$eval('[data-testid="dock-run-btn"]', button => button.textContent?.trim()), '目录加载失败');
   assert.equal(await reopened.$('.otv-dock-cost'), null);
   assert.equal(state.videoSubmissions.length, 0);
 });
@@ -2217,7 +2217,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   assert.doesNotMatch(agentReopenState.nodeText, /当前套餐不含该多模态权益/);
   await capture('05-free-agent-reopen-blocked.png');
 
-  // 6. Catalog outage (media_catalog_failed HTTP 503): shows catalog error notice separately, does NOT lock run button as unavailable.
+  // 6. Catalog outage (media_catalog_failed HTTP 503): pause dispatch with a retry notice, separate from model unavailability.
   state.mediaStatusByWorkspace.ws_free = 503;
   clearOpenDesignCaches();
   await openCanvasAndSelect(agentProj.id, agentCanvas.id, 'one');
@@ -2232,7 +2232,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
       hasRetryBtn: Boolean(retryBtn),
     };
   });
-  assert.equal(outageState.disabled, false);
+  assert.equal(outageState.disabled, true);
   assert.equal(outageState.hasUnavailableBanner, false);
   assert.equal(outageState.hasRetryBtn, true);
   await capture('06-catalog-error-separate.png');
