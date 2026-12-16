@@ -173,11 +173,12 @@ export async function syncSkillCatalog(skillsDir = DEFAULT_SKILLS_DIR): Promise<
     });
   }
 
+  const catalogVersion = computeCatalogVersion(nextSkills);
   const nextManifest: SkillCatalogManifest = {
     schemaVersion: SKILL_CATALOG_SCHEMA_VERSION,
     namespace: SKILL_CATALOG_NAMESPACE,
-    catalogVersion: computeCatalogVersion(nextSkills),
-    generatedAt: raw.generatedAt || new Date().toISOString(),
+    catalogVersion,
+    generatedAt: raw.generatedAt && catalogVersion === raw.catalogVersion ? raw.generatedAt : new Date().toISOString(),
     ...(raw.sourceCommit ? { sourceCommit: raw.sourceCommit } : {}),
     hostedBaseUrl: raw.hostedBaseUrl || `${DEFAULT_HOSTED_SKILLS_ORIGIN}/${DEFAULT_HOSTED_SKILLS_PREFIX}`,
     categories: [...SKILL_CATEGORY_CATALOG],
