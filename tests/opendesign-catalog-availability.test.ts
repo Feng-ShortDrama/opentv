@@ -11,12 +11,14 @@ import puppeteer from 'puppeteer-core';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
+import { missingAccountRequirement } from '../shared/account-models.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
 import {
   isModelAvailable,
   matchOpenDesignModel,
+  modelMatchesMediaMode,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
 } from '../shared/model-capabilities.ts';
@@ -826,6 +828,46 @@ test('OPEND-7190: picking HappyWan preserves extension, its source edge and the 
   assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /16:9/);
 });
 
+test('OPEND-7190: extension requires video input and an explicit schema enum, even for HappyWan presets', () => {
+  const preset = 'alibaba/happywan/video-extend';
+  const ordinary = normalizeOpenDesignRow({ ...extensionModel, input_schema: undefined })!;
+  const noVideo = normalizeOpenDesignRow({ ...extensionModel, capabilities: {} })!;
+  const extension = normalizeOpenDesignRow({ ...extensionModel, model: 'happywan-lite' })!;
+  const request = { mode: 'video-extend', preferredModelId: ordinary.id };
+  for (const model of [ordinary, noVideo]) {
+    assert.equal(pickPreferredOpenDesignModel('video', [model], request), undefined);
+    assert.equal(matchOpenDesignModel(model.id, model.id, 'video', [model], request), undefined);
+    assert.equal(matchOpenDesignModel('extend', preset, 'video', [model], request), undefined);
+  }
+  const mixed = [ordinary, extension];
+  assert.equal(pickPreferredOpenDesignModel('video', mixed, request), extension);
+  assert.equal(matchOpenDesignModel(preset, preset, 'video', mixed, request), extension);
+  assert.equal(matchOpenDesignModel(extension.id, extension.id, 'video', mixed, request), extension);
+  assert.equal(pickPreferredOpenDesignModel('video', mixed, { hasVideoInput: true }), ordinary);
+  assert.equal(pickPreferredOpenDesignModel('video', mixed, { mode: 'video-to-video' }), ordinary);
+  assert.equal(matchOpenDesignModel(preset, preset, 'video', mixed, { mode: 'video-to-video' }), ordinary);
+  assert.equal(matchOpenDesignModel('extend', preset, 'video', [ordinary]), undefined);
+  assert.equal(modelMatchesMediaMode({ ...ordinary, categories: ['VIDEO-EXTEND'] }, 'video', 'extend'), false);
+  assert.equal(missingAccountRequirement('video', { model: preset, mode: 'video-to-video' }, [ordinary], []), undefined);
+  assert.equal(missingAccountRequirement('video', { model: preset, mode: 'video-extend' }, [ordinary], []), 'specialized');
+});
+
+test('OPEND-7190: unsupported or unavailable catalogs block extension before uploading the source', async t => {
+  const { state, signIn, providers } = await createCatalogFixture(t);
+  state.mediaModels = [{ ...extensionModel, input_schema: undefined }];
+  await signIn();
+  const request = { model: 'opendesign:happywan', mode: 'video-extend', prompt: 'train', video: Buffer.from('source') };
+  await assert.rejects(() => generateOpenDesignVideo(request), /video-extend/);
+  for (const model of [request.model, 'alibaba/happywan/video-extend', undefined]) {
+    await assert.rejects(() => providers.generateVideo({ ...request, model }), ModelUnavailableError);
+  }
+  state.mediaStatus = 503;
+  clearOpenDesignCaches();
+  await assert.rejects(() => providers.generateVideo(request), /video-extend/);
+  assert.ok(!state.requests.includes('POST /api/v1/media/uploads'));
+  assert.deepEqual(state.videoTasks, []);
+});
+
 test('OPEND-7190: only explicit video extension with catalog support sends the OpenDesign task type', async (context) => {
   const { home, providers, state, signIn } = await createCatalogFixture(context);
   state.mediaModels = [extensionModel];
@@ -848,13 +890,17 @@ test('OPEND-7190: only explicit video extension with catalog support sends the O
     id: 'source', type: 'video', position: { x: 0, y: 0 },
     data: { nodeType: 'video', label: 'Source', status: 'completed', outputAssets: [source] },
   };
-  for (const [model, mode, resolution = '720p'] of [
+  for (const [model, mode, resolution = '720p', supportsExtension = true] of [
+    ['alibaba/happywan/video-extend', 'video-to-video', '720p', false],
+    ['alibaba/happywan/video-extend', undefined, '720p', false],
     ['alibaba/happywan/video-extend', 'video-to-video'],
     ['alibaba/happywan/video-extend', undefined],
     ['alibaba/happywan/video-extend', 'video-extend', '480p'],
     ['opendesign:happywan', 'video-extend', '1080p'],
     ['opendesign:happywan', 'video-to-video'],
   ] as const) {
+    state.mediaModels = supportsExtension ? [extensionModel] : [{ ...extensionModel, input_schema: undefined }];
+    clearOpenDesignCaches();
     state.uploads.clear();
     state.videoTasks.length = 0;
     await studio.store.updateCanvas(project.id, canvas.id, {

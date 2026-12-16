@@ -96,7 +96,7 @@ export async function loadGraphModels(service: ProviderService, inputs: Partial<
     const requested = data.model ?? '';
     const match = modality === 'audio' && !allowAlternative
       ? candidates.find(model => model.id === requested && model.providerId === data.providerId)
-      : matchAccountPreset(requested, modality, candidates);
+      : matchAccountPreset(requested, modality, candidates, data.mode);
     // Only substitute a different family for new Atlas presets, never an explicit custom model.
     if (!match && (!allowAlternative || requiresSpecializedModel(data))) return;
     if (!match && requested && (modality === 'audio' || (data.providerId !== 'atlascloud' && !findCuratedModel(requested)))) return;

@@ -533,7 +533,10 @@ export function openDesignModelSupportsRequest(
   const requested = canonicalizeRequestedMode(modality, request);
   if (!requested) return true;
   const supported = openDesignSupportedModes(model, modality);
-  if (requested === 'video-extend' || requested === 'video-to-video') {
+  if (requested === 'video-extend') {
+    return model.capabilities?.supportsOmniReferenceExtend === true && supported.has('video-to-video');
+  }
+  if (requested === 'video-to-video') {
     return supported.has('video-extend') || supported.has('video-to-video');
   }
   if (supported.has(requested)) return true;
@@ -572,11 +575,13 @@ export function matchOpenDesignModel(
   const candidates = odModels.filter((m) => m.modality === modality && isModelAvailable(m));
   if (candidates.length === 0) return undefined;
 
-  const accept = (model: ModelDescriptor | undefined): ModelDescriptor | undefined =>
-    model && openDesignModelSupportsRequest(model, modality, request) ? model : undefined;
-
   const queries = Array.from(new Set([rawId, resolvedId].map((s) => s.trim()).filter(Boolean)));
   if (queries.length === 0) return undefined;
+  const constraint = modality === 'video' && !request?.mode && queries.some(id => /\/video-extend$/i.test(id))
+    ? { mode: 'video-extend' }
+    : request;
+  const accept = (model: ModelDescriptor | undefined): ModelDescriptor | undefined =>
+    model && openDesignModelSupportsRequest(model, modality, constraint) ? model : undefined;
 
   // 1. Direct exact ID match (`opendesign:<slug>` or bare `<slug>`).
   for (const q of queries) {
@@ -817,7 +822,7 @@ export function pickPreferredOpenDesignModel(
       pool = capable;
     } else if (wantsV2V) {
       const capable = available.filter((m) =>
-        openDesignModelSupportsRequest(m, 'video', { mode: videoMode ?? 'video-extend' }),
+        openDesignModelSupportsRequest(m, 'video', { mode: videoMode ?? 'video-to-video' }),
       );
       if (capable.length === 0) {
         if (explicitV2V) return undefined;
@@ -947,6 +952,9 @@ export function modelMatchesMediaMode(
       normalized === 'extend' ||
       normalized === 'video_extend'
     ) {
+      if (model.providerKind === 'opendesign-account') {
+        return openDesignModelSupportsRequest(model, 'video', { mode: normalized });
+      }
       return modes.includes('video-extend') || cats.includes('VIDEO-EXTEND');
     }
     if (normalized === 'upscale') {

@@ -35,6 +35,7 @@ import {
   getAllowedResolutions,
   isVideoResolution,
   normalizeImageResolution,
+  openDesignModelSupportsRequest,
   pickClosestDuration,
   resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
@@ -2387,7 +2388,8 @@ export async function generateOpenDesignVideo(opts: {
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
 }): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
-  if (!opts.video && canonicalizeVideoMode(opts.mode) === 'video-extend') {
+  const isExtension = canonicalizeVideoMode(opts.mode) === 'video-extend';
+  if (isExtension && !opts.video) {
     throw new Error('OpenDesign video extension requires a source video.');
   }
   const modelId = stripProviderPrefix(opts.model);
@@ -2404,6 +2406,9 @@ export async function generateOpenDesignVideo(opts: {
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  if (isExtension && (!modelDesc || !openDesignModelSupportsRequest(modelDesc, 'video', { mode: opts.mode }))) {
+    throw new Error(`Cannot confirm video-extend support for "${modelId}" in the OpenDesign catalog.`);
+  }
   checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
   const taskKey = opts.idempotencyKey?.trim() || randomUUID();
   const headers = {

@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { markDownstreamStale } from '../../shared/canvas-graph.ts';
+import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import {
   computeEstimatedCostUsd,
 } from '../../shared/model-presets.ts';
@@ -1094,7 +1095,7 @@ export class WorkflowExecutor {
       const usesVideoInput =
         isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
       return {
-        mode: videoMode,
+        mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
         hasFirstFrame: Boolean(firstFramePath),
         hasLastFrame: Boolean(lastFramePath),
         hasReferenceImages:
@@ -1454,7 +1455,7 @@ export class WorkflowExecutor {
               : upstream.referenceImagePaths,
           videoPath: usesVideoInput ? upstreamVideoPath : undefined,
           audioPath: isLipsync ? upstreamAudioPath : undefined,
-          mode: videoMode,
+          mode: validationContext.mode,
           nodeMode: modeLower,
           seed: effectiveNode.data.seed,
           idempotencyKey: executionIdempotencyKey,
