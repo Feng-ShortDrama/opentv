@@ -638,7 +638,6 @@ export function HomeView() {
     setCreating(true);
     try {
       const imported = await importProjectZip(file);
-      pushToast(locale === 'zh-CN' ? '项目包导入成功' : 'Project imported', 'success');
       const cid =
         useAppStore.getState().activeCanvasId ??
         imported.activeCanvasId ??

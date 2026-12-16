@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -484,10 +484,22 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     const downloadPath = await mkdtemp(path.join(tmpRoot, 'download-'));
     const client = await page.createCDPSession();
     await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    // OPEND-7230: a stale asset index must not let a partial backup through.
+    const original = path.join(project.rootDir, asset.relativePath);
+    const moved = path.join(tmpRoot, 'moved.png');
+    await rename(original, moved);
+    await page.click('[data-testid="export-bundle-download"]');
+    const warning = '[data-testid="archive-missing-assets"]';
+    await page.waitForSelector(warning, { visible: true });
+    const detail = await page.$eval(warning, el => el.textContent ?? '');
+    assert.ok(detail.includes('雨夜首镜') && detail.includes(asset.relativePath));
+    assert.ok(!detail.includes(project.rootDir));
+    assert.deepEqual(await readdir(downloadPath), []);
+    await rename(moved, original);
     const submitted = page.waitForResponse(res =>
       res.url() === `${urlA}/api/projects/${project.id}/export` && res.request().method() === 'POST',
     );
-    await page.click('[data-testid="export-bundle-download"]');
+    await page.click('[data-testid="archive-missing-assets-confirm"]');
     assert.equal((await submitted).status(), 202);
     const findDownload = async () => (await readdir(downloadPath)).find(name => name.endsWith('.opentv.zip'));
     let filename = await findDownload();
@@ -524,6 +536,19 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.equal(importedView.nodeCount, 1);
     assert.equal(importedView.canvasItems, 2);
     assert.ok(importedView.loadedImages >= 1, 'Imported project media asset must render in second environment');
+    // Older bundles can still open. Show the missing reference and take the user to it.
+    const partial = await JSZip.loadAsync(downloadedBuf);
+    partial.remove(Object.keys(partial.files).find(name => name.endsWith('/' + asset.relativePath))!);
+    const partialPath = path.join(tmpRoot, 'partial.opentv.zip');
+    await writeFile(partialPath, await partial.generateAsync({ type: 'nodebuffer' }));
+    await page.goto(urlB + '/projects');
+    const upload = await page.waitForSelector('input[type=file][accept*=".opentv.zip"]');
+    await upload!.uploadFile(partialPath);
+    await page.waitForSelector(warning, { visible: true });
+    await page.waitForSelector('.react-flow__node');
+    assert.ok((await page.$eval(warning, el => el.textContent ?? '')).includes(asset.relativePath));
+    await page.click('[data-testid="archive-missing-assets-confirm"]');
+    await page.waitForSelector('.react-flow__node.selected[data-id="node-img-e2e"]');
     assert.deepEqual(pageErrors, [], `Unexpected browser page errors: ${pageErrors.join('; ')}`);
   });
 });

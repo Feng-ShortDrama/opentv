@@ -407,7 +407,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                     <strong>{canvasCount}</strong>
                   </div>
                   <div className="otv-export-bundle-stat">
-                    <span>{zh ? '素材' : 'Assets'}</span>
+                    <span>{zh ? '现有素材' : 'Available assets'}</span>
                     <strong>{assetCount}</strong>
                   </div>
                   <div className="otv-export-bundle-stat">
@@ -422,8 +422,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   <RiShieldCheckLine size={14} aria-hidden="true" />
                   <span>
                     {zh
-                      ? '包含全部画布（含提示词）、项目配置和媒体素材。自动移除本机路径，不包含 Agent 历史对话。'
-                      : 'Includes all canvases, prompts, project settings and media. Local paths are automatically stripped. Agent conversations are excluded.'}
+                      ? '打包前会检查画布引用的本地素材。包含全部画布（含提示词）、项目配置和媒体素材。自动移除本机路径，不包含 Agent 历史对话。'
+                      : 'Checks local files before export. Includes all canvases, prompts, project settings and media. Local paths are automatically stripped. Agent conversations are excluded.'}
                   </span>
                 </p>
                 <p className="otv-export-bundle-note">
