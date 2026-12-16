@@ -529,6 +529,7 @@ export interface AccountStatus {
   billingSyncWarning?: string;
   connectorInstalled: boolean;
   connectorVersion?: string;
+  loginPending?: boolean;
   authUrl?: string;
   error?: string;
   checkedAt: string;
