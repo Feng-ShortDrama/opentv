@@ -380,7 +380,7 @@ export class RemakeService {
   resolveSampleMediaPath(id: string, kind: 'cover' | 'video') {
     const sample = samples.find(s => s.id === id);
     if (!sample) throw noItem();
-    const absPath = path.join(REPO_ROOT, 'examples', sample.dir, kind === 'cover' ? 'thumb-1.png' : 'final.mp4');
+    const absPath = path.join(REPO_ROOT, 'examples', sample.dir, kind === 'cover' ? 'thumb-1.webp' : 'final.mp4');
     return { absPath, mimeType: mimeTypeFromFilename(absPath) };
   }
 

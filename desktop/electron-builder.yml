@@ -41,13 +41,13 @@ extraResources:
     filter: [doctor-h3.mjs, fl2va.json, weights.mjs]
   - from: ../web/dist
     to: app-server/web/dist
-    filter: ["**/*", "!**/*.map"]
+    filter: ["**/*", "!og-image*.png", "!robots.txt", "!sitemap.xml", "!**/*.map"]
   - from: ../examples
     to: app-server/examples
     filter:
-      - short-drama-neon-rain/thumb-1.png
+      - short-drama-neon-rain/thumb-1.webp
       - short-drama-neon-rain/final.mp4
-      - comic-drama-cyber-changan/thumb-1.png
+      - comic-drama-cyber-changan/thumb-1.webp
       - comic-drama-cyber-changan/final.mp4
   - from: ../LICENSE
     to: app-server/LICENSE
@@ -57,12 +57,17 @@ extraResources:
     to: app-server/THIRD_PARTY_LICENSES
 
 asar: true
+electronLanguages: &uiLanguages [en, zh_CN, ja, ko]
 
 mac:
+  # Qualify English for the resource matcher on all targets. Bare en also
+  # keeps en_GB.lproj and en-GB.pak. en-US still matches macOS en.lproj.
+  electronLanguages: &resourceLanguages [en-US, zh_CN, ja, ko]
   # ShipIt relaunches from the installed path. Keep its executable identity
   # independent of the display name and the DMG's OpenDesign TV.app filename.
   extendInfo:
     CFBundleExecutable: OpenTV
+    CFBundleLocalizations: *uiLanguages
   icon: build/icon.icns
   category: public.app-category.video
   hardenedRuntime: true
@@ -88,6 +93,7 @@ dmg:
       path: /Applications
 
 win:
+  electronLanguages: *resourceLanguages
   verifyUpdateCodeSignature: true
   signtoolOptions:
     # The custom Certum hook has no local PFX from which to infer the signer CN.
@@ -119,6 +125,7 @@ nsis:
   uninstallDisplayName: OpenDesign TV
 
 linux:
+  electronLanguages: *resourceLanguages
   executableName: opentv
   syncDesktopName: true
   icon: build/icon.png
