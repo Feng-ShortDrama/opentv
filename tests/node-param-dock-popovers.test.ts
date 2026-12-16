@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Browser } from 'puppeteer-core';
 import { CURATED_MODELS } from '../shared/model-presets.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../shared/material-presets.ts';
 import { createServer } from '../server/index.ts';
@@ -16,6 +16,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+
+// Close live pages before waiting for the HTTP server to drain their connections.
+// Register before launch so a failed browser setup still releases the server.
+function dockCleanup(t: TestContext, handle: Awaited<ReturnType<typeof createServer>>) {
+  let browser: Browser | undefined;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      await handle.close();
+    }
+  });
+  return (instance: Browser) => { browser = instance; };
+}
 
 function resolveChromePath(): string | null {
   const candidates = [
@@ -174,9 +188,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    t.after(() => handle.close());
+    const registerBrowser = dockCleanup(t, handle);
     const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    registerBrowser(browser);
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const { project, canvas } = await handle.store.createProject({ name: 'Style history' });
@@ -260,11 +274,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
+    const registerBrowser = dockCleanup(t, handle);
     const browser = await puppeteer.launch({
       executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
     });
-    t.after(() => browser.close());
-    t.after(() => handle.close());
+    registerBrowser(browser);
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const types = ['text', 'script', 'director', 'image', 'video', 'audio', 'stage3d', 'editor'] as const;
@@ -450,11 +464,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
+    const registerBrowser = dockCleanup(t, handle);
     const browser = await puppeteer.launch({
       executablePath: chromePath, args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
     });
-    t.after(() => browser.close());
-    t.after(() => handle.close());
+    registerBrowser(browser);
     for (const [width, height] of [[1280, 800], [1366, 768], [1440, 900]]) {
       for (const type of ['image', 'video', 'stage3d']) {
         const page = await browser.newPage();
@@ -502,6 +516,9 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           `${label}: ${JSON.stringify(geometry)}`);
         assert.ok(geometry.hit, label);
         if (type === 'video' || type === 'image') {
+          // The card can be centered horizontally while the vertical fit is still animating.
+          await page.waitForFunction(() => document.querySelector<HTMLElement>('.otv-visual-dock')?.offsetHeight === 224,
+            { timeout: 5000 });
           const count = '.otv-dock-char-count';
           assert.equal(await page.$eval(count, el => el.textContent), '0');
           await page.focus('.otv-dock-prompt-input');
@@ -650,7 +667,11 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       });
       await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
       await page.locator('.react-flow__node').click({ offset: { x: 50, y: 22 } });
-      await page.waitForSelector('.otv-dock-char-count');
+      // The counter can mount before the rich text editor restores the saved prompt.
+      await page.waitForFunction(() => {
+        const input = document.querySelector('.otv-dock-prompt-input');
+        return document.querySelector('.otv-dock-char-count') && input && input.scrollHeight > input.clientHeight;
+      }, { timeout: 5000 });
       const inspect = async (label: string) => {
         const issues = await page.evaluate(async () => {
           const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -1351,6 +1372,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       templatesPath: path.join(root, 'templates.json'),
     });
     const { url } = await handle.listen(0, '127.0.0.1');
+    const registerBrowser = dockCleanup(t, handle);
 
     const { project, canvas } = await handle.store.createProject({ name: 'OPEND-7292 Preset Sync' });
     await handle.store.updateCanvas(project.id, canvas.id, {
@@ -1370,7 +1392,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
 
     const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
-    t.after(async () => { await browser.close(); await handle.close(); });
+    registerBrowser(browser);
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
     const pageErrors: string[] = [];

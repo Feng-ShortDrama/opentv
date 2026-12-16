@@ -26,6 +26,7 @@ import {
   readRepositoryStars,
   STARS_REFRESH_MS,
 } from '../../utils/githubRepository';
+import { canOpenPricingPage, WalletBalance } from '../billing/Billing';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { GlobalAccountMenu } from './GlobalAccountMenu';
 import { useProjectActions } from './ProjectActions';
@@ -96,6 +97,8 @@ export function ProjectTabBar() {
   const closeProjectTab = useAppStore((s) => s.closeProjectTab);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
+  const openPricingPage = useAppStore(s => s.openPricingPage);
+  const showWallet = useAppStore(s => canOpenPricingPage(s.standalone));
 
   const parsedWorkspace = parseWorkspacePath(location.pathname);
   const host = getHost();
@@ -120,7 +123,7 @@ export function ProjectTabBar() {
   };
 
   // Keep space for window controls when the desktop title bar has no announcement.
-  const sidebarOnly = homeTab && !isHome && (!windowInsets || showAnnouncement)
+  const sidebarOnly = !showWallet && homeTab && !isHome && (!windowInsets || showAnnouncement)
     && !projects.some(project => openProjectIds.includes(project.id));
 
   const tabBar = (
@@ -256,6 +259,7 @@ export function ProjectTabBar() {
 
       <div className="otv-row1-right">
         {isHome && <GitHubStarLink />}
+        {showWallet && <WalletBalance />}
 
         {parsedWorkspace && (
           <>
@@ -292,6 +296,7 @@ export function ProjectTabBar() {
               disabled={!pricing}
               title={pricing ? undefined : t.app.hostBillingUnavailable}
               onClick={() => {
+                if (showWallet) return openPricingPage('home_banner_pricing');
                 trackUiClick('home_banner', 'open_pricing', { hook_id: 'home_banner_pricing' });
                 openModal('pricing', undefined, 'home_banner_pricing');
               }}

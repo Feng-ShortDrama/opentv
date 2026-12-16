@@ -13,6 +13,7 @@ import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
 import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
 import RiPlugLine from 'open-design-ui/icons/plug-line';
+import RiPriceTag3Line from 'open-design-ui/icons/price-tag-3-line';
 import RiPuzzleLine from 'open-design-ui/icons/puzzle-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
@@ -31,8 +32,10 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { pricingLabels } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
+import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -90,8 +93,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
   const openModal = useAppStore((s) => s.openModal);
   const pricing = useAppStore(showPricing);
+  const openPricingPage = useAppStore(s => s.openPricingPage);
   const plan = useAppStore(planLabel);
   const standalone = useAppStore(s => s.standalone);
+
+  const wallet = useDisplayedWallet();
+  const showWallet = canOpenPricingPage(standalone, hostChrome);
+  const pricingLabel = showWallet ? pricingLabels[locale] : t.app.memberCenter;
 
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -213,26 +221,38 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             <RiCoinsLine size={15} />
             <span>{t.app.creditsCost}</span>
           </NavLink>
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-nav-item otv-nav-item--member"
-            disabled={!pricing}
-            title={pricing ? undefined : t.app.hostBillingUnavailable}
-            data-testid="sidebar-pricing-btn"
-            onClick={() => {
-              trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
-              openModal('pricing', undefined, 'sidebar_pricing');
-            }}
-          >
-            <span className="otv-nav-item--member-left">
-              <RiVipDiamondLine size={15} />
-              <span>{t.app.memberCenter}</span>
-            </span>
-            {!accountPlan && standalone && (
-              <span className="otv-member-micro-pill">{accountStatus?.signedIn ? 'CLOUD' : '1/10'}</span>
-            )}
-          </Button>
+          {showWallet ? (
+            <NavLink
+              to={homeTabToPath('pricing')}
+              className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
+              data-testid="nav-pricing"
+              onClick={() => openPricingPage('sidebar_pricing', true)}
+            >
+              <RiPriceTag3Line size={15} />
+              <span>{pricingLabel}</span>
+            </NavLink>
+          ) : (
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-nav-item otv-nav-item--member"
+              disabled={!pricing}
+              title={pricing ? undefined : t.app.hostBillingUnavailable}
+              data-testid="sidebar-pricing-btn"
+              onClick={() => {
+                trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
+                openModal('pricing', undefined, 'sidebar_pricing');
+              }}
+            >
+              <span className="otv-nav-item--member-left">
+                <RiVipDiamondLine size={15} />
+                <span>{t.app.memberCenter}</span>
+              </span>
+              {!accountPlan && standalone && (
+                <span className="otv-member-micro-pill">{accountStatus?.signedIn ? 'CLOUD' : '1/10'}</span>
+              )}
+            </Button>
+          )}
 
           {!accountStatus?.signedIn && (
             <Button
@@ -281,7 +301,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
-                    <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
+                    <SidebarUsage balance={showWallet ? (wallet ? wallet.balanceCents / 100 : undefined) : accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
                   </Button>
                 }
               />
@@ -372,12 +392,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   data-testid="sidebar-membership-btn"
                   onClick={() => {
                     setShowUserMenu(false);
+                    if (showWallet) return openPricingPage('sidebar_pricing');
                     trackUiClick('sidebar', 'open_pricing', { hook_id: 'sidebar_pricing' });
                     openModal('pricing', undefined, 'sidebar_pricing');
                   }}
                 >
                   <RiVipDiamondLine size={14} style={{ color: 'var(--otv-member-ink)' }} aria-hidden="true" />
-                  <span>{t.app.memberCenter}</span>
+                  <span>{pricingLabel}</span>
                 </Button>
               )}
               <Button

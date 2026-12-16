@@ -1,4 +1,6 @@
-export type UserErrorLocale = 'zh-CN' | 'en-US';
+import type { Locale } from '../i18n/locale.ts';
+
+export type UserErrorLocale = Locale;
 
 export type UserErrorCode =
   | 'insufficient_balance'

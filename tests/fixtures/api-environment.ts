@@ -12,10 +12,11 @@ if (build === 'candidate') {
 }
 const { API_ENV, desktopEnvironment, withApiEnvironment } = await import('../../shared/api-environment.ts');
 const { isAllowedWebExternalUrl } = await import('../../shared/external-urls.ts');
-const { safeRechargeUrl } = await import('../../shared/link-billing.ts');
+const { safeRechargeUrl, rechargeIntentUrl } = await import('../../shared/link-billing.ts');
 const { cleanOpenDesignOutboundUrl, buildOpenDesignOutboundUrl } = await import('../../shared/tracking-config.ts');
 const { getOpenTvConfigPath } = await import('../../server/providers/store.ts');
 const provider = await import('../../server/providers/opendesign.ts');
+const { resolvePricingPrismEnv } = await import('../../shared/prism-pricing.ts');
 const { PrismTemplateCatalog } = await import('../../server/projects/prism-templates.ts');
 const { SkillStore } = await import('../../server/skills/store.ts');
 const test = expected === 'test';
@@ -40,6 +41,9 @@ assert.equal(buildOpenDesignOutboundUrl({
 }).url, web + '/cloud/dashboard?billing=recharge&workspaceId=workspace');
 assert.equal(isAllowedWebExternalUrl('https://open-design.ai/cloud/login'), !test);
 assert.equal(isAllowedWebExternalUrl(web + '/cloud/login'), true);
+assert.equal(resolvePricingPrismEnv(), test ? 'dev' : 'prod');
+assert.equal(rechargeIntentUrl('sample'), web + '/cloud/login?intentId=sample');
+assert.throws(() => rechargeIntentUrl('sample', other + '/cloud/login'), /environment mismatch/);
 assert.equal(safeRechargeUrl(other + '/cloud/login'), go);
 assert.equal(safeRechargeUrl(web + '/cloud/login'), web + '/cloud/login');
 assert.equal(provider.authorizationUrl(other + '/cloud/cli/activate'), undefined);
