@@ -63,7 +63,7 @@ function removeJsonc(text: string, path: FieldEdit['path']) {
   } else if (previous) {
     scanner.setPosition(previous.offset + previous.length);
     if (scanner.scan() !== SyntaxKind.CommaToken) throw new Error('Invalid separator');
-    edits.push({ offset: scanner.getTokenOffset(), length: 1, content: '' });
+    edits.unshift({ offset: scanner.getTokenOffset(), length: 1, content: '' });
   }
   return applyEdits(text, edits);
 }
@@ -105,6 +105,14 @@ export function patch(format: FileFormat, input: string, edits: FieldEdit[]) {
       text = removeJsonc(text, path);
     } else {
       if (format === 'jsonc' && parsed === undefined) text += eol + '{}';
+      // jsonc-parser can create missing ancestors, but cannot descend
+      // through an explicit null. Replace just that node, preserving trivia.
+      for (let i = 0; i < path.length && value !== undefined; i++) {
+        const parent = path.slice(0, i);
+        if (lookup(parsed, parent) !== null) continue;
+        text = applyEdits(text, modify(text, parent, typeof path[i] === 'number' ? [] : {}, {}));
+        break;
+      }
       const indent = text.match(/^([ \t]+)"/m)?.[1] || '  ';
       text = applyEdits(text, modify(text, path, value, {
         formattingOptions: { insertSpaces: !indent.includes('\t'), tabSize: indent.length, eol },

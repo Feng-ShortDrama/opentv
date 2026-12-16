@@ -229,6 +229,8 @@ export interface OpenTvInstallState {
   autoConnectedHosts?: string[];
   dismissedHosts?: string[];
   launcherHash?: string;
+  // Read-only references restored on uninstall. Never treat these as owned.
+  launcherReferences?: { host: SupportedMcpHost; configFile: string }[];
   preparedHosts?: string[];
   autoConnectDisabled?: boolean;
   hosts: Record<string, HostInstallRecord>;
@@ -538,11 +540,7 @@ function hostDocument(host: SupportedMcpHost, before: Buffer | null) {
     const text = decode(before);
     const root = parseConfig(format, text);
     const container = lookup(root, [key]);
-    const invalid = [root, container].some(value => {
-      if (value === undefined || (format === 'yaml' && value === null)) return false;
-      return !value || typeof value !== 'object' || Array.isArray(value);
-    });
-    if (invalid) {
+    if ([root, container].some(v => v != null && (typeof v !== 'object' || Array.isArray(v)))) {
       throw new Error('Invalid configuration structure');
     }
     return { format, text, field, entry: lookup(root, field) } as const;
@@ -1159,6 +1157,7 @@ export async function uninstallMcpHost(
 
 async function uninstallMcpHostUnlocked(
   options: UninstallMcpHostOptions,
+  deferLauncherRemoval = false,
 ): Promise<UninstallMcpHostResult> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
@@ -1187,6 +1186,7 @@ async function uninstallMcpHostUnlocked(
   let configFile: string | undefined;
   let removedConfig = false;
   const prepared = rawState?.preparedHosts?.includes(host);
+  const launcherReferences: NonNullable<OpenTvInstallState['launcherReferences']> = [];
   if (isSupportedMcpHost(host)) {
     configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
     const before = await readBytes(configFile);
@@ -1209,12 +1209,19 @@ async function uninstallMcpHostUnlocked(
         if ((error instanceof SwitchError && error.code === 'lock_lost') || (same?.restoreEntry && !force)) throw error;
       }
       const value = same?.restoreEntry && original ? hostDocument(host, original).entry : undefined;
+      if (entryReferencesPath(value, launcherPath)) launcherReferences.push({ host, configFile });
       const unchanged = same?.written === hash(before);
       const after = unchanged && (original || (same?.createdConfig && !same.snapshot && !same.restoreEntry))
         ? original : patch(format, text, [{ path: field, value }]);
       changes.push({ file: configFile, before, after, private: true });
       removedConfig = true;
     }
+  }
+
+  for (const ref of rawState?.launcherReferences ?? []) {
+    if (ref.host === host && ref.configFile === configFile) continue;
+    const existing = await readExistingHostEntry(ref.host, ref.configFile);
+    if (existing.invalid || entryReferencesPath(existing.raw, launcherPath)) launcherReferences.push(ref);
   }
 
   const targetSkillsDir = saved?.skillsDirectory ? path.resolve(saved.skillsDirectory)
@@ -1285,6 +1292,7 @@ async function uninstallMcpHostUnlocked(
 
   let removedLauncher = false;
   if (
+    !deferLauncherRemoval && !launcherReferences.length &&
     (removedConfig || Boolean(saved) || prepared) &&
     remainingHosts.length === 0 &&
     !otherDiskHostUsesLauncher &&
@@ -1322,6 +1330,7 @@ async function uninstallMcpHostUnlocked(
       ...(nextAutoConnectedHosts.length > 0 ? { autoConnectedHosts: nextAutoConnectedHosts } : {}),
       ...(nextDismissedHosts.length > 0 ? { dismissedHosts: nextDismissedHosts } : {}),
       launcherHash: rawState?.launcherHash,
+      launcherReferences: launcherReferences.length ? launcherReferences : undefined,
       autoConnectDisabled: rawState?.autoConnectDisabled,
       preparedHosts: rawState?.preparedHosts?.filter(h => h !== host),
       hosts: hostsMap,
@@ -1360,28 +1369,39 @@ async function cleanupQueuedHosts(env: NodeJS.ProcessEnv) {
     await tx.apply([{ file: tx.installState, before, after: jsonText({ ...state, autoConnectDisabled: true }) }]);
     for (const host of registered) {
       try {
-        await uninstallMcpHostUnlocked({ host, home, env });
+        await uninstallMcpHostUnlocked({ host, home, env }, true);
       } catch {
         failed.push(host);
       }
     }
-    // Legacy deep-link preparation could create only a launcher. Do not
-    // claim unrecorded host entries, or break one that still uses the file.
+    // Check all destinations after restoration, including legacy deep links
+    // and non-default files that may still use the shared launcher.
     const launcher = path.join(home, 'run-mcp.mjs');
     if (!failed.length && existsSync(launcher)) {
       const removal = await change(launcher, null);
       if (state.launcherPath !== launcher || !matchesLauncher(state, decode(removal.before))) {
         return ['launcher'];
       }
+      const latest = await installerState(tx.installState);
+      const refs = latest.state?.launcherReferences ?? [];
       for (const host of SUPPORTED_MCP_HOSTS) {
-        let configFile: string;
+        const paths = new Set(refs.filter(ref => ref.host === host).map(ref => ref.configFile));
+        const recorded = state.hosts[host]?.configFile;
+        if (recorded) paths.add(recorded);
         try {
-          configFile = defaultHostConfigPath(host, env);
-        } catch { continue; }
-        const other = await readExistingHostEntry(host, configFile);
-        if (entryReferencesPath(other.raw, launcher)) return [host];
+          paths.add(defaultHostConfigPath(host, env));
+        } catch { /* An unavailable profile must not hide the recorded paths. */ }
+        for (const file of paths) {
+          const other = await readExistingHostEntry(host, file);
+          if (other.invalid && refs.some(ref => ref.host === host && ref.configFile === file)) return [host];
+          if (entryReferencesPath(other.raw, launcher)) return [host];
+        }
       }
-      await tx.apply([removal]);
+      const changes = [removal];
+      if (refs.length) changes.push({
+        file: tx.installState, before: latest.before, after: jsonText({ ...latest.state, launcherReferences: undefined }),
+      });
+      await tx.apply(changes);
     }
     return failed;
   });

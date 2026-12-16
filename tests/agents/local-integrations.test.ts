@@ -401,3 +401,50 @@ test('MCP routes consume startup notices once and replace stale failures on unin
     await server.close();
   }
 });
+
+test('null JSON and JSONC documents and server sections round-trip without losing comments', async t => {
+  const opts = await fixture(t);
+  for (const [host, before] of [
+    ['cursor', 'null'], ['cursor', '{"mcpServers": null}'],
+    ['opencode', '// keep\nnull'], ['opencode', '{"mcp": null /* keep */}'],
+  ]) {
+    const configFile = path.join(opts.root, 'hosts.json');
+    await writeFile(configFile, before);
+    await setupMcpHost({ ...opts, host, configFile });
+    const installed = await readFile(configFile, 'utf8');
+    assert.match(installed, /run-mcp/);
+    if (host === 'opencode') assert.match(installed, /keep/);
+    await uninstallMcpHost({ ...opts, host });
+    assert.equal(await readFile(configFile, 'utf8'), before);
+  }
+});
+
+test('OpenCode removes the final server without a trailing comma after a sibling edit', async t => {
+  const opts = await fixture(t);
+  const configFile = path.join(opts.root, 'opencode.jsonc');
+  await writeFile(configFile, '{"mcp":{"other":{"enabled":true}}}');
+  await setupMcpHost({ ...opts, host: 'opencode', configFile });
+  const { mcp } = JSON.parse(await readFile(configFile, 'utf8'));
+  await writeFile(configFile, '{"mcp":{"other":{"enabled":false}, /* keep */ "opentv":' + JSON.stringify(mcp.opentv) + '}}');
+  await uninstallMcpHost({ ...opts, host: 'opencode' });
+  const after = await readFile(configFile, 'utf8');
+  assert.match(after, /keep/);
+  assert.deepEqual(parseConfig('jsonc', after), { mcp: { other: { enabled: false } } });
+});
+
+test('cleanup protects a restored launcher reference in a non-default host file', async t => {
+  const opts = await fixture(t);
+  const configFile = path.join(opts.root, 'custom-cursor.json');
+  const launcherPath = path.join(opts.home, 'run-mcp.mjs');
+  const original = JSON.stringify({ mcpServers: { opentv: { command: 'node', args: ['--no-warnings', launcherPath] } } });
+  await writeFile(configFile, original);
+  await setupMcpHost({ ...opts, host: 'cursor', configFile, force: true });
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await cleanupLocalIntegrations(opts.env), { ok: false, failedHosts: ['cursor'] });
+    assert.equal(await readFile(configFile, 'utf8'), original);
+    assert.ok(existsSync(launcherPath));
+  }
+  await writeFile(configFile, '{}');
+  assert.equal((await cleanupLocalIntegrations(opts.env)).ok, true);
+  assert.ok(!existsSync(launcherPath));
+});
