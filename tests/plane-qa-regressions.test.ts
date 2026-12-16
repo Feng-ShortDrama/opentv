@@ -10,7 +10,7 @@ import { describe, it } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { ffmpegMedia } from '../server/media/ffmpeg.ts';
-import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
+import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   clearOpenDesignCaches,
@@ -1673,3 +1673,46 @@ for (const concurrency of [1, 2]) {
     }
   });
 }
+
+it('OPEND-7133: importing a template canvas preserves a concurrent generated image', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-qa-7133-template-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const { project: template } = await store.createProject({ name: 'Template' });
+  const bundled = await store.saveAssetBuffer(template.id, {
+    filename: 'template.png', buffer: Buffer.from('template'),
+  });
+  const { buffer } = await exportProjectZip(store, template.id);
+  const { project } = await store.createProject({ name: 'Target' });
+
+  // Pause the import after it reads the index, then let a generation try to commit.
+  const snapshot = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const read = store.readAssetIndex.bind(store);
+  t.mock.method(store, 'readAssetIndex', async (dir: string) => {
+    const index = await read(dir);
+    snapshot.resolve();
+    await resume.promise;
+    return index;
+  }, { times: 1 });
+  const importing = importCanvasFromZip(store, project.id, buffer);
+  await snapshot.promise;
+  // Resume once the save queues its index mutation, without waiting on the import's lock.
+  const update = store.updateAssetIndex.bind(store);
+  store.updateAssetIndex = (...args) => {
+    const pending = update(...args);
+    resume.resolve();
+    return pending;
+  };
+  const saving = store.saveAssetBuffer(project.id, {
+    filename: 'generated.png', buffer: Buffer.from('generated'), source: 'generated',
+    model: 'mock/image', prompt: 'landscape',
+  });
+  const [generated] = await Promise.all([saving, importing]);
+
+  const index = await new ProjectStore(root).readAssetIndex(project.rootDir);
+  assert.equal(index[bundled.relativePath]?.id, bundled.id);
+  assert.equal(index[bundled.relativePath]?.projectId, project.id);
+  assert.equal(index[generated.relativePath]?.id, generated.id);
+  assert.equal(index[generated.relativePath]?.source, 'generated');
+});

@@ -1244,14 +1244,15 @@ export class ProjectStore {
     return readProjectFile('assets', indexPath);
   }
 
-  private async updateAssetIndex(
+  /** Serialize index edits for one project. Return false to skip an unchanged write. */
+  async updateAssetIndex(
     project: ProjectMetadata,
-    mutate: (index: Record<string, AssetItem>) => void | Promise<void>,
+    mutate: (index: Record<string, AssetItem>) => boolean | void | Promise<boolean | void>,
   ): Promise<void> {
     // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
     await this.withProjectLock(project.id, async () => {
       const index = await this.readAssetIndex(project.rootDir);
-      await mutate(index);
+      if (await mutate(index) === false) return;
       await writeJsonAtomic(
         path.join(project.rootDir, 'assets-index.json'),
         assetIndexDocument(storedAssetIndex(index)),
