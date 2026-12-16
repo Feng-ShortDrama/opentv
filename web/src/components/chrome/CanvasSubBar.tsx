@@ -273,10 +273,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         {!hostChrome && (
         <div
           className="otv-brand-emblem"
-          title="OpenTV Studio"
+          title="OpenDesign TV Studio"
           style={{ padding: 0, border: 'none', background: 'transparent', color: 'var(--otv-text-1)' }}
         >
-          <OpenTvMark size={24} decorative={false} title="OpenTV" style={{ display: 'block' }} />
+          <OpenTvMark size={24} decorative={false} title="OpenDesign TV" style={{ display: 'block' }} />
         </div>
         )}
 

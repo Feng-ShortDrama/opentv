@@ -54,7 +54,7 @@ function GitHubStarLink() {
     return () => { active = false; };
   }, [mounted]);
 
-  const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenTV 点 Star' : 'Star OpenTV on GitHub';
+  const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenDesign TV 点 Star' : 'Star OpenDesign TV on GitHub';
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
@@ -120,16 +120,19 @@ export function ProjectTabBar() {
         <div
           className="otv-row1-start"
           style={showAnnouncement ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
+          // Window controls share this row when the announcement is closed; the full
+          // "OpenDesign TV" wordmark no longer fits, so only the mark is shown.
+          data-window-inset={(!showAnnouncement && Boolean(windowInsets?.paddingLeft)) || undefined}
         >
           {homeTab ? (
             <Link
               to="/"
               className="otv-brand-lockup"
-              aria-label="OpenTV"
+              aria-label="OpenDesign TV"
               data-testid="sidebar-brand-link"
             >
               <OpenTvMark size={20} className="otv-brand-lockup-mark" />
-              <span className="otv-wordmark">OpenTV</span>
+              <span className="otv-wordmark">OpenDesign TV</span>
             </Link>
           ) : (
             <IconButton

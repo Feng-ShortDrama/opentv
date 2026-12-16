@@ -200,7 +200,7 @@ async function main() {
     await page.waitForSelector('dialog[open] video', { hidden: true });
     assert.equal(await countProjects(), projectCount);
     assert.equal(await page.$('[data-testid="tab-add-project-btn"]'), null);
-    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenTV');
+    assert.equal(await page.$eval('.otv-wordmark', el => el.textContent), 'OpenDesign TV');
     assert.ok(await page.$('.otv-announcement + [data-testid="project-tab-bar"]'));
     assert.equal(await page.$('.otv-row1-start button'), null);
     await page.click('[data-testid="home-import-menu"]');

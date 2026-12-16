@@ -288,7 +288,7 @@ export const AgentPanel: React.FC = () => {
     if (currentAgentId === 'opentv-native') {
       return {
         id: 'opentv-native',
-        label: isZh ? 'OpenTV 智能导演' : 'OpenTV Native',
+        label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
         bin: 'builtin',
         installed: true,
         builtin: true,
@@ -307,7 +307,7 @@ export const AgentPanel: React.FC = () => {
     if (currentAgentId !== 'opentv-native') {
       alts.push({
         id: 'opentv-native',
-        label: isZh ? 'OpenTV 智能导演' : 'OpenTV Native',
+        label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
       });
     }
     for (const ag of discoveredAgents) {
@@ -731,8 +731,8 @@ export const AgentPanel: React.FC = () => {
       const nextAgentLabel =
         next.agentId === 'opentv-native'
           ? ctx.isZh
-            ? 'OpenTV 智能导演'
-            : 'OpenTV Native'
+            ? 'OpenDesign TV 智能导演'
+            : 'OpenDesign TV Native'
           : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
       if (ctx.activeProjectId && ctx.activeCanvasId) {
@@ -1237,7 +1237,7 @@ export const AgentPanel: React.FC = () => {
   return (
     <aside
       className={panelClass}
-      aria-label="OpenTV Agent"
+      aria-label="OpenDesign TV Agent"
       data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}
       onDragEnter={(e) => {

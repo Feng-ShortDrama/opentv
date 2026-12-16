@@ -3,16 +3,24 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiLayoutMasonryLine from 'open-design-ui/icons/layout-masonry-line';
+import RiMagicLine from 'open-design-ui/icons/magic-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
-import { buildWorkspacePath } from '../../router/paths';
+import { HOME_TAB_PATHS, buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
+import academy1 from '../../assets/coming-soon/academy-1.webp';
+import academy2 from '../../assets/coming-soon/academy-2.webp';
+import academy3 from '../../assets/coming-soon/academy-3.webp';
+import challenge1 from '../../assets/coming-soon/challenge-1.webp';
+import challenge2 from '../../assets/coming-soon/challenge-2.webp';
+import challenge3 from '../../assets/coming-soon/challenge-3.webp';
 
 interface ShowcaseTemplate {
   id: string;
@@ -27,6 +35,17 @@ interface ShowcaseTemplate {
   tags: string[];
   buildGraph: (aspectRatio: AspectRatio) => { nodes: CanvasNode[]; edges: CanvasEdge[] };
 }
+
+// Academy and Creator Challenge content is not ready for launch yet; both pages show a
+// "Coming soon" placeholder until this flag is flipped back on.
+const COMMUNITY_CONTENT_READY = false as boolean;
+
+// Unsplash License images (free for commercial use, no attribution required), bundled as
+// WebP so the mounted build shows them without a server route. Sources: assets/coming-soon/SOURCES.md.
+const COMING_SOON_IMAGES: Record<'academy' | 'challenge', string[]> = {
+  challenge: [challenge1, challenge2, challenge3],
+  academy: [academy1, academy2, academy3],
+};
 
 const TEMPLATES: ShowcaseTemplate[] = [
   {
@@ -269,6 +288,55 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
     }
   };
 
+  if (!COMMUNITY_CONTENT_READY && (mode === 'challenge' || mode === 'academy')) {
+    const copy = mode === 'challenge' ? t.community.comingSoon.challenge : t.community.comingSoon.academy;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid={`${mode}-view`}>
+        <h1 className="otv-page-title">
+          {mode === 'challenge' ? t.community.challengeTitle : t.community.academyTitle}
+        </h1>
+        <section className="otv-coming-soon" data-testid={`${mode}-coming-soon`}>
+          <div className="otv-coming-soon-preview" aria-hidden="true">
+            {COMING_SOON_IMAGES[mode].map((src) => (
+              <div key={src} className="otv-coming-soon-ghost">
+                <img className="otv-coming-soon-ghost-media" src={src} alt="" decoding="async" />
+              </div>
+            ))}
+          </div>
+          <div className="otv-coming-soon-body">
+            <span className="otv-coming-soon-pill">
+              <RiSparkling2Line size={12} aria-hidden="true" />
+              Coming soon
+            </span>
+            <h2 className="otv-coming-soon-title">{copy.title}</h2>
+            <p className="otv-coming-soon-desc">{copy.desc}</p>
+            <div className="otv-coming-soon-actions">
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                icon={<RiMagicLine size={14} aria-hidden="true" />}
+                onClick={() => void navigate(HOME_TAB_PATHS.home)}
+                data-testid={`${mode}-coming-soon-create`}
+              >
+                <span>{t.community.comingSoon.createCta}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                icon={<RiLayoutMasonryLine size={14} aria-hidden="true" />}
+                onClick={() => void navigate(HOME_TAB_PATHS.featured)}
+              >
+                <span>{t.community.comingSoon.templatesCta}</span>
+              </Button>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   if (mode === 'challenge') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="challenge-view">
@@ -279,8 +347,8 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         >
           <p className="otv-muted" style={{ margin: 0, maxWidth: 680 }}>
             {locale === 'zh-CN'
-              ? '使用 OpenTV + MiniMax H3 ($0.015/s) / HappyWan ($0.045/s) 制作 30 秒以上完整短剧或漫剧，单集成本控制在 $0.5 以内即可参赛。'
-              : 'Produce a 30s+ short drama or motion comic under $0.50 per episode using OpenTV and 1/10-cost video models.'}
+              ? '使用 OpenDesign TV + MiniMax H3 ($0.015/s) / HappyWan ($0.045/s) 制作 30 秒以上完整短剧或漫剧，单集成本控制在 $0.5 以内即可参赛。'
+              : 'Produce a 30s+ short drama or motion comic under $0.50 per episode using OpenDesign TV and 1/10-cost video models.'}
           </p>
         </div>
 
