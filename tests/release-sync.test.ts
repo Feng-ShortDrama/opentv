@@ -15,6 +15,11 @@ const installers = [
   'OpenDesign-TV-0.1.0-mac-arm64.dmg', 'OpenDesign-TV-0.1.0-mac-x64.dmg',
   'OpenDesign-TV-0.1.0-win-x64-setup.exe', 'OpenDesign-TV-0.1.0-linux-x86_64.AppImage',
 ];
+const stableDownloads = [
+  'latest/OpenDesign-TV-mac-arm64.dmg', 'latest/OpenTV-mac-arm64.dmg',
+  'latest/OpenDesign-TV-mac-x64.dmg', 'latest/OpenTV-mac-x64.dmg',
+  'latest/OpenDesign-TV-win-x64-setup.exe', 'latest/OpenTV-win-x64-setup.exe',
+];
 
 function fixture(names = installers, checksumCount = names.length, contents: Record<string, string> = {}) {
   const asset = (name: string, bytes: string) => ({
@@ -273,7 +278,7 @@ files:
 path: ${win}
 sha512: def==
 `;
-  const names = [...installers.slice(0, 3), arm, intel, arm + '.blockmap', 'latest-mac.yml', 'latest.yml'];
+  const names = [...installers, arm, intel, arm + '.blockmap', 'latest-mac.yml', 'latest.yml'];
   const { release } = fixture(names);
   const manifest = plan({ ...release, tag_name: 'v0.1.0', prerelease: false });
   const root = 'opentv/desktop/stable/';
@@ -302,7 +307,7 @@ sha512: def==
     },
     copy(source, key, headers) {
       events.push(key);
-      const name = key.split('/').at(-1)!.replace('OpenDesign-TV-', 'OpenDesign-TV-0.1.0-');
+      const name = key.split('/').at(-1)!.replace(/^(OpenDesign-TV|OpenTV)-/, 'OpenDesign-TV-0.1.0-');
       assert.equal(source, root + '0.1.0/' + name);
       assert.deepEqual(headers, {
         contentType: 'application/octet-stream', cacheControl: 'max-age=300',
@@ -314,8 +319,8 @@ sha512: def==
   await publish(manifest, dir, store);
   assert.deepEqual(events, [
     ...manifest.files.flatMap(f => [root + '0.1.0/' + f.name, 'HEAD ' + f.url]),
-    root + 'latest.json', root + 'latest/OpenDesign-TV-mac-arm64.dmg', root + 'latest/OpenDesign-TV-mac-x64.dmg',
-    root + 'latest/OpenDesign-TV-win-x64-setup.exe', root + 'latest-mac.yml', root + 'latest.yml',
+    root + 'latest.json', ...stableDownloads.map(key => root + key), root + 'latest/OpenDesign-TV-linux-x86_64.AppImage',
+    root + 'latest-mac.yml', root + 'latest.yml',
   ]);
   assert.equal(feeds.get(root + 'latest-mac.yml'), macYaml.replaceAll('OpenDesign-TV-', '0.1.0/OpenDesign-TV-'));
   assert.equal(feeds.get(root + 'latest.yml'), winYaml.replaceAll('OpenDesign-TV-', '0.1.0/OpenDesign-TV-'));
@@ -400,15 +405,21 @@ test('a rebuilt v0.1.0 replaces changed objects with their ETags and refreshes e
   await sync('old');
   const rebuilt = await sync('new', 11); // Different SHA-256, identical byte counts.
   const versionKeys = rebuilt.files.map(f => root + '0.1.0/' + f.name);
-  const pointers = ['latest.json', 'latest/OpenDesign-TV-mac-arm64.dmg', 'latest/OpenDesign-TV-mac-x64.dmg',
-    'latest/OpenDesign-TV-win-x64-setup.exe', 'latest-mac.yml', 'latest.yml'].map(key => root + key);
+  const pointers = ['latest.json', ...stableDownloads, 'latest-mac.yml', 'latest.yml'].map(key => root + key);
   assert.deepEqual(writes, [...versionKeys, ...pointers]);
   assert.deepEqual(checks, versionKeys);
   assert.equal(objects.get(root + 'latest.json'), JSON.stringify(rebuilt));
   for (const key of versionKeys) assert.equal(objects.get(key), readFileSync(join(files, key.split('/').at(-1)!), 'utf8'));
-  for (const name of installers.slice(0, 3)) assert.equal(objects.get(root + 'latest/' + name.replace('-0.1.0', '')), 'new' + name);
+  for (const name of installers.slice(0, 3)) {
+    const key = root + 'latest/' + name.replace('-0.1.0', '');
+    assert.equal(objects.get(key), 'new' + name);
+    assert.equal(objects.get(key.replace('OpenDesign-TV', 'OpenTV')), 'new' + name);
+  }
   for (const name of ['latest-mac.yml', 'latest.yml']) {
     assert.equal(objects.get(root + name), objects.get(root + '0.1.0/' + name)!.replaceAll('OpenDesign-TV-', '0.1.0/OpenDesign-TV-'));
+  }
+  for (const name of ['latest.json', 'latest-mac.yml', 'latest.yml']) {
+    assert.doesNotMatch(objects.get(root + name)!, /OpenTV-/);
   }
 
   await sync('new', 0, 10);
@@ -481,10 +492,12 @@ releaseDate: '2026-12-16T09:15:10.697Z'
 
 test('feeds_only stages and clears the current version without reading or uploading installers', async t => {
   const { root, prefix, objects, events, store } = existingChannel();
+  for (const key of stableDownloads) objects.set(root + key, 'unchanged ' + key);
   const options = { tag: 'v0.1.0', channel: 'stable', feedsOnly: true };
   for (const percentage of [5, 100, undefined]) {
     events.length = 0;
     await updatePointers(temp(t), { ...options, percentage }, store);
+    for (const key of stableDownloads) assert.equal(objects.get(root + key), 'unchanged ' + key);
     assert.deepEqual(events, [
       'get ' + root + 'latest.json', 'get ' + prefix + 'latest-mac.yml', 'get ' + prefix + 'latest.yml',
       'get ' + root + 'latest-mac.yml', 'put ' + root + 'latest-mac.yml',
@@ -513,8 +526,7 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
   await updatePointers(temp(t), options, store);
   assert.equal(events.filter(e => e.startsWith('check ')).length, manifest.files.length);
   assert.deepEqual(events.slice(events.indexOf('put ' + latest)), [
-    'put ' + latest, 'copy ' + root + 'latest/OpenDesign-TV-mac-arm64.dmg', 'copy ' + root + 'latest/OpenDesign-TV-mac-x64.dmg',
-    'copy ' + root + 'latest/OpenDesign-TV-win-x64-setup.exe', 'get ' + root + 'latest-mac.yml',
+    'put ' + latest, ...stableDownloads.map(key => 'copy ' + root + key), 'get ' + root + 'latest-mac.yml',
     'put ' + root + 'latest-mac.yml', 'get ' + root + 'latest.yml', 'put ' + root + 'latest.yml',
   ]);
   const restored = JSON.parse(objects.get(latest)!);
@@ -529,11 +541,15 @@ test('rollback verifies the entire R2 directory before restoring manifest, copie
   }
 });
 
-test('rollback to the original 0.1.0 keeps verified historical source names in feeds and copies', async t => {
+test('rollback to the original 0.1.0 restores both sets of stable downloads from historical assets', async t => {
   const { root, objects, manifest, store } = existingChannel('OpenTV');
   objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.1.1', tag: 'v0.1.1' }));
   await updatePointers(temp(t), { rollbackTo: '0.1.0', channel: 'stable', feedsOnly: false }, store);
-  assert.equal(objects.get(root + 'latest/OpenDesign-TV-win-x64-setup.exe'), 'OpenTV-0.1.0-win-x64-setup.exe');
+  for (const suffix of ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64-setup.exe']) {
+    const source = 'OpenTV-0.1.0-' + suffix;
+    assert.equal(objects.get(root + 'latest/OpenDesign-TV-' + suffix), source);
+    assert.equal(objects.get(root + 'latest/OpenTV-' + suffix), source);
+  }
   for (const name of ['latest.yml', 'latest-mac.yml']) {
     const feed = parse(objects.get(root + name)!);
     assert.ok(feed.files.every((f: { url: string }) => f.url.startsWith('0.1.0/OpenTV-0.1.0-')));
