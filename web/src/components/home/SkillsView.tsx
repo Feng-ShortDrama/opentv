@@ -10,6 +10,7 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from 'open-design-ui/dropdown';
 import { IconButton } from 'open-design-ui/icon-button';
+import { ModalCloseButton } from '../common/ModalCloseButton';
 import { SearchField } from '../common/SearchField';
 import { useNavigate } from 'react-router';
 import {
@@ -554,15 +555,7 @@ export function SkillsView() {
           if (e.target === e.currentTarget) closeDetail();
         }}
       >
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="otv-skills-dialog-close"
-          aria-label={isZh ? '关闭' : 'Close'}
-          icon={<RiCloseLine size={16} aria-hidden="true" />}
-          onClick={closeDetail}
-        />
+        <ModalCloseButton aria-label={isZh ? '关闭' : 'Close'} onClick={closeDetail} />
 
         {detailLoading && !detailSkill ? (
           <div className="otv-skills-loading" id="skill-detail-dialog-title">

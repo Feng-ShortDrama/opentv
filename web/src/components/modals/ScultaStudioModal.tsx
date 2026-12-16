@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCameraLine from 'open-design-ui/icons/camera-line';
 import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiGridLine from 'open-design-ui/icons/grid-line';
@@ -15,7 +14,7 @@ import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { ModalCloseButton } from '../common/ModalCloseButton';
 import type {
   AssetItem,
   AssetRef,
@@ -492,14 +491,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                 ]}
               />
             )}
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={closeModal}
-              aria-label={isZh ? '关闭' : 'Close'}
-              icon={<RiCloseLine size={16} aria-hidden="true" />}
-            />
+            <ModalCloseButton onClick={closeModal} aria-label={isZh ? '关闭' : 'Close'} />
           </div>
         </div>
 

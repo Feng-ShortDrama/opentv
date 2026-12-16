@@ -3588,15 +3588,6 @@
   overflow: hidden;
 }
 
-.otv-file-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--od-space-10);
-  padding: var(--od-space-10) var(--od-space-14);
-  border-bottom: 1px solid var(--otv-border-subtle);
-}
-
 .otv-file-modal-title {
   display: inline-flex;
   align-items: center;

@@ -201,6 +201,7 @@
   --otv-control-h-sm: var(--od-space-24);
   --otv-control-h-md: var(--od-control-sm);
   --otv-control-h: var(--od-control);
+  --otv-modal-close-inset: var(--od-space-12);
   --otv-row-1-h: 36px;
   --otv-row-1-home-h: 46px;
   --otv-row-2-h: 42px;

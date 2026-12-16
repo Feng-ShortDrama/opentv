@@ -3,14 +3,13 @@ import { Dialog } from '@base-ui/react/dialog';
 import { isSubtitlePath } from '@shared/asset-urls';
 import type { AssetItem } from '@shared/types';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { ModalCloseButton } from '../common/ModalCloseButton';
 import { SearchField } from '../common/SearchField';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
@@ -251,7 +250,7 @@ export function AssetsView() {
                 <div className="otv-modal-header">
                   <Dialog.Title className="otv-modal-title" title={payload.name}>{payload.name}</Dialog.Title>
                   <Dialog.Close render={
-                    <IconButton variant="ghost" size="sm" aria-label={t.app.close} icon={<RiCloseLine size={16} />} />
+                    <ModalCloseButton aria-label={t.app.close} />
                   } />
                 </div>
                 {payload.kind === 'video'

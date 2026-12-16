@@ -1563,15 +1563,6 @@
   overflow: hidden;
 }
 
-.otv-lightbox-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--od-space-12);
-  padding: var(--od-space-12) var(--od-space-16);
-  border-bottom: 1px solid var(--otv-border-subtle);
-}
-
 .otv-lightbox-stage {
   flex: 1 1 auto;
   min-height: 0;

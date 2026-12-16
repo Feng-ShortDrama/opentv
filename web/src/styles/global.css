@@ -900,6 +900,22 @@ select optgroup {
   flex-shrink: 0;
 }
 
+.otv-modal-close {
+  flex: none;
+  width: var(--otv-control-h);
+  height: var(--otv-control-h);
+  align-self: flex-start;
+}
+
+.otv-modal-header:has(.otv-modal-close) {
+  padding-block: var(--otv-modal-close-inset);
+  padding-right: var(--otv-modal-close-inset);
+}
+
+.otv-modal-header > :has(> .otv-modal-close) {
+  align-self: flex-start;
+}
+
 .otv-modal-title {
   margin: 0;
   font-size: var(--od-text-body);
@@ -3618,6 +3634,11 @@ svg.otv-subtle {
   align-items: center;
   justify-content: center;
   padding: 28px 16px;
+}
+
+.otv-route-error-card:has(.otv-modal-close) {
+  padding-top: var(--otv-modal-close-inset);
+  padding-right: var(--otv-modal-close-inset);
 }
 
 .otv-route-error-card {
