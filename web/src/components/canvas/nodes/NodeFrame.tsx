@@ -2,7 +2,7 @@ import { mediaLimitMessage } from '@shared/media-limit';
 import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
+import { Handle, Position, useStore, useUpdateNodeInternals } from '@xyflow/react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
 import RiKey2Line from 'open-design-ui/icons/key-2-line';
@@ -199,8 +199,10 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     return '';
   };
 
+  const nodesConnectable = useStore((s) => s.nodesConnectable);
+
   const handlePortMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
+    if (!nodesConnectable || e.button !== 0) return;
     cleanupDragListenersRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
@@ -229,6 +231,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     direction: 'downstream' | 'upstream',
     port: PortSpec,
   ) => {
+    if (!nodesConnectable) return;
     e.stopPropagation();
     const down = handleDownRef.current;
     handleDownRef.current = null;
@@ -324,6 +327,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             type="target"
             position={Position.Left}
             id={port.id}
+            isConnectable={nodesConnectable}
+            isConnectableStart={nodesConnectable}
+            isConnectableEnd={nodesConnectable}
             style={{ top: topPct }}
             className={cn(
               'otv-handle otv-handle-left otv-handle-port',
@@ -473,6 +479,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             type="source"
             position={Position.Right}
             id={port.id}
+            isConnectable={nodesConnectable}
+            isConnectableStart={nodesConnectable}
+            isConnectableEnd={nodesConnectable}
             style={{ top: topPct }}
             className={cn(
               'otv-handle otv-handle-right otv-handle-port',

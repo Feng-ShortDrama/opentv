@@ -338,12 +338,21 @@
   touch-action: none;
 }
 
-.otv-flow-wrap.otv-space-panning .react-flow__pane {
+.otv-flow-wrap.otv-space-panning .react-flow__pane,
+.otv-flow-wrap.otv-space-panning .react-flow__node {
   cursor: grab;
 }
 
-.otv-flow-wrap.otv-space-panning .react-flow__pane:active {
+.otv-flow-wrap.otv-space-panning .react-flow__pane:active,
+.otv-flow-wrap.otv-space-panning .react-flow__node:active {
   cursor: grabbing;
+}
+
+.otv-flow-wrap.otv-space-panning .react-flow__handle,
+.otv-flow-wrap.otv-space-panning .otv-node .react-flow__handle::before,
+.otv-flow-wrap.otv-space-panning .otv-node:hover .react-flow__handle::before,
+.otv-flow-wrap.otv-space-panning .otv-node.selected .react-flow__handle::before {
+  pointer-events: none;
 }
 
 .otv-flow-wrap .react-flow__renderer,
