@@ -22,7 +22,10 @@ async function fixture(context: TestContext) {
     await server.close();
     await rm(root, { recursive: true, force: true });
   });
-  return async (id: string, draft?: object) => {
+  const save = (body: object) => server.app.request('/api/providers', {
+    method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+  });
+  const probe = async (id: string, draft?: object) => {
     const response = await server.app.request(`/api/providers/${id}/test`, {
       method: 'POST', body: JSON.stringify(draft), headers: { 'Content-Type': 'application/json' },
     });
@@ -32,10 +35,15 @@ async function fixture(context: TestContext) {
     assert.doesNotMatch(result, /:secret|Bearer saved/);
     return JSON.parse(result);
   };
+  return {
+    probe, save, config,
+    read: () => readFile(configPath, 'utf8'),
+    models: (id: string) => server.app.request(`/api/models?providerId=${id}`),
+  };
 }
 
 test('OPEND-7289 tests and syncs the current fal key without saving or sharing the draft catalog', async context => {
-  const probe = await fixture(context);
+  const { probe } = await fixture(context);
   const calls: string[] = [];
   context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const auth = new Headers(init.headers).get('authorization');
@@ -60,7 +68,7 @@ test('OPEND-7289 tests and syncs the current fal key without saving or sharing t
 });
 
 test('OPEND-7289 keeps saved credentials on their original endpoint and uses draft credentials on a new URL', async context => {
-  const probe = await fixture(context);
+  const { probe } = await fixture(context);
   const calls: string[] = [];
   context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(`${url} ${new Headers(init.headers).get('authorization')}`);
@@ -76,4 +84,59 @@ test('OPEND-7289 keeps saved credentials on their original endpoint and uses dra
   const synced = await probe('relay', { ...draft, catalogOnly: true });
   assert.equal(synced.models[0].id, 'draft-model');
   assert.deepEqual(calls, ['https://saved.invalid/models Bearer saved', ...Array(2).fill(`${baseUrl}/models Bearer new:secret`)]);
+});
+
+test('OPEND-7289 save rejects rebinding a saved key and accepts an explicit replacement', async context => {
+  const api = await fixture(context);
+  const calls: string[] = [];
+  context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(`${url} ${new Headers(init.headers).get('authorization')}`);
+    return Response.json({ data: [{ id: 'relay-model' }] });
+  });
+  const rejected = await api.save({ id: 'relay', kind: 'openai-compatible', enabled: true, baseUrl: 'https://attacker.invalid', hasApiKey: true });
+  assert.equal(rejected.status, 400);
+  assert.match(await rejected.text(), /API key|Base URL/i);
+  const stale = await api.save({ id: 'relay', expectedKind: 'openai-compatible', apiKey: 'draft:secret' });
+  assert.equal(stale.status, 400);
+  assert.doesNotMatch(await stale.text(), /draft:secret/);
+  assert.equal(await api.read(), api.config);
+  await api.models('relay');
+  assert.deepEqual(calls, ['https://saved.invalid/models Bearer saved']);
+  const saved = await api.save({ id: 'relay', kind: 'openai-compatible', enabled: true, baseUrl: 'https://new.invalid', apiKey: 'new:secret' });
+  assert.equal(saved.status, 200);
+  calls.length = 0;
+  const listed = await api.models('relay');
+  assert.deepEqual(calls, ['https://new.invalid/models Bearer new:secret']);
+  assert.doesNotMatch(await listed.text(), /new:secret|Bearer saved/);
+});
+
+test('OPEND-7289 keeps same-address toggles, kind changes and env fallback keys bound to their endpoint', async context => {
+  const api = await fixture(context);
+  const previousKey = process.env.ATLASCLOUD_API_KEY;
+  process.env.ATLASCLOUD_API_KEY = 'env:secret';
+  context.after(() => { if (previousKey === undefined) delete process.env.ATLASCLOUD_API_KEY;
+    else process.env.ATLASCLOUD_API_KEY = previousKey; });
+  const calls: string[] = [];
+  context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(`${url} ${new Headers(init.headers).get('authorization')}`);
+    return Response.json({ data: [] });
+  });
+  assert.equal((await api.save({ id: 'relay', kind: 'openai-compatible', enabled: false })).status, 200);
+  assert.equal(JSON.parse(await api.read()).providers.find((p: { id: string }) => p.id === 'relay').apiKey, 'saved');
+  assert.equal((await api.save({ id: 'relay', kind: 'openai-compatible', enabled: true, baseUrl: 'https://saved.invalid' })).status, 200);
+  await api.models('relay');
+  assert.deepEqual(calls, ['https://saved.invalid/models Bearer saved']);
+  for (const enabled of [false, true]) {
+    const response = await api.save({ id: 'atlascloud', enabled });
+    assert.equal((await response.json()).provider.hasApiKey, true);
+    assert.doesNotMatch(await api.read(), /env:secret/);
+  }
+  const beforeReject = await api.read();
+  assert.equal((await api.save({ id: 'relay', kind: 'fal', baseUrl: 'https://saved.invalid' })).status, 400);
+  assert.equal((await api.save({ id: 'atlascloud', kind: 'atlascloud', enabled: true, baseUrl: 'https://attacker.invalid' })).status, 400);
+  assert.equal(await api.read(), beforeReject);
+  assert.equal((await api.save({ id: 'atlascloud', kind: 'atlascloud', enabled: true, baseUrl: 'https://attacker.invalid', apiKey: '' })).status, 200);
+  calls.length = 0;
+  await api.models('atlascloud');
+  assert.ok(calls.length > 0 && calls.every(call => call.startsWith('https://attacker.invalid/') && call.endsWith(' null') && !call.includes('env:secret')));
 });

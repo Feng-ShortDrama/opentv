@@ -175,9 +175,11 @@ export function ModelProvidersSection() {
     const current = requestId.current;
     setSavingId(p.id);
     try {
-      const { apiKey: nextKey, baseUrl: nextUrl } = drafts[p.id] ?? {};
+      const { apiKey: nextKey, baseUrl: nextUrl, ...expected } = drafts[p.id] ??
+        { expectedKind: p.kind, expectedBaseUrl: p.baseUrl };
       await saveProvider({
-        ...p,
+        id: p.id,
+        ...expected,
         enabled: true,
         ...(nextKey?.trim() ? { apiKey: nextKey.trim() } : {}),
         ...(nextUrl !== undefined ? { baseUrl: nextUrl.trim() } : {}),
@@ -196,7 +198,7 @@ export function ModelProvidersSection() {
   const handleToggleEnabled = async (p: ProviderConfig) => {
     resetFeedback();
     try {
-      await saveProvider({ ...p, enabled: !p.enabled });
+      await saveProvider({ id: p.id, expectedKind: p.kind, expectedBaseUrl: p.baseUrl, enabled: !p.enabled });
     } catch (err) {
       setFeedback({ id: p.id, ok: false, message: err instanceof Error ? err.message : 'Update failed' });
     }

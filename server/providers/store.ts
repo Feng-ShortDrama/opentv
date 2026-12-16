@@ -41,7 +41,9 @@ import type {
   ModelModality,
   NodeType,
   ProviderConfig,
+  ProviderEndpointExpectation,
   ProviderKind,
+  ProviderSaveInput,
   ProviderTestInput,
   ProviderTestResult,
   UserSettingsConfig,
@@ -505,6 +507,21 @@ function maskApiKey(key?: string): string | undefined {
   return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
 }
 
+function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEndpointExpectation): boolean {
+  return input.expectedKind !== undefined &&
+    (input.expectedKind !== provider?.kind || input.expectedBaseUrl !== provider?.baseUrl);
+}
+
+function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
+  if (provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
+    (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
+  return { ...provider, apiKey: fallback.apiKey };
+}
+
+function writableProviders(cfg: OpenTvConfigFile, defaults: ProviderConfig[]): ProviderConfig[] {
+  return Array.isArray(cfg.providers) ? [...cfg.providers] : defaults.map(({ apiKey, ...provider }) => provider);
+}
+
 function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
   const { apiKey, ...rest } = provider;
   const hasApiKey = Boolean(apiKey?.trim());
@@ -782,28 +799,16 @@ export class ProviderService {
     const cfg = await this.readConfigFile();
     const defaults = buildDefaultProviders();
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
-
-    if (!stored.length) {
-      return defaults;
-    }
+    if (!stored.length) return defaults;
 
     const byId = new Map<string, ProviderConfig>();
-    for (const p of stored) {
-      if (p && typeof p.id === 'string') {
-        byId.set(p.id, { ...p });
-      }
+    for (const provider of stored) {
+      if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
     }
-
-    // Merge env defaults if not already persisted (and hydrate ATLASCLOUD_API_KEY if stored entry has no key).
     for (const def of defaults) {
       const existing = byId.get(def.id);
-      if (!existing) {
-        byId.set(def.id, def);
-      } else if (!existing.apiKey && def.apiKey) {
-        byId.set(def.id, { ...existing, apiKey: def.apiKey });
-      }
+      byId.set(def.id, existing ? withDefaultKey(existing, def) : def);
     }
-
     return [...byId.values()];
   }
 
@@ -957,17 +962,21 @@ export class ProviderService {
     return nextSettings;
   }
 
-  async upsertProvider(
-    input: Partial<ProviderConfig> & { id: string; kind?: ProviderKind },
-  ): Promise<ProviderConfig> {
+  async upsertProvider(input: ProviderSaveInput): Promise<ProviderConfig> {
     const id = input.id.trim();
     if (!id) throw new Error('Provider id is required');
 
     let updatedRecord: ProviderConfig | null = null;
     await this.writeConfigFile((cfg) => {
-      const existingList = Array.isArray(cfg.providers) ? [...cfg.providers] : buildDefaultProviders();
+      const defaults = buildDefaultProviders();
+      const fallback = defaults.find(provider => provider.id === id);
+      const existingList = writableProviders(cfg, defaults);
       const idx = existingList.findIndex((p) => p.id === id);
-      const prev = idx >= 0 ? existingList[idx] : undefined;
+      const stored = existingList[idx];
+      const prev = stored ? withDefaultKey(stored, fallback) : fallback;
+      if (endpointChanged(prev, input)) {
+        throw new Error('Cannot save changed provider settings. Reload and retry. 供应商配置已变更，请刷新后重试。');
+      }
 
       const kind: ProviderKind =
         input.kind ??
@@ -984,17 +993,22 @@ export class ProviderService {
                   ? 'local-video'
                   : 'openai-compatible');
 
-      const nextApiKey =
-        input.apiKey !== undefined
-          ? input.apiKey.trim() || undefined
-          : prev?.apiKey;
+      const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
+      if (prev?.apiKey?.trim() && input.apiKey === undefined &&
+        (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
+        throw new MissingProviderCredentialsError(
+          'Re-enter the API Key for the new Base URL or provider type. 更改地址或供应商类型后，请重新填写 API Key。',
+        );
+      }
+
+      const nextApiKey = input.apiKey !== undefined ? input.apiKey.trim() : stored?.apiKey;
 
       const next: ProviderConfig = {
         id,
         kind,
         name: input.name?.trim() || prev?.name || id,
         enabled: input.enabled ?? prev?.enabled ?? true,
-        ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl.trim() || undefined } : prev?.baseUrl ? { baseUrl: prev.baseUrl } : {}),
+        ...(nextBaseUrl ? { baseUrl: nextBaseUrl } : {}),
         ...(nextApiKey ? { apiKey: nextApiKey } : {}),
         ...(input.defaultTextModel !== undefined ? { defaultTextModel: input.defaultTextModel } : prev?.defaultTextModel ? { defaultTextModel: prev.defaultTextModel } : {}),
         ...(input.defaultImageModel !== undefined ? { defaultImageModel: input.defaultImageModel } : prev?.defaultImageModel ? { defaultImageModel: prev.defaultImageModel } : {}),
@@ -1008,7 +1022,7 @@ export class ProviderService {
       if (idx >= 0) existingList[idx] = next;
       else existingList.push(next);
 
-      updatedRecord = next;
+      updatedRecord = withDefaultKey(next, fallback);
       return { ...cfg, providers: existingList };
     });
 
@@ -1018,7 +1032,7 @@ export class ProviderService {
   async deleteProvider(id: string): Promise<boolean> {
     let removed = false;
     await this.writeConfigFile((cfg) => {
-      const existingList = Array.isArray(cfg.providers) ? cfg.providers : buildDefaultProviders();
+      const existingList = writableProviders(cfg, buildDefaultProviders());
       const filtered = existingList.filter((p) => p.id !== id);
       removed = filtered.length !== existingList.length;
       return { ...cfg, providers: filtered };
@@ -1114,8 +1128,7 @@ export class ProviderService {
     if (!provider) {
       return { ok: false, message: `Provider "${id}" not found.` };
     }
-    if (input.expectedKind !== undefined &&
-      (input.expectedKind !== provider.kind || input.expectedBaseUrl !== provider.baseUrl)) {
+    if (endpointChanged(provider, input)) {
       return { ok: false, message: 'Provider settings changed. Reload before testing. 供应商配置已变更，请刷新后重试。' };
     }
     if (provider.kind === 'opendesign-account') {

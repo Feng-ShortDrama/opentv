@@ -29,6 +29,7 @@ import type {
   ModelModality,
   ProjectMetadata,
   ProviderConfig,
+  ProviderSaveInput,
   ProviderTestInput,
   ProviderTestResult,
   ScultaBuildResult,
@@ -676,7 +677,7 @@ export const api = {
     return unwrap<ProviderConfig[]>(data, 'providers');
   },
 
-  async upsertProvider(provider: ProviderConfig): Promise<ProviderConfig> {
+  async upsertProvider(provider: ProviderSaveInput): Promise<ProviderConfig> {
     const data = await request<unknown>('/providers', {
       method: 'POST',
       body: JSON.stringify(provider),

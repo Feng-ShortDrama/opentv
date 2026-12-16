@@ -551,9 +551,14 @@ export interface ProviderConfig {
   updatedAt?: string;
 }
 
-export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'> {
+export interface ProviderEndpointExpectation {
   expectedKind?: ProviderKind;
   expectedBaseUrl?: string;
+}
+
+export type ProviderSaveInput = Pick<ProviderConfig, 'id'> & Partial<ProviderConfig> & ProviderEndpointExpectation;
+
+export interface ProviderTestInput extends Pick<ProviderConfig, 'apiKey' | 'baseUrl'>, ProviderEndpointExpectation {
   catalogOnly?: boolean;
 }
 

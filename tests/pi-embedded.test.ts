@@ -842,7 +842,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     });
     await assert.rejects(selectAgentModel(handle.providers, 'director', controller.signal), { name: 'AbortError' });
     const beforeChange = (await handle.providers.listProviders()).find((p) => p.id === 'atlascloud')!;
-    await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url });
+    await handle.providers.upsertProvider({ id: 'atlascloud', baseUrl: url, apiKey: 'fixture-atlascloud' });
     assert.ok(!(await handle.providers.getAgentProviderApiKey(beforeChange)));
     await handle.providers.upsertProvider({ id: 'atlascloud', enabled: false });
     await handle.providers.upsertProvider({ id: 'openai-compatible', enabled: false });

@@ -32,7 +32,7 @@ import type {
   ModelModality,
   NodeType,
   ProjectMetadata,
-  ProviderConfig,
+  ProviderSaveInput,
   ProviderTestInput,
   UserSettingsConfig,
   WorkflowTemplate,
@@ -2052,7 +2052,7 @@ export async function createServer(
   });
 
   api.post('/providers', async (c) => {
-    const body = (await c.req.json()) as Partial<ProviderConfig> & { id: string };
+    const body = await c.req.json<ProviderSaveInput>();
     const provider = await providers.upsertProvider(body);
     return c.json({ provider });
   });

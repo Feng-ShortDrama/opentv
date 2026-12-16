@@ -80,6 +80,7 @@ import type {
   NodeType,
   ProjectMetadata,
   ProviderConfig,
+  ProviderSaveInput,
   StoryEntity,
   UsageAnalyticsSummary,
   UserSettingsConfig,
@@ -953,7 +954,7 @@ export interface AppState {
   deleteUserPreset: (id: string) => void;
 
   refreshProviders: () => Promise<void>;
-  saveProvider: (provider: ProviderConfig) => Promise<void>;
+  saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
   refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
