@@ -19,6 +19,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import type { ProjectAccess } from './source-access.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
 import { canvasPortMode } from '../../shared/canvas-ports.ts';
@@ -420,6 +421,15 @@ export class ProjectStore {
   onWrite?: (projectId: string) => void;
   private readonly projectLocks = new Map<string, Promise<unknown>>();
 
+  // Lists and nested services (remake, adaptation, MCP) share one store.
+  // Keep the caller's predicate local to this request, including async work.
+  private readonly readAccess = new AsyncLocalStorage<ProjectAccess>();
+
+  withProjectAccess<T>(allowed: ProjectAccess, run: () => T): T {
+    const parent = this.readAccess.getStore();
+    return this.readAccess.run(parent ? id => parent(id) && allowed(id) : allowed, run);
+  }
+
   constructor(projectsRoot?: string) {
     this.projectsRoot = path.resolve(
       projectsRoot ??
@@ -550,6 +560,8 @@ export class ProjectStore {
   }
 
   async resolveProjectRoot(projectId: string): Promise<string> {
+    const allowed = this.readAccess.getStore();
+    if (allowed && !allowed(projectId)) throw new Error(`Project not found: ${projectId}`);
     const id = sanitizeId(projectId);
     const managedPath = path.join(this.projectsRoot, id);
     if (existsSync(path.join(managedPath, 'project.json'))) {
@@ -568,17 +580,20 @@ export class ProjectStore {
     const entries = await readdir(this.projectsRoot, { withFileTypes: true });
     const projects: ProjectMetadata[] = [];
     const seenIds = new Set<string>();
+    const allowed = this.readAccess.getStore();
 
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) {
         continue;
       }
+      if (allowed && !allowed(entry.name)) continue;
       const metaPath = path.join(this.projectsRoot, entry.name, 'project.json');
       if (!existsSync(metaPath)) {
         continue;
       }
       try {
         const meta = await readProjectFile('project', metaPath);
+        if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = path.join(this.projectsRoot, entry.name);
         projects.push(meta);
         seenIds.add(meta.id);
@@ -589,11 +604,12 @@ export class ProjectStore {
 
     const linked = await this.readLinkedRecords();
     for (const record of linked) {
-      if (seenIds.has(record.id)) continue;
+      if (seenIds.has(record.id) || (allowed && !allowed(record.id))) continue;
       const metaPath = path.join(record.rootDir, 'project.json');
       if (!existsSync(metaPath)) continue;
       try {
         const meta = await readProjectFile('project', metaPath);
+        if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = record.rootDir;
         meta.linkedExternal = true;
         projects.push(meta);
@@ -763,6 +779,8 @@ export class ProjectStore {
       aspectRatio?: AspectRatio;
     } = {},
   ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
+    // A local folder has no trusted project ID to authorize before opening it.
+    if (this.readAccess.getStore()) throw new Error('Project not found');
     const resolvedDir = path.resolve(absPath);
     if (!path.isAbsolute(absPath)) {
       throw new Error('linkFolder requires an absolute directory path');

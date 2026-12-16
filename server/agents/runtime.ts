@@ -98,7 +98,8 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
+import { singleProjectInputs } from '../projects/source-access.ts';
 import {
   AcpBootstrapError,
   runAcpAdapter,
@@ -2776,7 +2777,7 @@ ${choiceHint}
         const nodeId = args.nodeId;
         const { node, canvas, job } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
           guarded: true, ...guard?.executionOptions(nodeId),
-          canAccessProject: id => id === projectId,
+          canAccessProject: singleProjectInputs(projectId),
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
           tracking: {
@@ -2806,7 +2807,7 @@ ${choiceHint}
         const { job, canvas } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
           ...parseWorkflowScope(args),
           guarded: true, ...guard?.executionOptions(),
-          canAccessProject: id => id === projectId,
+          canAccessProject: singleProjectInputs(projectId),
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
@@ -3920,7 +3921,10 @@ ${choiceHint}
             }
           } catch (err) {
             ok = false;
-            toolResult = { error: redactSecrets(err instanceof Error ? err.message : String(err)) };
+            toolResult = {
+              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+              ...(err instanceof NodeValidationError ? { code: 'node_validation_error', reason: err.code } : {}),
+            };
           }
           abortSignal.throwIfAborted();
 

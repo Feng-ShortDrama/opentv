@@ -1,3 +1,4 @@
+import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -72,7 +73,7 @@ import {
   prepareAudioModelUpdate,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
-import { CanvasRevisionConflictError, isCanonicalProjectId, type ProjectStore } from '../projects/store.ts';
+import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import {
   resolveTrackingBillingRoute,
   type TrackingCaller,
@@ -244,8 +245,6 @@ export interface ProviderGatewayLike extends AudioModelSource {
     costUsd?: number;
   }>;
 }
-
-type ProjectAccess = (id: string) => boolean;
 
 export interface RunNodeOptions extends ExecutionOptions {
   confirmedVideoOrderId?: string;
@@ -1252,13 +1251,6 @@ export class WorkflowExecutor {
       .filter((s): s is string => Boolean(s));
   }
 
-  private resolveInputAsset(owner: string, relativePath: string, canAccessProject?: ProjectAccess) {
-    if (!isCanonicalProjectId(owner) || (canAccessProject && !canAccessProject(owner))) {
-      throw new Error('Asset not found');
-    }
-    return this.store.resolveAssetAbsolutePath(owner, relativePath);
-  }
-
   private async resolveConsistencyContext(
     project: ProjectMetadata,
     canvas: CanvasDocument,
@@ -1288,7 +1280,7 @@ export class WorkflowExecutor {
       if (!relativePath) return;
       const displayLabel = label?.trim() || path.basename(relativePath);
       try {
-        const abs = await this.resolveInputAsset(owner, relativePath, canAccessProject);
+        const abs = await resolveInputAsset(this.store, owner, relativePath, canAccessProject);
         if (!existsSync(abs)) {
           missingRef = true;
           missingMediaItems.push({
@@ -1304,14 +1296,14 @@ export class WorkflowExecutor {
           refImagePaths.push(abs);
           pathMeta.set(abs, { label: displayLabel, relativePath });
         }
-      } catch {
+      } catch (error) {
         missingRef = true;
         missingMediaItems.push({
           absPath: relativePath,
           kind: 'image',
           label: displayLabel,
           relativePath,
-          forcedReason: 'unreadable',
+          forcedReason: unresolvedInputReason(error),
         });
       }
     };
@@ -1567,8 +1559,8 @@ export class WorkflowExecutor {
     for (const entry of imageEntries) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
-        const abs = await this.resolveInputAsset(
-          entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
+        const abs = await resolveInputAsset(
+          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
           missingDirectImages.push({
@@ -1587,13 +1579,13 @@ export class WorkflowExecutor {
           targetHandle: entry.targetHandle,
           orderIdx: entry.orderIdx,
         });
-      } catch {
+      } catch (error) {
         missingDirectImages.push({
           absPath: entry.ref.relativePath,
           kind: 'image',
           label: displayLabel,
           relativePath: entry.ref.relativePath,
-          forcedReason: 'unreadable',
+          forcedReason: unresolvedInputReason(error),
         });
       }
     }
@@ -1621,8 +1613,8 @@ export class WorkflowExecutor {
     for (const entry of videoAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
-        const abs = await this.resolveInputAsset(
-          entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
+        const abs = await resolveInputAsset(
+          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
           missingVideos.push({
@@ -1646,13 +1638,13 @@ export class WorkflowExecutor {
           path: abs,
           durationSec: clipDuration,
         });
-      } catch {
+      } catch (error) {
         missingVideos.push({
           absPath: entry.ref.relativePath,
           kind: 'video',
           label: displayLabel,
           relativePath: entry.ref.relativePath,
-          forcedReason: 'unreadable',
+          forcedReason: unresolvedInputReason(error),
         });
       }
     }
@@ -1722,8 +1714,8 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       if (omittedAudio.has(entry.node.id)) continue;
       try {
-        const abs = await this.resolveInputAsset(
-          entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
+        const abs = await resolveInputAsset(
+          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
           missingAudios.push({
@@ -1755,13 +1747,13 @@ export class WorkflowExecutor {
           ...(clipIndex !== undefined ? { clipIndex } : {}),
           volume: role === 'bgm' ? 0.25 : 1.0,
         });
-      } catch {
+      } catch (error) {
         missingAudios.push({
           absPath: entry.ref.relativePath,
           kind: 'audio',
           label: displayLabel,
           relativePath: entry.ref.relativePath,
-          forcedReason: 'unreadable',
+          forcedReason: unresolvedInputReason(error),
         });
       }
     }
@@ -2374,7 +2366,7 @@ export class WorkflowExecutor {
     }
 
     const reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
-      ? await captureRunInputs(this.store, project, canvas, effectiveNode).catch(() => undefined)
+      ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject).catch(() => undefined)
       : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
     const nodeExecKey = this.nodeExecutionKey(project.id, canvas.id, nodeId);
@@ -3305,14 +3297,14 @@ export class WorkflowExecutor {
       const nextTakes = [...(latestNode.data.takeHistory ?? []), ...extraTakes, take];
       if (updatePatch.outputAssets?.length) {
         const inputs = reviewInputs ? reviewFingerprint(reviewInputs, submittedVideoSpec) : undefined;
-        const fingerprints = await takeFingerprints(this.store, project.id, inputs, updatePatch.outputAssets)
+        const fingerprints = await takeFingerprints(this.store, project.id, inputs, updatePatch.outputAssets, options.canAccessProject)
           .catch(() => undefined);
         if (fingerprints) Object.assign(take, fingerprints);
         // Older takes have no digest. Backfill only the active comparison, never the full history.
         const index = latestNode.data.activeTakeIndex ?? (latestNode.data.takeHistory?.length ?? 0) - 1;
         const prior = latestNode.data.takeHistory?.[index];
         if (take.outputDigest && prior?.outputAssets?.length && !prior.outputDigest) {
-          const previous = await takeFingerprints(this.store, project.id, undefined, prior.outputAssets)
+          const previous = await takeFingerprints(this.store, project.id, undefined, prior.outputAssets, options.canAccessProject)
             .catch(() => undefined);
           if (previous) nextTakes[index] = { ...prior, outputDigest: previous.outputDigest };
         }
@@ -3494,6 +3486,7 @@ export class WorkflowExecutor {
     takeIndex: number,
     expectedRevision?: string,
     selectionSeq?: number,
+    canAccessProject?: ProjectAccess,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; ignored?: boolean }> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
     const seqKey = this.nodeExecutionKey(projectId, canvas.id, nodeId);
@@ -3538,7 +3531,7 @@ export class WorkflowExecutor {
         }
         const enrichedOutputs = await enrichAssetRefsWithDimensions(
           {
-            resolveAssetAbsolutePath: (pid, rel) => this.store.resolveAssetAbsolutePath(pid, rel),
+            resolveAssetAbsolutePath: (pid, rel) => resolveInputAsset(this.store, pid, rel, canAccessProject),
             probeVideoDimensions: async (absPath) => {
               const probe = await ffmpegMedia.probeMedia(absPath);
               return probe.width > 0 && probe.height > 0
