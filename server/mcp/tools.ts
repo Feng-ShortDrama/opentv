@@ -7,6 +7,7 @@ import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
+import { healthVersion } from '../diagnostics.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
@@ -136,6 +137,10 @@ function openExternalBrowserDetached(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function mcpServerInfo() {
+  return { name: 'opentv', version: healthVersion() };
 }
 
 export const OPENTV_MCP_INSTRUCTIONS =
@@ -1085,8 +1090,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       return {
         ok: true,
         server: {
-          name: 'opentv',
-          version: '0.1.0',
+          ...mcpServerInfo(),
           nodeVersion: process.version,
           platform: process.platform,
         },
@@ -3833,10 +3837,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
 
 export function createOpenTvMcpServer(deps: McpDeps): McpServer {
   const server = new McpServer(
-    {
-      name: 'opentv',
-      version: '0.1.0',
-    },
+    mcpServerInfo(),
     {
       capabilities: {
         tools: {},

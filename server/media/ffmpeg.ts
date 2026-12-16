@@ -28,6 +28,8 @@ export interface MediaToolStatus {
 
 export interface MediaProbeResult {
   durationSec: number;
+  /** The container can outlast the picture (for example, a longer audio track). */
+  videoDurationSec?: number;
   width: number;
   height: number;
   hasAudio: boolean;
@@ -76,6 +78,8 @@ export interface StitchOptions {
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
   clips: StitchClipInput[];
+  /** Input probes collected for automatic captions during this stitch only. */
+  sourceProbes?: ReadonlyMap<string, MediaProbeResult>;
   audioTracks?: StitchAudioInput[];
   outputPath: string;
   width?: number;
@@ -156,6 +160,44 @@ export function buildSrtFromShots(
     cursor += dur;
   }
   return buildSrtFromCues(cues);
+}
+
+export async function buildEditorSrt(
+  shots: Parameters<typeof buildSrtFromShots>[0],
+  clips: StitchClipInput[],
+  signal?: AbortSignal,
+  sourceProbes = new Map<string, MediaProbeResult>(),
+): Promise<string> {
+  const durations: number[] = [];
+  for (const [index, clip] of clips.entries()) {
+    signal?.throwIfAborted();
+    if (clip.durationSec && clip.durationSec > 0) {
+      durations.push(clip.durationSec);
+    } else if (IMAGE_EXTENSIONS.has(path.extname(clip.path).toLowerCase())) {
+      durations.push(3);
+    } else {
+      const file = path.resolve(clip.path);
+      let probe = sourceProbes.get(file);
+      if (!probe) {
+        try {
+          probe = await ffmpegMedia.probeMedia(file, signal);
+        } catch {
+          // A transient failure here must not mask cancellation or skip the renderer's own checks.
+          signal?.throwIfAborted();
+        }
+      }
+      const measured = probe?.videoDurationSec ?? probe?.durationSec;
+      if (probe && measured && measured > 0) {
+        sourceProbes.set(file, probe);
+        durations.push(measured);
+      } else {
+        const fallback = shots[index]?.durationSec;
+        if (!fallback || fallback <= 0) throw new Error(`Cannot determine duration for subtitle clip ${index + 1}`);
+        durations.push(fallback);
+      }
+    }
+  }
+  return buildSrtFromShots(shots, durations);
 }
 
 let cachedBinaryPaths: { ffmpeg?: string; ffprobe?: string } | null = null;
@@ -260,8 +302,10 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
       ? Number(rawDuration.toFixed(3))
       : 0;
 
+  const videoDurationSec = Number(videoStream?.duration);
   return {
     durationSec,
+    ...(Number.isFinite(videoDurationSec) && videoDurationSec > 0 ? { videoDurationSec } : {}),
     width: videoStream?.width ?? 0,
     height: videoStream?.height ?? 0,
     hasAudio: Boolean(audioStream),
@@ -393,19 +437,45 @@ function wrapCaption(line: string, maxUnits: number) {
   return lines.join('\n');
 }
 
-function captionCues(srt: string, maxUnits: number) {
-  const millis = (stamp: string) => {
-    const [h, m, s] = stamp.replace(',', '.').split(':').map(Number);
-    return Math.round((h * 3600 + m * 60 + s) * 1000);
-  };
-  return srt.trim().replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/).map(block => {
+const SRT_TIMING = /^(\d+:\d\d:\d\d[,.]\d+)\s*-->\s*(\d+:\d\d:\d\d[,.]\d+)/;
+
+function millis(stamp: string) {
+  const [h, m, s] = stamp.replace(',', '.').split(':').map(Number);
+  return Math.round((h * 3600 + m * 60 + s) * 1000);
+}
+
+function srtBlocks(srt: string) {
+  return srt.trim().replace(/\r\n?/g, '\n').split(/\n(?:[ \t]*\n)+/).map(block => {
     const lines = block.trim().split('\n');
-    if (/^\d+$/.test(lines[0].trim())) lines.shift();
-    const match = /^(\d+:\d\d:\d\d[,.]\d+)\s*-->\s*(\d+:\d\d:\d\d[,.]\d+)/.exec(lines.shift()?.trim() ?? '');
-    const text = lines.map(line => wrapCaption(line.replace(/<\/?(?:i|b|u|font)\b[^>]*>/gi, '').trim(), maxUnits)).join('\n').trim();
-    if (!match || !text) throw new Error('Invalid SRT subtitle cue');
-    const start = millis(match[1]);
-    const end = millis(match[2]);
+    const index = /^\d+$/.test(lines[0].trim()) ? 1 : 0;
+    const timing = lines[index]?.trim().match(SRT_TIMING);
+    return { lines, index, timing };
+  });
+}
+
+// Clamp after cue minimums and transitions, before writing either the sidecar or the movie.
+// Keep supplied SRT styling instead of re-wrapping it for display.
+function limitSrtToVideo(srt: string, durationSec: number): string {
+  const limit = Math.floor(durationSec * 1000);
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Cannot determine video duration for subtitles');
+  return srtBlocks(srt).flatMap(({ lines, index, timing }) => {
+    if (timing) {
+      if (millis(timing[1]) >= limit) return [];
+      if (millis(timing[2]) > limit) {
+        lines[index] = lines[index].replace(timing[2], formatSrtTimestamp(limit / 1000));
+      }
+    }
+    return [lines.join('\n')];
+  }).join('\n\n');
+}
+
+function captionCues(srt: string, maxUnits: number) {
+  return srtBlocks(srt).map(({ lines, index, timing }) => {
+    const text = lines.slice(index + 1)
+      .map(line => wrapCaption(line.replace(/<\/?(?:i|b|u|font)\b[^>]*>/gi, '').trim(), maxUnits)).join('\n').trim();
+    if (!timing || !text) throw new Error('Invalid SRT subtitle cue');
+    const start = millis(timing[1]);
+    const end = millis(timing[2]);
     if (!Number.isSafeInteger(end) || end <= start) throw new Error('Invalid SRT subtitle time');
     return { start, end, text };
   });
@@ -594,7 +664,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         continue;
       }
 
-      const probe = await probeMedia(absClipPath, options.signal);
+      const probe = options.sourceProbes?.get(absClipPath) ?? await probeMedia(absClipPath, options.signal);
       if (!probe.hasVideo) {
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }
@@ -813,18 +883,22 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       (a) => a.muted !== true && existsSync(a.path),
     );
     const hasExtraAudio = audioTracks.length > 0;
-    const resolvedSrt =
+    const requestedSrt =
       options.subtitlesSrt?.trim() ||
       (options.subtitles?.length ? buildSrtFromCues(options.subtitles) : '');
-    const hasSubtitles = resolvedSrt.length > 0;
+    const stitchedProbe = requestedSrt || hasExtraAudio
+      ? await probeMedia(stitchedVideoPath, options.signal)
+      : undefined;
+    const resolvedSrt = requestedSrt && stitchedProbe
+      ? limitSrtToVideo(requestedSrt, stitchedProbe.videoDurationSec ?? stitchedProbe.durationSec)
+      : '';
 
     let currentVideoPath = stitchedVideoPath;
     let savedSrtPath: string | undefined;
 
     if (hasExtraAudio) {
       const mixedPath = path.join(tempDir, 'mixed.mp4');
-      const stitchedProbe = await probeMedia(stitchedVideoPath, options.signal);
-      const totalVideoDur = Math.max(1, stitchedProbe.durationSec || 5);
+      const totalVideoDur = Math.max(1, stitchedProbe?.durationSec || 5);
 
       const mixArgs: string[] = ['-y', '-i', stitchedVideoPath];
       const filterParts: string[] = [];
@@ -898,7 +972,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
     options.signal?.throwIfAborted();
     options.onProgress?.(85);
-    if (hasSubtitles && resolvedSrt) {
+    if (resolvedSrt) {
       await writeFile(srtPath, resolvedSrt, 'utf8');
       const sidecarSrtPath = options.outputPath.replace(/\.mp4$/i, '.srt');
       if (sidecarSrtPath !== options.outputPath) {
