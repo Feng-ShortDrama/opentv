@@ -57,6 +57,7 @@ import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
 import { useAppStore } from '../../store/useAppStore';
 import { FEATURED_CANVAS_CASES, remixMetaLine } from '../../data/featuredCases';
 import { defaultProjectCover } from '../home/CardCover';
+import { PillRail } from '../home/PillRail';
 import { RecentProjectTrack } from '../home/RecentProjects';
 import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
 import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
@@ -1763,42 +1764,18 @@ export function AdaptStudio() {
               )}
 
               {sourceTab === 'story' && (
-                <>
-                  <textarea
-                    ref={storyRef}
-                    className="adp-story-text"
-                    value={storyText}
-                    disabled={busy}
-                    onChange={(e) => { setStoryText(e.target.value); setAnalyzeError(null); }}
-                    placeholder={t.storyHint}
-                    aria-label={t.storyBody}
-                    aria-describedby="adp-source-status"
-                    aria-invalid={storyLength > max}
-                    data-testid="adapt-story-input"
-                  />
-                  {!storyText && !storyTitle && (
-                    <div className="adp-chip-row">
-                      <span className="adp-note">{t.example}</span>
-                      {t.demos.map((demo) => (
-                        <Button
-                          key={demo.title}
-                          type="button"
-                          variant="plain"
-                          className="adp-chip"
-                          disabled={busy}
-                          onClick={() => {
-                            setStoryTitle(demo.title);
-                            setStoryText(demo.text);
-                            focusComposerExample(storyRef.current);
-                            setAnalyzeError(null);
-                          }}
-                        >
-                          {demo.label}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                </>
+                <textarea
+                  ref={storyRef}
+                  className="adp-story-text"
+                  value={storyText}
+                  disabled={busy}
+                  onChange={(e) => { setStoryText(e.target.value); setAnalyzeError(null); }}
+                  placeholder={t.storyHint}
+                  aria-label={t.storyBody}
+                  aria-describedby="adp-source-status"
+                  aria-invalid={storyLength > max}
+                  data-testid="adapt-story-input"
+                />
               )}
 
               {sourceTab === 'sample' &&
@@ -1949,6 +1926,33 @@ export function AdaptStudio() {
                 </div>
               )}
             </div>
+
+            {sourceTab === 'story' && (
+              <PillRail>
+                <span className="adp-note">{t.example}</span>
+                {t.demos.map((demo) => {
+                  const selected = storyTitle === demo.title && storyText === demo.text;
+                  return (
+                    <Button
+                      key={demo.title}
+                      type="button"
+                      variant="plain"
+                      className={`otv-composer-query-pill${selected ? ' active' : ''}`}
+                      aria-pressed={selected}
+                      disabled={busy}
+                      onClick={() => {
+                        setStoryTitle(demo.title);
+                        setStoryText(demo.text);
+                        focusComposerExample(storyRef.current, !selected);
+                        setAnalyzeError(null);
+                      }}
+                    >
+                      <span>{demo.label}</span>
+                    </Button>
+                  );
+                })}
+              </PillRail>
+            )}
           </div>
         </section>
 

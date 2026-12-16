@@ -31,7 +31,7 @@
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-focus) 12%, transparent), var(--otv-shadow-sm);
 }
 
-.otv-home-view .otv-composer-query-pill.active {
+.otv-home-shell .otv-composer-query-pill.active {
   background: color-mix(in srgb, var(--otv-focus) 15%, var(--otv-surface-2));
   color: var(--otv-text-1);
 }
@@ -144,7 +144,8 @@
   .otv-hero-card:enabled:active .otv-hero-plus-tile > svg,
   .otv-hero-card:enabled:active .otv-hero-folder-icon,
   .adp-starters .otv-featured-poster:enabled:active .otv-featured-use,
-  .otv-home-view :is(.otv-composer-query-pill, .otv-featured-use, .otv-composer-settings-btn):enabled:active {
+  .otv-home-shell .otv-composer-query-pill:enabled:active,
+  .otv-home-view :is(.otv-featured-use, .otv-composer-settings-btn):enabled:active {
     scale: 0.96;
   }
 
@@ -152,7 +153,8 @@
     transition: border-color 140ms ease, background-color 140ms ease, box-shadow 200ms var(--home-ease);
   }
 
-  .otv-home-view :is(.otv-composer-query-pill, .otv-composer-settings-btn) {
+  .otv-home-shell .otv-composer-query-pill,
+  .otv-home-view .otv-composer-settings-btn {
     transition: scale 150ms var(--home-ease), color 140ms ease, background-color 140ms ease;
   }
 
