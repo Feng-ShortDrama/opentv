@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { emitEvent } from '../events.ts';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { MissingProviderCredentialsError, VideoRecoveryAccessError } from './errors.ts';
@@ -1338,6 +1339,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       void getAccountStatus(true, options?.accountScope)
         .then((after) => {
           if (after.signedIn) {
+            emitEvent({ type: 'account:updated' });
             finishOnce('success');
           } else {
             finishOnce('failure', 'credentials_not_persisted');

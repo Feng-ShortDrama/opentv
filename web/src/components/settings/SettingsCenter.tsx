@@ -32,7 +32,7 @@ import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
-import { modelKey, pinnedKey } from '../../platform/models';
+import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { showAccountAction, showPricing, planLabel, useAppStore, type SettingsSection, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import {
@@ -176,6 +176,7 @@ export function SettingsCenter() {
   const defaults = useAppStore((s) => s.modelDefaults);
   const localAgents = useAppStore((s) => s.localAgents);
   const models = useAppStore((s) => s.models);
+  const providers = useAppStore((s) => s.providers);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
   const userSettings = useAppStore((s) => s.userSettings);
 
@@ -228,20 +229,10 @@ export function SettingsCenter() {
     schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
-  const modelsByModality = useMemo(() => {
-    const map: Record<ModelModality, typeof models> = {
-      text: [],
-      image: [],
-      video: [],
-      audio: [],
-    };
-    for (const m of models) {
-      if (m.modality in map) {
-        map[m.modality].push(m);
-      }
-    }
-    return map;
-  }, [models]);
+  const modelsByModality = useMemo(
+    () => defaultModelChoices(models, standalone ? providers : undefined),
+    [models, providers, standalone],
+  );
 
   const handleAccountLogin = async () => {
     setAccountBusy(true);
@@ -864,9 +855,7 @@ export function SettingsCenter() {
               </div>
 
               {modalityRows.map((row) => {
-                const list = [...modelsByModality[row.id]].sort(
-                  (a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)),
-                );
+                const list = modelsByModality[row.id];
                 const saved = userSettings.defaultModels?.[row.id];
                 const currentVal = defaults[row.id] ?? (standalone ? pinnedKey(row.id, saved) : undefined) ?? saved ?? '';
                 const savedUnavailable = !!currentVal && !list.some(m => modelKey(m) === currentVal && isModelAvailable(m));
@@ -879,20 +868,19 @@ export function SettingsCenter() {
                     <SelectDropdown
                       size="sm"
                       placement="bottom-end"
-                      style={{ minWidth: 200, maxWidth: 260 }}
-                      value={savedUnavailable ? "" : currentVal}
+                      style={{ minWidth: 200, maxWidth: 300 }}
+                      value={savedUnavailable ? '' : currentVal}
+                      searchableModel={{
+                        defaultId: currentVal,
+                        historyKey: `settings-default-${row.id}`,
+                        collapseUnavailable: true,
+                      }}
                       placeholder={
                         !list.some(isModelAvailable)
-                          ? isZh
-                            ? '暂无可用模型'
-                            : 'No available models'
+                          ? isZh ? '暂无可用模型' : 'No available models'
                           : savedUnavailable
-                            ? isZh
-                              ? '当前默认不可用，请重新选择'
-                              : 'Default unavailable — select one'
-                            : isZh
-                              ? '暂无可用模型'
-                              : 'No available models'
+                            ? isZh ? '当前默认不可用，请重新选择' : 'Default unavailable — select one'
+                            : isZh ? '选择模型' : 'Select a model'
                       }
                       testId={`default-model-${row.id}`}
                       ariaLabel={isZh ? row.titleZh : row.titleEn}
@@ -901,28 +889,18 @@ export function SettingsCenter() {
                         if (!model || !(await setDefaultModel(model))) return;
                         pushToast(t.app.defaultModelSaved, 'success');
                       }}
-                      options={
-                        list.length === 0
-                          ? [{ value: currentVal, label: currentVal || '—', disabled: !currentVal }]
-                          : list.map((m) => {
-                              const available = isModelAvailable(m);
-                              const unavailableTag = !available
-                                ? isZh
-                                  ? m.disabledReason
-                                    ? ` · 不可用（${m.disabledReason}）`
-                                    : ' · 不可用'
-                                  : m.disabledReason
-                                    ? ` · Unavailable (${m.disabledReason})`
-                                    : ' · Unavailable'
-                                : '';
-                              return {
-                                value: modelKey(m),
-                                disabled: !available,
-                                icon: <ModelAvatar modelId={m.id} providerId={m.providerId} size="xs" />,
-                                label: `${m.displayName || m.name} (${m.providerId})${unavailableTag}`,
-                              };
-                            })
-                      }
+                      options={list.map((m) => {
+                        const available = isModelAvailable(m);
+                        const source = m.providerKind === 'opendesign-account' ? 'OpenDesign' : m.providerId;
+                        const reason = m.disabledReason || m.unavailableReason;
+                        const status = available ? '' : isZh ? ' · 不可用' : ' · Unavailable';
+                        return {
+                          value: modelKey(m),
+                          disabled: !available,
+                          icon: <ModelAvatar modelId={m.id} providerId={m.providerId} size="xs" />,
+                          label: `${m.displayName || m.name} (${source})${status}${!available && reason ? ` (${reason})` : ''}`,
+                        };
+                      })}
                     />
                   </div>
                 );
