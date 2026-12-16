@@ -956,8 +956,9 @@ test('keyless signed-out pickers retain native text models and recover from a st
   await page.click('[data-testid="agent-composer-model-picker"]');
   await page.waitForSelector('.otv-picker-popover [data-picker-model="newer"]', { visible: true });
   assert.deepEqual(sent, ['quick']);
-  await page.click('.otv-picker-popover [data-picker-agent="opentv-native"]');
-  await page.click(`.otv-picker-popover [data-picker-model="${native}"]`);
+  // The refreshed catalog can move the popover between visibility and click.
+  await page.locator('.otv-picker-popover [data-picker-agent="opentv-native"]').click();
+  await page.locator(`.otv-picker-popover [data-picker-model="${native}"]`).click();
   await page.waitForSelector(`[data-testid="agent-composer-model-picker"][data-value="${native}"]:enabled`);
 
   await page.waitForSelector('.react-flow__pane');
