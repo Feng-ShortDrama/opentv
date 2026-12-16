@@ -33,7 +33,7 @@ async function fourShots(t: TestContext) {
   });
   t.after(async () => {
     await studio.close();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
   });
 
   const { app, providers, store } = studio;
@@ -215,7 +215,7 @@ test('four-shot review never silently adds a fourth request when the reusable ta
 test('OPEND-7140 browser walks through all four shots and can cancel and recheck', async t => {
   const executablePath = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires Chrome and built web/dist');
-  const { studio, original, imageCalls, videoCalls, zeroDispatch } = await fourShots(t);
+  const { studio, original, imageCalls, videoCalls, zeroDispatch, read } = await fourShots(t);
   const { url } = await studio.listen(0, '127.0.0.1');
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
   try {
@@ -249,7 +249,12 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
     assert.equal(await disabled(), false);
     await click(submit);
     await page.waitForFunction(() => !document.querySelector('[data-testid="run-review"]'));
-    for (let i = 0; i < 70 && imageCalls.length + videoCalls.length < 3; i++) await new Promise(r => setTimeout(r, 100));
+    // Dispatch precedes file probing and persistence. Wait for the terminal workflow before teardown.
+    const completed = () => studio.executor.listJobs(original.projectId)
+      .some(job => job.kind === 'workflow' && job.status === 'completed');
+    for (let i = 0; i < 120 && !completed(); i++) await new Promise(r => setTimeout(r, 100));
+    assert.ok(completed());
+    assert.ok((await read()).nodes.every(n => n.data.status === 'completed'));
     assert.equal(imageCalls.length, 2);
     assert.equal(videoCalls.length, 1);
   } finally { await browser.close(); }
