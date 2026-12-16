@@ -20,7 +20,7 @@
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign 的 YouTube 频道" /></a>
 </p>
 
-<p align="center"><a href="#quick-start">快速开始</a> · <a href="#agent-wall">支持的 Agent</a> · <a href="#showcase">短剧与漫剧案例</a> · <a href="#features">核心能力</a> · <a href="#publish-monetize">全球平台与路线图</a> · <a href="#technical-guide">接入与 MCP</a> · <a href="#community">社区共建</a></p>
+<p align="center"><a href="#workspace">工作台</a> · <a href="#quick-start">快速开始</a> · <a href="#agent-wall">支持的 Agent</a> · <a href="#showcase">短剧与漫剧案例</a> · <a href="#features">核心能力</a> · <a href="#publish-monetize">全球平台与路线图</a> · <a href="#technical-guide">接入与 MCP</a> · <a href="#community">社区共建</a></p>
 
 <div align="center">
 
@@ -36,6 +36,56 @@
 - 🎬 **210+ 一键复刻爆款工作流。** 内置 210+ 套短剧、漫剧、数字人口型广告与同镜对比模板，几分钟完成换角色、换画风、换音色与多语种改版。
 - 🌍 **制作一部剧，全球分发赚钱：** 🎨 制作 → 🗣️ 多语种本地化 → 💰 全球变现。自由混搭 **MiniMax H3**、**HappyWan**、**MAGI-2** 与 **Nano Banana 3** 以 1/10 成本完成成片，同一套分镜画布一键切换英/日/韩/西语配音、口型同步与字幕，同步分发到 **ReelShort、DramaBox、PineDrama、红果短剧、BUMP、Vigloo、TikTok 与 Instagram Reels**，一部剧赚遍全球高收入市场。
 - 💻 **本地优先，不限并发。** 透明本地目录 + 原生 Electron 桌面端，支持 **100% 免登录 BYOK**（631+ 模型），或一键登录 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_zh)** 统一调用前沿语言模型与多模态模型。
+
+<a id="workspace"></a>
+
+## 🎛️ OpenDesign TV 创作工作台
+
+<details open>
+<summary><strong>界面预览（7 张）</strong></summary>
+
+<table width="100%">
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/workspace.zh-CN.webp"><img src="docs/assets/readme/workspace.zh-CN.webp" width="100%" alt="OpenDesign TV 画布左侧是角色和服装参考，中间是场景与分镜，右侧是两个视频镜头和 AI 导演助手"></a><br>
+<strong>创作画布</strong>（节选自 Zeno 的 MV 模板<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">《UnTouchable》</a>）
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/director-3d.zh-CN.webp"><img src="docs/assets/readme/studio/director-3d.zh-CN.webp" width="100%" alt="在轨道站布景中安排三个角色的站位，选择低机位并调整画幅和焦距"></a><br>
+<strong>3D 导演台</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.zh-CN.webp"><img src="docs/assets/readme/studio/editor.zh-CN.webp" width="100%" alt="在时间线上调整镜头顺序和时长，预览剪辑效果"></a><br>
+<strong>剪辑工作台</strong>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/home.zh-CN.webp"><img src="docs/assets/readme/studio/home.zh-CN.webp" width="100%" alt="新建画布、导入本地文件或从精选模板开始创作"></a><br>
+<strong>创作首页</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/adapt.zh-CN.webp"><img src="docs/assets/readme/studio/adapt.zh-CN.webp" width="100%" alt="从视频链接、故事、样片或本地视频开始改编"></a><br>
+<strong>短剧改编</strong>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/media.zh-CN.webp"><img src="docs/assets/readme/studio/media.zh-CN.webp" width="100%" alt="《UnTouchable》的 8 张参考图和 2 段视频素材"></a><br>
+<strong>项目素材</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/export.zh-CN.webp"><img src="docs/assets/readme/studio/export.zh-CN.webp" width="100%" alt="预览视频并设置导出格式、分辨率和帧率"></a><br>
+<strong>导出与分享</strong>
+</td>
+</tr>
+</table>
+
+</details>
 
 <a id="quick-start"></a> <a id="快速开始"></a>
 

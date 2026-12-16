@@ -102,7 +102,7 @@ function useWallet() {
   const toast = useAppStore(s => s.pushToast);
   const locale = useAppStore(s => s.locale);
   const t = pricingText(locale);
-  const enabled = canOpenPricingPage(standalone);
+  const enabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled) && canOpenPricingPage(standalone);
   const signedIn = preview ? !guestPreview : !!account?.signedIn;
   const workspaceConfirmationRequired = !preview && Boolean(account?.workspaceConfirmationRequired);
   const scope = signedIn ? account?.accountScope : undefined;

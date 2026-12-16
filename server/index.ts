@@ -1,3 +1,6 @@
+import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
+import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
+import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -86,10 +89,11 @@ import {
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
 import {
+  buildEditorSrt,
   buildSrtFromCues,
-  buildSrtFromShots,
   ffmpegMedia,
   getMediaToolStatus,
+  type MediaProbeResult,
   type StitchAudioInput,
   type StitchClipInput,
   type SubtitleCue,
@@ -122,10 +126,9 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from './providers/h3-install.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
   runLocalH3Doctor,
   verifyLocalH3Engine,
 } from './providers/local-video.ts';
@@ -197,6 +200,9 @@ export interface ServerOptions {
   // Standalone owns the entire local store. A hosted adapter must supply
   // authorization before sharing a backend between users.
   canAccessProject?: (request: Request, projectId: string) => boolean;
+  // Hosted browser origins, e.g. ['https://studio.example']. When omitted,
+  // the gateway must strip client forwarding headers and set its public authority.
+  trustedOrigins?: readonly string[];
   // Resolve both IDs from an authenticated host session. Missing identity
   // hides private libraries, including unowned standalone data.
   getUserDataScope?: (request: Request) => UserDataScope | undefined;
@@ -210,6 +216,7 @@ export interface ServerOptions {
   enableWatcher?: boolean;
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
+  runtimeConfig?: RuntimeConfigStore;
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
@@ -294,76 +301,6 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
   };
 }
 
-function isJsonRequest(req: Request): boolean {
-  const ct = req.headers.get('content-type') || '';
-  return ct.toLowerCase().includes('application/json');
-}
-
-function isLoopbackHostName(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
-}
-
-function isLoopbackRemoteAddress(address: unknown): boolean {
-  if (typeof address !== 'string') return false;
-  const normalized = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (normalized === '::1' || normalized === '127.0.0.1' || normalized === '::ffff:127.0.0.1') {
-    return true;
-  }
-  const ipv4 = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
-  const parts = ipv4.split('.');
-  return (
-    parts.length === 4 &&
-    parts[0] === '127' &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  );
-}
-
-function readPeerRemoteAddress(c: Context): string | undefined {
-  const env = c.env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined;
-  const addr = env?.incoming?.socket?.remoteAddress;
-  return typeof addr === 'string' ? addr : undefined;
-}
-
-function checkLoopbackMutationGuard(
-  c: Context,
-  requireJson: boolean,
-): { ok: true } | { ok: false; status: 403 | 415; error: string } {
-  const req = c.req.raw;
-  if (!isLoopbackRemoteAddress(readPeerRemoteAddress(c))) {
-    return { ok: false, status: 403, error: 'Forbidden: loopback peer address required' };
-  }
-  const hostHeader = req.headers.get('host')?.trim();
-  if (hostHeader) {
-    try {
-      const hostname = new URL(`http://${hostHeader}`).hostname;
-      if (!isLoopbackHostName(hostname)) {
-        return { ok: false, status: 403, error: 'Forbidden: non-loopback Host header' };
-      }
-    } catch {
-      return { ok: false, status: 403, error: 'Forbidden: invalid Host header' };
-    }
-  }
-  const originHeader = req.headers.get('origin')?.trim();
-  if (originHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      if (
-        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-        !isLoopbackHostName(parsed.hostname)
-      ) {
-        return { ok: false, status: 403, error: 'Forbidden: cross-origin mutation rejected' };
-      }
-    } catch {
-      return { ok: false, status: 403, error: 'Forbidden: invalid Origin header' };
-    }
-  }
-  if (requireJson && !isJsonRequest(req)) {
-    return { ok: false, status: 415, error: 'Content-Type must be application/json' };
-  }
-  return { ok: true };
-}
-
 function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
   width: number;
   height: number;
@@ -399,10 +336,13 @@ export async function createServer(
   const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
   await store.ensureRoot();
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
+  const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
+  const config = () => runtime?.current() ?? defaultRuntimeConfig;
   const skillStore =
     options.skillStore ??
     new SkillStore({
       ...options.skills,
+      ...(runtime && { hostedCatalogEnabled: () => runtime.current().featureFlags.hostedSkillsCatalogEnabled }),
       ...(options.canAccessProject ? { includeCustom: false } : {}),
     });
 
@@ -489,6 +429,8 @@ export async function createServer(
   });
 
   const app = new Hono();
+  // Also covers /api/opentv and the independently mounted billing and remake routes.
+  app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
   const diagnosticsRecorder = new DiagnosticsRecorder(150);
 
@@ -826,14 +768,13 @@ export async function createServer(
   });
 
   api.post('/projects/import', (c, next) => bodyLimit({
-    maxSize: MAX_ARCHIVE_BYTES + (c.req.header('content-type')?.includes('multipart/form-data') ? 1024 * 1024 : 0),
+    maxSize: MAX_ARCHIVE_BYTES + (mediaType(c.req.raw) === 'multipart/form-data' ? 1024 * 1024 : 0),
     onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
   })(c, next), async (c) => {
-    const contentType = c.req.header('content-type') || '';
     let buffer: Buffer;
     let customName: string | undefined;
 
-    if (contentType.includes('multipart/form-data')) {
+    if (mediaType(c.req.raw) === 'multipart/form-data') {
       const form = await c.req.formData();
       const fileEntry = form.get('file');
       if (!fileEntry || typeof fileEntry === 'string') {
@@ -1339,7 +1280,7 @@ export async function createServer(
     let canvasId: string | undefined;
     let nodeId: string | undefined;
 
-    if (contentType.includes('multipart/form-data')) {
+    if (mediaType(c.req.raw) === 'multipart/form-data') {
       const form = await c.req.formData();
       const fileEntry = form.get('file');
       if (!fileEntry || typeof fileEntry === 'string') {
@@ -1374,7 +1315,7 @@ export async function createServer(
           }
         }
       }
-    } else if (contentType.includes('application/json')) {
+    } else if (mediaType(c.req.raw) === 'application/json') {
       const body = (await c.req.json()) as {
         filename?: string;
         name?: string;
@@ -1555,8 +1496,10 @@ export async function createServer(
       });
     }
 
-    const nodeStream = createReadStream(absPath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
+    const webStream = c.req.method === 'HEAD'
+      ? null
+      : Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>;
     return new Response(webStream, {
       status: 200,
       headers: {
@@ -1838,6 +1781,7 @@ export async function createServer(
       const stitchStartedMs = Date.now();
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
+      const sourceProbes = new Map<string, MediaProbeResult>();
       let resolvedSrt = body.subtitlesSrt;
       try {
       const project = await store.getProject(projectId);
@@ -1848,6 +1792,7 @@ export async function createServer(
       let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
       const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
+      let storyboardShots: Parameters<typeof buildEditorSrt>[0] = [];
 
       if (timeline) {
         const videoTimelineClips = [...timeline.clips]
@@ -1924,10 +1869,7 @@ export async function createServer(
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
         if (useEditorCaptions && body.generateSrt !== false
           && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
-          resolvedSrt = buildSrtFromShots(
-            resolved.shots,
-            absClips.map((c) => c.durationSec ?? 5),
-          );
+          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes);
         }
       } else {
         const hasExplicitClips = Array.isArray(body.clipPaths);
@@ -1989,6 +1931,15 @@ export async function createServer(
           }
         });
         const allCanvasShots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        if (!body.nodeId && (body.generateSrt || body.burnSubtitles) && allCanvasShots.length) {
+          // Match bound shots in export order. Keep silent slots so later cues start on their clip.
+          const bound = new Map(allCanvasShots.filter(shot => shot.videoNodeId).map(shot => [shot.videoNodeId, shot]));
+          storyboardShots = clipRelPaths.map((rel, index) => {
+            const shot = bound.get(videoNodeByPath.get(rel));
+            const positional = allCanvasShots[index];
+            return shot ?? (positional && !positional.videoNodeId ? positional : {});
+          });
+        }
         const audioNodeIdToClipIndex = new Map<string, number>();
         for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
           const shot = allCanvasShots[sIdx];
@@ -2118,12 +2069,8 @@ export async function createServer(
       if (!resolvedSrt && subtitleCues?.length) {
         resolvedSrt = buildSrtFromCues(subtitleCues);
       }
-      // Only a whole-canvas stitch may discover subtitles outside the selected editor or timeline.
-      if (!body.nodeId && !timeline && !resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
-        const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-        if (shots.length > 0) {
-          resolvedSrt = buildSrtFromShots(shots);
-        }
+      if (!resolvedSrt && storyboardShots.length) {
+        resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal, sourceProbes);
       }
 
       const jobId = submittedId ?? `stitch-${randomUUID()}`;
@@ -2143,6 +2090,7 @@ export async function createServer(
           signal,
           onProgress: percent => progress(percent, '正在合成视频…', percent < 95),
           clips: absClips,
+          sourceProbes,
           audioTracks: absAudios,
           outputPath: absOutputPath,
           width: dims.width,
@@ -2574,7 +2522,7 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
       (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
@@ -2802,8 +2750,6 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-      h3cBin?: string;
-      h3cModelDir?: string;
     };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     const engine =
@@ -2815,15 +2761,9 @@ export async function createServer(
     if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
       return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
     }
-    const baseUrl =
-      body.baseUrl?.trim() ||
-      report.activeEndpoint ||
-      (engine === 'h3c'
-        ? `h3c://${body.h3cBin || 'h3'}`
-        : DEFAULT_LOCAL_H3_URL);
-    const noteParts = [`engine=${engine}`];
-    if (body.h3cBin?.trim()) noteParts.push(`h3cBin=${body.h3cBin.trim()}`);
-    if (body.h3cModelDir?.trim()) noteParts.push(`h3cModelDir=${body.h3cModelDir.trim()}`);
+    const baseUrl = engine === 'h3c'
+      ? report.services.find((item) => item.engine === 'h3c')?.endpoint
+      : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
 
     const provider = await providers.upsertProvider({
       id: 'local-minimax-h3',
@@ -2833,20 +2773,21 @@ export async function createServer(
       baseUrl,
       defaultVideoModel: 'local/minimax-h3-fl2va',
       defaultImageModel: 'local/minimax-h3-image',
-      notes: noteParts.join('; '),
+      notes: `engine=${engine}`,
     });
     return c.json({ provider, report });
   });
 
   api.post('/local-h3/start', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      mirror?: 'default' | 'cn';
-      engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-      port?: number;
-    };
-    const result = await launchLocalH3StartScript(REPO_ROOT, body);
-    return c.json(result);
+    try {
+      const raw = await c.req.text();
+      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
+    } catch {
+      return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
+    }
   });
+
+  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3() }));
 
   api.get('/local-h3/logs', async (c) => {
     const status = await getLocalH3LaunchStatus();
@@ -3351,13 +3292,6 @@ export async function createServer(
 
   // ==================== SKILL MARKETPLACE ====================
 
-  const guardSkillMutation = (c: Context, requireJson: boolean, standaloneOnly = false) => {
-    if (standaloneOnly && options.canAccessProject) {
-      return { ok: false as const, status: 403 as const, error: 'Forbidden in hosted mode' };
-    }
-    return checkLoopbackMutationGuard(c, requireJson);
-  };
-
   api.get('/skills', async (c) => {
     const q = c.req.query('q') || undefined;
     const rawCat = c.req.query('category');
@@ -3391,15 +3325,11 @@ export async function createServer(
   });
 
   api.post('/skills/sync', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const result = await skillStore.listCatalog({ refresh: true });
     return c.json(result);
   });
 
   api.post('/skills/import', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const body = (await c.req.json().catch(() => ({}))) as {
       sourceDir?: string;
       id?: string;
@@ -3423,8 +3353,6 @@ export async function createServer(
   });
 
   api.post('/skills/install', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();
@@ -3515,8 +3443,6 @@ export async function createServer(
   });
 
   api.patch('/skills/:id', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
     if (typeof body.enabled !== 'boolean') {
@@ -3527,8 +3453,6 @@ export async function createServer(
   });
 
   api.post('/skills/:id/install', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
@@ -3545,8 +3469,6 @@ export async function createServer(
   });
 
   api.delete('/skills/:id', async (c) => {
-    const guard = guardSkillMutation(c, false, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     await skillStore.deleteCustomSkill(id);
     return c.json({ ok: true });
@@ -3580,10 +3502,10 @@ export async function createServer(
     });
   });
 
+  const probeStdio = (transport: Parameters<typeof checkStdioMcpTransport>[0]) =>
+    checkStdioMcpTransport(transport, { hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled });
+
   api.post('/mcp/check', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
       mode?: 'both' | 'http' | 'stdio';
@@ -3602,7 +3524,7 @@ export async function createServer(
       mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
       mode === 'http'
         ? Promise.resolve(null)
-        : checkStdioMcpTransport({
+        : probeStdio({
             type: 'stdio',
             command: nodeRuntime.command,
             args: mcpArgs(),
@@ -3625,9 +3547,6 @@ export async function createServer(
   });
 
   api.post('/mcp/setup', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
@@ -3660,15 +3579,12 @@ export async function createServer(
       verification =
         result.transport === 'http'
           ? await checkHttpMcpEndpoint(result.endpoint)
-          : await checkStdioMcpTransport(result.transportConfig as any);
+          : await probeStdio(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
   });
 
   api.post('/mcp/uninstall', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
       removeSkills?: boolean;
@@ -3687,9 +3603,6 @@ export async function createServer(
   });
 
   api.post('/mcp/sync', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const sync = await syncInstalledMcpHosts({
       repoRoot: REPO_ROOT,
       projectsDir: store.projectsRoot,
@@ -3699,6 +3612,18 @@ export async function createServer(
   });
 
   registerProductCovers(api, webDistDir);
+  app.get(standaloneApiPrefix + '/runtime-config', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (c.req.query('wake') === '1') await runtime?.refresh();
+    return c.json(config());
+  });
+  app.use(standaloneApiPrefix + '/billing/*', async (c, next) => {
+    const unavailable = () => c.json({ error: 'wallet_unavailable' }, 503, { 'Cache-Control': 'no-store' });
+    if (!config().featureFlags.pricingPageEnabled) return unavailable();
+    await next();
+    // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
+    if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
+  });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
@@ -3719,6 +3644,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
+      peer: peerSocket(c),
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
       store,
@@ -3734,6 +3660,7 @@ export async function createServer(
   });
 
   registerRemakeRoutes(app, {
+    hosted: !!options.canAccessProject,
     store,
     providers,
     remakeService,
@@ -3857,6 +3784,8 @@ export async function createServer(
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    // Bootstrap the same public snapshot before the first route or promo can mount.
+    if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
     return new Response(html, {
@@ -3895,6 +3824,7 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    runtime?.start();
     if (shouldWriteRuntimeState) {
       const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
@@ -3954,6 +3884,7 @@ export async function createServer(
 
   const close = async (): Promise<void> => {
     eventsShutdown.abort();
+    await runtime?.close();
     await waitForStartupMcpReady();
     await agentRuntime.close();
     cancelPendingLogin();

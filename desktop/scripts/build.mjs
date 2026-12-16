@@ -1,4 +1,6 @@
 import { generateLicenses } from './licenses.mjs';
+import { createPublicKey } from 'node:crypto';
+import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -14,6 +16,15 @@ for (const dir of ['dist', '.stage']) {
 const apiEnv = process.env.OPENTV_API_ENV || 'prod';
 if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV=prod or test');
 const candidate = apiEnv === 'test';
+// A switchable test binary stays on test even after switching its account to prod.
+const channel = candidate ? 'test' : 'stable';
+const rootSpki = roots[channel];
+if (rootSpki !== null) {
+  const key = createPublicKey({ key: Buffer.from(rootSpki, 'base64'), format: 'der', type: 'spki' });
+  if (key.asymmetricKeyType !== 'ed25519' || key.export({ format: 'der', type: 'spki' }).toString('base64') !== rootSpki) {
+    throw new Error('Expected Ed25519 SPKI for ' + channel);
+  }
+}
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
@@ -46,7 +57,10 @@ const { metafile } = await build({
   // Use pi's embedded module loader and jiti/static, which bundles Babel
   // instead of requiring ../dist/babel.cjs relative to a generated chunk.
   ...environment,
-  define: { ...environment.define, PI_BUNDLED_NODE: 'true' },
+  define: {
+    ...environment.define, PI_BUNDLED_NODE: 'true',
+    __OPENTV_SIGNED_CONFIG__: JSON.stringify(rootSpki ? { channel, rootSpki } : null),
+  },
   // Photon reads its WASM relative to its CommonJS __dirname.
   external: ['@silvia-odwyer/photon-node'],
   chunkNames: 'chunks/[name]-[hash]',

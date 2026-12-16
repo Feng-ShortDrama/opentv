@@ -560,6 +560,15 @@ export const api = {
     return buildAssetUrl(projectId, asset, apiUrl());
   },
 
+  async assetFileExists(projectId: string, relativePath: string, signal?: AbortSignal): Promise<boolean> {
+    const url = buildAssetUrl(projectId, { relativePath }, apiUrl());
+    if (!url) return false;
+    const response = await apiFetch(url, { method: 'HEAD', cache: 'no-store', signal });
+    if (response.status === 403 || response.status === 404) return false;
+    if (!response.ok) throw new ApiError('Could not check media', response.status);
+    return true;
+  },
+
   async reviewRun(projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string): Promise<RunReview> {
     return request(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run-review`, {
       method: 'POST', body: JSON.stringify({ ...scope, expectedRevision }),
@@ -1308,7 +1317,12 @@ export const api = {
     );
   },
 
+  async cancelLocalH3(): Promise<{ cancelled: boolean }> {
+    return request('/local-h3/cancel', { method: 'POST', body: '{}' });
+  },
+
   async startLocalH3(input?: {
+    modelFolder?: string;
     mirror?: 'default' | 'cn';
     engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
     port?: number;
@@ -1335,7 +1349,8 @@ export const api = {
     running: boolean;
     pid?: number;
     exitCode: number | null;
-    failureReason?: 'disk' | 'sdk' | 'build';
+    cancellable?: boolean;
+    failureReason?: 'disk' | 'cancelled';
     command?: string;
     logPath: string;
     startedAt?: string;

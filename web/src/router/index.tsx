@@ -36,7 +36,8 @@ const LazyRootRouteErrorBoundary = lazy(() =>
 );
 
 function PricingRoute() {
-  return use(PortalContainer) || isHostChromeMode() ? <NotFoundPage /> : <PricingPage />;
+  const enabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
+  return use(PortalContainer) || isHostChromeMode() || !enabled ? <NotFoundPage /> : <PricingPage />;
 }
 
 function ProjectIndexRedirect() {

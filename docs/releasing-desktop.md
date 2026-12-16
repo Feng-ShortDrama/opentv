@@ -34,7 +34,7 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
-桌面包默认提供 Pricing，无需传入开关。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试会从侧边栏打开 `/pricing` 并返回首页，不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
+桌面包默认提供 Pricing。[签名运行时配置](runtime-config.md) 可临时关闭入口。通道根公钥必须在构建前固定，缺省时不发起配置请求。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试在入口启用时从侧边栏打开 `/pricing` 并返回首页，停用时检查入口已隐藏，全程不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
 
 用下面的命令找到刚触发的构建。核对 `headSha` 和运行链接，等 `conclusion` 为 `success`，复制该行的 `databaseId` 作为候选构建的 run ID。
 
@@ -44,6 +44,28 @@ gh run list -R github.com/nexu-io/opendesign-tv --workflow desktop-candidate.yml
 ```
 
 ## 3. 从候选包发布或创建草稿
+
+### 准备飞书更新摘要
+
+发布前，在 GitHub Release 草稿正文或 `notes_path` 指向的发布说明中加入下面的区块。用 3–6 条中文短句告诉使用者这次能做什么、修复了什么。每条写在一行，最多 60 个字符，不写 PR 号、提交号、运行号或内部问题编号。保留中间单独的 `<!--` 和 `-->`，这样 GitHub 页面也会隐藏列表内容。
+
+```markdown
+<!-- feishu-summary -->
+<!--
+- 创作时可以在后台下载更新，退出应用时自动安装。
+- 画布支持一次生成 1、2 或 4 张图片或视频。
+- 修复了多个节点同时完成时部分结果丢失的问题。
+-->
+<!-- /feishu-summary -->
+```
+
+摘要区块缺失、没有列表项或清理后为空时，卡片提取「新功能与改进」「问题修复」中每个列表项开头的加粗文字。没有中文条目时，取 “What's new” 和 “Fixes” 中的加粗开头。纯修复版本也请填写摘要，或给每条修复加上简短的加粗开头（如 `- **修复了导出时的画幅错误。** 详情……`）。普通列表项不会自动提取。
+
+含工程链接的摘要条目会被整条跳过，其他 Markdown 链接只保留文字。超出条数或长度时，卡片会截短摘要并附上「查看完整说明」。没有可用条目时，直接链接到发布说明。
+
+仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。手动同步需另选 `notify=true`。
+
+要预览卡片，请按第 4 节用已发布的 tag 预演 `release-sync.yml`。在运行摘要或 `desktop-release-preview` 产物的 `card.json` 中核对卡片。预演不会发送通知，下载按钮指向 GitHub，实际同步成功后指向 R2。下方 `desktop-release.yml` 的发布预演不会生成卡片。
 
 ### 在 CI 内发布并同步
 
@@ -162,3 +184,21 @@ gh workflow run release-sync.yml -R github.com/nexu-io/opendesign-tv --ref main 
 
 - 仅调整当前版本的分批比例，传 `-f feeds_only=true -f tag=v0.1.1 -f staging_percentage=10`。工作流依据当前 `latest.json` 和版本目录的 `SHA256SUMS.txt` 核对两份清单，只改渠道根目录的清单，无需下载安装包。
 - 退回已有版本，传 `-f rollback_to=0.1.0`，不传 tag 和百分比。工作流从目标版本目录下载并校验全套文件，恢复 `latest.json`、固定下载地址和全量更新清单。已升级的客户端不会自动降级，仍需发布更高版本修复。
+
+### 灰度观察和回滚红线
+
+这是人工验收门槛。发布前确认首次同步的清单确实带有预期比例。当前正式发布流程未传比例时会全量同步，事后调低比例无法收回已下载的包。需要灰度时，先确认获批的发布路径支持首档限量，再开始推送。比例仅约束自动更新，官网直装另计。
+
+按 [Tracert 事件口径](TRACKING.md#47-桌面启动与会话健康) 筛选生产环境、`surface=desktop`，按 `release_channel × platform × arch` 分组，同组对比上一稳定版相同观察时长。正式放量只看 `stable`。下载和安装按 `target_version` 归属，启动和会话按 `current_version` 归属，排除 `unknown` 并单列缺失量。设备数按匿名 `identity.device_id` 去重。每档记录时间、版本、比例、分母、失败设备数和结论。
+
+| 指标 | 分子与分母 | 暂停扩量并评估回滚的红线 |
+| --- | --- | --- |
+| 启动成功率 | `desktop_launch_finished` 成功数 / 全部终态，另看成功样本 `duration_ms` P95 和失败阶段 | 失败率 > 1% |
+| 无崩溃会话率 | 1 − `crashed` 会话数 / 全部 `desktop_session_ended` 会话数。另算 1 − 崩溃设备数 / 有会话终态的设备数 | 无崩溃会话率 < 99.0% 或较上版下降 ≥ 0.5 个百分点 |
+| 下载成功率 | `desktop_update_download_finished` 成功数 / 全部下载终态，按差分和全量拆看 | 失败率 > 5% |
+| 安装确认成功率 | `desktop_update_install_finished` 成功数 / 全部确认终态，失败含 `not_applied`，按 `install_mode` 拆看 | 失败率 > 3% |
+
+1. 建议按 **10% → 25% → 50% → 100%** 推进。每档至少观察 24 小时，每个适用分组每项至少 100 个终态且覆盖 20 台设备，全部低于风险阈值、无新增 P0/P1 崩溃指纹后才推进。全量后再观察 24 小时。只提供手动下载的平台不计算自动更新指标。
+2. **任一组触线且该项受影响设备 ≥ 5 台**，立即停止扩量，核对上一可信版本，按上节预演并在获批后用 `rollback_to` 恢复指针，复核第 5 步。P0 数据丢失、安全或鉴权事故不受样本限制。已升级设备需更高版本修复。
+3. 样本不足、触线但不足 5 台、异常退出激增、采集断流或发现新 P1 时维持当前档，补真机复现并交发布负责人决定。按目标版本并列查看 `install_started`、确认终态数和差额。尚未重启、撤回授权、旧客户端漏报均可能造成差额，不能把差额视为成功或直接记为失败。会话同样依赖再次启动，`abnormal` 需单列。崩溃上报接通前不可把缺失转储当作稳定性达标。
+4. 首个含此修复的版本无法补齐旧版发起下载时缺失的数据，尤其是安装失败后仍运行旧代码的设备。首次灰度需并行核对签名包升级样本和用户反馈，待来源版本也包含修复后再用完整漏斗作比较。

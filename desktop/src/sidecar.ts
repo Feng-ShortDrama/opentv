@@ -1,5 +1,6 @@
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import net from 'node:net';
@@ -156,10 +157,7 @@ export async function waitForServerHealth(
       throw new Error('OpenDesign TV backend process exited before becoming healthy.');
     }
     try {
-      const response = await fetch(`${origin}/api/health`, {
-        signal: AbortSignal.timeout(2_500),
-      });
-      if (response.ok) return;
+      if (await checkServerHealth(origin)) return;
     } catch {
       // Retry until timeout.
     }
@@ -202,6 +200,7 @@ export class DesktopSidecarManager {
   readonly appVersion?: string;
   readonly isPackaged: boolean;
   private readonly onFocusStudio?: (payload: FocusStudioMessage) => void;
+  private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
   private exitedUnexpectedly = false;
@@ -209,6 +208,7 @@ export class DesktopSidecarManager {
   private _appUrl = '';
 
   constructor(options: {
+    resolveProxy?: ResolveProxy;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -217,6 +217,7 @@ export class DesktopSidecarManager {
     isPackaged?: boolean;
     onFocusStudio?: (payload: FocusStudioMessage) => void;
   }) {
+    this.resolveProxy = options.resolveProxy;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -273,6 +274,7 @@ export class DesktopSidecarManager {
       throw new Error(`OpenDesign TV server entry not found at ${serverEntry}`);
     }
 
+    const networkEnv = await sidecarNetworkEnv(process.env, this.resolveProxy);
     const { port } = await resolvePreferredPort('127.0.0.1', this.preferredPort);
     const origin = `http://127.0.0.1:${port}`;
     this._origin = origin;
@@ -295,7 +297,7 @@ export class DesktopSidecarManager {
 
     const desktopAppPath = resolveDesktopAppBundlePath(process.execPath, process.platform, this.isPackaged);
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...networkEnv,
       PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),

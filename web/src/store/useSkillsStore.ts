@@ -61,14 +61,16 @@ function createSkillsStore(
     if (!signal.aborted) appStore.getState().pushToast(message, kind);
   };
 
+  let sourceGeneration = 0;
   let fallbackToastId: string | undefined;
   async function loadSkills(manual: boolean) {
+    const generation = sourceGeneration;
     const { skillsLoading, skillSource: previous } = store.getState();
     if (!manual && skillsLoading) return;
     store.setState({ skillsLoading: true, skillsError: null });
     try {
       const res = await (manual ? syncSkillsCatalog() : listSkills());
-      if (signal.aborted) return;
+      if (signal.aborted || generation !== sourceGeneration) return;
       const current = store.getState().skillSource;
       if (current && current !== previous) {
         // A concurrent response won the race. Compare revisions, not request or fetch times.
@@ -103,7 +105,7 @@ function createSkillsStore(
         pushToast(isZh() ? '技能目录已同步' : 'Skills catalog synced', 'success');
       }
     } catch (err) {
-      if (signal.aborted || store.getState().skillSource !== previous) return;
+      if (signal.aborted || generation !== sourceGeneration || store.getState().skillSource !== previous) return;
       const msg = err instanceof Error ? err.message : (manual ? 'Sync failed' : 'Failed to load skills');
       store.setState({ skillsLoading: false, skillsError: msg });
       if (manual) pushToast(msg, 'error');
@@ -244,6 +246,16 @@ function createSkillsStore(
       trackUiClick('skill_marketplace', element, properties);
     },
   }));
+  const unsubscribe = appStore.subscribe((state, prev) => {
+    if (state.runtimeConfig.featureFlags.hostedSkillsCatalogEnabled ===
+        prev.runtimeConfig.featureFlags.hostedSkillsCatalogEnabled) return;
+    const { skillsLoaded, skillsLoading } = store.getState();
+    if (!skillsLoaded && !skillsLoading) return;
+    sourceGeneration++;
+    store.setState({ skills: [], skillsLoaded: false, skillsLoading: false, skillSource: null });
+    void loadSkills(false);
+  });
+  signal.addEventListener('abort', unsubscribe, { once: true });
   return store;
 }
 
