@@ -320,23 +320,6 @@ function patchChangesStaleKeys(
   return { changed, isInputEdit };
 }
 
-function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean) {
-  const changes: string[] = [];
-  for (const { id, data } of nodes) {
-    const next = specs[id];
-    if (!next) continue;
-    const duration = data.durationSec ?? 5;
-    const resolution = data.resolution ?? '720p';
-    if (duration === next.durationSec && resolution.toLowerCase() === next.resolution.toLowerCase()) continue;
-    changes.push(`${data.label || data.title || id} · ${duration}s ${resolution} → ${next.durationSec}s ${next.resolution}`);
-  }
-  if (!changes.length) return true;
-  const message = isZh
-    ? '当前模型不支持原视频规格。确定使用以下规格运行，或取消后在节点参数中重新选择。'
-    : 'The current model no longer supports these video settings. Confirm to run with the changes below, or cancel to choose settings in the node.';
-  return window.confirm([message, ...changes].join('\n'));
-}
-
 function isSameAgentMessage(a: AgentMessage, b: AgentMessage): boolean {
   if (a === b) return true;
   if (
@@ -3348,7 +3331,7 @@ function createAppStore(
         undefined,
         { native: true, hostDefaults: standalone ? undefined : hostDefaults },
       );
-      const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
+      const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
       const availability = evaluateCanvasNodeAvailability({
         forExecution: true,
         node: requestedNode,
@@ -3517,6 +3500,7 @@ function createAppStore(
     const targetNodes = nodeIds?.length
       ? activeNodes.filter((node) => nodeIds.includes(node.id))
       : activeNodes;
+    const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (targetNodes.length > 0) {
       const {
@@ -3536,7 +3520,6 @@ function createAppStore(
         undefined,
         { native: true, hostDefaults: standalone ? undefined : hostDefaults },
       );
-      const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
       const plannedNodeIds = new Set(targetNodes.map(node => node.id));
       for (const targetNode of targetNodes) {
         const availability = evaluateCanvasNodeAvailability({

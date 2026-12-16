@@ -36,7 +36,7 @@ import type {
   ModelModality,
   ProviderConfig,
 } from '../../../../shared/types.ts';
-import type { VideoSpec } from '../../../../shared/workflow-scope.ts';
+import type { ExpectedVideoSpecs, VideoSpec } from '../../../../shared/workflow-scope.ts';
 
 export type CatalogLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type CatalogAvailabilityState = 'loading' | 'error' | 'ready';
@@ -909,6 +909,23 @@ export function evaluateNodeModelAvailability(
     };
   }
   return { ready: true, catalogState };
+}
+
+export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean) {
+  const changes: string[] = [];
+  for (const { id, data } of nodes) {
+    const next = specs[id];
+    if (!next) continue;
+    const duration = data.durationSec ?? 5;
+    const resolution = data.resolution ?? '720p';
+    if (duration === next.durationSec && resolution.toLowerCase() === next.resolution.toLowerCase()) continue;
+    changes.push(`${data.label || data.title || id} · ${duration}s ${resolution} → ${next.durationSec}s ${next.resolution}`);
+  }
+  if (!changes.length) return true;
+  const message = isZh
+    ? '当前模型不支持原视频规格。确定使用以下规格运行，或取消后在节点参数中重新选择。'
+    : 'The current model no longer supports these video settings. Confirm to run with the changes below, or cancel to choose settings in the node.';
+  return window.confirm([message, ...changes].join('\n'));
 }
 
 export function evaluateCanvasNodeAvailability(params: {
