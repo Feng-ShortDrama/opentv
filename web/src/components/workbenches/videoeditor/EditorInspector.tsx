@@ -819,10 +819,11 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                         style={{ filter: filterStr }}
                       >
                         {(() => {
-                          const thumbSrc = api.getAssetFileUrl(
-                            activeProjectId,
-                            selectedClip.thumbnailUrl || selectedClip.assetPath,
-                          );
+                          const thumbSrc = api.getAssetFileUrl(activeProjectId, {
+                            relativePath: selectedClip.assetPath,
+                            url: selectedClip.thumbnailUrl,
+                            sourceProjectId: selectedClip.sourceProjectId,
+                          });
                           return thumbSrc && selectedClip.kind === 'image' ? (
                             <img src={thumbSrc} alt="" />
                           ) : (

@@ -54,6 +54,7 @@ import {
   computeQuickSpawnPosition,
   findDownstreamNodeIds,
   getDefaultNodeDimensions,
+  getDirectorBranches,
   getStaleNodeIds,
 } from '@shared/canvas-graph';
 import {
@@ -573,7 +574,7 @@ const CanvasInner: React.FC = () => {
     };
   }, [invalidNode?.id]);
 
-  const staleCount = useMemo(() => getStaleNodeIds(canvasNodes).length, [canvasNodes]);
+  const staleIds = useMemo(() => getStaleNodeIds(canvasNodes), [canvasNodes]);
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
@@ -599,10 +600,6 @@ const CanvasInner: React.FC = () => {
       return undefined;
     },
     [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities],
-  );
-  const staleRunDisabledReason = useMemo(
-    () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
-    [canvasNodes, workflowDisabledReasonFor],
   );
   const selectedRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(selectedNodeIds),
@@ -1952,6 +1949,11 @@ const CanvasInner: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [dockAnchor.needsRoom, selectedHeight, viewport]);
 
+  const directorBranches = useMemo(
+    () => getDirectorBranches(canvasNodes, canvasEdges),
+    [canvasNodes, canvasEdges],
+  );
+
   const pendingConnect = useMemo<PendingConnectState | null>(
     () =>
       quickConnect && quickConnect.origin === 'port-click'
@@ -1968,9 +1970,10 @@ const CanvasInner: React.FC = () => {
     () => ({
       activeConnect,
       pendingConnect,
+      directorBranches,
       onPortQuickAdd: handlePortQuickAdd,
     }),
-    [activeConnect, pendingConnect, handlePortQuickAdd],
+    [activeConnect, pendingConnect, directorBranches, handlePortQuickAdd],
   );
 
   const quickConnectDraftPath = useMemo(() => {
@@ -2122,7 +2125,7 @@ const CanvasInner: React.FC = () => {
               screenY: e.clientY - rect.top,
               flowX: Math.round(flowPos.x),
               flowY: Math.round(flowPos.y),
-              runStaleDisabledReason: staleRunDisabledReason,
+              runStaleDisabledReason: staleIds.length > 1 ? workflowDisabledReasonFor(staleIds) : undefined,
             });
           }}
           onNodeContextMenu={(e, node) => {
@@ -2183,8 +2186,16 @@ const CanvasInner: React.FC = () => {
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--otv-dot-color)" />
           {minimapVisible && (
-            <MiniMap className="otv-minimap" pannable zoomable
-              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined} />
+            <MiniMap
+              className="otv-minimap"
+              pannable
+              zoomable
+              ariaLabel={isZh ? '小地图导航：点击定位，拖动平移画布' : 'MiniMap: click to center, drag to pan'}
+              maskStrokeColor="var(--otv-focus)"
+              maskStrokeWidth={2}
+              onClick={(_event, point) => void reactFlow.setCenter(point.x, point.y, { zoom: reactFlow.getZoom() })}
+              style={singleSelectedNode && (stageWidth < 640 || stageHeight < 600) ? { width: 112, height: 84 } : undefined}
+            />
           )}
           {quickConnect?.origin === 'drag-blank' &&
             quickConnect.draftLine &&
@@ -2494,7 +2505,7 @@ const CanvasInner: React.FC = () => {
             stageHeight={stageHeight}
             isZh={isZh}
             hasClipboard={Boolean(clipboard && clipboard.nodes.length > 0)}
-            staleCount={staleCount}
+            staleCount={staleIds.length}
             onAddNode={(type, flowX, flowY) => {
               trackUiClick('canvas_create', 'add_node', {
                 option_value: type,
@@ -2558,6 +2569,7 @@ const CanvasInner: React.FC = () => {
 
         {/* Bottom-Left Floating Toolbar */}
         <CanvasBottomBar
+          workflowDisabledReasonFor={workflowDisabledReasonFor}
           activeTool={activeTool}
           zoomPercent={Math.round(viewport.zoom * 100)}
           onSetZoom={(z, immediate) => void reactFlow.zoomTo(z, { duration: immediate ? 0 : 200 })}

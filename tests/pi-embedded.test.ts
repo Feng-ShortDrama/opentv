@@ -9,7 +9,7 @@ import test from 'node:test';
 import { agentProviderModelId } from '../shared/agent-model-id.ts';
 import type { AppEvent } from '../shared/types.ts';
 
-test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) => {
+test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, async (t) => {
   const home = await mkdtemp(path.join(tmpdir(), 'opentv-pi-'));
   const env = { ...process.env };
   const amr = path.join(home, '.amr');
@@ -235,7 +235,7 @@ test('embedded OpenTV agent with loopback Link', { timeout: 45000 }, async (t) =
     assert.equal(requests[0].model, 'director');
     assert.equal(requests[0].stream, true);
     assert.ok(requests[0].tools.every((tool) => tool.function.name.startsWith('opentv_')));
-    assert.match(JSON.stringify(requests[0].messages), /OpenTV Director Skill/);
+    assert.match(JSON.stringify(requests[0].messages), /OpenDesign TV Director Skill/);
     assert.doesNotMatch(JSON.stringify(requests[0].messages), /UNTRUSTED_PROJECT_INSTRUCTION/);
     assert.ok(events.some((e) => e.type === 'agent:thinking'));
     assert.ok(events.some((e) => e.type === 'agent:delta'));

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createCanvasSaves } from '../web/src/store/canvasSaves.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
-  appInfo, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
+  appInfo, appUpdates, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
   nativeCanvasFlush, nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
@@ -55,6 +55,26 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
   const missing = await host.invoke(windowControls, 'windowMinimize');
   assert.ok(!missing.ok && missing.error.code === 'UNSUPPORTED');
   assert.deepEqual(calls, ['dark', 'example:open', '/chosen', 'close']);
+});
+
+test('update checks require a desktop preload and forward only checking state', async () => {
+  assert.equal(createStandaloneHost().available(appUpdates), false);
+  assert.equal(createStandaloneHost({ __OPENTV_DESKTOP__: {} }).available(appUpdates), false);
+  const states: unknown[] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    checkForUpdates: async () => { throw new Error('private IPC details'); },
+    subscribeUpdateChecking(callback) {
+      callback(true);
+      return () => states.push('unsubscribed');
+    },
+  } });
+  assert.ok(host.available(appUpdates));
+  host.subscribe(appUpdates, 'unknown', () => assert.fail())();
+  host.subscribe(appUpdates, 'checking', value => states.push(value))();
+  assert.deepEqual(states, [true, 'unsubscribed']);
+  assert.deepEqual(await host.invoke(appUpdates, 'checkForUpdates'), {
+    ok: false, error: { code: 'EXEC_FAILED', message: 'Native call failed' },
+  });
 });
 
 test('legacy picker, cancellation, partial preloads and IPC failures degrade independently', async () => {

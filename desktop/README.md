@@ -51,10 +51,10 @@ Set the variable in the shell before starting either command.
 | Prism templates | r.open-design.ai | r.powerformer.net |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
-| OpenTV Tracert | tracert-analytics.com | Disabled |
+| OpenDesign TV Tracert | tracert-analytics.com | Disabled |
 
 Test has no configured R2 release mirror. Templates that depend on
-production-only downloads may be unavailable. OpenTV does not substitute
+production-only downloads may be unavailable. OpenDesign TV does not substitute
 production links when a Test service is unavailable.
 
 ## OpenDesign Cloud connector
@@ -97,7 +97,7 @@ a directory and temporary path without spaces. Installed paths can contain space
 
 In resources/app-server/media see MEDIA.txt, SOURCES.txt, the license
 texts, and sources/ with corresponding build sources and build script.
-OpenTV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
+OpenDesign TV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
 Keep all notices and sources in distributed packages. Review H.264/AAC
 patent licensing before distribution. [Cisco's binary program](https://www.openh264.org/faq.html)
 does not cover our self-built OpenH264. Inventory the exact artifacts
@@ -158,23 +158,33 @@ a tolerance of four levels for H.264 compression.
 
 ## Updates
 
-After the first window loads, installed NSIS, AppImage and Developer ID
-Mac builds check the public GitHub Releases feed for nexu-io/opendesign-tv once
-per launch. No repository token is bundled. Missing access, missing
-metadata and failed downloads are silent. Portable Windows and unpacked
-Linux skip checks.
+Production builds check the stable R2 feed after the first window loads,
+every four hours and 30 seconds after waking from sleep. Background failures
+are silent. Development and test-environment builds never check the feed.
 
-- Windows NSIS and Linux AppImage only announce new versions. They never
-  download or install updates. Users can open the fixed
-  [Releases page](https://github.com/nexu-io/opendesign-tv/releases) in their
-  browser, defer, or skip this version across launches. A newer version
-  prompts again. Automatic installation requires a future trusted publisher
-  or signed manifest verification.
-- Mac builds with a valid Developer ID signature download updates automatically,
-  with or without notarization. OpenTV checks the running app with `codesign`.
-  A completed download prompts for restart. Accepting stops the sidecar before handing
-  control to Squirrel. Later retries next launch. Unsigned and ad-hoc Mac
-  builds skip checks and require manual replacement.
+- Developer ID signed Macs and installed Windows NSIS builds download
+  updates in the background. A silent notification appears once per
+  version when ready. Later checks leave the staged version in place
+  until exit. Quit normally to install the update, or click the
+  notification to restart now. Both paths use the existing canvas save
+  and sidecar shutdown sequence. Closing the last Mac window leaves the
+  app running, so use **Quit** to install.
+- OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
+  to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+- The per-user Windows installer runs silently on exit. Until publisher
+  verification is configured, Windows trusts the stable HTTPS feed and
+  checks the installer against its SHA-512 digest. Anyone able to replace
+  both the feed and installer can distribute a matching update.
+- Portable Windows and Linux AppImage builds only prompt. Opening the
+  fixed R2 installer link, deferring, or skipping a version does not
+  trigger automatic installation. Unpacked Linux builds skip checks.
+
+Select **Check for Updates…** below About in the macOS application menu
+or in Help on Windows and Linux. Settings → About also offers **Check for
+Updates** on desktop. A manual check shares any pending background request,
+reports the current version or a brief failure reason, and offers **Restart
+now** when an update is ready. Prompt-only builds show available releases
+even if previously skipped.
 
 Run `npm --prefix desktop run test:updates` for offline simulations.
 The candidate builds never publish. For future release testing, retain the
@@ -187,7 +197,7 @@ controlled feed before enabling public distribution.
 
 After native media preparation run `npm --prefix desktop run pack:win`.
 This builds assisted NSIS with a stable app ID and a distinct setup name.
-The optional portable target has its own filename and skips the updater.
+The optional portable target has its own filename and only prompts for updates.
 
 - Check an unsigned installer in a clean VM. Record any SmartScreen or
   unknown-publisher warning. Install as a standard user into a writable
@@ -212,12 +222,13 @@ publishes releases.
 
 Stable releases require `include_mac_x64`, `sign` and `notarize` enabled.
 Prereleases may omit Intel. Both `sign` and `notarize` default to true, including
-for test builds. They affect only macOS. Run signed builds only on trusted
+for test builds. Windows signing also requires the repository setting below.
+Notarization is macOS only. Run signed builds only on trusted
 revisions. For an unsigned internal build, turn off both options.
 Without notarization, the macOS job summary includes first-launch instructions
 for internal testers.
 
-| `sign` | `notarize` | macOS package | Required secrets |
+| `sign` | `notarize` | macOS package | Required Apple secrets |
 | --- | --- | --- | --- |
 | false | false | Unsigned | None |
 | true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD` |
@@ -230,3 +241,65 @@ Without notarization, Gatekeeper may reject the download. The workflow
 logs the `spctl` assessment without failing the build. With notarization,
 the app must pass `xcrun stapler validate`. Check Gatekeeper on a fresh Mac
 and test the actual downloaded DMG and extracted ZIP on both chips.
+
+### Windows signing
+
+Windows builds warn and produce an unsigned installer when `sign=false`
+or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
+signing, configure these settings in order.
+
+1. Create the GitHub environment `windows-signing` with required reviewers
+   and allow the `main` branch only. Review the selected commit before
+   approval. Release sync only copies published files and needs no tag access.
+2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
+   TOTP seed, never a one-time code. Check the authenticator URI. A bare
+   Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.
+   For different parameters, store the complete URI with explicit
+   `algorithm` (SHA1, SHA256 or SHA512), `digits` and `period` as the secret.
+3. Set repository variable `WINDOWS_PUBLISHER` to a PowerShell wildcard
+   pattern matching the expected certificate Subject. Include the full
+   publisher name and field delimiters, for example `CN=Example Corp, *`.
+4. Set repository variable `WINDOWS_SIGNER` to `ssign` last. With `sign=true`,
+   missing configuration, login failures and verification errors now fail
+   the Windows job. Signing runs are serialized.
+
+Signing requires an ephemeral GitHub-hosted Windows runner. The workflow
+checks the pinned ssign ZIP and requires a valid Microsoft signature on
+the x64 SignTool from Windows SDK `10.0.26100.0`.
+
+**Session storage exception.** ssign v0.1.12 derives codes locally but has
+no switch to disable its disk cache or keep the session in memory only.
+It writes the account email, certificate details and a signing-capable
+bearer token in plaintext to `ssign/session.json`. The TOTP seed stays out
+of the file. Only ssign receives the fresh session path under `RUNNER_TEMP`.
+Its Windows ACL grants access only to the runner account. Other processes
+running as that account could still read it, so approve only trusted code.
+The directory is outside all caches and artifact uploads. An always-run step
+removes it and checks that it is gone, even after a packaging failure.
+
+Microsoft SignTool verifies the installer and every installed EXE and DLL.
+Trusted third-party files retain their signatures and must match their
+pre-install SHA-256 hashes. OpenTV, its bundled tools and the NSIS installer
+and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
+and a timestamp issued under `Certum Timestamping 2021 CA`.
+Also check the UAC publisher on a clean Windows 11 VM.
+
+#### Manual fallback on Windows
+
+Install the Windows SDK and Certum SimplySign Desktop on a trusted Windows
+machine. Log in interactively and select the code signing certificate from
+`Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert`. After preparing media
+and building the desktop app, run electron-builder from `desktop` with
+`--win nsis --x64 --publish never` and a local custom signing hook. In that
+hook, skip verified third-party files and run the following commands on
+each remaining file, including both NSIS executables. Use the selected
+certificate thumbprint and the file path supplied by electron-builder.
+
+```powershell
+signtool sign /sha1 $thumbprint /fd SHA256 /tr http://time.certum.pl /td SHA256 $file
+if ($LASTEXITCODE) { throw 'Signing failed.' }
+signtool verify /pa /all /tw $file
+if ($LASTEXITCODE) { throw 'Verification failed.' }
+```
+
+Check the installed files and publisher, then disconnect SimplySign Desktop.

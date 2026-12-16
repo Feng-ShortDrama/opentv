@@ -21,6 +21,16 @@
   background: var(--otv-surface-1);
   border-bottom: 1px solid var(--otv-border-subtle);
   flex-shrink: 0;
+  -webkit-app-region: drag;
+}
+
+.otv-d3d-header button,
+.otv-d3d-header input,
+.otv-d3d-header select,
+.otv-d3d-header a,
+.otv-d3d-header [role='button'],
+.otv-d3d-header [role='tab'] {
+  -webkit-app-region: no-drag;
 }
 
 .otv-d3d-header-left,

@@ -19,9 +19,15 @@ type Release = {
 
 export const sums = 'SHA256SUMS.txt';
 
+export const releaseTag = /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/;
+
 export function versionOf(tag: string) {
-  if (!/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag)) throw new Error('Invalid release tag');
+  if (!releaseTag.test(tag)) throw new Error('Invalid release tag');
   return tag.replace(/^v/, '');
+}
+
+export function channelOf(release: Pick<Release, 'tag_name' | 'prerelease'>) {
+  return release.prerelease || release.tag_name.includes('-') ? 'test' : 'stable';
 }
 
 export function plan(release: Release, origin = 'https://releases.open-design.ai') {
@@ -29,7 +35,7 @@ export function plan(release: Release, origin = 'https://releases.open-design.ai
   if (release.draft || !Number.isFinite(Date.parse(release.published_at))) throw new Error('Unpublished release');
   const base = new URL(origin);
   if (base.protocol !== 'https:' || base.origin !== origin.replace(/\/$/, '')) throw new Error('Invalid public origin');
-  const channel = release.prerelease ? 'test' : 'stable';
+  const channel = channelOf(release);
   const prefix = `opentv/desktop/${channel}`;
   const files = release.assets.map(({ name, size, digest }) => {
     if (!/^[\w.-]+$/.test(name) || !Number.isSafeInteger(size) || size <= 0 || !/^sha256:[a-f0-9]{64}$/.test(digest)) {
@@ -62,6 +68,18 @@ export async function sha256(path: string) {
   return hash.digest('hex');
 }
 
+export function readChecksums(dir: string) {
+  const digests = new Map<string, string>();
+  for (const line of readFileSync(join(dir, sums), 'utf8').trimEnd().split(/\r?\n/)) {
+    const match = /^([a-fA-F0-9]{64}) [ *]([\w.-]+)$/.exec(line);
+    if (!match || ['.', '..', sums].includes(match[2]) || digests.has(match[2])) {
+      throw new Error('Invalid or inconsistent SHA256SUMS.txt');
+    }
+    digests.set(match[2], match[1].toLowerCase());
+  }
+  return digests;
+}
+
 export async function verify(manifest: Manifest, dir: string) {
   for (const file of manifest.files) {
     const path = join(dir, file.name);
@@ -69,16 +87,13 @@ export async function verify(manifest: Manifest, dir: string) {
       throw new Error(`GitHub asset mismatch: ${file.name}`);
     }
   }
-  const seen = new Set<string>();
-  for (const line of readFileSync(join(dir, sums), 'utf8').trimEnd().split(/\r?\n/)) {
-    const match = /^([a-fA-F0-9]{64}) [ *]([\w.-]+)$/.exec(line);
-    const file = manifest.files.find(f => f.name === match?.[2]);
-    if (!match || !file || file.name === sums || seen.has(file.name) || file.sha256 !== match[1].toLowerCase()) {
+  const digests = readChecksums(dir);
+  for (const [name, digest] of digests) {
+    if (manifest.files.find(file => file.name === name)?.sha256 !== digest) {
       throw new Error('Invalid or inconsistent SHA256SUMS.txt');
     }
-    seen.add(file.name);
   }
   for (const file of manifest.files) {
-    if (file.name !== sums && !seen.has(file.name)) throw new Error(`Missing checksum: ${file.name}`);
+    if (file.name !== sums && !digests.has(file.name)) throw new Error(`Missing checksum: ${file.name}`);
   }
 }

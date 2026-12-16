@@ -547,7 +547,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
   });
 
   if (rawEntries.length === 0) {
-    throw new Error('Invalid OpenTV archive: no files found');
+    throw new Error('Invalid OpenDesign TV archive: no files found');
   }
 
   let prefix = '';
@@ -555,14 +555,14 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
   if (!hasRootProjectJson) {
     const firstDirs = new Set(rawEntries.map(([name]) => name.split('/')[0]));
     if (firstDirs.size !== 1) {
-      throw new Error('Invalid OpenTV archive: missing project.json');
+      throw new Error('Invalid OpenDesign TV archive: missing project.json');
     }
     const candidatePrefix = `${[...firstDirs][0]}/`;
     const hasNestedProjectJson = rawEntries.some(
       ([name]) => name === `${candidatePrefix}project.json`,
     );
     if (!hasNestedProjectJson) {
-      throw new Error('Invalid OpenTV archive: missing project.json');
+      throw new Error('Invalid OpenDesign TV archive: missing project.json');
     }
     prefix = candidatePrefix;
   }
@@ -585,7 +585,7 @@ async function parseArchiveZip(zipBuffer: Buffer, onProgress?: (percent: number)
 
   const projectJsonBuf = fileMap.get('project.json');
   if (!projectJsonBuf) {
-    throw new Error('Invalid OpenTV archive: missing project.json');
+    throw new Error('Invalid OpenDesign TV archive: missing project.json');
   }
 
   // Validate the entire archive before creating or writing the destination.
@@ -762,7 +762,7 @@ export async function importCanvasFromZip(
     (activeRef ? canvases.get(activeRef.file) : undefined) ??
     [...canvases.values()][0];
   if (!sourceCanvas) {
-    throw new Error('Invalid OpenTV template archive: no canvas found');
+    throw new Error('Invalid OpenDesign TV template archive: no canvas found');
   }
 
   // Copy bundle assets into the target project directory without clobbering existing files.

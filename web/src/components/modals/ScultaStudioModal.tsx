@@ -1,4 +1,5 @@
 import { animateSpinner } from '@/utils/animateSpinner';
+import { formatUserError } from '@/utils/errorDisplay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCameraLine from 'open-design-ui/icons/camera-line';
@@ -214,7 +215,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
     } catch (err) {
       if (err instanceof JobCancelledError) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setBuildError(msg);
+      setBuildError(formatUserError(msg, isZh ? 'zh-CN' : 'en-US'));
       pushToast(isZh ? '3D 建模失败，请检查建模代码' : 'Could not build the 3D model. Check the code.', 'error');
     } finally {
       setBuilding(false);
