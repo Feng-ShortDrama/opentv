@@ -1161,13 +1161,15 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return {
       disabled: Boolean(btn?.disabled),
       btnText: btn?.textContent?.trim() ?? '',
+      cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '',
       bannerText: banner?.textContent?.trim() ?? null,
       noticeText: notice?.textContent?.trim() ?? null,
       pillText: pill?.textContent?.trim() ?? null,
     };
   });
   assert.equal(plusDockState.disabled, false, `Expected enabled run button on Plus, got: ${JSON.stringify(plusDockState)}`);
-  assert.match(plusDockState.btnText, /\$/, `Expected price estimate on Plus, got: ${JSON.stringify(plusDockState)}`);
+  assert.equal(plusDockState.btnText, '生成');
+  assert.match(plusDockState.cost, /\$/, `Expected price estimate on Plus, got: ${JSON.stringify(plusDockState)}`);
   assert.equal(plusDockState.bannerText, null);
   await capture('01-plus-before-switch.png');
 
@@ -1181,12 +1183,13 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return {
       disabled: Boolean(btn?.disabled),
       btnText: btn?.textContent?.trim() ?? '',
+      cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '',
       bannerText: banner?.textContent?.trim() ?? '',
       hasSwitchWsBtn: Boolean(switchWsBtn),
     };
   });
   assert.equal(freeDockState.disabled, true);
-  assert.doesNotMatch(freeDockState.btnText, /\$/);
+  assert.equal(freeDockState.cost, '');
   assert.match(freeDockState.btnText, /当前不可用/);
   assert.match(freeDockState.bannerText, /opendesign:happywan/);
   assert.match(freeDockState.bannerText, /HappyWan Lite/);
@@ -1213,10 +1216,10 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
   const freeReloadState = await page.evaluate(() => {
     const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
-    return { disabled: Boolean(btn?.disabled), text: btn?.textContent?.trim() ?? '' };
+    return { disabled: Boolean(btn?.disabled), cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '' };
   });
   assert.equal(freeReloadState.disabled, true);
-  assert.doesNotMatch(freeReloadState.text, /\$/);
+  assert.equal(freeReloadState.cost, '');
   await capture('03-free-reopen-blocked.png');
 
   // 4. Switch BACK to Plus -> banner disappears immediately, button unlocks, clicking Run succeeds on Plus!
@@ -1224,7 +1227,8 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   await page.waitForFunction(() => {
     const btn = document.querySelector<HTMLButtonElement>('[data-testid="dock-run-btn"]');
     const banner = document.querySelector('[data-testid="dock-model-unavailable-banner"]');
-    return Boolean(btn && !btn.disabled && !banner && /\$/.test(btn.textContent ?? ''));
+    const cost = btn?.parentElement?.querySelector('.otv-dock-cost');
+    return Boolean(btn && !btn.disabled && !banner && /\$/.test(cost?.textContent ?? ''));
   });
   const plusRunRes = page.waitForResponse(
     (res) => res.url().includes('/nodes/vid-standard/run') && res.request().method() === 'POST',
@@ -1312,12 +1316,13 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
     return {
       disabled: Boolean(btn?.disabled),
       btnText: btn?.textContent?.trim() ?? '',
+      cost: btn?.parentElement?.querySelector('.otv-dock-cost')?.textContent ?? '',
       bannerText: banner?.textContent?.trim() ?? '',
       nodeText: nodeEl?.textContent ?? '',
     };
   });
   assert.equal(agentReopenState.disabled, true);
-  assert.doesNotMatch(agentReopenState.btnText, /\$/);
+  assert.equal(agentReopenState.cost, '');
   assert.match(agentReopenState.bannerText, /HappyWan Lite/);
   assert.doesNotMatch(agentReopenState.nodeText, /当前套餐不含该多模态权益/);
   await capture('05-free-agent-reopen-blocked.png');
