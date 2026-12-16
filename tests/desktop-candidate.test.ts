@@ -107,3 +107,14 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
   assert.equal(stage.with['if-no-files-found'], 'error');
   assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
 });
+
+test('preview checkouts do not receive Sentry settings or require candidate symbol artifacts', () => {
+  const step = (name: string) => pkg.steps.find((entry: { name?: string }) => entry.name === name);
+  const build = step('Build application');
+  for (const key of ['OPENTV_DESKTOP_SOURCEMAPS', 'OPENTV_SENTRY_DSN', 'OPENTV_SENTRY_NATIVE_REPORTS']) {
+    assert.match(build.env[key], /!inputs\.preview_sha && .* \|\| ''/);
+  }
+  const archive = step('Archive desktop symbols separately from installers');
+  assert.match(archive.if, /!inputs\.preview_sha/);
+  assert.equal(archive.with['if-no-files-found'], 'error');
+});

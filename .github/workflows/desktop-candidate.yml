@@ -363,11 +363,12 @@ jobs:
             --base-dir "$base_dir"
       - name: Build application
         env:
-          OPENTV_DESKTOP_SOURCEMAPS: '1'
-          OPENTV_SENTRY_DSN: ${{ vars.OPENTV_SENTRY_DSN }}
-          OPENTV_SENTRY_NATIVE_REPORTS: ${{ vars.OPENTV_SENTRY_NATIVE_REPORTS }}
+          OPENTV_DESKTOP_SOURCEMAPS: ${{ !inputs.preview_sha && '1' || '' }}
+          OPENTV_SENTRY_DSN: ${{ !inputs.preview_sha && vars.OPENTV_SENTRY_DSN || '' }}
+          OPENTV_SENTRY_NATIVE_REPORTS: ${{ !inputs.preview_sha && vars.OPENTV_SENTRY_NATIVE_REPORTS || '' }}
         run: npm --prefix desktop run build
       - name: Archive desktop symbols separately from installers
+        if: ${{ !inputs.preview_sha }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-symbols-${{ runner.os }}-${{ matrix.arch }}
