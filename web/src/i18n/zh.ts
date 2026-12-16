@@ -64,6 +64,7 @@ export const zh = {
     featured: '模板库',
     challenge: '创作者挑战赛',
     balance: '余量',
+    sidebarBalance: '余额',
     cloudBalance: '云端可用余额',
     usageDetails: '用量明细',
     creditsCost: '积分与成本',

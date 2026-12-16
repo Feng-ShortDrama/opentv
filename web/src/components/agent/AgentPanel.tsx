@@ -59,7 +59,7 @@ import type {
   MentionItem,
 } from '@shared/types';
 import { api } from '@/api/client';
-import { ModelAvatar } from '@/components/common/BrandIcons';
+import { GenerationModelMentions } from './GenerationModelMentions';
 import {
   ComposerAttachmentTray,
   FileKindIcon,
@@ -506,7 +506,7 @@ export const AgentPanel: React.FC = () => {
     return count;
   }, [sessions, agentTasks, activeProject?.name, isUnread]);
 
-  const mentionCandidates = useMemo<Record<MentionTab, MentionItem[]>>(() => {
+  const mentionCandidates = useMemo<Record<Exclude<MentionTab, 'model'>, MentionItem[]>>(() => {
     const nodes = (canvas?.nodes ?? []).map<MentionItem>((n) => ({
       kind: 'node',
       id: n.id,
@@ -522,15 +522,6 @@ export const AgentPanel: React.FC = () => {
       label: e.name,
       sublabel: e.kind,
       value: `@entity:${e.id}`,
-    }));
-
-    const topModels = models.filter(isModelAvailable).slice(0, 20).map<MentionItem>((m) => ({
-      kind: 'model',
-      id: m.id,
-      label: m.displayName,
-      sublabel: `${m.modality} · ${m.priceLabel || m.costTier}`,
-      value: `@model:${m.id}`,
-      modality: m.modality,
     }));
 
     const fileList: MentionItem[] =
@@ -562,8 +553,8 @@ export const AgentPanel: React.FC = () => {
             })),
           ];
 
-    return { node: nodes, entity: entities, model: topModels, file: fileList };
-  }, [canvas?.nodes, activeProject, models, projectFiles, isZh]);
+    return { node: nodes, entity: entities, file: fileList };
+  }, [canvas?.nodes, activeProject, projectFiles, isZh]);
 
   const slashCommands = useMemo(
     () => [
@@ -1616,7 +1607,7 @@ export const AgentPanel: React.FC = () => {
                 [
                   { id: 'node', icon: <Workflow size={12} aria-hidden="true" />, label: isZh ? '节点' : 'Nodes' },
                   { id: 'entity', icon: <Users size={12} aria-hidden="true" />, label: isZh ? '人物/场景' : 'Characters' },
-                  { id: 'model', icon: <Cpu size={12} aria-hidden="true" />, label: isZh ? '模型' : 'Models' },
+                  { id: 'model', icon: <Cpu size={12} aria-hidden="true" />, label: isZh ? '生成模型' : 'Generation models' },
                   { id: 'file', icon: <FolderOpen size={12} aria-hidden="true" />, label: isZh ? '文件' : 'Files' },
                 ] as const
               ).map((tab) => (
@@ -1652,7 +1643,9 @@ export const AgentPanel: React.FC = () => {
                   </span>
                 </Button>
               )}
-              {mentionCandidates[mentionTab].length === 0 ? (
+              {mentionTab === 'model' ? (
+                <GenerationModelMentions isZh={isZh} onSelect={addMention} />
+              ) : mentionCandidates[mentionTab].length === 0 ? (
                 <div className="otv-mention-empty">
                   {isZh ? '暂无可引用项' : 'No items'}
                 </div>
@@ -1671,8 +1664,6 @@ export const AgentPanel: React.FC = () => {
                           <Workflow size={13} />
                         ) : item.kind === 'entity' ? (
                           <User size={13} />
-                        ) : item.kind === 'model' ? (
-                          <ModelAvatar modelId={item.id} size="xs" />
                         ) : (
                           <FileKindIcon name={item.label} size={13} />
                         )}
@@ -2137,8 +2128,8 @@ export const AgentPanel: React.FC = () => {
                   setSlashOpen(false);
                   setSettingsOpen(false);
                 }}
-                title={isZh ? '引用画布节点、角色或模型' : 'Reference nodes, characters, or models'}
-                aria-label={isZh ? '引用画布节点、角色或模型' : 'Reference nodes, characters, or models'}
+                title={isZh ? '引用画布节点、角色或生成模型' : 'Reference nodes, characters, or generation models'}
+                aria-label={isZh ? '引用画布节点、角色或生成模型' : 'Reference nodes, characters, or generation models'}
                 aria-expanded={mentionOpen}
                 icon={<Workflow size={14} strokeWidth={1.75} />}
               />

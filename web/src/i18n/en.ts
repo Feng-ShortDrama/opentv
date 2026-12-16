@@ -64,6 +64,7 @@ export const en = {
     featured: 'Templates',
     challenge: 'Creator Challenge',
     balance: 'Balance',
+    sidebarBalance: 'Balance',
     cloudBalance: 'Available cloud balance',
     usageDetails: 'Usage details',
     creditsCost: 'Credits & Cost',
