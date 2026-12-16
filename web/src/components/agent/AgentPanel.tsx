@@ -63,7 +63,7 @@ import {
   FileKindIcon,
 } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { agentDraftKey, canvasKey, useAppStore } from '@/store/useAppStore';
+import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
 import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
 import {
   MAX_COMPOSER_FILES,
@@ -188,7 +188,10 @@ export const AgentPanel: React.FC = () => {
     return pending?.kind === 'agent-message' && pending.delivery === 'turn' &&
       pending.projectId === activeProjectId && pending.canvasId === activeCanvasId ? pending : undefined;
   });
-  const composerKey = agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
+  // A session can arrive before account status. Its verified owner already
+  // identifies the user and workspace, including when the account refreshes.
+  const composerKey = (setup?.originScope ?? activeSession?.accountOwner ?? agentDraftScope(accountStatus)) +
+    agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
   const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -1394,6 +1397,11 @@ export const AgentPanel: React.FC = () => {
         )}
       </div>
 
+      {currentAgentId === 'opentv-native' && accountStatus?.reauthRequired && (
+        <Button variant="secondary" size="sm" onClick={() => openModal('settings', 'account')}>
+          {isZh ? '授权已过期，重新登录后请手动发送' : 'Session expired. Sign in, then send manually.'}
+        </Button>
+      )}
       {/* Main timeline or empty state */}
       <div
         ref={streamRef}

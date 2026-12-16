@@ -1,3 +1,4 @@
+import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
@@ -102,6 +103,7 @@ import {
   getAccountBalanceUsd as getOpenDesignAccountBalanceUsd,
   getAccountStatus as getOpenDesignAccountStatus,
   getAgentLinkProfile as getOpenDesignAgentLinkProfile,
+  getAgentSessionIdentity,
   getOpenDesignCacheEpoch,
   listOpenDesignModelsWithWarnings,
   listOpenDesignTextModels,
@@ -1093,6 +1095,10 @@ export class ProviderService {
       ...status,
       mode,
     };
+  }
+
+  async getAgentSessionIdentity() {
+    return getAgentSessionIdentity(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentLinkProfile(usage: 'catalog' | 'turn' | 'dispatch' = 'catalog') {
@@ -3183,6 +3189,15 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             for (const path of paths ?? []) {
               if (!path.startsWith('__planned_image__:')) await arkImageInput(path, true);
             }
+          }
+          continue;
+        }
+        if (type === 'video' && rawModel && modeLower !== 'upscale' &&
+            (data.durationSec !== undefined || data.resolution)) {
+          const { model, provider } = await service.resolveModel(rawModel, type, data.providerId, signal, context);
+          // Account requests validate the confirmed settings against the final gateway payload.
+          if (provider.kind !== 'opendesign-account' && videoChoices(data, model).length) {
+            throw new ModelUnavailableError(model.id, '当前镜头的时长或分辨率不受支持，请先选择兼容规格。 Choose a supported duration and resolution.');
           }
           continue;
         }

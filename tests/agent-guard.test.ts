@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
+import { buildLocalCliInvocation, SessionProviderMismatchError } from '../server/agents/runtime.ts';
 import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
@@ -60,6 +60,120 @@ async function templateFixture(t: TestContext) {
     BUILTIN_WORKFLOW_TEMPLATES.find(template => template.id === id));
   return context;
 }
+
+test('OPEND-7254: signed-out native sessions and legacy drafts stay local across sign-in', async t => {
+  const { server, providers, projectId, canvasId, session, send } = await fixture(t);
+  const runtime = server.agentRuntime;
+  assert.equal(await providers.getAgentSessionIdentity(), undefined);
+  const draft = { content: 'private draft' };
+  session.messages.push({ id: 'local', role: 'user', content: 'private message', createdAt: session.createdAt });
+  await runtime.saveSession(session);
+  await runtime.updateSession(projectId, session.id, { localDraft: draft });
+  // An older installation wrote native conversations without an owner.
+  const legacy = { ...session, id: 'legacy', accountOwner: undefined, localDraft: draft };
+  await runtime.saveSession(legacy);
+  const cli = await runtime.createSession(projectId, { agentId: 'codex', canvasId });
+  const amr = path.join(process.env.HOME!, '.amr');
+  await mkdir(amr, { recursive: true });
+  const profile = { user: { id: 'A' }, controlKey: 'fixture', runtimeKey: 'fixture', apiUrl: 'https://mock.invalid' };
+  await writeFile(path.join(amr, 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
+  let unavailable = true;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [] }, { status: unavailable ? 503 : 200 }));
+  assert.equal(await runtime.getSession(projectId, session.id), null);
+  unavailable = false;
+  assert.ok(await providers.getAgentSessionIdentity());
+  assert.deepEqual((await runtime.listSessions(projectId, { canvasId })).map(s => s.id), [cli.id]);
+  for (const { id } of [session, legacy]) {
+    assert.equal(await runtime.getSession(projectId, id), null);
+    assert.equal((await server.app.request('/api/projects/' + projectId + '/agent/sessions/' + id)).status, 404);
+    assert.equal(await runtime.updateSession(projectId, id, { localDraft: null }), null);
+    assert.ok(!(await send({ content: 'private' }, id)).ok);
+    assert.equal(await runtime.deleteSession(projectId, id), false);
+    await assert.rejects(runtime.createSession(projectId, { id, canvasId }), SessionProviderMismatchError);
+  }
+  const signedIn = await runtime.createSession(projectId, { canvasId });
+  await rm(path.join(amr, 'config.json'));
+  assert.equal(await runtime.getSession(projectId, signedIn.id), null);
+  assert.ok(session.accountOwner);
+  for (const { id } of [session, legacy]) {
+    const local = await runtime.getSession(projectId, id);
+    assert.equal(local?.accountOwner, session.accountOwner);
+    assert.deepEqual(local?.localDraft, draft);
+    assert.deepEqual(local?.messages, session.messages);
+    assert.ok((await runtime.listSessions(projectId)).some(s => s.id === id));
+  }
+});
+
+test('OPEND-7254: signing out revokes a running turn and old cards stay with their original workspace', async t => {
+  const { server, providers, projectId, canvasId, send } = await fixture(t);
+  const runtime = server.agentRuntime;
+  let identity: { owner: string; login: string } | undefined = { owner: 'A/one', login: 'initial' };
+  t.mock.method(providers, 'getAgentSessionIdentity', async () => identity);
+  t.mock.method(providers, 'logoutAccount', async () => {
+    identity = undefined;
+    return { signedIn: false, mode: 'byok' };
+  });
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let count = 0;
+  let signal: AbortSignal | undefined;
+  t.mock.method(providers, 'generateText', async (req: TextGenerationRequest) => {
+    await req.beforeDispatch?.();
+    count++;
+    if (count === 2) {
+      signal = req.signal;
+      started.resolve();
+      await release.promise;
+      return { content: 'late private result', modelId: 'test' };
+    }
+    return { content: 'accepted', modelId: 'test' };
+  });
+  const old = await runtime.createSession(projectId, { canvasId, modelId: 'test' });
+  const turn = () => runtime.sendMessage(projectId, old.id, { content: 'manual', canvasId });
+  assert.equal((await turn()).messages.at(-1)?.content, 'accepted');
+  const inFlight = turn();
+  await started.promise;
+  const owner = identity;
+  identity = { owner: 'B/one', login: 'other' };
+  assert.equal(await runtime.stopSession(projectId, old.id), null);
+  assert.equal(signal?.aborted, false, 'another account cannot stop an active turn');
+  identity = owner;
+  const logout = await server.app.request('/api/account/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(logout.status, 200);
+  assert.equal(signal?.aborted, true);
+  release.resolve();
+  await inFlight.catch(() => undefined);
+  for (identity of [undefined, { owner: 'B/one', login: 'other' }, { owner: 'A/two', login: 'workspace' }]) {
+    assert.equal(await runtime.getSession(projectId, old.id), null);
+    assert.ok(!(await runtime.listSessions(projectId)).some(s => s.id === old.id));
+    assert.ok(!(await send({ content: 'old card' }, old.id)).ok);
+    assert.equal(count, 2);
+  }
+  identity = { owner: 'A/one', login: 'reauthorized' };
+  const restored = await runtime.getSession(projectId, old.id);
+  assert.ok(restored);
+  assert.doesNotMatch(JSON.stringify(restored), /late private result/);
+  assert.equal(count, 2);
+  assert.equal((await turn()).messages.at(-1)?.content, 'accepted');
+  assert.equal(count, 3);
+});
+
+test('changing workspace after model resolution blocks dispatch without another account request', async t => {
+  const { server, providers, projectId, canvasId } = await fixture(t);
+  let owner = 'A/one';
+  t.mock.method(providers, 'getAgentSessionIdentity', async () => ({ owner, login: 'same-login' }));
+  const session = await server.agentRuntime.createSession(projectId, { canvasId, modelId: 'test' });
+  let sent = false;
+  t.mock.method(providers, 'generateText', async (req: TextGenerationRequest) => {
+    owner = 'A/two';
+    await req.beforeDispatch?.();
+    sent = true;
+    return { content: 'must not send', modelId: 'test' };
+  });
+  await server.agentRuntime.sendMessage(projectId, session.id, { content: 'first' }).catch(() => undefined);
+  assert.equal(owner, 'A/two');
+  assert.equal(sent, false);
+});
 
 test('OPEND-7137 native template edits default to the new canvas without rebinding the conversation', async t => {
   const { server, session, canvasId, store, projectId, canvas } = await templateFixture(t);

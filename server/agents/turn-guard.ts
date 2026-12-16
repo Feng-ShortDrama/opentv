@@ -214,7 +214,10 @@ export class TurnGuard {
         throw new Error('Job is outside this turn.');
       }
     }
-    if (readTools.has(name)) return run();
+    if (readTools.has(name)) {
+      await this.checkLogin?.();
+      return run();
+    }
     if (b.mode === 'plan' || (b.mode === 'canvas-only' && executeTools.has(name))) {
       throw new Error('Tool disabled in ' + b.mode + ' mode: ' + name);
     }
@@ -232,7 +235,10 @@ export class TurnGuard {
     if (name === 'create_project' || (name === 'open_project' && args.rootDir)) {
       throw new Error('A Studio turn is bound to one canvas. Create or switch canvases in Studio first.');
     }
-    if (name === 'cancel_job') return run();
+    if (name === 'cancel_job') {
+      await this.checkLogin?.();
+      return run();
+    }
     while (this.writing?.kind === 'stage') await this.writing.done.promise;
     await this.checkLogin?.();
     // Another tool can finish creating a canvas while the login check is pending.

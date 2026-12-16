@@ -323,22 +323,26 @@ test('first stage messages and setup replay persist the actual session destinati
     ['setup-panel', 'opendesign:director'], ['setup-home', 'opendesign:director'],
     ['setup-reload', 'opendesign:director'], ['setup-deleted', 'opendesign:director'],
     ['setup-empty', ''], ['setup-retry', 'opendesign:director'],
-    ['setup-default', 'opendesign:director'], ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
+    ['setup-default', 'opendesign:director'], ['setup-local', 'opendesign:director'],
+    ['setup-compatible', 'byok:Mini-A:gpt-4o'], ['setup-atlas', 'byok:atlascloud:' + preset],
   ] as const) {
-    await t.test(scenario, async () => {
+    await t.test(scenario, async scenarioTest => {
       const legacy = scenario === 'setup-retry' || scenario === 'atlas' ? 'Legacy stored brief' : undefined;
       const canvas = await handle.store.createCanvas(project.id, { activate: true, nodes: [{
         id: 'stage', type: 'stage3d', position: { x: 120, y: 120 },
         data: { nodeType: 'stage3d', label: 'Stage', status: 'idle', prompt: legacy },
       }] });
       const sessions = () => runtime.listSessions(project.id, { canvasId: canvas.id });
-      const existing = scenario === 'setup-default'
+      let signedIn = ['account', 'auto', 'home', 'empty'].includes(scenario);
+      const local = scenario === 'setup-local';
+      if (local) scenarioTest.mock.method(handle.providers, 'getAgentSessionIdentity',
+        async () => signedIn ? { owner: 'A/one', login: 'login' } : undefined);
+      const existing = scenario === 'setup-default' || local
         ? await runtime.createSession(project.id, { canvasId: canvas.id, modelId: 'default' }) : undefined;
       const checkUnchanged = async () => {
-        assert.deepEqual((await sessions()).map(s => s.id), existing ? [existing.id] : []);
+        assert.deepEqual((await sessions()).map(s => s.id), existing && !(local && signedIn) ? [existing.id] : []);
       };
       const before = sent.length;
-      let signedIn = ['account', 'auto', 'home', 'empty'].includes(scenario);
       const compatible = scenario.endsWith('compatible');
       let configured = !scenario.startsWith('setup');
       const catalog = Promise.withResolvers<void>();
@@ -463,6 +467,11 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.waitForSelector(login);
           await checkUnchanged();
           assert.equal(sent.length, before);
+          if (existing && local) {
+            // A second local window saves unrelated work while setup is visible.
+            existing.localDraft = { content: 'local only' };
+            await runtime.saveSession(existing);
+          }
           const confirm = '[data-testid="provider-setup-continue-btn"]';
           if (!compatible && scenario !== 'setup-atlas') {
             const ready = page.waitForResponse(res => res.url().includes('/models?refresh=true'));
@@ -605,9 +614,15 @@ test('first stage messages and setup replay persist the actual session destinati
             assert.equal(turn.followUpMode, 'queue');
           }
         }
-        // Inference is stubbed. A pre-existing default session is reused,
-        // and only a newly created session has a persisted destination yet.
-        if (existing) assert.equal(saved[0].id, existing.id);
+        // A sign-in may only carry the explicitly confirmed draft into a fresh session.
+        if (existing && local) {
+          assert.notEqual(saved[0].id, existing.id);
+          assert.equal(saved[0].accountOwner, 'A/one');
+          assert.deepEqual(saved[0].messages, []);
+          assert.doesNotMatch(JSON.stringify(turns[before]), /local only/);
+          signedIn = false;
+          assert.equal((await sessions())[0].localDraft?.content, 'local only');
+        } else if (existing) assert.equal(saved[0].id, existing.id);
         else assert.equal(saved[0].modelId, modelId);
         assert.deepEqual(sent.slice(before), [{ sessionId: saved[0].id, canvasId: canvas.id, modelId }]);
         assert.deepEqual(turns[before].selectedNodeIds, ['stage']);

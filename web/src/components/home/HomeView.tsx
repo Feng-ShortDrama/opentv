@@ -32,7 +32,7 @@ import {
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { useAppStore } from '../../store/useAppStore';
+import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -86,19 +86,30 @@ export function HomeView() {
 
   const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
 
-  const drafts = useAppStore((s) => (s.standalone ? undefined : s.preferences));
-  const [prompt, updatePrompt] = useState(() => drafts?.get('homeDraft') ?? '');
-  const setPrompt = useCallback(
-    (next: string | ((prev: string) => string)) => {
-      updatePrompt((prev) => {
-        const value = typeof next === 'function' ? next(prev) : next;
-        drafts?.set('homeDraft', value);
-        return value;
-      });
-    },
-    [drafts],
-  );
-  const [stagedFiles, setStagedFiles] = useState<StagedLocalFile[]>([]);
+  const drafts = useAppStore((s) => s.preferences);
+  const scope = agentDraftScope(accountStatus);
+  const storageKey = homeDraftKey(accountStatus);
+  const [texts, updateTexts] = useState<Record<string, string>>({});
+  // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
+  const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
+    ? s.modal.pendingAction.draft.content : undefined);
+  const savedPrompt = useMemo(() => {
+    try { return storageKey && drafts.get(storageKey); }
+    catch { return null; }
+  }, [drafts, storageKey]);
+  const prompt = texts[scope] ?? savedPrompt ?? '';
+  const setPrompt = useCallback((next: React.SetStateAction<string>) => {
+    const value = typeof next === 'function' ? next(prompt) : next;
+    // Acceptance may arrive after navigation unmounted the composer.
+    try { if (storageKey) drafts.set(storageKey, value); }
+    catch { /* Keep editing in memory if storage is full or disabled. */ }
+    updateTexts(prev => ({ ...prev, [scope]: value }));
+  }, [scope, storageKey, drafts, prompt]);
+  const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
+  const stagedFiles = files[scope] ?? [];
+  const setStagedFiles = useCallback((next: React.SetStateAction<StagedLocalFile[]>) => {
+    updateFiles(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
+  }, [scope]);
   const [composerDragging, setComposerDragging] = useState(false);
   const [isImportDragOver, setIsImportDragOver] = useState(false);
   const [executionMode, setExecutionMode] = useState<AgentExecutionMode>('auto');
@@ -107,7 +118,11 @@ export function HomeView() {
   const permissionMode: AgentPermissionMode = localPermissionMode ?? userPermissionMode ?? 'auto';
   const setPermissionMode = setLocalPermissionMode;
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(() => defaultAspectRatio);
-  const [mentions, setMentions] = useState<MentionItem[]>([]);
+  const [references, updateReferences] = useState<Record<string, MentionItem[]>>({});
+  const mentions = references[scope] ?? [];
+  const setMentions = useCallback((next: React.SetStateAction<MentionItem[]>) => {
+    updateReferences(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
+  }, [scope]);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionTab, setMentionTab] = useState<'model' | 'file'>('model');
   const [slashOpen, setSlashOpen] = useState(false);
@@ -197,6 +212,8 @@ export function HomeView() {
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const importDragDepthRef = useRef(0);
   const composerDragDepthRef = useRef(0);
+  const filesByAccount = useRef(files);
+  filesByAccount.current = files;
   const stagedFilesRef = useRef<StagedLocalFile[]>([]);
   stagedFilesRef.current = stagedFiles;
 
@@ -300,7 +317,7 @@ export function HomeView() {
 
   useEffect(() => {
     return () => {
-      for (const item of stagedFilesRef.current) {
+      for (const item of Object.values(filesByAccount.current).flat()) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
@@ -769,7 +786,7 @@ export function HomeView() {
               rows={1}
               aria-label={t.home.composerPlaceholder}
               placeholder={t.home.composerPlaceholder}
-              value={prompt}
+              value={setupPrompt ?? prompt}
               onChange={(e) => {
                 const val = e.target.value;
                 setPrompt(val);

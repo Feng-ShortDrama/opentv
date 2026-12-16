@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionProviderMismatchError } from '../server/agents/runtime.ts';
+import { AgentTurnNotSavedError } from '../server/agents/runtime.ts';
 import { requestedVideoVersions } from '../server/agents/turn-policy.ts';
 import { mediaLimitMessage } from '../shared/media-limit.ts';
 import { classifyNodeError } from '../web/src/utils/monetization.ts';
@@ -27,6 +27,7 @@ import {
   NoAccountModelError,
 } from '../server/providers/store.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '../shared/types.ts';
+import type { RunReview } from '../shared/run-review.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -623,7 +624,8 @@ async function chargeFixture(t: TestContext) {
     }
     assert.fail('Expected confirmation, submissions: ' + JSON.stringify(state.videoSubmissions));
   };
-  return { studio, project, canvas, state, workspaces, url, run, approve, pending, newSession };
+  const currentSession = () => studio.agentRuntime.getSession(project.id, session.id);
+  return { studio, project, canvas, state, workspaces, url, run, approve, pending, newSession, currentSession };
 }
 
 for (const change of ['workspace', 'session', 'duration', 'audio'] as const) {
@@ -645,9 +647,15 @@ for (const change of ['workspace', 'session', 'duration', 'audio'] as const) {
     } else {
       await studio.providers.setActiveOpenDesignWorkspace('ws_free');
     }
-    if (change === 'session') {
+    if (!edited) {
+      if (change === 'workspace') {
+        const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+        assert.equal(await approve(first.id, 'approve'), null);
+        await stopped;
+        assert.deepEqual(state.chatRequests.map(req => req.workspaceId), ['ws_plus']);
+      }
       const attempts = state.chatAttempts;
-      await assert.rejects(run(), SessionProviderMismatchError);
+      await assert.rejects(run(), AgentTurnNotSavedError);
       assert.equal(state.chatAttempts, attempts);
       await newSession();
       turn = run();
@@ -659,18 +667,14 @@ for (const change of ['workspace', 'session', 'duration', 'audio'] as const) {
     assert.match(first.charge?.workspace ?? '', /Plus Studio/);
     assert.match(first.detail, /happywan.*4s.*480p.*×1.*0\.18/);
     if (change === 'duration') assert.match(second.detail, /8s.*0\.36/);
-    if (change !== 'session') assert.equal(second.charge?.changed, true);
+    if (edited) assert.equal(second.charge?.changed, true);
     if (!edited) assert.match(second.charge?.workspace ?? '', /Team B/);
     if (change === 'audio') {
       assert.deepEqual(first.charge?.videoAudio, [{ id: 'clip', enabled: false }]);
       assert.deepEqual(second.charge?.videoAudio, [{ id: 'clip', enabled: true }]);
     }
     await approve(second.id, change === 'session' ? 'deny' : 'approve');
-    // #183 also prevents the original conversation from sending its next text request to B.
-    if (change === 'workspace') {
-      await assert.rejects(turn, { code: 'workspace_unavailable' });
-      assert.deepEqual(state.chatRequests.map(req => req.workspaceId), ['ws_plus']);
-    } else await turn;
+    await turn;
     if (change === 'session') assert.equal(state.videoSubmissions.length, 2);
     else {
       assert.equal(state.videoSubmissions.length, 1);
@@ -698,7 +702,7 @@ for (const change of ['expired scope', 'another user']) {
   });
 }
 
-test('OPEND-7235: a local editor grant survives workspace changes but cannot authorize BYOK', async t => {
+test('OPEND-7235: a local editor card cannot cross workspaces and its grant cannot authorize BYOK', async t => {
   const { studio, project, canvas, state, run, pending, approve } = await chargeFixture(t);
   await studio.store.addNode(project.id, canvas.id, { id: 'local', type: 'editor', data: { label: 'Local' } });
   await studio.store.updateNode(project.id, canvas.id, 'clip', {
@@ -714,14 +718,20 @@ test('OPEND-7235: a local editor grant survives workspace changes but cannot aut
   assert.equal(card.charge?.workspace, undefined);
   assert.equal(card.charge?.localOnly, true);
   await studio.providers.setActiveOpenDesignWorkspace('ws_free');
-  await approve(card.id, 'session');
-  await assert.rejects(turn, { code: 'workspace_unavailable' });
+  const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+  assert.equal(await approve(card.id, 'session'), null);
+  await stopped;
+  assert.equal(job.mock.callCount(), 0);
+  await assert.rejects(run(), AgentTurnNotSavedError);
+  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
+  const local = run('Please confirm before running the editor');
+  const fresh = await pending(local);
+  assert.notEqual(fresh.id, card.id);
+  assert.equal(fresh.charge?.localOnly, true);
+  await approve(fresh.id, 'session');
+  await local;
   assert.equal(job.mock.callCount(), 1);
   nodeId = 'clip';
-  // Resume the original conversation only on its own workspace. Its local
-  // approval must still be insufficient for a BYOK generation.
-  await assert.rejects(run(), SessionProviderMismatchError);
-  await studio.providers.setActiveOpenDesignWorkspace('ws_plus');
   const next = run();
   const byok = await pending(next);
   assert.equal(byok.charge?.localOnly, false);
@@ -737,13 +747,10 @@ test('OPEND-7235: losing workspace validation invalidates approval even with the
   const first = await pending(turn);
   assert.match(first.charge?.workspace ?? '', /Plus Studio/);
   state.workspaceStatus = 404;
+  const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
   await approve(first.id, 'approve');
-  const second = await pending(turn);
+  await stopped;
   assert.equal((await studio.providers.getAccountStatus()).workspaceId, 'ws_plus');
-  assert.equal(second.charge?.changed, true);
-  assert.equal(second.charge?.workspace, undefined);
-  await approve(second.id, 'deny');
-  await turn;
   assert.equal(state.videoSubmissions.length, 0);
 });
 
@@ -774,13 +781,24 @@ for (const pinned of [false, true]) {
     await studio.store.updateNode(project.id, canvas.id, 'clip', {
       data: { providerId: pinned ? 'atlascloud' : undefined, model: 'alibaba/happywan/text-to-video' },
     });
-    const turn = run();
-    const card = await pending(turn);
+    let turn = run();
+    let card = await pending(turn);
     assert.equal(card.charge?.workspace, undefined);
-    if (pinned) await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+    if (pinned) {
+      await studio.providers.setActiveOpenDesignWorkspace('ws_free');
+      const stopped = assert.rejects(turn, { code: 'workspace_unavailable' });
+      assert.equal(await approve(card.id, 'approve'), null);
+      await stopped;
+      assert.equal(state.atlasSubmissions, 0);
+      await newSession();
+      turn = run();
+      const fresh = await pending(turn);
+      assert.notEqual(fresh.id, card.id);
+      assert.equal(fresh.charge?.workspace, undefined);
+      card = fresh;
+    }
     await approve(card.id, 'approve');
-    if (pinned) await assert.rejects(turn, { code: 'workspace_unavailable' });
-    else await turn;
+    await turn;
     assert.equal(state.atlasSubmissions, 1);
     assert.equal(state.videoSubmissions.length, 0);
     assert.equal((await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.status, 'completed');
@@ -969,7 +987,7 @@ test('OPEND-7249: a settled agent order survives repeated download failures and 
 
 for (const action of ['logout', 'logout then switch', 'switch without logout', 'deny', 'legacy logout'] as const) {
   test('OPEND-7254: invalidate pending card on ' + action, async t => {
-    const { studio, state, url, run, approve, pending, newSession } = await chargeFixture(t);
+    const { studio, state, url, run, approve, pending, newSession, currentSession } = await chargeFixture(t);
     if (action === 'legacy logout') {
       process.env.OPENTV_PI_AGENT = '0';
       state.scriptedToolCall = () => ({ kind: 'tool', toolName: 'run_node', args: { nodeId: 'clip' } });
@@ -991,7 +1009,8 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
     assert.equal(state.videoSubmissions.length, 0);
     assert.equal(state.chatAttempts, 1);
     if (action === 'logout then switch') {
-      await assert.rejects(run(), SessionProviderMismatchError);
+      assert.equal(await currentSession(), null);
+      await assert.rejects(run(), AgentTurnNotSavedError);
       assert.equal(state.chatAttempts, 1);
       await newSession();
       const next = run();
@@ -1005,7 +1024,7 @@ for (const action of ['logout', 'logout then switch', 'switch without logout', '
 }
 
 test('OPEND-7254: a CLI account switch revokes session grants even in the same workspace', { timeout: 30_000 }, async t => {
-  const { state, run, approve, pending, newSession } = await chargeFixture(t);
+  const { state, run, approve, pending, newSession, currentSession } = await chargeFixture(t);
   const first = run();
   const card = await pending(first);
   await approve(card.id, 'session');
@@ -1015,7 +1034,8 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   assert.equal(state.videoSubmissions.length, 2);
   const attempts = state.chatAttempts;
   await state.switchAccount();
-  await assert.rejects(run(), SessionProviderMismatchError);
+  assert.equal(await currentSession(), null);
+  await assert.rejects(run(), AgentTurnNotSavedError);
   assert.equal(state.chatAttempts, attempts);
   await newSession();
   const next = run();
@@ -1025,6 +1045,29 @@ test('OPEND-7254: a CLI account switch revokes session grants even in the same w
   await approve(fresh.id, 'deny');
   await next;
   assert.equal(state.videoSubmissions.length, 2);
+});
+
+test('OPEND-7254: a second click cannot approve a card while its denial checks the active login', async t => {
+  const { studio, state, run, approve, pending } = await chargeFixture(t);
+  const turn = run();
+  const card = await pending(turn);
+  const firstCheck = Promise.withResolvers<void>();
+  const identity = studio.providers.getAgentSessionIdentity.bind(studio.providers);
+  t.mock.method(studio.providers, 'getAgentSessionIdentity', async () => {
+    await firstCheck.promise;
+    return identity();
+  }, { times: 1 });
+  const deny = approve(card.id, 'deny');
+  let duplicate;
+  try {
+    duplicate = await approve(card.id, 'approve');
+  } finally {
+    firstCheck.resolve();
+  }
+  await deny;
+  await turn;
+  assert.equal(duplicate, null);
+  assert.equal(state.videoSubmissions.length, 0);
 });
 
 test('OPEND-7254: a pending card is invalid while account logout is still in progress', async t => {
@@ -2591,6 +2634,39 @@ test('OPEND-7140: persist submitted video settings per take and on the reopened 
   await studio.executor.runNode(project.id, canvas.id, node.id);
   assert.deepEqual((await reopen()).takeHistory?.map(take => [take.durationSec, take.resolution]),
     [[4, '480p'], [5, '720p']]);
+});
+
+test('OPEND-7140: run-review reuses the saved gateway settings until the video request changes', async t => {
+  const { studio, state, project, canvas, node, reopen } = await legacyVideoFixture(t);
+  state.videoContent = VALID_MP4_BUFFER;
+  const post = async (route: string, body: object) => {
+    const { revision } = await studio.store.getCanvas(project.id, canvas.id);
+    const res = await studio.app.request(`/api/projects/${project.id}/canvases/${canvas.id}/${route}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, expectedRevision: revision }),
+    });
+    assert.equal(res.status, 200, res.ok ? undefined : await res.text());
+    return res;
+  };
+  const review = async () => {
+    const res = await post('run-review', { all: true });
+    return (await res.json() as RunReview).rows[0].state;
+  };
+  const spec = { durationSec: 4, resolution: '480p' };
+  await post(`nodes/${node.id}/run?wait=1`, { expectedVideoSpecs: { [node.id]: spec } });
+  const saved = await reopen();
+  assert.deepEqual([saved.durationSec, saved.resolution], [4, '480p']);
+  assert.ok(saved.takeHistory?.[0]?.inputFingerprint);
+  assert.equal(await review(), 'reuse');
+  await studio.store.updateNode(project.id, canvas.id, node.id, { data: { durationSec: 5 } });
+  assert.equal(await review(), 'run');
+  assert.equal(state.videoSubmissions.length, 1);
+
+  // A one-off 4s override must not turn the saved 5s request into a cache hit.
+  await post(`nodes/${node.id}/run?wait=1`, { ...spec, expectedVideoSpecs: { [node.id]: spec } });
+  assert.equal((await reopen()).durationSec, 5);
+  assert.equal(await review(), 'run');
+  assert.equal(state.videoSubmissions.length, 2);
 });
 
 test('OPEND-7140: node list and Run All ask before adjusting a legacy video', async t => {

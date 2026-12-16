@@ -21,6 +21,7 @@ export interface MediaInputDiagnostic {
 export type MediaHealthMap = Readonly<Record<string, MediaInputDiagnostic>>;
 
 export interface ConsumedMediaRef {
+  sourceProjectId?: string;
   kind: MediaInputKind;
   relativePath: string;
   label: string;

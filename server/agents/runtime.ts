@@ -85,7 +85,7 @@ import {
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
-import { agentLoginIdentity, WorkspaceUnavailableError } from '../providers/opendesign.ts';
+import { WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
 import { LinkError, storedLinkBilling } from '../providers/link.ts';
@@ -131,6 +131,12 @@ function runKey(projectId: string, sessionId: string) {
 }
 
 export const NATIVE_AGENT_ID = 'opentv-native';
+
+// Account owners are SHA-256 digests. Reserve a distinct, stable owner for offline work.
+const LOCAL_SESSION_OWNER = 'local';
+function nativeSessionOwner(identity?: { owner: string }) {
+  return identity?.owner ?? LOCAL_SESSION_OWNER;
+}
 
 // The composer persists explicit selections with PATCH. A turn must not
 // silently hand the saved conversation to another endpoint. Legacy bare IDs
@@ -351,6 +357,7 @@ interface ActiveRunEntry {
   stopped: boolean;
   guard: TurnGuard;
   pendingStageCleanup?: Promise<void>;
+  stopChecks?: Set<Promise<AgentSession | null>>;
 }
 
 export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
@@ -1279,6 +1286,7 @@ export class AgentRuntime {
   // Direct tool chains can follow a template without moving the persisted conversation.
   private readonly templateTargets = new WeakMap<AgentSession, string>();
   private readonly removed = new Map<string, DeletedNode[]>();
+  private accountGeneration = 0;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   // Never serialize attribution into project files, agent inputs or SSE.
   private readonly queuedReports = new Map<string, Map<string, TurnReporter>>();
@@ -1417,6 +1425,9 @@ export class AgentRuntime {
       session.agentId = resolvedAgent;
       dirty = true;
     }
+    // Never let the first signed-in reader claim a legacy conversation. Keep it
+    // available locally and persist the binding on the next explicit edit.
+    if (resolvedAgent === NATIVE_AGENT_ID && !session.accountOwner) session.accountOwner = LOCAL_SESSION_OWNER;
     if (!session.state) {
       session.state = 'idle';
       dirty = true;
@@ -1509,9 +1520,10 @@ export class AgentRuntime {
         }
       }
       const list: AgentSession[] = [];
+      const owner = await this.providers.getAgentSessionIdentity().then(nativeSessionOwner).catch(() => null);
       for (const id of ids) {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
-        if (!session) continue;
+        if (!session || (session.accountOwner && session.accountOwner !== owner)) continue;
         if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) {
           continue;
         }
@@ -1543,9 +1555,10 @@ export class AgentRuntime {
 
   async getSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
-    if (active) return active.session;
     try {
-      return await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
+      const session = active?.session ?? await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
+      if (session?.accountOwner && session.accountOwner !== nativeSessionOwner(await this.providers.getAgentSessionIdentity())) return null;
+      return session;
     } catch {
       return null;
     }
@@ -1598,6 +1611,11 @@ export class AgentRuntime {
       session.textOnly = true;
       if (typeof input.returnSessionId === 'string') session.returnSessionId = input.returnSessionId;
       session.mode = 'plan';
+    }
+    if (agentId === NATIVE_AGENT_ID) session.accountOwner = nativeSessionOwner(await this.providers.getAgentSessionIdentity());
+    if (input.id) {
+      const existing = await this.readSession(await this.resolveProjectDir(projectId), projectId, id);
+      if (existing?.accountOwner && existing.accountOwner !== session.accountOwner) throw new SessionProviderMismatchError();
     }
     return this.saveSession(session);
   }
@@ -1656,6 +1674,9 @@ export class AgentRuntime {
     }
     session.modelId = nextModel;
     if (nextAgent !== session.agentId) {
+      if (nextAgent === NATIVE_AGENT_ID && !session.accountOwner) {
+        session.accountOwner = nativeSessionOwner(await this.providers.getAgentSessionIdentity());
+      }
       historyWithOrigin(session);
       if (session.messages.length > 0) {
         const digest = summarizeConversationDigest(session.messages);
@@ -1680,6 +1701,7 @@ export class AgentRuntime {
   }
 
   async deleteSession(projectId: string, sessionId: string): Promise<boolean> {
+    if (!await this.getSession(projectId, sessionId)) return false;
     this.clearPendingEmit(sessionId);
     const key = runKey(projectId, sessionId);
     this.deleting.add(key);
@@ -2020,8 +2042,6 @@ ${choiceHint}
   }
 
   private async getMutableSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
-    const active = this.activeRuns.get(runKey(projectId, sessionId));
-    if (active && active.projectId === projectId) return active.session;
     return this.getSession(projectId, sessionId);
   }
 
@@ -2161,26 +2181,32 @@ ${choiceHint}
     }
   }
 
-  private async currentLogin() {
-    const login = await agentLoginIdentity();
-    // A CLI profile switch bypasses the Studio logout route. All sessions
-    // share this account, so discard every prior grant on a login change.
-    if (login !== this.grantLogin) {
+  private async currentIdentity() {
+    const identity = await this.providers.getAgentSessionIdentity();
+    // A CLI login or workspace switch can bypass the Studio logout route.
+    if (identity?.login !== this.grantLogin) {
       this.grants.clear();
-      this.grantLogin = login;
+      this.grantLogin = identity?.login;
     }
-    return login;
+    return identity;
   }
 
-  async invalidateAccountTurns() {
+  // Revocation cannot wait for an upstream model that ignores cancellation.
+  invalidateAccountTurns() {
+    this.accountGeneration++;
     this.grants.clear();
     this.grantLogin = undefined;
-    const runs = [...this.activeRuns.values()].filter(run => run.session.agentId === NATIVE_AGENT_ID);
-    for (const run of runs) {
+    for (const run of this.activeRuns.values()) {
+      if (run.session.agentId !== NATIVE_AGENT_ID) continue;
       run.stopped = true;
       run.abortController.abort();
+      for (const resolve of run.pendingApprovals.values()) resolve(false);
+      run.pendingApprovals.clear();
     }
-    await Promise.allSettled(runs.map(run => run.promise));
+  }
+
+  async refreshAgentAccount() {
+    await Promise.allSettled([...this.activeRuns.values()].map(run => run.guard.checkLogin?.()));
   }
 
   async approveAction(
@@ -2201,6 +2227,10 @@ ${choiceHint}
     const active = this.activeRuns.get(key);
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
+    // Claim the first decision before checking the login. A slower denial or
+    // timeout must never be overtaken by a later click or an allow-all action.
+    // The abort listener still releases the waiting turn if validation fails.
+    active.pendingApprovals.delete(approvalId);
 
     try {
       await active.guard.checkLogin?.();
@@ -2208,7 +2238,7 @@ ${choiceHint}
       active.abortController.abort();
       return null;
     }
-    if (active.abortController.signal.aborted || !active.pendingApprovals.has(approvalId)) return null;
+    if (active.stopped || active.abortController.signal.aborted) return null;
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
@@ -2216,7 +2246,7 @@ ${choiceHint}
       const paid = mayUseCredits(tool);
       active.guard.blockReason = decision === 'expired' ? 'expired' : paid ? 'chargeDenied' : 'denied';
     }
-    const resolversToRun: Array<{ resolve: (approved: boolean, remember?: boolean) => void; value: boolean }> = [];
+    const resolversToRun = [{ resolve: resolver, value: approved }];
 
     if (approved && alwaysAllow && !mayUseCredits(tool)) {
       session.permissionMode = 'auto';
@@ -2227,8 +2257,6 @@ ${choiceHint}
       }
       session.approvals = session.approvals?.filter(card => card.charge);
     } else {
-      active.pendingApprovals.delete(approvalId);
-      resolversToRun.push({ resolve: resolver, value: approved });
       session.approvals = session.approvals?.filter((a) => a.id !== approvalId);
     }
 
@@ -4234,12 +4262,15 @@ ${choiceHint}
 
   // Check the actual dispatch, including model resolution, queued messages and tool continuations.
   private async bindTextRoute(session: AgentSession, route: TextRoute, allowFirst: boolean) {
-    const target = await describeTextTarget(this.providers.configPath, route);
-    if (session.textTarget ? session.textTarget.id !== target.id : !allowFirst) throw new SessionProviderMismatchError();
-    const current = await currentTextTarget(this.providers, route.providerId).catch(() => null);
-    if (current?.id !== target.id) {
-      // An in-flight workspace switch must keep the same error as the dispatch guard.
+    const current = await currentTextTarget(this.providers, route.providerId, route).catch(() => null);
+    if (!current) {
+      // Keep workspace changes during dispatch distinct from a stale saved recipient.
       if (route.providerId === 'opendesign-account') throw new WorkspaceUnavailableError();
+      throw new SessionProviderMismatchError();
+    }
+    const target = route.providerId === 'opendesign-account'
+      ? current : await describeTextTarget(this.providers.configPath, route);
+    if (current.id !== target.id || (session.textTarget ? session.textTarget.id !== target.id : !allowFirst)) {
       throw new SessionProviderMismatchError();
     }
     if (!session.textTarget) {
@@ -4494,6 +4525,7 @@ ${choiceHint}
     projectId: string, sessionId: string, input: SendAgentMessageInput, queueId?: string,
   ): Promise<{ session: AgentSession; queued: boolean; steered?: boolean }> {
     input.signal?.throwIfAborted();
+    const generation = this.accountGeneration;
     const existingRun = this.activeRuns.get(runKey(projectId, sessionId));
     if (existingRun && (existingRun.guard.writesClosed || queueId || input.followUpMode !== 'steer' || !existingRun.liveHandle?.steer)) {
       if (queueId) throw new AgentSettingsConflict('A turn is already running.');
@@ -4601,17 +4633,25 @@ ${choiceHint}
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
-    const login = native ? await this.currentLogin() : undefined;
+    const identity = native ? await this.currentIdentity() : undefined;
+    if (native && (generation !== this.accountGeneration || session.accountOwner !== nativeSessionOwner(identity))) {
+      throw new SessionProviderMismatchError();
+    }
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
       videoVersions: requestedVideoVersions(input.content, selected),
     }, turn, native ? async () => {
-      if (await this.currentLogin() !== login) abortController.abort();
+      abortController.signal.throwIfAborted();
+      const current = await this.currentIdentity();
+      if (generation !== this.accountGeneration || current?.owner !== identity?.owner || current?.login !== identity?.login) {
+        abortController.abort(current && identity && current.owner !== identity.owner ? new WorkspaceUnavailableError() : undefined);
+      }
       abortController.signal.throwIfAborted();
     } : undefined, receipt => { userMsg.canvasReceipt = receipt; });
     if (existingRun) {
+      await existingRun.guard.checkLogin?.();
       const live = existingRun.session;
       const binding = existingRun.guard.binding;
       const targets = new Set(selected);
@@ -4742,6 +4782,7 @@ ${choiceHint}
     const upsertMessage = async (msg: AgentMessage, immediate = true) => {
       if (abortController.signal.aborted) return;
       if (session.textOnly && input.singleReference && msg.role === 'assistant') msg.omitFromContext = true;
+      if (immediate && msg.role === 'assistant') await context.guard.checkLogin?.();
       msg.canvasId = session.canvasId;
       const idx = session.messages.findIndex((m) => m.id === msg.id);
       if (idx >= 0) {
@@ -4983,6 +5024,10 @@ ${choiceHint}
         const systemPrompt = await this.buildCanvasSystemPrompt(turn.mode, 'mcp', true);
         // Let startTurn return the running snapshot before the cold Pi import compiles its dependencies.
         await yieldToEventLoop();
+        // An immediate stop may still be checking the session owner on disk.
+        // Allow authorized stops to abort before loading Pi, without trusting a stale client.
+        const stopChecks = this.activeRuns.get(runKey(projectId, sessionId))?.stopChecks;
+        if (stopChecks?.size) await Promise.all(stopChecks);
         abortController.signal.throwIfAborted();
         const { runPiTurn } = await import('./pi-embedded.ts');
         const { canvasScriptPath, resultSanitizer, serializeWrite } = await import('./pi-tools.ts');
@@ -5104,6 +5149,7 @@ ${choiceHint}
       }
 
       abortController.signal.throwIfAborted();
+      await context.guard.checkLogin?.();
       const activeRun = this.activeRuns.get(runKey(projectId, sessionId));
       if (!activeRun || activeRun.stopped || activeRun.abortController !== abortController) {
         return { session, assistantMessage: lastAssistantMessage };
@@ -5150,6 +5196,9 @@ ${choiceHint}
         payload: { messageId: lastAssistantMessage.id, message: lastAssistantMessage },
       });
     } catch (error) {
+      // Pi maps every cancellation to "aborted". Preserve the explicit workspace guard
+      // for the caller without resuming the old account's conversation.
+      if (abortController.signal.reason instanceof WorkspaceUnavailableError) error = abortController.signal.reason;
       turnError = error;
       const aborted = abortController.signal.aborted;
       const failure = error as { code?: string };
@@ -5229,12 +5278,17 @@ ${choiceHint}
     if (active) {
       await active.promise;
     }
-    return (await this.getSession(projectId, sessionId)) ?? startRes.session;
+    const result = await this.getSession(projectId, sessionId);
+    if (!result && startRes.session.accountOwner) throw new SessionProviderMismatchError();
+    return result ?? startRes.session;
   }
 
   async stopSession(projectId: string, sessionId: string): Promise<AgentSession | null> {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
-    const session = await this.getMutableSession(projectId, sessionId);
+    const check = this.getMutableSession(projectId, sessionId);
+    if (active) (active.stopChecks ??= new Set()).add(check);
+    const session = await check;
+    active?.stopChecks?.delete(check);
     if (!session || session.state === 'failed') return session;
     if (active?.projectId === projectId) {
       active.guard.advanceQueue(active.session);
@@ -5299,6 +5353,9 @@ ${choiceHint}
         const targetModel =
           session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
         const summaryRes = await this.providers.generateText({
+          beforeDispatch: session.accountOwner ? async () => {
+            if (nativeSessionOwner(await this.providers.getAgentSessionIdentity()) !== session.accountOwner) throw new SessionProviderMismatchError();
+          } : undefined,
           conversationKey: conversationKey(session),
           ...agentModelRequest(targetModel),
           ...(session.agentId === NATIVE_AGENT_ID ? { authorizeText: (route: TextRoute) => this.bindTextRoute(session, route, false) } : {}),

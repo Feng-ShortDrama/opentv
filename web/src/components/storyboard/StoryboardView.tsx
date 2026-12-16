@@ -1,3 +1,4 @@
+import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -682,17 +683,11 @@ export const StoryboardView: React.FC = () => {
     selectedItem?.node?.data.activeTakeIndex ?? Math.max(0, selectedTakes.length - 1);
   const selectedIsBusy =
     selectedItem?.status === 'running' || selectedItem?.status === 'queued';
-  const selectedModelLabel = selectedItem?.node?.data.model
-    ? formatShortModelName(selectedItem.node.data.model, models)
-    : undefined;
-  const selectedSubtitle = [
-    selectedModelLabel,
-    selectedItem?.node?.data.aspectRatio,
-    selectedItem?.node?.data.resolution?.toUpperCase(),
-    selectedItem?.durationSec ? `${selectedItem.durationSec}s` : undefined,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const selectedTake = selectedItem?.node && activeVisualTake(selectedItem.node.data);
+  const selectedSubtitle = selectedItem && selectedItem.kind !== 'audio' ? [
+    formatShortModelName(selectedTake?.modelId, models),
+    measuredSpecs(selectedItem.kind, isZh, selectedItem.width, selectedItem.height, selectedItem.durationSec),
+  ].filter(Boolean).join(' · ') : '';
 
   return (
     <div ref={setRootEl} className="otv-storyboard" data-testid="storyboard-browser">

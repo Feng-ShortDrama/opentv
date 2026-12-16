@@ -1548,13 +1548,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             if (chosen.textContent !== undefined) {
               takePatch.outputText = chosen.textContent;
             }
-            if (chosen.modelId && args.model === undefined && rawData?.model === undefined) {
+            // A visual take changes the selected result. Only explicit edits change the next request.
+            const restoreSettings = existing.type !== 'image' && existing.type !== 'video';
+            if (restoreSettings && chosen.modelId && args.model === undefined && rawData?.model === undefined) {
               takePatch.model = chosen.modelId;
               if (args.providerId === undefined && rawData?.providerId === undefined) {
                 takePatch.providerId = chosen.providerId;
               }
             }
             if (
+              restoreSettings &&
               chosen.aspectRatio !== undefined &&
               args.aspectRatio === undefined &&
               rawData?.aspectRatio === undefined
@@ -1562,6 +1565,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               takePatch.aspectRatio = chosen.aspectRatio;
             }
             if (
+              restoreSettings &&
               chosen.resolution !== undefined &&
               args.resolution === undefined &&
               rawData?.resolution === undefined
@@ -1569,6 +1573,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               takePatch.resolution = chosen.resolution;
             }
             if (
+              restoreSettings &&
               chosen.durationSec !== undefined &&
               args.durationSec === undefined &&
               rawData?.durationSec === undefined
