@@ -15,3 +15,4 @@ desktop/release/
 .e2e-artifacts/
 desktop/.media/
 desktop/.media-src/
+desktop/.h3-cache/

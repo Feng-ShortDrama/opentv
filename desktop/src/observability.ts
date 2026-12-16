@@ -2,7 +2,7 @@ import { app, crashReporter, dialog, shell, type BrowserWindow, type MessageBoxO
 import { writeFile } from 'node:fs/promises';
 import { mkdirSync, watchFile, unwatchFile } from 'node:fs';
 import path from 'node:path';
-import { OpenTvTracker } from '../../server/tracking.ts';
+import type { OpenTvTracker } from '../../server/tracking.ts';
 import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../../shared/desktop-fault.ts';
 import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
 import { DesktopLogger } from './logger.ts';
@@ -21,6 +21,7 @@ function previousMarker(value: Marker | null): Marker | undefined {
 }
 
 export function startDiagnostics(options: {
+  tracker?: Pick<OpenTvTracker, 'isActive'>;
   logs: string; crashDumps: string; config: string; dist: string; channel: string;
   zh: () => boolean; window: () => BrowserWindow | null;
   archive: (client?: unknown) => Promise<Buffer | undefined>; stopping: () => boolean;
@@ -33,7 +34,7 @@ export function startDiagnostics(options: {
   const ids = readRecord(path.join(options.dist, 'debug-ids.json')) ?? {};
   const target = endpoints(dsn);
   const gate = target && app.isPackaged && channel !== 'candidate-test'
-    ? new OpenTvTracker({ configFilePath: config }) : undefined;
+    ? options.tracker : undefined;
   // Raw memory needs a separately approved build and consent at launch.
   // Enabling sharing later must never upload an earlier local-only dump.
   let native = typeof __OPENTV_NATIVE_REPORTS__ !== 'undefined' && __OPENTV_NATIVE_REPORTS__
@@ -83,8 +84,10 @@ export function startDiagnostics(options: {
   logger.log('main', 'info', 'launch', { version, channel, incidentId: id, previousUnclean: last?.active === true });
   let gpu: ReturnType<typeof gpuSnapshot> | undefined;
   let exporting = false;
+  let processCrashRecorded = false;
 
   function capture(role: Role, reason: string, error: unknown, fatal = true, code?: number | null) {
+    if (fatal && (role === 'renderer' || role === 'sidecar')) processCrashRecorded = true;
     const fault = validatedFault(error, ids);
     logger.log(role === 'renderer' || role === 'sidecar' ? role : 'main', 'error', reason, { role, code, ...fault, incidentId: id });
     if (fatal || !marker || marker.incidentId !== id) {
@@ -174,9 +177,11 @@ export function startDiagnostics(options: {
   process.on('uncaughtException', uncaught);
   process.on('unhandledRejection', rejection);
   app.on('render-process-gone', (_event, contents, details) => {
-    if (options.stopping() || details.reason === 'clean-exit' || details.reason === 'killed') return;
+    // The main window's webContents handler also coordinates launch health.
+    // Electron emits both notifications for the same process.
+    if (contents === options.window()?.webContents || options.stopping() ||
+        details.reason === 'clean-exit' || details.reason === 'killed') return;
     capture('renderer', details.reason, null, true, details.exitCode);
-    if (contents === options.window()?.webContents) void recovery(false);
   });
   app.on('child-process-gone', (_event, details) => {
     if (options.stopping() || details.reason === 'clean-exit' || details.reason === 'killed') return;
@@ -216,6 +221,11 @@ export function startDiagnostics(options: {
         if (options.window() && !options.stopping()) void recovery(false);
       },
     },
+    rendererGone(details: { reason: string; exitCode: number }, runtime: boolean) {
+      if (details.reason === 'clean-exit' || details.reason === 'killed') return;
+      capture('renderer', details.reason, null, true, details.exitCode);
+      if (runtime) void recovery(false);
+    },
     rendererError(reason: unknown, fault: unknown) {
       if (typeof reason !== 'string' || !rendererFaults.some(item => item === reason) || Date.now() - lastError < 250) return;
       lastError = Date.now();
@@ -228,7 +238,11 @@ export function startDiagnostics(options: {
       }).catch(() => logger.log('main', 'warn', 'gpu_info_unavailable'));
     },
     async startupFailed(error: unknown) {
-      capture('main', 'startup_failed', faultSummary(error));
+      // A failed health check or navigation can be a consequence of an
+      // already recorded process crash. Retain that original role and stack.
+      if (!processCrashRecorded) {
+        capture('main', 'startup_failed', faultSummary(error));
+      }
       await Promise.race([reporter.flush(), new Promise(resolve => setTimeout(resolve, 3500).unref())]);
       await recovery(true);
     },

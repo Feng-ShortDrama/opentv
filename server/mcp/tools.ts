@@ -74,11 +74,8 @@ import {
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
-import {
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
-  runLocalH3Doctor,
-} from '../providers/local-video.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../providers/h3-install.ts';
+import { runLocalH3Doctor } from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -3298,27 +3295,28 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_local_h3_status',
     title: 'Check or Start Local MiniMax H3 & Sculta Readiness',
     description:
-      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, GB downloaded, MB/s speed, ETA, and log tail), running endpoints, and Sculta 3D engine availability. Pass action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
+      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, verified download progress and log tail), running endpoints, and Sculta 3D engine availability. Pass action="cancel" to stop setup or action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
     inputShape: {
       refresh: z.boolean().optional(),
       action: z
-        .enum(['status', 'start'])
+        .enum(['status', 'start', 'cancel'])
         .optional()
         .describe('Default "status" (read-only). Pass "start" to launch resumable background MiniMax H3 setup/weight download.'),
       mirror: z
         .enum(['default', 'cn'])
         .optional()
-        .describe('Mirror to use when action="start". "cn" prefers ModelScope domestic CDN with HuggingFace fallback.'),
+        .describe('Mirror to use when action="start". "cn" prefers hf-mirror.com with Hugging Face fallback for FL2VA.'),
       engine: z
         .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
         .optional()
         .describe('Local H3 engine override when action="start" (defaults to "auto").'),
     },
-    handler: async (args) => {
-      const action = args.action === 'start' ? 'start' : 'status';
-      let startedResult: Awaited<ReturnType<typeof launchLocalH3StartScript>> | undefined;
+    handler: async (args, deps) => {
+      const action = args.action;
+      const cancelled = action === 'cancel' ? cancelLocalH3() : undefined;
+      let startedResult: Awaited<ReturnType<typeof startLocalH3>> | undefined;
       if (action === 'start') {
-        startedResult = await launchLocalH3StartScript(REPO_ROOT, {
+        startedResult = startLocalH3(deps.providers, {
           mirror: args.mirror === 'cn' ? 'cn' : 'default',
           engine:
             args.engine === 'freevideo' ||
@@ -3334,6 +3332,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         getScultaStatus(),
       ]);
       return {
+        ...(cancelled !== undefined ? { cancelled } : {}),
         ...(startedResult ? { startResult: startedResult } : {}),
         localH3,
         launch,
