@@ -132,6 +132,9 @@ async function smoke(attempt) {
     await page.locator('.react-flow__node').click();
     await ui('dock-modes-btn').click();
     await ui('dock-modes-popover').getByText(/Text to Video|文生视频/).click();
+    // The initial catalog can still be loading when the mode changes.
+    await ui('dock-models-btn').click();
+    await page.locator('.otv-model-row').filter({ hasText: 'MiniMax H3 · Local Free (T2V' }).click();
     const input = page.locator('.otv-dock-prompt-input');
     await input.click();
     const [response] = await Promise.all([
