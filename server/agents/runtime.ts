@@ -1,5 +1,5 @@
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
-import { AgentImportError, importTurnFiles, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
+import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
@@ -82,6 +82,7 @@ import {
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import { agentLoginIdentity } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
 import { LinkError, storedLinkBilling } from '../providers/link.ts';
@@ -1992,6 +1993,7 @@ ${choiceHint}
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     if (!active || active.stopped || active.abortController.signal.aborted) return false;
 
+    await active.guard.checkLogin?.();
     const session = active.session;
     const approvalMeta = typeof meta === 'string' ? { target: meta, tool: meta } : meta;
     const toolName = typeof meta === 'string' ? meta : meta?.target ?? meta?.tool;
@@ -2049,6 +2051,16 @@ ${choiceHint}
     }
   }
 
+  async invalidateAccountTurns() {
+    this.grants.clear();
+    const runs = [...this.activeRuns.values()].filter(run => run.session.agentId === NATIVE_AGENT_ID);
+    for (const run of runs) {
+      run.stopped = true;
+      run.abortController.abort();
+    }
+    await Promise.allSettled(runs.map(run => run.promise));
+  }
+
   async approveAction(
     projectId: string,
     sessionId: string,
@@ -2068,6 +2080,13 @@ ${choiceHint}
     const resolver = active?.pendingApprovals.get(approvalId);
     if (!active || !resolver || active.stopped) return null;
 
+    try {
+      await active.guard.checkLogin?.();
+    } catch {
+      active.abortController.abort();
+      return null;
+    }
+    if (active.abortController.signal.aborted || !active.pendingApprovals.has(approvalId)) return null;
     const session = active.session;
     const tool = session.approvals?.find((a) => a.id === approvalId)?.target;
     const approved = decision === 'approve' || (decision === 'session' && !!tool);
@@ -3343,7 +3362,9 @@ ${choiceHint}
       };
 
       const request = agentModelRequest(modelId);
+      await guard.checkLogin?.();
       const response = await this.providers.generateText({
+        beforeDispatch: guard.checkLogin,
         conversationKey: conversationKey(session),
         ...request,
         requireExactProvider: true,
@@ -4394,11 +4415,16 @@ ${choiceHint}
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
+    const login = native ? await agentLoginIdentity() : undefined;
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
       initialNodeIds: canvas.nodes.map(n => n.id),
-    }, turn);
+      videoVersions: requestedVideoVersions(input.content, selected),
+    }, turn, native ? async () => {
+      if (await agentLoginIdentity() !== login) abortController.abort();
+      abortController.signal.throwIfAborted();
+    } : undefined);
     if (existingRun) {
       const live = existingRun.session;
       const binding = existingRun.guard.binding;

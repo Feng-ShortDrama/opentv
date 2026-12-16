@@ -241,6 +241,8 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));
       applyOpenCodeSession(url, headers, deps.conversationKey);
+      await deps.turn?.checkLogin?.();
+      signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
       if (!response.ok) {
         failure = await responseError(response, source.id === 'opentv-vela');
