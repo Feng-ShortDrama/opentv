@@ -34,7 +34,7 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
   });
   const session = {
     textTarget: undefined as ReturnType<typeof targetFor> | undefined,
-    id: sessionId, projectId, canvasId: canvas.id, title: 'Session', agentId: 'opentv-native',
+    id: sessionId, projectId, canvasId: canvas.id, title: 'Session', agentId: 'opentv-native', accountOwner: 'fixture-owner',
     state: 'idle', updatedAt: new Date().toISOString(), mode: 'auto', modelId: models[1].id, messages: [] as AgentMessage[],
   };
   const otherSession = { ...session, id: 'other', title: 'Other session', messages: [] };
@@ -94,11 +94,14 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
             case '/api/projects/' + projectId: return json({ project, activeCanvas: canvas });
             case '/api/projects/' + projectId + '/canvases/' + canvas.id: return json({ canvas });
             case '/api/projects/' + projectId + '/canvases/' + second.id: return json({ canvas: second });
-            case sessions:
+            case sessions: {
               if (req.method === 'POST') return json({ session });
               reads++;
-              if (req.url?.includes(second.id)) return json({ sessions: [secondSession] });
-              return json({ sessions: [session, otherSession] });
+              // SSE reconnect refreshes the entire project, including the second canvas.
+              const canvasId = new URL(req.url!, 'http://localhost').searchParams.get('canvasId');
+              const all = stageMode ? [session, otherSession, secondSession] : [session, otherSession];
+              return json({ sessions: canvasId ? all.filter(s => s.canvasId === canvasId) : all });
+            }
             case sessions + '/' + sessionId: {
               if (req.method === 'PATCH') {
                 patchStarted = true;
@@ -411,6 +414,8 @@ test('Agent composer streams accepted turns, asks in order and recovers after di
     const stageNode = '.react-flow__node[data-id="stage-' + id + '"]';
     await page.waitForSelector(stageNode);
     await page.click(stageNode);
+    const modelId = id === second.id ? secondSession.modelId : session.modelId;
+    await page.waitForSelector('.otv-agent-composer .otv-picker-trigger[data-value="' + modelId + '"]');
     await page.waitForSelector(input + ':enabled');
   };
   await openStage(canvas.id);
