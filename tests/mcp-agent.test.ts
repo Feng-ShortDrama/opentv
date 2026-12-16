@@ -41,7 +41,7 @@ import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
 import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
 import type { WorkflowJob } from '../shared/types.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import {
   buildCursorMcpDeeplink,
   buildVsCodeMcpDeeplink,
@@ -614,7 +614,7 @@ esac
       enableWatcher: false,
     });
     const { url } = await handle.listen(0);
-    const post = { method: 'POST' };
+    const post = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
     const submit = async (route: string, init: RequestInit = post) => {
       const response = await fetch(url + route, init);
       assert.equal(response.status, 202);
@@ -704,7 +704,7 @@ esac
       });
       const result = await poll<{ entities: { name: string }[] }>(url, await submit(extract));
       assert.equal(result.entities[0].name, 'Ada');
-      const upload = await submit(base + '/assets?filename=note.txt', { ...post, body: 'test' });
+      const upload = await submit(base + '/assets?filename=note.txt', { ...post, headers: { 'Content-Type': 'application/octet-stream' }, body: 'test' });
       const { asset } = await poll<{ asset: { relativePath: string } }>(url, upload);
       const copy = await submit(base + '/assets/copy', {
         ...post, body: JSON.stringify({ sourceProjectId: project.id, relativePath: asset.relativePath }),
@@ -736,10 +736,10 @@ esac
       form.append('file', zip, 'bundle.zip');
       const imported = await poll<{ project: { id: string } }>(
         url,
-        await submit('/api/projects/import', { ...post, body: form }),
+        await submit('/api/projects/import', { method: 'POST', body: form }),
       );
       assert.notEqual(imported.project.id, project.id);
-      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, body: zip });
+      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, headers: { 'Content-Type': 'application/zip' }, body: zip });
       assert.equal(sync.status, 201);
       assert.ok((await sync.json() as { project: unknown }).project);
       assert.equal((await fetch(url + '/api/jobs/missing/download')).status, 404);
@@ -769,7 +769,7 @@ esac
           const response = await handle.app.request(standaloneApiPrefix + path, init);
           assert.equal(response.status, init.method === 'POST' ? 202 : 200);
           return response.json();
-        }, route, { method: 'POST', body: JSON.stringify(body) }), error => {
+        }, route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), error => {
           assert.ok(error instanceof ApiError);
           assert.equal(error.status, 400);
           assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
@@ -829,9 +829,9 @@ esac
       assert.equal(existsSync(stale), false);
       const { project, canvas } = await handle.store.createProject({ name: 'Limits' });
       const base = `/api/projects/${project.id}`;
-      const post = { method: 'POST' };
+      const post = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
       const oversize = await handle.app.request('/api/projects/import', {
-        ...post, headers: { 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
+        ...post, headers: { 'Content-Type': 'application/zip', 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
       });
       assert.equal(oversize.status, 413);
       const { node } = await handle.store.addNode(project.id, canvas.id, {
@@ -958,7 +958,7 @@ esac
         const response = await handle.app.request(standaloneApiPrefix + path, init);
         return response.json();
       }, `/projects/${project.id}/canvases/${canvas.id}/stitch`, {
-        method: 'POST', body: JSON.stringify({ clipPaths: [image.relativePath] }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clipPaths: [image.relativePath] }),
       }), JobCancelledError);
       assert.equal(files.length, 2);
       assert.ok(files.every(file => !existsSync(file)));
@@ -991,7 +991,7 @@ esac
         [base + '/3d/sculta/render', { glbRelativePath: 'missing.glb' }],
       ] as const) {
         const response = await handle.app.request(path, {
-          method: 'POST', body: JSON.stringify(body),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
         assert.equal(response.status, 202);
         const { job } = await response.json() as { job: WorkflowJob };
@@ -1003,7 +1003,7 @@ esac
         modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [], content: '[]',
       });
       const { url } = await handle.listen(0);
-      const res = await fetch(url + base + '/extract-entities', { method: 'POST' });
+      const res = await fetch(url + base + '/extract-entities', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
       const { job } = await res.json() as { job: WorkflowJob };
       await poll(url, job);
       assert.equal(accepted, false);
@@ -1455,7 +1455,7 @@ esac
 
       const asyncStitch = await fetch(
         `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
-        { method: 'POST', body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
       );
       assert.equal(asyncStitch.status, 202);
       const { jobId } = await asyncStitch.json() as { jobId: string };
@@ -2236,12 +2236,12 @@ esac
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Origin: 'http://127.0.0.1:5173',
+          Origin: url,
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
       });
       assert.equal(loopbackPost.status, 200);
-      assert.equal(loopbackPost.headers.get('access-control-allow-origin'), 'http://127.0.0.1:5173');
+      assert.equal(loopbackPost.headers.get('access-control-allow-origin'), url);
       assert.equal(loopbackPost.headers.get('vary'), 'Origin');
 
       const badHostResp = await handleMcpHttp(

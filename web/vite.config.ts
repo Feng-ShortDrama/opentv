@@ -51,17 +51,20 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     proxy: {
-      '^/api(?:/opentv)?/agent-models(?:/|$)': {
-        target: apiOrigin,
-        changeOrigin: false,
-      },
-      '^/api(?:/|$)': {
+      '^/(?:api|mcp)(?:/|$)': {
         target: apiOrigin,
         changeOrigin: true,
-      },
-      '^/mcp(?:/|$)': {
-        target: apiOrigin,
-        changeOrigin: true,
+        configure(proxy) {
+          // Translate only requests from this Vite listener, including fallback ports.
+          proxy.on('proxyReq', (outgoing, incoming) => {
+            const { origin, host } = incoming.headers;
+            const port = incoming.socket.localPort;
+            if (port && (host === '127.0.0.1:' + port || host === 'localhost:' + port) &&
+                origin === 'http://' + host) {
+              outgoing.setHeader('Origin', apiOrigin);
+            }
+          });
+        },
       },
     },
   },
