@@ -63,7 +63,7 @@ import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts'
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
 import { emitEvent } from '../events.ts';
 import {
-  buildSrtFromShots,
+  buildEditorSrt,
   ffmpegMedia,
 } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
@@ -3173,10 +3173,7 @@ export class WorkflowExecutor {
         const adaptation = effectiveNode.id === 'adapt-editor';
         const subtitlesSrt =
           upstream.shots.length > 0
-            ? buildSrtFromShots(
-                upstream.shots,
-                clips.map((c) => c.durationSec ?? 5),
-              )
+            ? await buildEditorSrt(upstream.shots, clips, controller.signal)
             : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({

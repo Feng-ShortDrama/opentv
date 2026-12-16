@@ -85,6 +85,7 @@ import {
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
 import {
+  buildEditorSrt,
   buildSrtFromCues,
   buildSrtFromShots,
   ffmpegMedia,
@@ -1923,10 +1924,7 @@ export async function createServer(
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
         if (useEditorCaptions && body.generateSrt !== false
           && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
-          resolvedSrt = buildSrtFromShots(
-            resolved.shots,
-            absClips.map((c) => c.durationSec ?? 5),
-          );
+          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal);
         }
       } else {
         const hasExplicitClips = Array.isArray(body.clipPaths);

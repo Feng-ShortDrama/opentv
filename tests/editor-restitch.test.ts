@@ -168,6 +168,64 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
   }), { width: 720, height: 720, fps: '24/1', subtitles: '' });
 });
 
+test('editor runs and quick stitches use video duration when metadata is missing and bound captions to the cut', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-caption-timing-'));
+  const handle = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    enableWatcher: false, writeRuntimeState: false,
+  });
+  t.after(async () => {
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { app, executor, store } = handle;
+  const { project, canvas } = await store.createProject({ name: 'Caption timing' });
+  const relativePath = 'assets/videos/clip.mp4';
+  await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x120:d=3:r=25',
+    '-c:v', 'libx264', path.join(project.rootDir, relativePath)]);
+  const asset: AssetRef = { id: 'clip', name: 'clip.mp4', kind: 'video', relativePath, createdAt: project.createdAt };
+  await store.updateCanvas(project.id, canvas.id, {
+    nodes: [
+      { id: 'video', type: 'video', position: { x: 0, y: 0 },
+        data: { label: 'Shot', nodeType: 'video', status: 'completed', outputAssets: [asset] } },
+      { id: 'script', type: 'script', position: { x: 0, y: 200 },
+        data: { label: 'Script', nodeType: 'script', status: 'completed', scriptShots: [
+          { id: 'line', index: 1, title: 'Shot', videoNodeId: 'video', scene: '', visualPrompt: '',
+            durationSec: 3, dialogue: 'A short line' },
+        ] } },
+      { id: 'editor', type: 'editor', position: { x: 400, y: 0 },
+        data: { label: 'Editor', nodeType: 'editor', status: 'idle', aspectRatio: '4:3', resolution: '720p', fps: 25 } },
+    ],
+    edges: [{ id: 'video-edit', source: 'video', target: 'editor' }],
+  });
+  const stitch = async (options = {}) => {
+    const response = await app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: 'editor', ...options }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).asset as AssetRef;
+  };
+  const run = await executor.runNode(project.id, canvas.id, 'editor');
+  for (const output of [run.node.data.outputAssets![0], await stitch()]) {
+    const movie = await inspectMovie(path.join(project.rootDir, output.relativePath));
+    assert.match(movie.subtitles, /00:00:00,000 --> 00:00:02,850\r?\nA short line/);
+  }
+
+  const manual = await stitch({ subtitles: [
+    { startSec: 2.9, endSec: 5, text: 'Last frame' },
+    { startSec: 4, endSec: 6, text: 'Past the cut' },
+  ] });
+  const file = path.join(project.rootDir, manual.relativePath);
+  const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', file]);
+  const { streams } = JSON.parse(stdout) as { streams: { codec_type: string; duration: string }[] };
+  const duration = (type: string) => Number(streams.find(s => s.codec_type === type)?.duration);
+  assert.ok(duration('subtitle') <= duration('video'), stdout);
+  const srt = await readFile(file.replace(/\.mp4$/, '.srt'), 'utf8');
+  assert.match(srt, /Last frame/);
+  assert.doesNotMatch(srt, /Past the cut/);
+});
+
 test('timeline export resolves video and audio in their source projects and rejects unsafe paths', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-source-clips-'));
   const handle = await createServer({
