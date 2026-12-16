@@ -122,17 +122,24 @@ test('a large gallery and canvas allocate players only on demand and cull offscr
   await page.waitForSelector('video', { hidden: true });
 
   await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
-  await page.waitForSelector('.otv-video-stage img', { visible: true });
+  // Wait for the initial fit. During measurement all nodes mount briefly at 100%.
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector('.react-flow__viewport');
+    return viewport && new DOMMatrixReadOnly(getComputedStyle(viewport).transform).a < 0.5
+      && document.querySelectorAll('.otv-video-stage img').length === 30;
+  });
   assert.equal(await page.$('.otv-video-stage video'), null);
   await page.keyboard.down('Control');
   await page.keyboard.press('1');
   await page.keyboard.up('Control');
   await page.waitForFunction(() => {
     const count = document.querySelectorAll('.react-flow__node').length;
-    return count > 0 && count < 30;
+    const viewport = document.querySelector('.react-flow__viewport');
+    return viewport && new DOMMatrixReadOnly(getComputedStyle(viewport).transform).a === 1
+      && count > 0 && count < 30;
   });
-  await page.waitForSelector('.otv-video-stage img', { visible: true });
-  await page.$eval('.otv-video-stage img', img => (img as HTMLElement).click());
+  // A node visible halfway through the zoom can be culled before playback starts.
+  await page.locator('[data-id="n14"] .otv-video-stage img').click();
   await page.waitForFunction(() => {
     const video = document.querySelector<HTMLVideoElement>('.otv-video-stage video');
     return video && !video.paused && video.readyState >= 2;
