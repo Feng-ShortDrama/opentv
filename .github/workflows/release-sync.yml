@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   sync:
-    if: github.repository == 'nexu-io/opentv' || github.repository == 'nexu-io/opendesign-tv'
+    if: github.repository == 'nexu-io/opendesign-tv'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:

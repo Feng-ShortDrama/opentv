@@ -47,6 +47,7 @@ function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
 
 function SidebarUsage({ balance }: { balance?: number }) {
   const standalone = useAppStore(s => s.standalone);
+  const syncFailed = useAppStore(s => s.standalone && s.accountStatus?.signedIn && !!s.accountStatus.billingSyncWarning);
   const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
@@ -54,7 +55,8 @@ function SidebarUsage({ balance }: { balance?: number }) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const description = amount ? `${t.app.cloudBalance} ${amount}` : t.app.usageDetails;
+  const value = amount ?? (syncFailed ? t.workspace.syncFailed : null);
+  const description = value ? `${t.app.cloudBalance} ${value}` : t.app.usageDetails;
 
   return (
     <span
@@ -63,7 +65,7 @@ function SidebarUsage({ balance }: { balance?: number }) {
       title={description}
       data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      {amount ? <><span>{t.app.sidebarBalance} </span>{amount}</> : t.app.usageDetails}
+      {value ? <><span>{t.app.sidebarBalance} </span>{value}</> : t.app.usageDetails}
     </span>
   );
 }
@@ -81,6 +83,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
   const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
@@ -113,13 +116,16 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof RiBookOpenLine }> = [
-    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
-    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
     { id: 'skills', label: t.app.skills, icon: RiStackLine },
+    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
+    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
   ];
 
   const isZh = locale === 'zh-CN';
+  const hasLocalByokKey = providers.some(
+    (p) => p.enabled && p.kind !== 'opendesign-account' && Boolean(p.hasApiKey || p.apiKey?.trim()),
+  );
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const accountPlan = accountStatus?.signedIn ? sidebarPlanLabel(plan, isZh) : null;
   const avatarInitial = accountStatus?.signedIn
@@ -127,7 +133,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : standalone ? t.app.byokMode : t.app.signIn;
+    : standalone
+      ? hasLocalByokKey
+        ? t.app.byokMode
+        : isZh
+          ? '未登录 / 配置模型'
+          : 'Not signed in · Connect models'
+      : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -231,7 +243,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     <Avatar className="otv-sidebar-avatar" size={28} variant="accent" fallback={avatarInitial} alt="" />
                     <span className="otv-sidebar-identity">
                       <span className="otv-sidebar-name" title={userLabel}>
-                        {accountStatus?.signedIn ? userLabel : standalone ? t.app.localKeys : userLabel}
+                        {accountStatus?.signedIn
+                          ? userLabel
+                          : standalone
+                            ? hasLocalByokKey
+                              ? t.app.localKeys
+                              : t.app.connectModels
+                            : userLabel}
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>

@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CanvasNode } from '@shared/types';
+import type { Node } from '@xyflow/react';
 import { normalizeWheelDeltas, type CanvasScrollbarMode } from '@/utils/canvasInput';
 
 interface CanvasScrollbarsProps {
   stageRef: React.RefObject<HTMLDivElement | null>;
-  nodes: CanvasNode[];
-  measuredRef: React.RefObject<Record<string, { width?: number; height?: number }>>;
+  nodes: Pick<Node, 'position' | 'measured'>[];
   viewport: { x: number; y: number; zoom: number };
   mode: CanvasScrollbarMode;
   onSetViewport: (next: { x: number; y: number; zoom: number }) => void;
@@ -67,7 +66,6 @@ function computeAxis(
 export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
   stageRef,
   nodes,
-  measuredRef,
   viewport,
   mode,
   onSetViewport,
@@ -141,26 +139,18 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
     if (nodes.length === 0) {
       return { minX: -400, minY: -300, maxX: 1200, maxY: 900 };
     }
-    const measured = measuredRef.current ?? {};
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (const n of nodes) {
-      const w = measured[n.id]?.width ?? DEFAULT_NODE_W;
-      const h = measured[n.id]?.height ?? DEFAULT_NODE_H;
-      if (n.position.x < minX) minX = n.position.x;
-      if (n.position.y < minY) minY = n.position.y;
-      if (n.position.x + w > maxX) maxX = n.position.x + w;
-      if (n.position.y + h > maxY) maxY = n.position.y + h;
+    for (const { position, measured } of nodes) {
+      minX = Math.min(minX, position.x);
+      minY = Math.min(minY, position.y);
+      maxX = Math.max(maxX, position.x + (measured?.width ?? DEFAULT_NODE_W));
+      maxY = Math.max(maxY, position.y + (measured?.height ?? DEFAULT_NODE_H));
     }
-    return {
-      minX: minX - WORLD_PADDING,
-      minY: minY - WORLD_PADDING,
-      maxX: maxX + WORLD_PADDING,
-      maxY: maxY + WORLD_PADDING,
-    };
-  }, [nodes, measuredRef]);
+    return { minX, minY, maxX, maxY };
+  }, [nodes]);
 
   if (mode === 'hidden' || nodes.length === 0) return null;
 
@@ -170,10 +160,11 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
   const visLeft = -viewport.x / Math.max(viewport.zoom, 0.05);
   const visTop = -viewport.y / Math.max(viewport.zoom, 0.05);
 
-  const axisX = computeAxis(stageSize.width, trackW, envelope.minX, envelope.maxX, visLeft, viewport.zoom);
-  const axisY = computeAxis(stageSize.height, trackH, envelope.minY, envelope.maxY, visTop, viewport.zoom);
+  const axisX = computeAxis(stageSize.width, trackW, envelope.minX - WORLD_PADDING, envelope.maxX + WORLD_PADDING, visLeft, viewport.zoom);
+  const axisY = computeAxis(stageSize.height, trackH, envelope.minY - WORLD_PADDING, envelope.maxY + WORLD_PADDING, visTop, viewport.zoom);
 
-  const showX = mode === 'always' || activityVisible || hoveredAxis === 'x' || draggingAxis === 'x';
+  const overflowsX = envelope.minX < visLeft || envelope.maxX > visLeft + axisX.visibleSpan;
+  const showX = mode === 'always' || (activityVisible && overflowsX) || hoveredAxis === 'x' || draggingAxis === 'x';
   const showY = mode === 'always' || activityVisible || hoveredAxis === 'y' || draggingAxis === 'y';
 
   const startThumbDrag = (axis: 'x' | 'y', e: React.PointerEvent<HTMLDivElement>) => {

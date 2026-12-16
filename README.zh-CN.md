@@ -45,11 +45,11 @@ OpenDesign TV 是**开源、本地优先的 Higgsfield & LibTV 替代方案**，
 
 ### 1. 启动原生桌面客户端（macOS / Windows / Linux）
 
-内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opentv/releases)）：
+内置原生 **Electron 客户端**（`desktop/`），自动托管本地引擎、支持原生文件夹选择与本地 CLI Agent 自动探测（预编译包将发布在 [GitHub Releases](https://github.com/nexu-io/opendesign-tv/releases)）：
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install && npm run build
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
@@ -80,8 +80,8 @@ npm run mcp:check
 ### 4. 源码启动 Web Studio（浏览器模式）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
-cd opentv && npm install
+git clone https://github.com/nexu-io/opendesign-tv.git
+cd opendesign-tv && npm install
 cp .env.example .env.local   # 填入 ATLASCLOUD_API_KEY（或在设置中登录 OpenDesign Go）
 npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新用 npm run dev）
 ```
@@ -94,11 +94,64 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 <a id="showcase"></a>
 
-## 🎬 真机实拍案例与工作台预览
+## 🎬 210+ 可复刻视频模板与真机实拍案例
 
-内置真机跑通的成片工程（[`examples/`](examples/)）与可复刻工作流模板（[`server/projects/templates.ts`](server/projects/templates.ts)），包含完整画布 DAG、逐镜成本账单与本地 FFmpeg 合成的 `final.mp4`。
+OpenDesign TV 内置 **210+ 套一键复刻视频模板**（覆盖短剧、国风漫剧、AI 电影短片、音乐 MV、商业 TVC 与萌宠 IP）、真机跑通的成片工程（[`examples/`](examples/)）、5 套零 GPU **Sculta** 3D 布景（[`examples/sets/`](examples/sets/)）与 16 套导演 Skills（[`skills/`](skills/)）。
 
-### 真机成片案例
+### 精选 210+ 视频模板预览
+
+<table width="100%">
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46"><img src="https://r.open-design.ai/files/e8c5fbbe69d55451be7612fe85720a49f3f14c951c27d3e69083c98e590d2948" width="100%" alt="猫眼 — 悬疑反转短片"></a><br>
+<strong>《猫眼 · The Peephole》</strong> · <code>悬疑反转短剧</code> · 作者：Ziv生成中<br>
+<a href="https://r.open-design.ai/files/8c3542a75a1783dec0f368061b8afbf7f570b29fc28795216dbf9f47507a5f46">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67"><img src="https://r.open-design.ai/files/baf366ae853f78b336757f92bc52b043545f54a29f38a6745a135f25ad539eac" width="100%" alt="格子 GRID — 科幻电影短片"></a><br>
+<strong>《格子 · GRID》</strong> · <code>AI 电影短片 · 01:58</code> · 作者：星星<br>
+<a href="https://r.open-design.ai/files/6707f1b92f2212ee50d7e47e56025072c03883b6cb89d6c222130f4d04c93d67">观看成片预览 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d"><img src="https://r.open-design.ai/files/6480709f805f14a7c463e45cd13e91d6839f8e77fbce1c32e94d3abbacf7f0fa" width="100%" alt="换骨 — 东方志怪短片"></a><br>
+<strong>《换骨》</strong> · <code>东方志怪国风动画 · 03:31</code> · 作者：都都沉Doc<br>
+<a href="https://r.open-design.ai/files/81f69cc3cd52a7f627b2e61988265c7f66c456f5d117faa7c0cf235bafa3472d">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044"><img src="https://r.open-design.ai/files/e04a75358945df118225b206ddfdc93cfb62ba872389db83accee6bf8c0073da" width="100%" alt="UnTouchable — AI 音乐 MV 短片"></a><br>
+<strong>《UnTouchable》</strong> · <code>暗黑赛博 AI MV · 02:38</code> · 作者：Zeno<br>
+<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">观看成片预览 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4"><img src="https://r.open-design.ai/files/92344d8a9f44831fc68af9394cd8f155851578d2bcd34df87a4676acc25f8cbd" width="100%" alt="GAEA 第四集 升龙 — 史诗奇幻动画"></a><br>
+<strong>《GAEA · 升龙》</strong> · <code>史诗奇幻漫剧 · 04:01</code> · 作者：Zorq<br>
+<a href="https://r.open-design.ai/files/c922fd7c55ac96a2f454de2f7d36cd79f914e8b731f9aaf6145e6ea5bcaa78f4">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5"><img src="https://r.open-design.ai/files/ba9ba1735f4c75d75d7a2c46801a5b1b107d322cde3a9b13d70bff491ea81914" width="100%" alt="薄情郡主：摄政王别套路我 — 古装爆款漫剧"></a><br>
+<strong>《薄情郡主：摄政王别套路我》</strong> · <code>古装权谋甜宠 · 00:59</code> · 作者：短剧精选<br>
+<a href="https://r.open-design.ai/files/e8042a0e8c948f90876cbfc0db3b30b9bcede81285fa2fe210a021d780d7b3f5">观看成片预览 →</a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409"><img src="https://r.open-design.ai/files/d52b6c019166d8e4b9d2e1f411162cd0a772a2ccca266456bfceafa2b2b642e8" width="100%" alt="运动相机 TVC 广告"></a><br>
+<strong>《运动相机 TVC》</strong> · <code>商业产品广告 · 00:41</code> · 作者：小杰AIGC<br>
+<a href="https://r.open-design.ai/files/9dc8de9aab31ef5d5c06130d8016210b381207d1a964f64a804c75e91b5e3409">观看成片预览 →</a>
+</td>
+<td width="50%" valign="top">
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3"><img src="https://r.open-design.ai/files/cdacfd974fe8df8a5d52ea227b58eb378c3cdc74da76868e030b74fdc3ae29a4" width="100%" alt="橘猫豆豆的一家 — 治愈萌宠动画短剧"></a><br>
+<strong>《橘猫豆豆的一家》</strong> · <code>治愈萌宠动画 IP</code> · 作者：大壮二壮动漫馆<br>
+<a href="https://r.open-design.ai/files/739583ba8cbfc2c32908bfdbe115b7eb9d9f04df9c1417d9c311e4da62c690f3">观看成片预览 →</a>
+</td>
+</tr>
+</table>
+
+### 本地真机成片工程
 
 <table width="100%">
 <tr>
@@ -117,57 +170,7 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 </tr>
 </table>
 
-### Studio 核心界面
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenDesign TV 无限画布工作台"><br>
-<strong>无限画布 DAG</strong> · 7 类节点、A/B 同镜对比、v1/v2 多版本与单节点实时计费。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenDesign TV 分镜故事板"><br>
-<strong>故事板与一致性锁</strong> · 跨镜锁死角色画风，多轨时间轴一键 FFmpeg 导出 1080p + SRT。
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/assets/agent-mentions.png" width="100%" alt="OpenDesign TV BYOA Agent 协作栏"><br>
-<strong>BYOA Agent 协作栏</strong> · <code>@模型 / @节点 / @素材</code> 精准引用，支持侧边停靠或悬浮窗。
-</td>
-<td width="50%" valign="top">
-<img src="docs/assets/node-param-dock.png" width="100%" alt="OpenDesign TV 悬浮参数控制坞"><br>
-<strong>悬浮参数控制坞</strong> · 选中节点即调模型、画幅、时长、口型同步、Ref2V 与预估费用。
-</td>
-</tr>
-</table>
-
-<details>
-<summary><strong>展开查看其余 6 张工作台截图与内置模板清单</strong></summary>
-
-<table width="100%">
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/usage-analytics.png" width="100%" alt="用量与节省统计"><br><strong>10 倍降本统计</strong> · 对比旗舰基准实时追踪每镜花费。</td>
-<td width="50%" valign="top"><img src="docs/assets/home-dashboard.png" width="100%" alt="首页工作台"><br><strong>首页与本地资产库</strong> · 挂载本地文件夹、导入 <code>.opentv.zip</code> 或复刻模板。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/settings-models.png" width="100%" alt="双模模型管理"><br><strong>双模模型管理</strong> · OpenDesign Go 登录 + AtlasCloud / Fal / WaveSpeed 自带 Key。</td>
-<td width="50%" valign="top"><img src="docs/assets/settings-agents.png" width="100%" alt="本地 Agent 探测"><br><strong>本地 Agent 自动探测</strong> · 一键发现 Codex、Claude Code、Antigravity、Cursor 等。</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/agent-floating.png" width="100%" alt="悬浮 Agent 窗口"><br><strong>悬浮 Agent 窗口</strong> · 自由拖拽，支持全屏沉浸画布。</td>
-<td width="50%" valign="top"><img src="docs/assets/canvas-light.png" width="100%" alt="浅色主题"><br><strong>深浅双主题</strong> · 完整适配深色影院与浅色工作台。</td>
-</tr>
-</table>
-
-| 模板 ID | 场景 | 画幅 | 管线 |
-| --- | --- | --- | --- |
-| `tpl-short-drama-9x16` | 都市悬疑短剧 | `9:16` | 梗概 → 导演 → `Nano Banana 3` → `MiniMax H3 Dev` + `Gemini TTS` → FFmpeg |
-| `tpl-comic-changan-16x9` | 国风赛博漫剧 | `16:9` | 剧本 → `GPT Image 2.5` + `Nano Banana 3` → `MiniMax H3` + `MAGI-2` → FFmpeg |
-| `tpl-digital-human-lipsync` | 数字人口播与 UGC 广告 | `9:16` | 形象照 → `MiniMax H3 Dev` + `Gemini TTS` → `VEED Lip-Sync ($0.013)` → FFmpeg |
-| `tpl-ab-compare-h3-happywan` | Video Arena 同镜盲测 | `9:16` | 单关键帧分叉对比 `MiniMax H3 Dev ($0.015/s)` vs `HappyWan ($0.045/s)` |
-
-</details>
+> 另附 **[《末班渡轮 · Last Ferry》](examples/last-ferry/README.md)**（可直接导入的 3D 白模悬疑项目包 `.opentv.zip`）、**[5 套零 GPU Rust Sculta 3D 布景](examples/sets/README.md)** 与 **[16 套内置导演 Skills](skills/catalog.json)**。
 
 <a id="features"></a>
 
@@ -385,7 +388,7 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 欢迎贡献短漫剧与广告模板（[`server/projects/templates.ts`](server/projects/templates.ts)）、影视工艺 Skill（[`skills/`](skills/)）、本地 GPU / BYOK 模型适配（[`server/providers/`](server/providers/)）以及飞书 / Notion / 3D 桥接插件。
 
-[提交 Issue](https://github.com/nexu-io/opentv/issues) · [Discord 社区](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[提交 Issue](https://github.com/nexu-io/opendesign-tv/issues) · [Discord 社区](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
 **OpenDesign 开源家族：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenDesign TV**
 
@@ -401,17 +404,17 @@ npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新�
 
 ## 贡献者
 
-<a href="https://github.com/nexu-io/opentv/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV 贡献者" />
+<a href="https://github.com/nexu-io/opendesign-tv/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=nexu-io/opendesign-tv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenDesign TV 贡献者" />
 </a>
 
 ## Star History
 
-<a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
+<a href="https://www.star-history.com/#nexu-io/opendesign-tv&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
-    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopentv&amp;type=Date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
+    <img alt="OpenDesign TV Star History" src="https://api.star-history.com/svg?repos=nexu-io%2Fopendesign-tv&amp;type=Date" />
   </picture>
 </a>
 

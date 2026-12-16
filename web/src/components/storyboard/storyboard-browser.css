@@ -91,20 +91,26 @@
   min-width: 0;
   display: grid;
   grid-template-columns: clamp(232px, 28%, 312px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "audio media"
+    "back  media";
 }
 
 .otv-sb-overview-audio {
+  grid-area: audio;
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  padding: var(--od-space-14) var(--od-space-10) var(--od-space-64) var(--od-space-14);
-  border-right: 1px solid var(--otv-border-subtle);
+  padding: var(--od-space-14) var(--od-space-10) var(--od-space-14) var(--od-space-14);
   display: flex;
   flex-direction: column;
   gap: var(--od-space-8);
 }
 
 .otv-sb-overview-media {
+  grid-area: media;
+  border-left: 1px solid var(--otv-border-subtle);
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
@@ -114,11 +120,9 @@
   gap: var(--od-space-20);
 }
 
-.otv-sb-back-float {
-  position: absolute;
-  left: var(--od-space-14);
-  bottom: var(--od-space-14);
-  z-index: 12;
+.otv-sb-overview-footer {
+  grid-area: back;
+  padding: var(--od-space-10) var(--od-space-14);
 }
 
 .otv-sb-back-pill.otv-sb-back-pill {
@@ -552,16 +556,21 @@
   box-shadow: inset 0 0 0 1.5px var(--otv-focus);
 }
 
-.otv-sb-thumb-box {
+.otv-sb-thumb-box,
+.otv-sb-video-thumb-box {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 3;
-  border-radius: var(--otv-radius-xs);
-  background: var(--otv-inset);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-border);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.otv-sb-thumb-box {
+  aspect-ratio: 4 / 3;
+  border-radius: var(--otv-radius-xs);
 }
 
 .otv-sb-image-grid.compact .otv-sb-thumb-box {
@@ -625,15 +634,8 @@
 }
 
 .otv-sb-video-thumb-box {
-  position: relative;
-  width: 100%;
   aspect-ratio: 16 / 9;
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .otv-sb-play-badge {
@@ -938,7 +940,11 @@
 
 .otv-sb-menu-item.otv-sb-menu-item {
   width: 100%;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: var(--od-space-8);
+  text-align: left;
   padding: var(--od-space-6) var(--od-space-8);
   border-radius: var(--otv-radius-xs);
   font-size: var(--od-text-xs);
@@ -975,16 +981,17 @@
 
 @container storyboard-root (max-width: 720px) {
   .otv-sb-overview {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(160px, 34%) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: fit-content(34%) minmax(0, 1fr) auto;
+    grid-template-areas: "audio" "media" "back";
   }
   .otv-sb-overview-audio {
-    border-right: 0;
     border-bottom: 1px solid var(--otv-border-subtle);
     padding: var(--od-space-12) var(--od-space-14);
   }
   .otv-sb-overview-media {
-    padding: var(--od-space-14) var(--od-space-14) var(--od-space-64);
+    border-left: 0;
+    padding: var(--od-space-14);
   }
   .otv-sb-split {
     flex-direction: column;
@@ -1007,5 +1014,22 @@
 @container storyboard-root (max-width: 480px) {
   .otv-sb-video-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Keep the last media row and detail actions reachable below the floating Agent. */
+.otv-canvas-stage[data-agent-launcher] .otv-sb-detail-body {
+  padding-bottom: calc(var(--agent-launcher-space) + var(--od-space-12));
+}
+
+@container storyboard-root (width > 720px) {
+  .otv-canvas-stage[data-agent-launcher] .otv-sb-overview-media {
+    padding-bottom: calc(var(--agent-launcher-space) + var(--od-space-12));
+  }
+}
+
+@container canvas-stage (max-width: 720px) {
+  .otv-storyboard:has(.otv-sb-overview-footer) + .otv-agent-launcher {
+    bottom: var(--od-space-6);
   }
 }
