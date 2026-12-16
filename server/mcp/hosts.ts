@@ -1704,7 +1704,10 @@ export async function syncInstalledMcpHosts(options: {
     quickState?.hosts && typeof quickState.hosts === 'object' && !Array.isArray(quickState.hosts)
       ? Object.keys(quickState.hosts)
       : [];
-  if (quickHosts.length === 0) {
+  // Cursor deep links can prepare the shared launcher without registering
+  // a host. Only consider an existing installer-owned launcher in that case.
+  if (quickState?.managedBy !== OPENTV_INSTALLER_OWNER ||
+      (quickHosts.length === 0 && !existsSync(path.join(home, 'run-mcp.mjs')))) {
     return {
       synced: false,
       reason: 'no_installed_hosts',
@@ -1766,7 +1769,13 @@ async function syncInstalledMcpHostsUnlocked(options: {
       ? { ...(rawState.hosts as Record<string, HostInstallRecord>) }
       : {};
   const hostEntries = Object.entries(hostsMap);
-  if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || hostEntries.length === 0) {
+  const currentLauncher = existsSync(launcherPath)
+    ? await readFile(launcherPath, 'utf8').catch(() => '')
+    : '';
+  const launcherOnly = hostEntries.length === 0 && rawState?.launcherPath === launcherPath &&
+    typeof rawState.repoRoot === 'string' && typeof rawState.projectsDir === 'string' &&
+    currentLauncher === buildManagedLauncherSource({ repoRoot: rawState.repoRoot, projectsDir: rawState.projectsDir });
+  if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !launcherOnly)) {
     return {
       synced: false,
       reason: 'no_installed_hosts',
@@ -1778,9 +1787,6 @@ async function syncInstalledMcpHostsUnlocked(options: {
   }
 
   const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
-  const currentLauncher = existsSync(launcherPath)
-    ? await readFile(launcherPath, 'utf8').catch(() => '')
-    : '';
   let launcherUpdated = false;
   if (currentLauncher !== expectedLauncher) {
     await writeTextAtomic(launcherPath, expectedLauncher);

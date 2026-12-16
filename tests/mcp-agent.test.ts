@@ -3867,6 +3867,32 @@ if (args.at(-1).includes('FAIL')) {
 });
 
 describe('desktop rename and managed MCP startup sync', () => {
+  it('accepts the renamed Mac binaries in Cursor and VS Code links with only the managed argument', () => {
+    const contents = '/Applications/OpenDesign TV.app/Contents/';
+    for (const binary of ['MacOS/OpenDesign TV', 'Frameworks/OpenDesign TV Helper.app/Contents/MacOS/OpenDesign TV Helper']) {
+      const entry = { command: contents + binary, args: ['/Users/me/.opentv/run-mcp.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } };
+      assert.ok(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', entry)));
+      assert.ok(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'stdio', ...entry })));
+      assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', { ...entry, args: ['other.mjs'] })), false);
+    }
+  });
+
+  it('refreshes an installer-generated launcher prepared for a deep link without claiming host files', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-deeplink-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { home: path.join(root, '.opentv'), projectsDir: root, env: { HOME: root, USERPROFILE: root } };
+    const previous = path.join(root, 'OpenTV.app', 'Contents', 'Resources', 'app-server');
+    const repoRoot = previous.replace('OpenTV.app', 'OpenDesign TV.app');
+    const { launcherPath } = await setupMcpHost({ ...options, host: 'cursor', launcherOnly: true, repoRoot: previous });
+    const result = await syncInstalledMcpHosts({ ...options, repoRoot });
+    assert.equal(result.launcherUpdated, true);
+    assert.deepEqual(result.updatedHosts, []);
+    assert.ok((await readFile(launcherPath, 'utf8')).includes(JSON.stringify(repoRoot)));
+    await writeFile(launcherPath, '// custom');
+    assert.equal((await syncInstalledMcpHosts({ ...options, repoRoot: previous })).synced, false);
+    assert.equal(await readFile(launcherPath, 'utf8'), '// custom');
+  });
+
   for (const bundle of ['OpenDesign TV.app', 'OpenTV.app', 'My TV.app', 'Windows']) {
     it(`repairs only registered launchers using the runtime in ${bundle}`, async t => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-migration-'));
