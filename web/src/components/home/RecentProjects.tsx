@@ -29,12 +29,13 @@ export function RecentProjects({ projects }: { projects: ProjectMetadata[] }) {
       const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setEdges(prev => prev.left === left && prev.right === right ? prev : { left, right });
     };
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    observer.observe(el.firstElementChild!);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    if (!observer) update();
+    observer?.observe(el);
+    observer?.observe(el.firstElementChild!);
     el.addEventListener('scroll', update, { passive: true });
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       el.removeEventListener('scroll', update);
     };
   }, [recent]);

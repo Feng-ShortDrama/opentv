@@ -11,7 +11,7 @@ import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createStore, useStore, type StoreApi } from 'zustand';
-import { hasConnectionContent, markConnectionChanges, unchangedOutput } from './canvasRegeneration';
+import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -21,9 +21,10 @@ import {
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { type ExpectedVideoSpecs, parseWorkflowScope, type WorkflowScope } from '@shared/workflow-scope';
+import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
+declare const __OPENTV_MOUNTED__: boolean;
 import {
   readLastAgentSelection,
   writeLastAgentSelection,
@@ -99,7 +100,7 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
-import type { Locale } from '../i18n';
+import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { videoOrders } from '../i18n/video-orders';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -118,11 +119,8 @@ import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput'
 import { isHostChromeMode } from '../utils/hostChrome';
 import { clearUploadPreviewUrl } from '../utils/uploadPreviewCache';
 import { mediaLimitMessage, sanitizeUserErrorMessage } from '@shared/media-limit';
-import { classifyNodeError } from '../utils/monetization';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import type { WorkflowErrors } from './runPreflight';
-
-declare const __OPENTV_MOUNTED__: boolean;
 
 export type { ThemeMode };
 export type { HomeTab, ViewMode };
@@ -469,14 +467,15 @@ function readStoredTheme(preferences: Preferences): ThemeMode {
   return 'dark';
 }
 
-function readStoredLocale(preferences: Preferences): Locale {
+function readLanguagePreference(preferences: Preferences): LanguagePreference {
   try {
-    const v = preferences.get(STORAGE_LOCALE);
-    if (v === 'en-US' || v === 'zh-CN') return v;
+    const param = new URLSearchParams(window.location.search).get('lang');
+    const stored = preferences.get(STORAGE_LOCALE);
+    if (param === 'system') return 'system';
+    return matchLanguage(param) ?? (stored === 'system' ? 'system' : matchLanguage(stored) ?? 'zh-CN');
   } catch {
-    // ignore
+    return 'zh-CN';
   }
-  return 'zh-CN';
 }
 
 function readStoredPresets(preferences: Preferences): MaterialPreset[] {
@@ -735,6 +734,7 @@ export interface AppState {
   preferences: Preferences;
   theme: ThemeMode;
   locale: Locale;
+  languagePreference: LanguagePreference;
   bootstrapped: boolean;
   projectsLoaded: boolean;
   health: HealthResponse | null;
@@ -820,7 +820,7 @@ export interface AppState {
   bootstrap: () => Promise<void>;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
-  setLocale: (locale: Locale) => void;
+  setLocale: (locale: LanguagePreference) => void;
   setDefaultAspectRatio: (ratio: AspectRatio) => void;
   setDefaultResolution: (res: '720p' | '1080p') => void;
   dismissAnnouncement: () => void;
@@ -1089,6 +1089,7 @@ export interface AppState {
   setCanvasToolMode: (mode: CanvasToolMode) => void;
   setCanvasInputMode: (mode: CanvasInputMode) => void;
   setCanvasScrollbarMode: (mode: CanvasScrollbarMode) => void;
+  openPricingPage: (hookId: 'sidebar_pricing' | 'home_banner_pricing' | 'canvas_header_pricing', viaLink?: boolean) => void;
   openModal: (
     kind: Exclude<NonNullable<ModalState>['kind'], 'missing-assets'>,
     section?: string,
@@ -1158,7 +1159,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
 }
 
 function productLocale(locale: string): Locale {
-  return /^zh(?:-|$)/i.test(locale) ? 'zh-CN' : 'en-US';
+  return matchLanguage(locale) ?? 'en-US';
 }
 
 // OpenTV has a single active router. Give each mount fresh actions so late API
@@ -1193,7 +1194,10 @@ export function initializeStore(preferences: Preferences, host?: StoreHost) {
   applyThemeToDom(store.getState().theme, host?.root);
   return {
     canvasSaves: saves,
-    setLocale: (locale: string) => store.setState({ locale: productLocale(locale) }),
+    setLocale(locale: string) {
+      const language = productLocale(locale);
+      store.setState({ locale: language, languagePreference: language });
+    },
     setTheme(theme: 'dark' | 'light') {
       store.setState({ theme });
       applyThemeToDom(theme, host?.root);
@@ -1655,6 +1659,7 @@ function createAppStore(
     for (const timer of toastTimers.values()) window.clearTimeout(timer);
   }, { once: true });
 
+  const initialLanguage = host ? productLocale(host.locale) : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
   confirmCanvasLeave,
@@ -1662,7 +1667,8 @@ function createAppStore(
   preferences,
   uiEvents: host ? new EventTarget() : window,
   theme: readStoredTheme(preferences),
-  locale: host ? productLocale(host.locale) : readStoredLocale(preferences),
+  locale: initialLanguage === 'system' ? systemLocale() : initialLanguage,
+  languagePreference: initialLanguage,
   bootstrapped: false,
   projectsLoaded: false,
   health: null,
@@ -1862,18 +1868,19 @@ function createAppStore(
     get().setTheme(resolved === 'dark' ? 'light' : 'dark');
   },
 
-  setLocale: (locale) => {
+  setLocale: (languagePreference) => {
+    const locale = languagePreference === 'system' ? systemLocale() : languagePreference;
     if (host) {
       host.setLocale(locale);
       return;
     }
     try {
-      preferences.set(STORAGE_LOCALE, locale);
+      preferences.set(STORAGE_LOCALE, languagePreference);
     } catch {
       // ignore
     }
     document.documentElement.lang = locale;
-    set({ locale });
+    set({ locale, languagePreference });
     syncTrackingLocale(locale);
   },
 
@@ -3346,6 +3353,7 @@ function createAppStore(
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const {
       applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
+      classifyNodeError, unchangedOutput,
     } = await import('./runPreflight');
     if (!stillOnCanvas(currentCanvas)) return;
     const targetNode = currentCanvas?.nodes.find((n) => n.id === nodeId);
@@ -3567,6 +3575,12 @@ function createAppStore(
     const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
     if (!activeProjectId || !activeCanvasId) return;
     get().dismissWorkflowErrors();
+    const canvas = get().getActiveCanvas();
+    const {
+      parseWorkflowScope, workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
+      classifyNodeError, unchangedOutput,
+    } = await import('./runPreflight');
+    if (!canvas || !stillOnCanvas(canvas)) return;
     let scope: WorkflowScope;
     try {
       scope = parseWorkflowScope(target);
@@ -3574,11 +3588,6 @@ function createAppStore(
       get().pushToast(get().locale === 'zh-CN' ? '请先选择要运行的节点。' : 'Select nodes to run.', 'warning');
       return;
     }
-    const canvas = get().getActiveCanvas();
-    const {
-      workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
-    } = await import('./runPreflight');
-    if (!canvas || !stillOnCanvas(canvas)) return;
     const activeNodes = canvas?.nodes ?? [];
     const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
     const activeEntities = get().getActiveProject()?.entities;
@@ -5137,6 +5146,12 @@ function createAppStore(
     set({ canvasScrollbarMode });
   },
 
+  openPricingPage: (hookId, viaLink = false) => {
+    const area = hookId === 'sidebar_pricing' ? 'sidebar' : hookId === 'home_banner_pricing' ? 'home_banner' : 'canvas_header';
+    trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' });
+    // NavLink owns link navigation, including modified clicks and new tabs.
+    if (!viaLink) navigateApp(homeTabToPath('pricing'));
+  },
   openModal: (kind, section, hookId) => {
     if (kind === 'settings') {
       get().openSettings(section ?? 'providers');

@@ -6,9 +6,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published GitHub release tag
-        required: true
+        description: Published GitHub tag, or current R2 tag for feeds_only (leave empty for rollback)
         type: string
+      staging_percentage:
+        description: Updater rollout percentage (1-100). Leave empty for full availability.
+        type: string
+      feeds_only:
+        description: Change only the two root feeds for the current R2 tag, without downloading installers
+        default: false
+        type: boolean
+      rollback_to:
+        description: Restore pointers to a verified R2 version, e.g. 0.1.0 (leave tag empty)
+        type: string
+      pointer_channel:
+        description: Channel for feeds_only or rollback_to
+        type: choice
+        options: [stable, test]
+        default: stable
       dry_run:
         description: Verify downloads and preview channel files and the card without publishing or notifying
         default: true
@@ -34,6 +48,13 @@ jobs:
     timeout-minutes: 40
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
+      STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+      FEEDS_ONLY: ${{ inputs.feeds_only }}
+      ROLLBACK_TO: ${{ inputs.rollback_to }}
+      POINTER_CHANNEL: ${{ inputs.pointer_channel }}
+      POINTERS_ONLY: ${{ github.event_name == 'workflow_dispatch' && (inputs.feeds_only || inputs.rollback_to != '') }}
     steps:
       # Backfills can target tags that predate the sync scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,12 +69,15 @@ jobs:
       - name: Install locked dependencies for YAML parsing
         run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+      - name: Preview R2 pointer changes without credentials
+        if: env.POINTERS_ONLY == 'true' && env.DRY_RUN == 'true'
+        run: node scripts/release/sync.ts pointers
+
       - name: Download and verify release
+        if: env.POINTERS_ONLY != 'true'
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
         run: node scripts/release/sync.ts prepare
 
       - name: Publish verified assets to R2
@@ -66,7 +90,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-        run: node scripts/release/sync.ts upload
+        run: node scripts/release/sync.ts ${{ env.POINTERS_ONLY == 'true' && 'pointers' || 'upload' }}
 
       - name: Preview unsigned Feishu card
         if: "!cancelled() && steps.prepare.outcome == 'success'"
@@ -85,7 +109,7 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

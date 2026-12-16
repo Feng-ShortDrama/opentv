@@ -75,7 +75,7 @@ interface SettingsNavRailProps {
 
 export function SettingsNavRail({ section, onSelectSection, onClose }: SettingsNavRailProps) {
   const locale = useAppStore((s) => s.locale);
-  const t = settingsNav[locale];
+  const t = settingsNav[locale === 'zh-CN' ? 'zh-CN' : 'en-US'];
   const [navSearch, setNavSearch] = useState('');
   const navSearchInputRef = useRef<HTMLInputElement | null>(null);
 

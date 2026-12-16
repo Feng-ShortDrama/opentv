@@ -16,9 +16,10 @@ export function PillRail({ children }: { children: ReactNode }) {
       const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
       setScroll(prev => prev.left === left && prev.right === right ? prev : { left, right });
     };
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    observer.observe(row);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    if (!observer) update();
+    observer?.observe(el);
+    observer?.observe(row);
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
       const canMove = e.deltaY > 0
@@ -32,7 +33,7 @@ export function PillRail({ children }: { children: ReactNode }) {
     el.addEventListener('scroll', update, { passive: true });
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       el.removeEventListener('scroll', update);
       el.removeEventListener('wheel', onWheel);
     };

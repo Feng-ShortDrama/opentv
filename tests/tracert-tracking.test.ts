@@ -505,6 +505,25 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.ok(Number.isFinite(Date.parse(invalidDateLink.entryAt)));
   });
 
+  it('preserves the original pricing click event for each page entry', async () => {
+    const source = (file: string) => readFile(path.join(REPO_ROOT, 'web/src', file), 'utf8');
+    const store = await source('store/useAppStore.ts');
+    const action = store.slice(store.indexOf('openPricingPage: (hookId, viaLink'), store.indexOf('openModal: (kind, section'));
+    assert.equal(action.match(/trackUiClick\(/g)?.length, 1);
+    assert.ok(action.includes("trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' })"));
+    assert.equal(resolveTrackingPage('/pricing'), 'pricing');
+    for (const [file, hook] of [
+      ['home/HomeShell', 'sidebar_pricing'],
+      ['chrome/ProjectTabBar', 'home_banner_pricing'],
+      ['chrome/GlobalAccountMenu', 'canvas_header_pricing'],
+    ]) {
+      const component = await source(`components/${file}.tsx`);
+      assert.ok(component.includes(`openPricingPage('${hook}'`), file);
+      const props = { nav_target: 'pricing', hook_id: hook };
+      assert.deepEqual(sanitizeTrackingProperties(props), props);
+    }
+  });
+
   it('enforces canonical GitHub referral UTM params on OpenDesign Go links in README and install.md', async () => {
     const cases: Array<{ file: string; expectedContent: string }> = [
       { file: 'README.md', expectedContent: 'readme_en' },
@@ -1461,12 +1480,15 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
                 source: \`
                   export let lastWebLensConfig = null;
                   export const consentCalls = [];
+                  export const browserLocales = [];
                   export function createWebLens(config) {
                     lastWebLensConfig = config;
                     return {
                       identify() {},
                       reset() {},
-                      setContext() {},
+                      setContext(context, options) {
+                        if (options?.scope === 'browser' && context.locale) browserLocales.push(context.locale);
+                      },
                       setConsent(next) { consentCalls.push(next); },
                       track() {},
                       captureError() {},
@@ -1546,7 +1568,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
 
         // Simulate SPA navigation stripping query string before settings recover.
         globalThis.window.location.search = '';
-        await mod.initWebTracking({ telemetryEnabled: true });
+        await mod.initWebTracking({ telemetryEnabled: true, locale: 'ja-JP' });
 
         const afterRecovery = {
           firstTouch: JSON.parse(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY) || 'null'),
@@ -1560,6 +1582,11 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
 
         const lensMod = await import('@powerformer/lens/web');
         const syncMod = await import('@powerformer/lens/plugins/tracert/sync');
+        assert.equal(lensMod.browserLocales.at(-1), 'ja-JP');
+        for (const locale of ['ko-KR', 'zh-CN', 'en-US']) {
+          mod.syncTrackingLocale(locale);
+          assert.equal(lensMod.browserLocales.at(-1), locale);
+        }
         const cfg = lensMod.lastWebLensConfig;
         const pluginOpts = syncMod.lastSyncPluginOptions;
         const beforeSend = pluginOpts?.extraConfig?.beforeSend;
