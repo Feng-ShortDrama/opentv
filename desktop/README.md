@@ -24,6 +24,23 @@ in `resources/app-server` alongside the web build and skills. No system
 Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
 can fall back to Electron in Node mode while the installation is available.
 
+## Sidecar networking
+
+At startup, Electron resolves the active API host's HTTP and HTTPS routes
+through the default session, including system PAC settings. The local server
+uses this snapshot for outbound requests. Restart the app after changing the
+proxy. A PAC script that selects different routes by destination cannot be
+fully represented by environment variables. Only HTTP and HTTPS proxies are
+supported. The address-pinned video importer keeps its direct connections.
+
+Explicit `HTTP_PROXY` and `HTTPS_PROXY` values take priority. `NO_PROXY`
+combines OS exceptions with shell exclusions and always bypasses loopback.
+Set `OPENTV_NO_SYSTEM_PROXY=1` to skip automatic discovery and keep the
+shell settings. The sidecar trusts the system certificate store by default.
+Set `OPENTV_NO_SYSTEM_CA=1` to disable that trust or `NODE_EXTRA_CA_CERTS`
+to supply a PEM bundle. Vela and agent subprocesses inherit these variables.
+Support for them depends on each tool's runtime.
+
 ## API environment
 
 The **Desktop candidates** workflow defaults to `api_env=prod`. Release
