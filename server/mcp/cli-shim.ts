@@ -1,0 +1,294 @@
+import { chmod, lstat, mkdir, readFile, readlink, rm, symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { desktopEnvironment } from '../../shared/api-environment.ts';
+import { atomicWrite as writeTextAtomic, withConfigLock } from '../agent-models/engine/io.ts';
+import { cliArgs, REPO_ROOT } from '../paths.ts';
+import {
+  isEphemeralLinuxAppImage,
+  isMacAppTranslocated,
+  OPENTV_INSTALLER_APP_VERSION,
+  resolveExternalNodeRuntime,
+} from './hosts.ts';
+import { resolveOpenTvHome } from './runtime-state.ts';
+
+export interface CliShimOptions {
+  repoRoot?: string;
+  home?: string;
+  projectsDir?: string;
+  nodeBinary?: string;
+  desktopAppPath?: string;
+  platform?: NodeJS.Platform;
+  execPath?: string;
+  env?: NodeJS.ProcessEnv;
+  linkToBinDir?: string;
+}
+
+export interface CliShimInstallResult {
+  binDir: string;
+  shimPath: string;
+  cmdShimPath?: string;
+  linkedPath?: string;
+  nodeCommand: string;
+  inPath: boolean;
+  pathHint: string;
+}
+
+const SAFE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function assertSafeEnvKey(key: string): string {
+  if (!SAFE_ENV_KEY_RE.test(key)) {
+    throw new Error(`Unsafe environment variable name for CLI shim: "${key}"`);
+  }
+  return key;
+}
+
+function assertSingleLine(value: string, label: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Invalid control characters in ${label} for CLI shim`);
+  }
+  return value;
+}
+
+function shellQuote(value: string): string {
+  assertSingleLine(value, 'POSIX shim argument');
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function escapeCmdDoubleQuoted(value: string): string {
+  assertSingleLine(value, 'Windows CMD shim argument');
+  // Inside double quotes in cmd.exe, % still expands variables and " terminates the quote.
+  return value.replaceAll('%', '%%').replaceAll('"', '""');
+}
+
+function cmdQuote(value: string): string {
+  return `"${escapeCmdDoubleQuoted(value)}"`;
+}
+
+function escapeCmdSetValue(value: string): string {
+  assertSingleLine(value, 'Windows CMD set value');
+  // In `set "KEY=VALUE"`, quotes protect &, |, <, >, ^, spaces — only % and " break out.
+  // Reject double quotes in set values since cmd `set "K=V"` cannot safely embed literal quotes.
+  if (value.includes('"')) {
+    throw new Error(`Unsupported quote character in Windows CLI shim value: ${value}`);
+  }
+  return value.replaceAll('%', '%%');
+}
+
+export function shouldSyncCliShimOnStartup(options: {
+  repoRoot?: string;
+  platform?: NodeJS.Platform;
+  execPath?: string;
+  env?: NodeJS.ProcessEnv;
+} = {}): boolean {
+  const env = options.env ?? process.env;
+  if (env.CI || env.NODE_TEST_CONTEXT || env.OPENTV_DEV_MODE === '1') return false;
+  if (desktopEnvironment?.candidate) return false;
+  if (isMacAppTranslocated(options) || isEphemeralLinuxAppImage(options)) return false;
+  return true;
+}
+
+export function buildManagedCliPosixShim(options: {
+  repoRoot: string;
+  projectsDir: string;
+  nodeCommand: string;
+  nodeEnv?: Record<string, string>;
+}): string {
+  const repoRoot = path.resolve(options.repoRoot);
+  const projectsDir = path.resolve(options.projectsDir);
+  const entryArgs = cliArgs(repoRoot);
+  const envLines: string[] = [];
+  if (options.nodeEnv) {
+    for (const [k, v] of Object.entries(options.nodeEnv)) {
+      envLines.push(`export ${assertSafeEnvKey(k)}=${shellQuote(v)}`);
+    }
+  }
+  envLines.push(
+    `if [ -z "\${OPENTV_PROJECTS_DIR:-}" ]; then export OPENTV_PROJECTS_DIR=${shellQuote(projectsDir)}; fi`,
+  );
+
+  return [
+    '#!/usr/bin/env sh',
+    '# Managed by OpenDesign TV — fixed local `opentv` CLI launcher.',
+    'set -eu',
+    ...envLines,
+    `exec ${shellQuote(options.nodeCommand)} ${entryArgs.map(shellQuote).join(' ')} "$@"`,
+    '',
+  ].join('\n');
+}
+
+export function buildManagedCliWindowsCmdShim(options: {
+  repoRoot: string;
+  projectsDir: string;
+  nodeCommand: string;
+  nodeEnv?: Record<string, string>;
+}): string {
+  const repoRoot = path.resolve(options.repoRoot);
+  const projectsDir = path.resolve(options.projectsDir);
+  const entryArgs = cliArgs(repoRoot);
+  const lines = [
+    '@echo off',
+    'setlocal',
+  ];
+  if (options.nodeEnv) {
+    for (const [k, v] of Object.entries(options.nodeEnv)) {
+      lines.push(`set "${assertSafeEnvKey(k)}=${escapeCmdSetValue(v)}"`);
+    }
+  }
+  lines.push(`if not defined OPENTV_PROJECTS_DIR set "OPENTV_PROJECTS_DIR=${escapeCmdSetValue(projectsDir)}"`);
+  lines.push(`${cmdQuote(options.nodeCommand)} ${entryArgs.map(cmdQuote).join(' ')} %*`);
+  lines.push('exit /b %ERRORLEVEL%');
+  lines.push('');
+  return lines.join('\r\n');
+}
+
+function isDirInPath(dir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+  const delimiter = platform === 'win32' ? ';' : path.delimiter;
+  const raw = env.PATH || '';
+  const target = platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+  return raw
+    .split(delimiter)
+    .filter(Boolean)
+    .some((entry) => {
+      const normalized = platform === 'win32' ? path.resolve(entry).toLowerCase() : path.resolve(entry);
+      return normalized === target;
+    });
+}
+
+async function readExistingDesktopAppPath(cliStatePath: string): Promise<string | undefined> {
+  if (!existsSync(cliStatePath)) return undefined;
+  try {
+    const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as { desktopAppPath?: unknown };
+    if (typeof parsed.desktopAppPath === 'string' && parsed.desktopAppPath.trim() && existsSync(parsed.desktopAppPath.trim())) {
+      return parsed.desktopAppPath.trim();
+    }
+  } catch {
+    // Ignore corrupt state
+  }
+  return undefined;
+}
+
+export async function installManagedCliShim(options: CliShimOptions = {}): Promise<CliShimInstallResult> {
+  const env = options.env ?? process.env;
+  const home = path.resolve(options.home ?? resolveOpenTvHome(env));
+  const lockHome = env.HOME || env.USERPROFILE || os.homedir();
+
+  return await withConfigLock(lockHome, async () => {
+    const platform = options.platform ?? process.platform;
+    const execPath = options.execPath ?? process.execPath;
+    const repoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
+    const projectsDir = path.resolve(
+      options.projectsDir ?? env.OPENTV_PROJECTS_DIR ?? path.join(os.homedir(), 'OpenTVProjects'),
+    );
+    const binDir = path.join(home, 'bin');
+    await mkdir(binDir, { recursive: true });
+
+    const nodeRuntime = resolveExternalNodeRuntime({
+      explicitNodeBinary: options.nodeBinary,
+      env,
+      platform,
+      execPath,
+    });
+
+    const posixShimPath = path.join(binDir, 'opentv');
+    const posixSource = buildManagedCliPosixShim({
+      repoRoot,
+      projectsDir,
+      nodeCommand: nodeRuntime.command,
+      nodeEnv: nodeRuntime.env,
+    });
+    await writeTextAtomic(posixShimPath, posixSource);
+    if (platform !== 'win32') {
+      await chmod(posixShimPath, 0o755);
+    }
+
+    let cmdShimPath: string | undefined;
+    if (platform === 'win32') {
+      cmdShimPath = path.join(binDir, 'opentv.cmd');
+      const cmdSource = buildManagedCliWindowsCmdShim({
+        repoRoot,
+        projectsDir,
+        nodeCommand: nodeRuntime.command,
+        nodeEnv: nodeRuntime.env,
+      });
+      await writeTextAtomic(cmdShimPath, cmdSource);
+    }
+
+    // Preserve any existing valid desktopAppPath when syncing from a non-desktop server.
+    const cliStatePath = path.join(home, 'cli-state.json');
+    const desktopAppPath =
+      options.desktopAppPath?.trim() ||
+      env.OPENTV_DESKTOP_APP_PATH?.trim() ||
+      (await readExistingDesktopAppPath(cliStatePath));
+
+    await writeTextAtomic(
+      cliStatePath,
+      JSON.stringify(
+        {
+          managedBy: '@opentv/installer',
+          appVersion: OPENTV_INSTALLER_APP_VERSION,
+          repoRoot,
+          projectsDir,
+          binDir,
+          shimPath: platform === 'win32' ? (cmdShimPath ?? posixShimPath) : posixShimPath,
+          nodeCommand: nodeRuntime.command,
+          ...(desktopAppPath ? { desktopAppPath } : {}),
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+
+    // Optionally create/refresh symlink inside a user PATH bin dir (handling dangling symlinks safely).
+    let linkedPath: string | undefined;
+    if (options.linkToBinDir && platform !== 'win32') {
+      const linkDir = path.resolve(options.linkToBinDir);
+      await mkdir(linkDir, { recursive: true });
+      const targetLink = path.join(linkDir, 'opentv');
+      let canWriteLink = true;
+      try {
+        const st = await lstat(targetLink);
+        if (st.isSymbolicLink()) {
+          const existingTarget = await readlink(targetLink);
+          if (path.resolve(linkDir, existingTarget) === posixShimPath) {
+            canWriteLink = false;
+            linkedPath = targetLink;
+          } else {
+            await rm(targetLink, { force: true });
+          }
+        } else {
+          canWriteLink = false;
+        }
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          canWriteLink = false;
+        }
+      }
+      if (canWriteLink) {
+        await symlink(posixShimPath, targetLink);
+        linkedPath = targetLink;
+      }
+    }
+
+    const inPath =
+      isDirInPath(binDir, env, platform) ||
+      (linkedPath ? isDirInPath(path.dirname(linkedPath), env, platform) : false);
+
+    const pathHint =
+      platform === 'win32'
+        ? `Add "${binDir}" to your user PATH (e.g. setx PATH "%PATH%;${binDir}").`
+        : `Add to your shell profile (~/.zshrc or ~/.bashrc): export PATH="${binDir}:$PATH"`;
+
+    return {
+      binDir,
+      shimPath: platform === 'win32' ? (cmdShimPath ?? posixShimPath) : posixShimPath,
+      ...(cmdShimPath ? { cmdShimPath } : {}),
+      ...(linkedPath ? { linkedPath } : {}),
+      nodeCommand: nodeRuntime.command,
+      inPath,
+      pathHint,
+    };
+  });
+}
