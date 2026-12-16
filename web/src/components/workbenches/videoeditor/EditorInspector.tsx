@@ -23,6 +23,7 @@ import type {
   EditorTransitionType,
 } from '@shared/types';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
+import { timelineThumbnailUrl } from '@shared/asset-urls';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type { EditorSelection } from './EditorTimeline';
@@ -821,7 +822,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                         {(() => {
                           const thumbSrc = api.getAssetFileUrl(activeProjectId, {
                             relativePath: selectedClip.assetPath,
-                            url: selectedClip.sourceProjectId ? undefined : selectedClip.thumbnailUrl,
+                            url: timelineThumbnailUrl(selectedClip),
                             sourceProjectId: selectedClip.sourceProjectId,
                           });
                           return thumbSrc && selectedClip.kind === 'image' ? (

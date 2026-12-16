@@ -23,6 +23,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import { cn } from 'open-design-ui/cn';
+import { timelineThumbnailUrl } from '@shared/asset-urls';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import type {
@@ -1069,7 +1070,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                         {(() => {
                           const thumbSrc = api.getAssetFileUrl(activeProjectId, {
                             relativePath: clip.assetPath,
-                            url: clip.sourceProjectId ? undefined : clip.thumbnailUrl,
+                            url: timelineThumbnailUrl(clip),
                             sourceProjectId: clip.sourceProjectId,
                           });
                           if (thumbSrc && clip.kind === 'image') {

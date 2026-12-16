@@ -1,4 +1,4 @@
-import { buildAssetUrl, isExternalAssetUrl, localAssetLocation } from '../../../../../shared/asset-urls.ts';
+import { buildAssetUrl, isExternalAssetUrl, localAssetLocation, timelineThumbnailUrl } from '../../../../../shared/asset-urls.ts';
 import type {
   AspectRatio,
   AssetRef,
@@ -807,11 +807,11 @@ export function resolveTimelineClipMediaCandidates(
         ...(clip.sourceProjectId ? { sourceProjectId: clip.sourceProjectId } : {}),
       })
     : '';
-  // An explicit owner is authoritative, even if a stale thumbnail points elsewhere.
-  if (clip.sourceProjectId) return assetUrl ? [assetUrl] : [];
-  const thumbUrl = clip.thumbnailUrl ? resolveUrl(projectId, clip.thumbnailUrl) : '';
-  const thumbOwner = localAssetLocation({ relativePath: '', url: clip.thumbnailUrl }).sourceProjectId;
-  const preferThumb = isExternalAssetUrl(clip.thumbnailUrl) || (thumbOwner && thumbOwner !== projectId);
+  const thumbnail = timelineThumbnailUrl(clip);
+  if (!thumbnail) return assetUrl ? [assetUrl] : [];
+  const thumbUrl = resolveUrl(projectId, thumbnail);
+  const thumbOwner = localAssetLocation({ relativePath: '', url: thumbnail }).sourceProjectId;
+  const preferThumb = isExternalAssetUrl(thumbnail) || (thumbOwner && thumbOwner !== projectId);
   const ordered = preferThumb ? [thumbUrl, assetUrl] : [assetUrl, thumbUrl];
   const seen = new Set<string>();
   const out: string[] = [];
