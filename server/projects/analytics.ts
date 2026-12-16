@@ -4,6 +4,8 @@ import {
 } from '../../shared/model-presets.ts';
 import type {
   CanvasNode,
+  NodeTake,
+  TakeUsage,
   UsageAnalyticsSummary,
 } from '../../shared/types.ts';
 import type { ProjectStore } from './store.ts';
@@ -25,6 +27,22 @@ function modalityForNode(node: CanvasNode): string {
     case 'stage3d':
       return '3d';
   }
+}
+
+// Older take IDs have only six random hex digits. Copies retain the timestamp too.
+export function takeKey(take: Pick<TakeUsage, 'id' | 'createdAt'>): string {
+  return `${take.id}:${take.createdAt}`;
+}
+
+export function takeUsage(node: CanvasNode, take: NodeTake): TakeUsage {
+  return {
+    id: take.id,
+    createdAt: take.createdAt,
+    modality: modalityForNode(node),
+    modelId: take.modelId ?? node.data.model,
+    costUsd: take.costUsd ?? 0,
+    durationSec: take.durationSec ?? node.data.durationSec,
+  };
 }
 
 export async function computeUsageAnalytics(
@@ -62,6 +80,20 @@ export async function computeUsageAnalytics(
     const canvasRefs = await store.listCanvases(project.id).catch(() => []);
     let projNodeCost = 0;
     let projGenerations = 0;
+    const recorded = new Set<string>();
+    const addTake = (take: TakeUsage) => {
+      const key = takeKey(take);
+      if (recorded.has(key)) return;
+      recorded.add(key);
+      projNodeCost += take.costUsd;
+      projGenerations++;
+      addModality(take.modality, take.costUsd, 1);
+      addModel(take.modelId, take.costUsd, 1);
+      estimatedSeedanceBaselineUsd += take.modality === 'video'
+        ? FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC * (take.durationSec ?? 5)
+        : take.costUsd;
+    };
+    for (const take of project.archivedTakeUsage ?? []) addTake(take);
 
     for (const ref of canvasRefs) {
       const canvas = await store.getCanvas(project.id, ref.id).catch(() => null);
@@ -73,18 +105,7 @@ export async function computeUsageAnalytics(
 
         if (node.data.takeHistory && node.data.takeHistory.length > 0) {
           for (const take of node.data.takeHistory) {
-            const cost = take.costUsd ?? 0;
-            projNodeCost += cost;
-            projGenerations += 1;
-            addModality(modality, cost, 1);
-            addModel(take.modelId ?? node.data.model, cost, 1);
-            if (modality === 'video') {
-              const dur = node.data.durationSec ?? 5;
-              estimatedSeedanceBaselineUsd +=
-                FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC * dur;
-            } else {
-              estimatedSeedanceBaselineUsd += cost;
-            }
+            addTake(takeUsage(node, take));
           }
         } else if (
           node.data.status === 'completed' ||
