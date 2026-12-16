@@ -62,7 +62,20 @@ test('checks at fixed offsets from checkout return and resumes ordinary polling'
   assert.deepEqual(p.calls, [0, 90_000, 95_000, 105_000, 120_000, 150_000, 450_000]);
 });
 
-test('failed checks preserve the baseline and a changed balance ends checkout polling', async (t) => {
+test('a debit on return keeps checking until the delayed credit arrives', async (t) => {
+  const balances = [1_000, 900, 2_900];
+  const p = setup(t, async () => balances.shift());
+  await p.tick();
+  p.markCheckout();
+  p.focus();
+  await p.tick(5_000);
+  await p.tick(60_000);
+  assert.deepEqual(p.calls, [0, 0, 5_000]);
+  await p.tick(240_000);
+  assert.deepEqual(p.calls, [0, 0, 5_000, 305_000]);
+});
+
+test('failed checks preserve the baseline and an increased balance ends checkout polling', async (t) => {
   const results = [0, undefined, new Error('offline'), 100];
   const p = setup(t, async () => {
     const result = results.shift();

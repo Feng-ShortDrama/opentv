@@ -29,7 +29,8 @@ export function createBalancePolling({ refresh: readBalance, window, document }:
     try {
       const next = await readBalance(controller.signal);
       if (!controller.signal.aborted && next !== undefined) {
-        if (balance !== undefined && balance !== next) checks = [];
+        // Concurrent usage can debit the wallet while a top-up is settling.
+        if (balance !== undefined && next > balance) checks = [];
         balance = next;
       }
     } catch {
