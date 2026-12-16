@@ -179,7 +179,7 @@ async function prepareAgentSend(
     // Only a bound model survives setup. Resolve preview IDs against the refreshed catalog.
     const { agentId: _agent, modelId: _model, canvasId: _canvas, ...turn } = draft;
     openAgentSetup(store, signal, {
-      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, revision, delivery,
+      kind: 'agent-message', projectId, canvasId, sessionId: live?.id, originSessionId: live?.id, revision, delivery,
       draft: { ...turn, mode: draft.mode ?? live?.mode, reasoning: pending ? live?.reasoning : draft.reasoning },
       agentId, onAccepted: options.onSetupAccepted, ...(modelId ? { modelId } : {}),
     });

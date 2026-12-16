@@ -1,8 +1,8 @@
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
+import { useNodeRunAvailability } from './useMissingAccountModel';
 import {
-  evaluateNodeModelAvailability,
   resolveMappedOpenDesignModel,
   shouldShowCatalogErrorNotice,
 } from './nodeModelAvailability';
@@ -677,12 +677,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
-  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
   const modelsStatus = useAppStore((s) => s.modelsStatus);
-  const modelWarnings = useAppStore((s) => s.modelWarnings);
   const refreshModels = useAppStore((s) => s.refreshModels);
   const refreshAccount = useAppStore((s) => s.refreshAccount);
-  const standalone = useAppStore((s) => s.standalone);
   const providers = useAppStore((s) => s.providers);
   const plan = useAppStore(planLabel);
   const pricing = useAppStore(showPricing);
@@ -894,43 +891,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     updateNode,
   ]);
 
-  const nodeModelCheck = useMemo(
-    () =>
-      evaluateNodeModelAvailability({
-        node,
-        nodeModality,
-        modelId,
-        currentModel,
-        mappedOpenDesignModel,
-        models,
-        textModels: textModels as ModelDescriptor[],
-        selectedTextModelId: selectedModelId,
-        providers,
-        accountStatus,
-        standalone,
-        modelsLoaded,
-        modelsStatus,
-        modelWarnings,
-        isZh,
-      }),
-    [
-      node,
-      nodeModality,
-      modelId,
-      currentModel,
-      mappedOpenDesignModel,
-      models,
-      textModels,
-      selectedModelId,
-      providers,
-      accountStatus,
-      standalone,
-      modelsLoaded,
-      modelsStatus,
-      modelWarnings,
-      isZh,
-    ],
-  );
+  const nodeModelCheck = useNodeRunAvailability(node);
+  const catalogPending = !nodeModelCheck.ready && nodeModelCheck.kind === 'catalog_pending';
+  const catalogLabel = nodeModelCheck.catalogState === 'loading'
+    ? (isZh ? '正在检查模型' : 'Checking model')
+    : (isZh ? '目录加载失败' : 'Catalog error');
   const conflict = lipsyncInputConflict(canvas, node, locale);
   const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
     ? (isZh ? '请选择模型' : 'Choose model')
@@ -1600,8 +1565,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       : computeVisiblePromptLength(promptValue, promptMentionRefs, isZh),
     [isAudioNode, node, canvas, promptValue, promptMentionRefs, isZh],
   );
+  const costId = React.useId();
   const costLabel = useDockCostLabel({
-    node, canvas, models, modelId, model: effectiveModel, promptLength, locale, atlasHasApiKey,
+    node, canvas, models, modelId, model: effectiveModel, promptLength, atlasHasApiKey,
     blocked: isRunBlocked, catalogReady: nodeModelCheck.catalogState === 'ready',
   });
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
@@ -2605,7 +2571,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         {invalidUpscale && (
           <div role="alert" className="otv-muted">{upscaleWarning}</div>
         )}
-        {!nodeModelCheck.ready && (
+        {!nodeModelCheck.ready && !catalogPending && (
           <div
             data-testid="dock-model-unavailable-banner"
             className="otv-dock-status-banner"
@@ -2684,8 +2650,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           >
             <div className="otv-muted">
               {isZh
-                ? '工作区模型目录加载失败，暂无法核验当前模型可用性，可重试加载或直接尝试生成。'
-                : 'Failed to load the workspace model catalog. Availability could not be verified—retry loading or try generating directly.'}
+                ? '工作区模型目录加载失败，请重新加载目录后再运行。'
+                : 'Could not load the workspace model catalog. Reload the catalog before running.'}
             </div>
             <div className="otv-dock-status-banner-actions">
               <Button
@@ -3299,8 +3265,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               (invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined)
             }
           >
+            {costLabel && <span id={costId} className="otv-dock-cost">{costLabel}</span>}
             <Button
               type="button"
+              aria-describedby={costLabel ? costId : undefined}
               variant={isRunBlocked ? 'secondary' : 'primary'}
               size="xs"
               className="otv-dock-run-btn"
@@ -3322,6 +3290,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   ? conflictAction
                   : mediaIssue
                     ? translations.workspace.replaceMedia
+                    : catalogPending
+                      ? catalogLabel
                     : isRunBlocked
                   ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
                     ? isZh
@@ -3330,18 +3300,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     : isZh
                       ? '当前不可用'
                       : 'Unavailable'
-                  : (
-                      <>
-                        {embedded && (node.data.outputAssets?.length ?? 0) > 0
-                          ? isZh
-                            ? '更新生成'
-                            : 'Update'
-                          : isZh
-                            ? '生成'
-                            : 'Generate'}
-                        {costLabel}
-                      </>
-                    )}
+                  : embedded && (node.data.outputAssets?.length ?? 0) > 0
+                    ? isZh
+                      ? '更新生成'
+                      : 'Update'
+                    : isZh
+                      ? '生成'
+                      : 'Generate'}
               </span>
             </Button>
           </span>

@@ -57,6 +57,7 @@ import {
 } from '../tracking/tracert';
 
 export interface AgentTurnInput {
+  singleReference?: string;
   stagePrompt?: string;
   canvasId: string;
   content: string;
@@ -604,12 +605,16 @@ export const api = {
     nodeId: string,
     index: number,
     expectedRevision: string,
-  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
+    selectionSeq?: number,
+  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode; ignored?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({ expectedRevision }),
+        body: JSON.stringify({
+          expectedRevision,
+          ...(selectionSeq !== undefined ? { selectionSeq } : {}),
+        }),
       },
     );
   },
@@ -904,9 +909,18 @@ export const api = {
     return unwrap<AgentSession>(data, 'session');
   },
 
+  async getTextTarget(providerId: string) {
+    const data = await request<{ target: AgentSession['textTarget'] | null }>(
+      `/providers/${encodeURIComponent(providerId)}/text-target`,
+    );
+    return data.target;
+  },
+
   async createAgentSession(
     projectId: string,
     opts?: {
+      textOnlyTarget?: string;
+      returnSessionId?: string;
       title?: string;
       agentId?: string;
       modelId?: string;
@@ -927,6 +941,7 @@ export const api = {
     projectId: string,
     sessionId: string,
     patch: {
+      localDraft?: AgentSession['localDraft'] | null;
       title?: string;
       pinned?: boolean;
       agentId?: string;

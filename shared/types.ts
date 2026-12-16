@@ -67,6 +67,7 @@ export type AssetRole =
   | 'output';
 
 export interface CanvasRef {
+  agentSourceCanvasId?: string;
   id: string;
   name: string;
   file: string;
@@ -794,13 +795,29 @@ export interface AgentTurnError {
   details?: { resetAt?: string | number; rechargeUrl?: string; recharge_url?: string };
 }
 
+export interface AgentCanvasReceipt {
+  kind: 'created' | 'edited';
+  canvasId: string;
+  name: string;
+  revision: string;
+  changes?: {
+    added: string[];
+    updated: string[];
+    deleted: string[];
+    connected: string[];
+    disconnected: string[];
+  };
+}
+
 export interface AgentMessage {
+  omitFromContext?: boolean;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool' | 'reasoning';
   content: string;
   createdAt: string;
   agentId?: string;
   canvasId?: string;
+  canvasReceipt?: AgentCanvasReceipt;
   modelId?: string;
   expectedRevision?: string;
   explicitSettings?: AgentExplicitSettings;
@@ -845,7 +862,20 @@ export interface AgentQueuedMessage {
   updatedAt: number;
 }
 
+export interface AgentTextTarget {
+  id: string;
+  providerId: string;
+  host: string;
+  endpointId: string;
+  accountAlias: string;
+}
+
 export interface AgentSession {
+  textTarget?: AgentTextTarget;
+  textOnly?: boolean;
+  returnSessionId?: string;
+  /** Local draft saved when the composer opens an isolated conversation. */
+  localDraft?: { content: string; mentions?: MentionItem[]; attachments?: AssetRef[] };
   turnError?: AgentTurnError;
   canUndoDeletion?: boolean;
   id: string;

@@ -176,8 +176,8 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     });
   }
 
-  await t.test('known decisions in a legacy session survive multiple new sends', async () => {
-    const session = await agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId: 'test' });
+  const seedLegacySession = async (modelId: string) => {
+    const session = await agentRuntime.createSession(project.id, { canvasId: canvas.id, modelId });
     const createdAt = session.createdAt;
     session.messages = [
       { id: 'unknown', role: 'user', content: '确认 角色：陌生人', createdAt },
@@ -185,6 +185,29 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       { id: 'answer', role: 'assistant', content: 'ok', createdAt },
     ];
     await writeFile(path.join(project.rootDir, RUNTIME_SESSIONS, session.id + '.json'), JSON.stringify(session));
+    return session;
+  };
+
+  await t.test('an unbound legacy transcript cannot be sent to a new destination', async () => {
+    const session = await seedLegacySession('test');
+    assert.equal(session.textTarget, undefined);
+    const before = messages;
+    const response = await app.request(`/api/projects/${project.id}/agent/sessions/${session.id}/turn`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '继续' }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json() as { code: string }).code, 'session_provider_mismatch');
+    assert.strictEqual(messages, before);
+    assert.deepEqual((await agentRuntime.getSession(project.id, session.id))?.messages, session.messages);
+  });
+
+  await t.test('known decisions in a legacy session survive multiple sends to the same service', async () => {
+    await providers.upsertProvider({
+      id: 'mock', kind: 'openai-compatible', enabled: true, baseUrl: 'http://127.0.0.1:1/v1',
+    });
+    const session = await seedLegacySession('byok:mock:test');
+    assert.equal(session.textTarget?.providerId, 'mock');
     for (const content of ['继续', '下一镜']) {
       await agentRuntime.sendMessage(project.id, session.id, { content });
       const text = messages.at(-1)!.content!;

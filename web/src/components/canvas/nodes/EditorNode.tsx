@@ -33,6 +33,7 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
   const updateNode = useAppStore((s) => s.updateNode);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
+  const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -54,24 +55,37 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       return a.id.localeCompare(b.id);
     });
 
-  const videoAssets = upstreamNodes
-    .filter((n) => n.type === 'video' || n.type === 'editor')
-    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'video'));
+  const connectedVideoNodes = upstreamNodes.filter((n) => n.type === 'video' || n.type === 'editor');
+  const getNodeVideoAssets = (n: (typeof upstreamNodes)[number]) => {
+    const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+    return refs.filter((a) => a.kind === 'video');
+  };
+  const unreadyVideoNodes = connectedVideoNodes.filter(
+    (n) => n.data.status === 'error' || getNodeVideoAssets(n).length === 0,
+  );
+  const videoAssets = connectedVideoNodes.flatMap((n) => getNodeVideoAssets(n));
   const imageAssets = upstreamNodes
     .filter((n) => n.type === 'image' || n.type === 'stage3d')
-    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'image'));
+    .flatMap((n) => {
+      const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+      return refs.filter((a) => a.kind === 'image');
+    });
   const visualAssets = upstreamNodes.flatMap((n) => {
     if (n.type === 'video' || n.type === 'editor') {
-      return (n.data.outputAssets ?? []).filter((a) => a.kind === 'video');
+      return getNodeVideoAssets(n);
     }
     if (n.type === 'image' || n.type === 'stage3d') {
-      return (n.data.outputAssets ?? []).filter((a) => a.kind === 'image');
+      const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+      return refs.filter((a) => a.kind === 'image');
     }
     return [];
   });
   const audioAssets = upstreamNodes
     .filter((n) => n.type === 'audio')
-    .flatMap((n) => (n.data.outputAssets ?? []).filter((a) => a.kind === 'audio'));
+    .flatMap((n) => {
+      const refs = n.data.outputAssets?.length ? n.data.outputAssets : n.data.inputAssets ?? [];
+      return refs.filter((a) => a.kind === 'audio');
+    });
 
   const savedTimeline = nodeData.editorTimeline;
   const timelineVideoCount = savedTimeline
@@ -82,7 +96,11 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     : audioAssets.length;
   const timelineSubtitleCount = savedTimeline ? savedTimeline.subtitles.length : 0;
 
-  const hasRenderableClips = timelineVideoCount > 0 || visualAssets.length > 0;
+  const hasSavedTimelineClips = Boolean(savedTimeline && savedTimeline.clips.some((c) => c.track === 'video'));
+  const hasIncompleteUpstreamVideos = !hasSavedTimelineClips && unreadyVideoNodes.length > 0;
+  const incompleteLabels = unreadyVideoNodes.map((n) => n.data.label || n.id).join('、');
+  const hasRenderableClips =
+    hasSavedTimelineClips || (visualAssets.length > 0 && !hasIncompleteUpstreamVideos);
 
   const finalAsset = nodeData.outputAssets?.[0];
   const finalUrl = finalAsset
@@ -145,6 +163,23 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         keepClipAudio: compacted.keepClipAudio,
         burnSubtitles: compacted.burnSubtitles,
       });
+      return;
+    }
+
+    if (hasIncompleteUpstreamVideos) {
+      pushToast(
+        isZh
+          ? `上游镜头尚未就绪或生成失败（${incompleteLabels}），请先完成缺失镜头或断开连接后再合成。`
+          : `Upstream video shots are not ready (${incompleteLabels}). Finish or disconnect them before stitching.`,
+        'warning',
+      );
+      return;
+    }
+    if (visualAssets.length === 0) {
+      pushToast(
+        isZh ? '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。' : 'Connect at least one video or image clip first.',
+        'warning',
+      );
       return;
     }
 
@@ -299,9 +334,13 @@ export const EditorNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                     ? isZh
                       ? '快速重新渲染'
                       : 'Quick re-render'
-                    : isZh
-                      ? '请先连接视频或图片节点'
-                      : 'Connect clips first'
+                    : hasIncompleteUpstreamVideos
+                      ? isZh
+                        ? `上游镜头未就绪：${incompleteLabels}`
+                        : `Incomplete upstream clips: ${incompleteLabels}`
+                      : isZh
+                        ? '请先连接视频或图片节点'
+                        : 'Connect clips first'
                 }
                 aria-label={isZh ? '重新渲染' : 'Re-render'}
                 onClick={handleStitch}
