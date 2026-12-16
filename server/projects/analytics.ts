@@ -81,7 +81,7 @@ export async function computeUsageAnalytics(
     let projNodeCost = 0;
     let projGenerations = 0;
     const recorded = new Set<string>();
-    // Order IDs are stable even when the playable take has a later timestamp.
+    // Video take IDs are stable even when the playable take has a later timestamp.
     const videoTakeIds = new Set<string>();
     const addTake = (take: TakeUsage) => {
       const key = takeKey(take);

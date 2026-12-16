@@ -1420,6 +1420,14 @@ test('OPEND-7232: settle before download and recover the original video once', a
   assert.equal((await takes()).length, 2);
   assert.equal((await read()).totalCostUsd, 2);
   assert.deepEqual((await read()).videoOrders?.map(o => o.taskId), ['vid-task-1', 'vid-task-2']);
+  const saved = await usage();
+  assert.deepEqual(saved.byModality.video, { count: 2, costUsd: 2 });
+  const copy = await studio.store.duplicateCanvas(project.id, order.canvasId);
+  assert.deepEqual(await usage(), saved);
+  await studio.store.deleteCanvas(project.id, copy.id);
+  await studio.store.deleteNode(project.id, order.canvasId, order.nodeId);
+  assert.equal((await read()).archivedTakeUsage?.length, 2);
+  assert.deepEqual(await usage(), saved);
 });
 
 test('OPEND-7233: stopping before acceptance leaves no receipt or charge', async t => {
