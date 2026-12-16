@@ -1,5 +1,6 @@
 import { sidecarArchive } from './diagnostics.ts';
 import type { DesktopLogger } from './logger.ts';
+import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
@@ -177,6 +178,29 @@ interface SidecarDiagnostics {
   exited: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
 
+export interface FocusStudioMessage {
+  studioUrl?: string;
+  projectId?: string;
+  canvasId?: string;
+  view?: string;
+  activeClients?: number;
+}
+
+function resolveDesktopAppBundlePath(
+  execPath = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+  packaged = false,
+): string | undefined {
+  if (!packaged) return undefined;
+  if (platform === 'darwin') {
+    const normalized = path.resolve(execPath).replaceAll('\\', '/');
+    const marker = '.app/Contents/MacOS/';
+    const idx = normalized.indexOf(marker);
+    if (idx !== -1) return normalized.slice(0, idx + 4);
+  }
+  return path.resolve(execPath);
+}
+
 export class DesktopSidecarManager {
   private readonly diagnostics?: SidecarDiagnostics;
 
@@ -190,6 +214,7 @@ export class DesktopSidecarManager {
   readonly preferredPort: number;
   readonly appVersion?: string;
   readonly isPackaged: boolean;
+  private readonly onFocusStudio?: (payload: FocusStudioMessage) => void;
   private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
@@ -206,6 +231,7 @@ export class DesktopSidecarManager {
     preferredPort?: number;
     appVersion?: string;
     isPackaged?: boolean;
+    onFocusStudio?: (payload: FocusStudioMessage) => void;
   }) {
     this.diagnostics = options.diagnostics;
     this.resolveProxy = options.resolveProxy;
@@ -214,6 +240,7 @@ export class DesktopSidecarManager {
     this.projectsDir = options.projectsDir;
     this.appVersion = options.appVersion?.trim() || undefined;
     this.isPackaged = options.isPackaged ?? true;
+    this.onFocusStudio = options.onFocusStudio;
     const envPort = Number.parseInt(process.env.OPENTV_PORT || process.env.PORT || '', 10);
     this.preferredPort =
       options.preferredPort ??
@@ -234,7 +261,17 @@ export class DesktopSidecarManager {
     return Boolean(this.child && this.child.exitCode === null && !this.exitedUnexpectedly);
   }
 
+  async ensureStarted(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
+    return await this.start();
+  }
+
   async start(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
+    // Idempotent: reopening a closed window or refocusing the studio must reuse
+    // the already-running managed sidecar instead of spawning a duplicate.
+    if (this.isRunning() && this._appUrl && this._origin) {
+      return { appUrl: this._appUrl, apiOrigin: this._origin, managed: true };
+    }
+
     const devUrl = process.env.OPENTV_DESKTOP_DEV_URL?.trim();
     const devApi = process.env.OPENTV_DESKTOP_API_URL?.trim();
     if (!this.packaged && !desktopEnvironment?.candidate && devUrl && devApi) {
@@ -275,6 +312,7 @@ export class DesktopSidecarManager {
       (process.execPath.includes('/AppTranslocation/') ||
         this.appRoot.includes('/AppTranslocation/'));
 
+    const desktopAppPath = resolveDesktopAppBundlePath(process.execPath, process.platform, this.isPackaged);
     const env: NodeJS.ProcessEnv = {
       ...networkEnv,
       PATH: process.env.PATH === '' ? '' : augmentDesktopPath(process.env.PATH),
@@ -290,6 +328,7 @@ export class DesktopSidecarManager {
       } : {}),
       OPENTV_DESKTOP_APP: '1',
       OPENTV_DESKTOP_PACKAGED: this.packaged ? '1' : '0',
+      ...(desktopAppPath ? { OPENTV_DESKTOP_APP_PATH: desktopAppPath } : {}),
       OPENTV_WRITE_RUNTIME_STATE: '1',
       OPENTV_PARENT_PID: String(process.pid),
       ...(discoveredInstallMarker
@@ -306,8 +345,10 @@ export class DesktopSidecarManager {
       cwd: this.appRoot,
       env,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      detached: process.platform !== 'win32',
       windowsHide: true,
     });
+    watchSidecarGroups(child);
     this.child = child;
 
     const log = this.diagnostics?.logger;
@@ -319,6 +360,16 @@ export class DesktopSidecarManager {
     child.on('message', message => this.diagnostics?.message(message));
     child.stdout?.on('data', chunk => log?.output('sidecar', 'info', chunk.toString('utf8')));
     child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
+    child.on('message', (msg: unknown) => {
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        (msg as { type?: unknown }).type === 'opentv:focus-studio'
+      ) {
+        const payload = msg as FocusStudioMessage;
+        this.onFocusStudio?.(payload);
+      }
+    });
 
     let spawnError: Error | undefined;
     child.on('error', error => {
@@ -349,6 +400,10 @@ export class DesktopSidecarManager {
     return { appUrl: origin, apiOrigin: origin, managed: true };
   }
 
+  refreshProjects(): void {
+    if (!this.stopping && this.child?.connected) this.child.send('opentv:refresh-projects', () => {});
+  }
+
   async stop(timeoutMs = 3_500): Promise<void> {
     const child = this.child;
     if (!child || child.exitCode !== null) {
@@ -372,7 +427,8 @@ export class DesktopSidecarManager {
       const terminate = () => {
         if (settled) return;
         try {
-          child.kill('SIGTERM');
+          if (process.platform === 'win32' && child.pid) killSidecarTree(child);
+          else child.kill('SIGTERM');
         } catch {
           // The process may already be exiting.
         }
@@ -388,7 +444,7 @@ export class DesktopSidecarManager {
       }
       killTimer = setTimeout(() => {
         try {
-          child.kill('SIGKILL');
+          killSidecarTree(child);
         } catch {
           // Process already exited.
         }

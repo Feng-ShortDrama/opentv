@@ -241,7 +241,16 @@ test('external source maps and deterministic Debug IDs stay separate from instal
   const bundle = path.join(dist, 'main.mjs');
   await writeFile(bundle, 'const n=1;');
   await writeFile(bundle + '.map', '{}');
+  for (const entry of ['cli', 'mcp', 'server']) {
+    await mkdir(path.join(dist, entry));
+    await writeFile(path.join(dist, entry, 'index.mjs'), entry);
+    await writeFile(path.join(dist, entry, 'index.mjs.map'), '{}');
+  }
   const ids = await collectSymbols([dist], symbols);
+  assert.equal(ids['index.mjs'], debugId('index.mjs\0server'));
+  for (const entry of ['cli', 'mcp', 'server']) {
+    assert.equal(existsSync(path.join(dist, entry, 'index.mjs.map')), false);
+  }
   const id = ids['main.mjs'];
   assert.equal(id, debugId('main.mjs\0const n=1;'));
   assert.match(id, /^[a-f0-9-]{14}4[a-f0-9-]{3}-[89ab]/);

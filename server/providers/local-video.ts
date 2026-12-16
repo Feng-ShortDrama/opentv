@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { bundledH3, bundledMediaEnv, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
@@ -7,7 +7,6 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import type {
   LocalH3DoctorReport,
   ModelDescriptor,
@@ -16,7 +15,6 @@ import type {
 } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
-const execFileAsync = promisify(execFile);
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
 export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
@@ -1050,7 +1048,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
       let outputTail = '';
 
       const onAbort = () => {
-        child.kill('SIGTERM');
+        void stopChild(child);
         reject(new Error('h3.c generation cancelled'));
       };
       if (opts.signal) {

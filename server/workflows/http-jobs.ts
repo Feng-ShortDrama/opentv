@@ -1,3 +1,4 @@
+import { withJobSignal } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, open, readdir, rm, rmdir, stat } from 'node:fs/promises';
@@ -228,10 +229,11 @@ export class HttpJobs {
   }
 
   async run(
-    c: Context, spec: Submission, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
+    c: Context, { dispose, ...spec }: Submission & { dispose?: () => Promise<void> }, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
     prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId?: string }>,
   ) {
     if (!this.hasCapacityFor(spec.kind)) {
+      await dispose?.();
       return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
     }
     const controller = new AbortController();
@@ -239,11 +241,12 @@ export class HttpJobs {
     if (spec.kind === 'node') this.activeNodes.add(controller);
     if (c.req.query('wait') === '1') {
       try {
-        const result = await work({ signal: controller.signal, progress: () => {} });
+        const result = await withJobSignal(controller.signal, () => work({ signal: controller.signal, progress: () => {} }));
         return result instanceof Response ? result : assetResponse(c, result, status);
       } finally {
         this.active.delete(controller);
         this.activeNodes.delete(controller);
+        await dispose?.();
       }
     }
 
@@ -254,6 +257,7 @@ export class HttpJobs {
     } catch (error) {
       this.active.delete(controller);
       this.activeNodes.delete(controller);
+      await dispose?.();
       throw error;
     }
     const id = randomUUID();
@@ -262,7 +266,7 @@ export class HttpJobs {
       projectId: spec.projectId ?? randomUUID(), canvasId: '', cancellable: false, ...spec,
       id, startedAt: new Date().toISOString(), status: 'queued', progress: 0,
     }, controller);
-    setImmediate(() => void this.execute(queued, controller, work));
+    setImmediate(() => void this.execute(queued, controller, work).finally(() => dispose?.().catch(() => {})));
     return c.json({ jobId: id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
   }
 
@@ -276,7 +280,7 @@ export class HttpJobs {
       if (queued.kind !== 'node' && queued.kind !== 'workflow') {
         progress(1, queued.message ?? queued.kind);
       }
-      const value = await work({ jobId: id, signal: controller.signal, progress });
+      const value = await withJobSignal(controller.signal, () => work({ jobId: id, signal: controller.signal, progress }));
       controller.signal.throwIfAborted();
       const job = this.executor.getJob(id)!;
       const completed: WorkflowJob = {

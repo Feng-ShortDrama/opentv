@@ -1345,7 +1345,12 @@ export const api = {
     });
   },
 
+  async stopLocalH3(): Promise<{ stopped: boolean }> {
+    return request('/local-h3/stop', { method: 'POST' });
+  },
+
   async getLocalH3Logs(): Promise<{
+    managed: boolean;
     running: boolean;
     pid?: number;
     exitCode: number | null;

@@ -1,7 +1,6 @@
-import { execFile } from 'node:child_process';
+import { runCommand as run } from '../child-processes.ts';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import { MAX_EPISODE_SEC } from '../../shared/adapt-timing.ts';
 import { encodeReference, READER } from './episode-video.ts';
@@ -10,7 +9,6 @@ import { readScreenCaptions } from './caption-evidence.ts';
 import type { ProviderService } from '../providers/store.ts';
 import { RemakeError } from './url-ingest.ts';
 
-const run = promisify(execFile);
 export const EVIDENCE_VERSION = 3;
 type Segment = { startSec: number; endSec: number };
 export type Generate = (messages: OpenDesignChatMessage[], models: string[], maxTokens: number) =>

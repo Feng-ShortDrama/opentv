@@ -104,14 +104,16 @@ function buildStudioPreviewUrl(
 ): string {
   if (opts.projectId) {
     const base = `${origin}/projects/${encodeURIComponent(opts.projectId)}/canvas`;
-    return opts.canvasId ? `${base}?canvasId=${encodeURIComponent(opts.canvasId)}` : base;
+    return opts.canvasId
+      ? `${base}/${encodeURIComponent(opts.canvasId)}?canvasId=${encodeURIComponent(opts.canvasId)}`
+      : base;
   }
   const viewPaths: Record<string, string> = {
     home: '/',
     projects: '/projects',
     assets: '/assets',
     plugins: '/plugins',
-    featured: '/community/featured',
+    featured: '/featured',
     settings: '/settings/providers',
     canvas: '/',
   };
@@ -120,14 +122,20 @@ function buildStudioPreviewUrl(
 
 function openExternalBrowserDetached(url: string): boolean {
   try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const safeUrl = parsed.toString();
     const isWin = process.platform === 'win32';
     const isMac = process.platform === 'darwin';
-    const cmd = isMac ? 'open' : isWin ? 'cmd' : 'xdg-open';
-    const args = isWin ? ['/c', 'start', '', url] : [url];
+    const cmd = isMac ? 'open' : isWin ? 'rundll32.exe' : 'xdg-open';
+    const args = isWin ? ['url.dll,FileProtocolHandler', safeUrl] : [safeUrl];
     const child = spawn(cmd, args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+    });
+    child.on('error', () => {
+      // Ignore ENOENT (e.g. headless Linux without xdg-open) so the server never crashes.
     });
     child.unref();
     return true;
@@ -3265,13 +3273,32 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { view, studioUrl },
       });
 
+      let desktopIpcSent = false;
+      if (process.env.OPENTV_DESKTOP_APP === '1' && typeof process.send === 'function') {
+        try {
+          process.send({
+            type: 'opentv:focus-studio',
+            studioUrl,
+            ...(projectId ? { projectId } : {}),
+            ...(canvasId ? { canvasId } : {}),
+            view,
+            activeClients,
+          });
+          desktopIpcSent = true;
+        } catch {
+          // Ignore IPC disconnect when sidecar is shutting down.
+        }
+      }
+
       const isDshHost = process.env.OPENTV_HOST === 'dsh';
       const isHeadlessTest = Boolean(process.env.CI || process.env.NODE_TEST_CONTEXT);
       const shouldOpenOsBrowser =
-        activeClients === 0 && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
+        activeClients === 0 && !desktopIpcSent && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
 
-      let mode: 'in-place-sse' | 'os-browser' | 'url-only' = 'url-only';
-      if (activeClients > 0) {
+      let mode: 'in-place-sse' | 'desktop-focus' | 'os-browser' | 'url-only' = 'url-only';
+      if (desktopIpcSent) {
+        mode = 'desktop-focus';
+      } else if (activeClients > 0) {
         mode = 'in-place-sse';
       } else if (shouldOpenOsBrowser && openExternalBrowserDetached(studioUrl)) {
         mode = 'os-browser';

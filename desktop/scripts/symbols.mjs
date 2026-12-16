@@ -19,9 +19,9 @@ export async function collectSymbols(roots, output) {
     for (const name of await readdir(root, { recursive: true })) {
       if (!/\.[cm]?js\.map$/.test(name)) continue;
       const mapFile = path.join(root, name);
-      // The standalone stdio entry shares its basename with the server and
-      // intentionally has no desktop reporter.
-      if (name === path.join('mcp', 'index.mjs.map')) {
+      // The standalone CLI and stdio MCP entries have no desktop reporter.
+      // Only the managed server owns index.mjs in the desktop symbol manifest.
+      if (name === path.join('mcp', 'index.mjs.map') || name === path.join('cli', 'index.mjs.map')) {
         await unlink(mapFile);
         continue;
       }
