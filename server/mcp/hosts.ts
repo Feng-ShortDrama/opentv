@@ -329,6 +329,7 @@ async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
 export function buildManagedLauncherSource(options: {
   repoRoot: string;
   projectsDir: string;
+  desktopAppVersion?: string;
 }): string {
   const repoRoot = path.resolve(options.repoRoot);
   const projectsDir = path.resolve(options.projectsDir);
@@ -344,6 +345,11 @@ export function buildManagedLauncherSource(options: {
     '',
     'const env = {',
     '  ...process.env,',
+    // External hosts don't inherit the running Electron sidecar's environment.
+    ...(options.desktopAppVersion ? [
+      "  OPENTV_DESKTOP_APP: '1',",
+      `  OPENTV_APP_VERSION: ${JSON.stringify(options.desktopAppVersion)},`,
+    ] : []),
     '  OPENTV_PROJECTS_DIR: process.env.OPENTV_PROJECTS_DIR || DEFAULT_PROJECTS_DIR,',
     '};',
     '',
@@ -376,6 +382,14 @@ export function buildManagedLauncherSource(options: {
     '});',
     '',
   ].join('\n');
+}
+
+function managedLauncherForRuntime(
+  repoRoot: string, projectsDir: string, env: NodeJS.ProcessEnv, appVersion: string,
+): string {
+  return buildManagedLauncherSource({
+    repoRoot, projectsDir, desktopAppVersion: env.OPENTV_DESKTOP_APP === '1' ? appVersion : undefined,
+  });
 }
 
 export function defaultHostConfigPath(
@@ -928,7 +942,7 @@ async function setupMcpHostUnlocked(
       ...(skillsDirectory ? { skillsDirectory } : {}),
     };
     if (!dryRun) {
-      await writeTextAtomic(launcherPath, buildManagedLauncherSource({ repoRoot, projectsDir }));
+      await writeTextAtomic(launcherPath, managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion));
       if (skillsDirectory) {
         await applyManagedSkillCopies(plannedSkills, {
           skillsDirectory,
@@ -1160,7 +1174,7 @@ async function setupMcpHostUnlocked(
 
   // Phase 2: All validations passed — apply writes cleanly.
   if (!dryRun) {
-    await writeTextAtomic(launcherPath, buildManagedLauncherSource({ repoRoot, projectsDir }));
+    await writeTextAtomic(launcherPath, managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion));
     if (skillsDirectory) {
       await applyManagedSkillCopies(plannedSkills, {
         skillsDirectory,
@@ -1392,7 +1406,7 @@ export async function inspectMcpHostStatuses(options: {
 
   const translocated = isMacAppTranslocated({ platform, execPath, repoRoot, env });
   const availableSkills = await listBundledSkills(repoRoot);
-  const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
+  const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
   const launcherExists = existsSync(launcherPath);
   const launcherContent = launcherExists ? await readFile(launcherPath, 'utf8').catch(() => '') : '';
   const launcherUpToDate = launcherExists && launcherContent === expectedLauncher;
@@ -1860,9 +1874,14 @@ async function syncInstalledMcpHostsUnlocked(options: {
   const currentLauncher = existsSync(launcherPath)
     ? await readFile(launcherPath, 'utf8').catch(() => '')
     : '';
+  // Only refresh exact installer output, including launchers from before version forwarding.
+  const previousRoot = rawState?.repoRoot;
+  const previousProjects = rawState?.projectsDir;
   const launcherOnly = hostEntries.length === 0 && rawState?.launcherPath === launcherPath &&
-    typeof rawState.repoRoot === 'string' && typeof rawState.projectsDir === 'string' &&
-    currentLauncher === buildManagedLauncherSource({ repoRoot: rawState.repoRoot, projectsDir: rawState.projectsDir });
+    typeof previousRoot === 'string' && typeof previousProjects === 'string' &&
+    [undefined, rawState.appVersion].some(desktopAppVersion => currentLauncher === buildManagedLauncherSource({
+      repoRoot: previousRoot, projectsDir: previousProjects, desktopAppVersion,
+    }));
   if (rawState?.managedBy !== OPENTV_INSTALLER_OWNER || (hostEntries.length === 0 && !launcherOnly)) {
     return {
       synced: false,
@@ -1874,7 +1893,7 @@ async function syncInstalledMcpHostsUnlocked(options: {
     };
   }
 
-  const expectedLauncher = buildManagedLauncherSource({ repoRoot, projectsDir });
+  const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
   let launcherUpdated = false;
   if (currentLauncher !== expectedLauncher) {
     await writeTextAtomic(launcherPath, expectedLauncher);

@@ -85,10 +85,11 @@ import {
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
 import {
+  buildEditorSrt,
   buildSrtFromCues,
-  buildSrtFromShots,
   ffmpegMedia,
   getMediaToolStatus,
+  type MediaProbeResult,
   type StitchAudioInput,
   type StitchClipInput,
   type SubtitleCue,
@@ -1558,8 +1559,10 @@ export async function createServer(
       });
     }
 
-    const nodeStream = createReadStream(absPath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
+    const webStream = c.req.method === 'HEAD'
+      ? null
+      : Readable.toWeb(createReadStream(absPath)) as ReadableStream<Uint8Array>;
     return new Response(webStream, {
       status: 200,
       headers: {
@@ -1841,6 +1844,7 @@ export async function createServer(
       const stitchStartedMs = Date.now();
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
+      const sourceProbes = new Map<string, MediaProbeResult>();
       let resolvedSrt = body.subtitlesSrt;
       try {
       const project = await store.getProject(projectId);
@@ -1851,6 +1855,7 @@ export async function createServer(
       let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
       const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
+      let storyboardShots: Parameters<typeof buildEditorSrt>[0] = [];
 
       if (timeline) {
         const videoTimelineClips = [...timeline.clips]
@@ -1927,10 +1932,7 @@ export async function createServer(
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
         if (useEditorCaptions && body.generateSrt !== false
           && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
-          resolvedSrt = buildSrtFromShots(
-            resolved.shots,
-            absClips.map((c) => c.durationSec ?? 5),
-          );
+          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes);
         }
       } else {
         const hasExplicitClips = Array.isArray(body.clipPaths);
@@ -1992,6 +1994,15 @@ export async function createServer(
           }
         });
         const allCanvasShots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        if (!body.nodeId && (body.generateSrt || body.burnSubtitles) && allCanvasShots.length) {
+          // Match bound shots in export order. Keep silent slots so later cues start on their clip.
+          const bound = new Map(allCanvasShots.filter(shot => shot.videoNodeId).map(shot => [shot.videoNodeId, shot]));
+          storyboardShots = clipRelPaths.map((rel, index) => {
+            const shot = bound.get(videoNodeByPath.get(rel));
+            const positional = allCanvasShots[index];
+            return shot ?? (positional && !positional.videoNodeId ? positional : {});
+          });
+        }
         const audioNodeIdToClipIndex = new Map<string, number>();
         for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
           const shot = allCanvasShots[sIdx];
@@ -2121,12 +2132,8 @@ export async function createServer(
       if (!resolvedSrt && subtitleCues?.length) {
         resolvedSrt = buildSrtFromCues(subtitleCues);
       }
-      // Only a whole-canvas stitch may discover subtitles outside the selected editor or timeline.
-      if (!body.nodeId && !timeline && !resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
-        const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-        if (shots.length > 0) {
-          resolvedSrt = buildSrtFromShots(shots);
-        }
+      if (!resolvedSrt && storyboardShots.length) {
+        resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal, sourceProbes);
       }
 
       const jobId = submittedId ?? `stitch-${randomUUID()}`;
@@ -2146,6 +2153,7 @@ export async function createServer(
           signal,
           onProgress: percent => progress(percent, '正在合成视频…', percent < 95),
           clips: absClips,
+          sourceProbes,
           audioTracks: absAudios,
           outputPath: absOutputPath,
           width: dims.width,

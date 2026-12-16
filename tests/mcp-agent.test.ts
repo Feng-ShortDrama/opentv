@@ -42,6 +42,7 @@ import { eventBus } from '../server/events.ts';
 import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
 import type { WorkflowJob } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
+import { healthVersion } from '../server/diagnostics.ts';
 import {
   buildCursorMcpDeeplink,
   buildVsCodeMcpDeeplink,
@@ -449,6 +450,8 @@ esac
           ...process.env,
           OPENTV_PROJECTS_DIR: projectsDir,
           OPENTV_CONFIG_PATH: path.join(cfgDir, 'config.json'),
+          OPENTV_DESKTOP_APP: '1',
+          OPENTV_APP_VERSION: '8.7.6',
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       },
@@ -503,7 +506,7 @@ esac
         capabilities: {},
         clientInfo: { name: 'opentv-verifier', version: '1.0.0' },
       });
-      assert.ok(initRes.result?.serverInfo?.name, 'Expected serverInfo.name');
+      assert.deepEqual(initRes.result?.serverInfo, { name: 'opentv', version: '8.7.6' });
 
       child.stdin.write(
         JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n',
@@ -1049,6 +1052,7 @@ esac
       assert.equal(healthRes.status, 200);
       const health = (await healthRes.json()) as {
         ok: boolean;
+        version: string;
         ffmpegAvailable?: boolean;
         ffprobeAvailable?: boolean;
       };
@@ -1078,13 +1082,16 @@ esac
           id: 1,
           method: 'initialize',
           params: {
-            protocolVersion: '2025-03-26',
+            protocolVersion: '2025-06-18',
             capabilities: {},
             clientInfo: { name: 'http-verifier', version: '1.0' },
           },
         }),
       });
       assert.equal(mcpInit.status, 200);
+      const { result } = await mcpInit.json();
+      assert.equal(result.protocolVersion, '2025-06-18');
+      assert.deepEqual(result.serverInfo, { name: 'opentv', version: health.version });
       const sessionId = mcpInit.headers.get('mcp-session-id');
       assert.ok(sessionId, 'Expected Mcp-Session-Id header');
 
@@ -1950,6 +1957,7 @@ esac
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
+      assert.equal(doc.server.version, healthVersion());
       assert.equal(doc.mcp.toolCount, cfg.tools.length);
       assert.equal(doc.mcp.resourceCount, cfg.resources.length);
       assert.ok(doc.mcp.resourceCount >= 6);
@@ -4269,6 +4277,38 @@ describe('desktop rename and managed MCP startup sync', () => {
       assert.ok(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'stdio', ...entry })));
       assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', { ...entry, args: ['other.mjs'] })), false);
     }
+  });
+
+  it('keeps the desktop version in managed stdio handshakes across launcher upgrades', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-stdio-version-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const home = path.join(root, '.opentv');
+    const env = { HOME: root, USERPROFILE: root, OPENTV_HOME: home, OPENTV_TELEMETRY: '0' };
+    const options = { home, projectsDir: root, env: { ...env, OPENTV_DESKTOP_APP: '1' }, appVersion: '8.7.6' };
+    const setup = { host: 'cursor', launcherOnly: true, installSkills: false };
+    const { launcherPath } = await setupMcpHost({ ...options, ...setup });
+    async function checkVersion(version: string) {
+      const client = new Client({ name: 'external-host', version: '1' });
+      // An external client starts the launcher without Electron's environment.
+      const transport = new StdioClientTransport({ command: process.execPath, args: [launcherPath], env });
+      try {
+        await client.connect(transport);
+        assert.deepEqual(client.getServerVersion(), { name: 'opentv', version });
+      } finally {
+        await client.close();
+      }
+    }
+    await checkVersion(options.appVersion);
+    const upgrade = { ...options, appVersion: '8.7.7' };
+    assert.equal((await inspectMcpHostStatuses(upgrade)).hosts.cursor.launcherUpToDate, false);
+    assert.equal((await syncInstalledMcpHosts(upgrade)).launcherUpdated, true);
+    assert.equal((await inspectMcpHostStatuses(upgrade)).hosts.cursor.launcherUpToDate, true);
+    await checkVersion(upgrade.appVersion);
+    assert.equal((await syncInstalledMcpHosts(upgrade)).synced, false);
+
+    // Pre-upgrade launchers had the same content as standalone launchers.
+    await setupMcpHost({ ...options, ...setup, env });
+    assert.equal((await syncInstalledMcpHosts(upgrade)).launcherUpdated, true);
   });
 
   it('refreshes an installer-generated launcher prepared for a deep link without claiming host files', async t => {
