@@ -4,6 +4,7 @@ import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCameraLensLine from 'open-design-ui/icons/camera-lens-line';
 import RiCameraLine from 'open-design-ui/icons/camera-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiResetRightLine from 'open-design-ui/icons/reset-right-line';
@@ -23,6 +24,7 @@ import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutLeftLine from 'open-design-ui/icons/layout-left-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiScreenshot2Line from 'open-design-ui/icons/screenshot-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSendPlane2Line from 'open-design-ui/icons/send-plane-2-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
@@ -1337,7 +1339,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               onClick={() => setViewMode('camera')}
               data-testid="d3d-mode-camera"
             >
-              <RiCameraLine size={12} aria-hidden="true" />
+              <RiCameraLensLine size={12} aria-hidden="true" />
               <span>{isZh ? '机位视角' : 'Camera View'}</span>
             </Button>
           </div>
@@ -1402,7 +1404,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               capturing ? (
                 <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <RiCameraLine size={13} aria-hidden="true" />
+                <RiScreenshot2Line size={13} aria-hidden="true" />
               )
             }
           >
@@ -2325,7 +2327,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => void handleCaptureCurrentViewToCanvas()}
                 title={isZh ? '截图到画布' : 'Capture to canvas'}
               >
-                <RiCameraLine size={13} aria-hidden="true" />
+                <RiScreenshot2Line size={13} aria-hidden="true" />
                 <span>{isZh ? '截图' : 'Snap'}</span>
               </Button>
             </div>
@@ -2757,7 +2759,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="primary"
                   size="xs"
-                  icon={<RiCameraLine size={12} aria-hidden="true" />}
+                  icon={<RiCameraLensLine size={12} aria-hidden="true" />}
                   onClick={() => {
                     patchStage({ activeCameraId: selectedCamera.id }, { recordUndo: false });
                     setViewMode('camera');
