@@ -345,23 +345,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           })}
         </div>
 
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="otv-subbar-add-canvas-btn"
-          onClick={async () => {
-            const created = await createCanvas(project.id);
-            if (created) {
-              void navigate(buildWorkspacePath(project.id, viewMode, created.id));
-            }
-          }}
-          title={t.workspace.addCanvas}
-          aria-label={t.workspace.addCanvas}
-          icon={<Plus size={15} aria-hidden="true" />}
-          data-testid="add-canvas-btn"
-        />
-
         <Popover open={canvasMenuOpen} onOpenChange={setCanvasMenuOpen}>
           <PopoverTrigger
             render={
@@ -386,6 +369,23 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             className="otv-popover otv-canvas-switcher-popover"
             data-testid="canvas-switcher-popover"
           >
+            <Button
+              type="button"
+              variant="plain"
+              data-testid="add-canvas-btn"
+              className="otv-nav-item"
+              onClick={async () => {
+                setCanvasMenuOpen(false);
+                const created = await createCanvas(project.id);
+                if (created) {
+                  void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+                }
+              }}
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>{t.workspace.addCanvas}</span>
+            </Button>
+            <Divider hairline="subtle" className="my-1" />
             {canvases.map((c, idx) => {
               const isActive = c.id === activeCanvasId;
               const liveDoc = loadedCanvases[`${project.id}:${c.id}`];
@@ -464,22 +464,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 </div>
               );
             })}
-            <Divider hairline="subtle" className="my-1" />
-            <Button
-              type="button"
-              variant="plain"
-              className="otv-nav-item"
-              onClick={async () => {
-                setCanvasMenuOpen(false);
-                const created = await createCanvas(project.id);
-                if (created) {
-                  void navigate(buildWorkspacePath(project.id, viewMode, created.id));
-                }
-              }}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>{t.workspace.addCanvas}</span>
-            </Button>
           </PopoverContent>
         </Popover>
       </div>

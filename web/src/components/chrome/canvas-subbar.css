@@ -273,8 +273,7 @@
     gap: var(--od-space-4);
   }
   .otv-brand-emblem,
-  .otv-canvas-tabs,
-  .otv-subbar-add-canvas-btn {
+  .otv-canvas-tabs {
     display: none;
   }
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {

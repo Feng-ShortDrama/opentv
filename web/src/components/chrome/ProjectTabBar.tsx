@@ -7,7 +7,6 @@ import {
   GitBranch,
   Home,
   MessageSquare,
-  Plus,
   X,
 } from 'lucide-react';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -206,19 +205,6 @@ export function ProjectTabBar() {
           })}
         </div>
 
-        {!homeTab && (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleQuickNew()}
-            title={t.app.newProject}
-            aria-label={t.app.newProject}
-            icon={<Plus size={14} strokeWidth={1.8} aria-hidden="true" />}
-            data-testid="tab-add-project-btn"
-          />
-        )}
         {!homeTab && (
           <ProjectSwitcher
             creating={busy}
