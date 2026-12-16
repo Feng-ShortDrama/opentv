@@ -2,6 +2,7 @@ import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { app, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { flushCompileCache } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,16 +84,19 @@ const sidecar = new DesktopSidecarManager({
   isPackaged: app.isPackaged,
 });
 
+let starting = false;
 function startBackend() {
+  starting = true;
   const result = sidecar.start().then(started => {
     timing.mark('sidecar_ready');
     return started;
-  });
+  }).finally(() => { starting = false; });
   // The process can fail before Electron is ready to display an error.
   void result.catch(() => {});
   return result;
 }
 let backend = startBackend();
+let opened = false;
 
 function readDesktopPreferences() {
   return readPersistedDesktopPreferences({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env });
@@ -188,6 +192,24 @@ async function drainPendingBundleImports(): Promise<void> {
 }
 // Installation errors can arrive after the sidecar has exited.
 let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
+let trackingReady: Promise<void>;
+async function initializeTracking() {
+  if (!app.isPackaged || candidate) return;
+  const { createUpdateTracking } = await import('./updateTracking.ts');
+  updateTracking = createUpdateTracking(appRoot, profile, app.getVersion());
+  app.on('will-quit', startMemorySampler(updateTracking.tracker, () => app.getAppMetrics(), () => sidecar.readRss()));
+}
+
+async function reportHome(win: BrowserWindow) {
+  if (!app.isPackaged || candidate || win.isDestroyed() || shutdown.active) return;
+  // Preserve the actual frame time even if the tracker chunk loads late.
+  if (!await observeHome(win) || win.isDestroyed() || shutdown.active) return;
+  timing.mark('home_interactive');
+  await trackingReady;
+  const tracker = updateTracking?.tracker;
+  if (!shutdown.active && tracker?.isActive()) timing.home(tracker, warmProfile);
+}
+
 const shutdown = createShutdown(
   () => sidecar.stop(),
   () => app.quit(),
@@ -537,7 +559,8 @@ function installMenu(): void {
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
   if (mainWindow || shutdown.active) return;
-  if (sidecarAppUrl && !sidecar.isRunning()) backend = startBackend();
+  if (opened && !starting && !sidecar.isRunning()) backend = startBackend();
+  opened = true;
   sidecarAppUrl = null;
 
   const savedTheme = preferences.theme;
@@ -593,12 +616,7 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     await win.loadURL(started.appUrl);
     if (win.isDestroyed() || shutdown.active) return;
     sidecarAppUrl = started.appUrl;
-    const tracker = updateTracking?.tracker;
-    if (tracker?.isActive()) {
-      void observeHome(win).then(visible => {
-        if (visible && !win.isDestroyed()) timing.home(tracker, warmProfile);
-      });
-    }
+    void reportHome(win).catch(() => {});
     void drainPendingBundleImports();
   } catch (error) {
     if (!win.isDestroyed() && !shutdown.active) startupFailed(error);
@@ -804,15 +822,13 @@ void app.whenReady().then(async () => {
   updates = createUpdates();
   registerIpc();
   installMenu();
-  const opened = openMainWindow(startupPreferences);
-  if (app.isPackaged && !candidate) {
-    const { createUpdateTracking } = await import('./updateTracking.ts');
-    updateTracking = createUpdateTracking(appRoot, profile, app.getVersion());
-    app.on('will-quit', startMemorySampler(updateTracking.tracker, () => app.getAppMetrics(), () => sidecar.readRss()));
-  }
-  await opened;
+  trackingReady = initializeTracking();
+  await Promise.all([openMainWindow(startupPreferences), trackingReady]);
   if (shutdown.active) return;
-  if (cacheDir) void pruneOldCaches(cacheDir).catch(() => {});
+  if (cacheDir) {
+    flushCompileCache();
+    void pruneOldCaches(cacheDir).catch(() => {});
+  }
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
 }).catch(startupFailed);

@@ -15,5 +15,8 @@ export function lazyRemake(options: RegisterRemakeRoutesOptions) {
     return { app, adaptService };
   }
   let services: ReturnType<typeof create> | undefined;
-  return () => services ??= create();
+  return () => services ??= create().catch(error => {
+    services = undefined;
+    throw error;
+  });
 }

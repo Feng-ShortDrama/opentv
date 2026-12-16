@@ -560,7 +560,7 @@ test('later checks retain a staged Mac or NSIS update while AppImage still annou
 
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
-  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system') {
+  async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', reopen = false) {
     const handlers = new Map();
     const dialogs = [];
     const actions = [];
@@ -571,10 +571,18 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     const loads = [];
     const sidecarStarted = Promise.withResolvers();
+    let starts = 0;
+    let currentWindow;
+    const trackingModule = Promise.withResolvers();
+    const launches = [];
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: {},
-      async executeJavaScript() { actions.push('save'); return true; },
+      async executeJavaScript(code) {
+        if (code.includes('home-view')) return true;
+        actions.push('save');
+        return true;
+      },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
     });
@@ -598,7 +606,7 @@ describe('desktop update entry points', () => {
     const names = [];
     const electron = {
       app: Object.assign(new EventEmitter(), {
-        isPackaged: true,
+        isPackaged: true, isReady: () => true,
         commandLine: { appendSwitch(name, value) {
           assert.deepEqual([name, value], ['ignore-connections-limit', '127.0.0.1,localhost']);
         } },
@@ -622,9 +630,11 @@ describe('desktop update entry points', () => {
         static getFocusedWindow() { return null; }
         webContents = sender;
         hide() {}
-        isDestroyed() { return false; }
+        isDestroyed() { return this.destroyed === true; }
+        destroy() { this.destroyed = true; this.emit('closed'); }
         constructor(options) {
           super();
+          currentWindow = this;
           assert.equal(options.show, true);
           assert.equal(options.webPreferences.v8CacheOptions, 'bypassHeatCheck');
         }
@@ -662,11 +672,16 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       electron,
-      './updateTracking.ts': { createUpdateTracking: () => ({ report() {}, flush() {} }) },
+      // Hold the lazy module until after the simulated home navigation finishes.
+      './updateTracking.ts': { then: resolve => trackingModule.promise.then(resolve) },
       './sidecar.ts': { DesktopSidecarManager: class {
         constructor(options) { sidecarDir = options.projectsDir; }
         async stop() { actions.push('stop'); }
-        start() { return sidecarStarted.promise; }
+        isRunning() { return !reopen || starts > 1; }
+        start() {
+          starts++;
+          return starts === 1 ? sidecarStarted.promise : Promise.resolve({ appUrl: 'http://localhost' });
+        }
       } },
       './updates.ts': {
         createShutdown,
@@ -675,6 +690,7 @@ describe('desktop update entry points', () => {
         }),
       },
     };
+    t.after(() => electron.app.emit('will-quit'));
     for (const entry of ['preload', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
@@ -689,15 +705,33 @@ describe('desktop update entry points', () => {
     await new Promise(resolve => setImmediate(resolve));
     assert.match(loads[0], /^data:text\/html/);
     assert.equal(loads.length, 1);
-    sidecarStarted.resolve({ appUrl: 'http://localhost' });
+    if (reopen) {
+      currentWindow.destroy();
+      if (reopen === 'failed') sidecarStarted.reject(new Error('first launch failed after close'));
+      if (reopen === 'exited') sidecarStarted.resolve({ appUrl: 'http://old' });
+      await new Promise(resolve => setImmediate(resolve));
+      electron.app.emit('activate');
+      if (reopen === 'pending') sidecarStarted.resolve({ appUrl: 'http://localhost' });
+    } else {
+      sidecarStarted.resolve({ appUrl: 'http://localhost' });
+    }
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(loads[1], 'http://localhost');
+    assert.equal(starts, reopen && reopen !== 'pending' ? 2 : 1);
+    assert.equal(loads.at(-1), 'http://localhost');
+    trackingModule.resolve({
+      createUpdateTracking: () => ({
+        report() {}, flush() {},
+        tracker: { isActive: () => true, capture: (event, props) => launches.push({ event, props }) },
+      }),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(launches.map(item => item.event), ['desktop_startup']);
+    assert.ok(launches[0].props.home_interactive_ms >= launches[0].props.window_shown_ms);
     // Exercise the post-delay state here. Timer scheduling is covered separately.
     void updates.check('startup');
     await new Promise(resolve => setImmediate(resolve));
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : ['OpenTV', 'OpenDesign TV']);
-    t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
@@ -705,6 +739,13 @@ describe('desktop update entry points', () => {
       get toast() { return toast; }, get activate() { return activate; },
       native: electron.autoUpdater, get checks() { return checks; },
     };
+  }
+
+  for (const state of ['failed', 'exited', 'pending']) {
+    test('macOS reopening after splash close handles startup state ' + state, async t => {
+      const fixture = await desktopFixture(t, 'darwin', false, 'show', {}, 'system', state);
+      fixture.result.resolve({ isUpdateAvailable: false });
+    });
   }
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {

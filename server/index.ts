@@ -1504,14 +1504,13 @@ export async function createServer(
       return c.json({ error: 'Not a regular file' }, 404);
     }
 
-    const { headers, unchanged } = assetValidators(info, c.req.raw.headers);
+    const { headers, unchanged, rangeAllowed } = assetValidators(info, c.req.raw.headers);
     if (unchanged) return new Response(null, { status: 304, headers });
     const fileSize = info.size;
     const contentType = mimeTypeFromFilename(absPath);
     const rangeHeader = c.req.header('range');
 
-    // Weak validators cannot satisfy If-Range. HEAD never needs a file stream.
-    if (c.req.method === 'GET' && !c.req.header('if-range') && rangeHeader?.startsWith('bytes=')) {
+    if (c.req.method === 'GET' && rangeAllowed && rangeHeader?.startsWith('bytes=')) {
       const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
       let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
       let end = endRaw ? Number.parseInt(endRaw, 10) : fileSize - 1;

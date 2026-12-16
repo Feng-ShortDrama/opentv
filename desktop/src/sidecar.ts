@@ -267,7 +267,7 @@ export class DesktopSidecarManager {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: desktopPath,
-      ...(this.cacheDir ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
+      ...(this.cacheDir && !isTranslocated ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
       OPENTV_PORT: String(port),
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(port),

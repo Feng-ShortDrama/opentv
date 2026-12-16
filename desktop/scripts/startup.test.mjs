@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,10 +10,12 @@ import { isFuseMount } from '../src/prewarm.ts';
 import { readSidecarRss, waitForSidecar } from '../src/sidecar-ipc.ts';
 import { createDesktopUpdates } from '../src/updates.ts';
 import { checkBudgets } from './budgets.cjs';
+import { checkSidecarBudget } from './sidecar-budget.mjs';
+import { lazyRemake } from '../../server/remake/lazy.ts';
 
 async function temporary(t) {
   const home = await mkdtemp(join(tmpdir(), 'opentv-startup-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return home;
 }
 
@@ -57,6 +59,7 @@ dev /mnt/Open\040TV/local ext4`;
   assert.equal(isFuseMount('/mnt/Open TV2', mounts), false);
   const profile = await temporary(t);
   assert.equal(cacheDirectory(profile, '1.2.3', 'app'), undefined);
+  assert.equal(cacheDirectory(profile, '1.2.3', '', '/private/AppTranslocation/id/app'), undefined);
   const cache = cacheDirectory(profile, '1.2.3', '');
   for (const version of ['1.2.3', '1.2.2', 'other']) {
     await mkdir(join(profile, 'compile-cache', version), { recursive: true });
@@ -116,6 +119,8 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   const { project } = await server.store.createProject({ name: 'Test' });
   const file = join(project.rootDir, 'assets', 'clip.mp4');
   await writeFile(file, '1234');
+  const old = new Date(Date.now() - 120_000);
+  await utimes(file, old, old);
   const url = '/api/projects/' + project.id + '/assets/file?path=assets/clip.mp4';
   const get = headers => server.app.request(url, { headers });
   const first = await get();
@@ -134,10 +139,17 @@ test('media revalidation honors validator precedence, modifications, and byte ra
   const full = await get({ range: 'bytes=1-2', 'if-range': etag });
   assert.equal(full.status, 200);
   assert.equal(await full.text(), '1234');
+  const resumed = await get({ range: 'bytes=1-2', 'if-range': date });
+  assert.equal(resumed.status, 206);
+  assert.equal(resumed.headers.get('content-range'), 'bytes 1-2/4');
+  assert.equal(await resumed.text(), '23');
   const range = await get({ range: 'bytes=1-2' });
   assert.equal(range.status, 206);
   assert.equal(await range.text(), '23');
   await writeFile(file, 'changed');
+  const stale = await get({ range: 'bytes=1-2', 'if-range': date });
+  assert.equal(stale.status, 200);
+  assert.equal(await stale.text(), 'changed');
   const updated = await get({ 'if-none-match': etag, 'if-modified-since': date });
   assert.equal(updated.status, 200);
   assert.equal(await updated.text(), 'changed');
@@ -146,4 +158,36 @@ test('media revalidation honors validator precedence, modifications, and byte ra
 test('missing samples and regressions fail budgets', () => {
   checkBudgets('normal', { homeMs: 500 });
   for (const value of [0, NaN, 9001]) assert.throws(() => checkBudgets('invalid', { homeMs: value }));
+});
+
+test('sidecar budget keeps the primary failure and cleans up after abnormal exits', async t => {
+  const root = await temporary(t);
+  const entry = join(root, 'child.mjs');
+  await writeFile(entry, "process.send({ type: 'opentv:ready', url: 'invalid' }, () => process.exit(7));");
+  await assert.rejects(checkSidecarBudget(entry, root), /Unexpected backend origin/);
+  assert.deepEqual(await readdir(root), ['child.mjs']);
+
+  await writeFile(entry, `
+    process.on('message', message => {
+      if (message === 'opentv:rss') process.send({ type: 'opentv:rss', rss: 1048576 });
+      if (message === 'opentv:shutdown') process.exit(7);
+    });
+    process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT });
+  `);
+  await assert.rejects(checkSidecarBudget(entry, root), /did not shut down cleanly/);
+  assert.deepEqual(await readdir(root), ['child.mjs']);
+});
+
+test('remake initialization shares in-flight work and retries after failure', async () => {
+  let attempts = 0;
+  const load = lazyRemake({
+    get store() {
+      attempts++;
+      throw new Error('unavailable ' + attempts);
+    },
+  });
+  const initial = load();
+  assert.equal(load(), initial);
+  await assert.rejects(initial, /unavailable 1/);
+  await assert.rejects(load(), /unavailable 2/);
 });

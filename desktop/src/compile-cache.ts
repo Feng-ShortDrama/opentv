@@ -1,9 +1,9 @@
 import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-export function cacheDirectory(profile: string, version: string, appImage = process.env.APPIMAGE) {
-  // A new FUSE path on every launch would create an unbounded set of entries.
-  if (appImage || !/^\d+\.\d+\.\d+[\w.+-]*$/.test(version)) return;
+export function cacheDirectory(profile: string, version: string, appImage = process.env.APPIMAGE, execPath = process.execPath) {
+  // FUSE mounts and Gatekeeper translocation can assign a different path on every launch.
+  if (appImage || execPath.includes('/AppTranslocation/') || !/^\d+\.\d+\.\d+[\w.+-]*$/.test(version)) return;
   return path.join(profile, 'compile-cache', version);
 }
 

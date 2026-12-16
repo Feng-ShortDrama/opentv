@@ -94,6 +94,12 @@ jobs:
       - name: Desktop tool tests
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: npm --prefix desktop run test:tools
+      - name: Desktop startup tests
+        run: node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+      - name: Build desktop for startup and size budgets
+        run: npm --prefix desktop run build
+      - name: Check desktop startup and size budgets
+        run: node --experimental-strip-types desktop/scripts/check-budgets.mjs
       - name: Server paths, subprocesses, project storage and media
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: >-
