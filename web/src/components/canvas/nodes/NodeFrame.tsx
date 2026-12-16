@@ -122,6 +122,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isBusy = isActive || isQueued;
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
+  const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
   const errorHookId =
     data.errorCode === 'insufficient_balance'
       ? 'node_402_topup'
@@ -132,7 +133,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
           : null;
   const [errorEntryId, setErrorEntryId] = useState<string>(() => createTrackingEntryId());
   useElementViewed(
-    Boolean(isError && errorHookId),
+    Boolean(isError && errorHookId) && (pricingEnabled || data.errorCode === 'auth_expired'),
     isError && errorHookId ? `node_err:${id}:${errorHookId}` : null,
     'canvas_node_error',
     data.errorCode === 'auth_expired' ? 'signin_cta' : 'paywall_cta',
