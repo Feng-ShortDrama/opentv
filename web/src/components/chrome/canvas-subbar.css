@@ -220,7 +220,6 @@
   .otv-subbar-label-actions {
     display: none;
   }
-  .otv-subbar-agent-btn,
   .otv-subbar-signin-btn {
     width: var(--od-control-sm);
     min-width: var(--od-control-sm);

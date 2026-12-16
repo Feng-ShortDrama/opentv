@@ -12,7 +12,6 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiPulseLine from 'open-design-ui/icons/pulse-line';
-import RiRobot2Line from 'open-design-ui/icons/robot-2-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Badge } from 'open-design-ui/badge';
@@ -82,13 +81,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
   const stopAgentSession = useAppStore((s) => s.stopAgentSession);
-  const agentDock = useAppStore((s) => s.agentDock);
-  const waitingSession = useAppStore(s => agentDock === 'closed' && project && activeCanvasId
-    ? s.sessions[project.id]?.find(session => session.canvasId === activeCanvasId && session.approvals?.length)?.id
-    : undefined);
-  const reopenLabel = waitingSession
-    ? locale === 'zh-CN' ? '等待确认' : 'Awaiting approval'
-    : locale === 'zh-CN' ? '打开 Agent 导演助手' : 'Open Super Agent';
   const canUndo = useAppStore((s) => s.canUndo);
   const canRedo = useAppStore((s) => s.canRedo);
 
@@ -100,7 +92,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
   const [recovering, setRecovering] = useState<string>();
   const saveTemplate = useAppStore((s) => s.saveTemplate);
-  const setAgentDock = useAppStore((s) => s.setAgentDock);
   const openModal = useAppStore((s) => s.openModal);
   const portalContainer = use(PortalContainer);
 
@@ -710,26 +701,6 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
           </PopoverContent>
         </Popover>
-
-        {!hostChrome && agentDock === 'closed' && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="otv-subbar-agent-btn"
-            icon={<RiRobot2Line size={14} aria-hidden="true" />}
-            onClick={() => {
-              trackUiClick('canvas_header', 'reopen_agent', { work_id: project.id });
-              if (waitingSession && project && activeCanvasId) useAppStore.getState().setActiveSession(project.id, waitingSession, activeCanvasId);
-              setAgentDock('sidebar');
-            }}
-            title={reopenLabel}
-            aria-label={reopenLabel}
-            data-testid="reopen-agent-btn"
-          >
-            {waitingSession ? <span role="status">{reopenLabel}</span> : <span className="otv-subbar-label-actions">Agent</span>}
-          </Button>
-        )}
 
         <Popover open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}>
           <PopoverContent

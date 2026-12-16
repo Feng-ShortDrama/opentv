@@ -941,7 +941,7 @@
   box-shadow: var(--otv-shadow-sm);
   overflow: hidden;
   right: 16px;
-  bottom: 18px;
+  bottom: calc(18px + var(--agent-launcher-space, 0px));
   margin: 0;
   z-index: 22;
 }

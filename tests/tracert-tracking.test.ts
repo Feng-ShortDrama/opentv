@@ -2242,6 +2242,17 @@ describe('OpenTV Tracert Tracking Integration Tests', () => {
         10_000,
       );
       await page.keyboard.press('Escape');
+      const collapse = 'button[aria-label="收起对话面板"],button[aria-label="Collapse panel"]';
+      if (await page.$(collapse)) await page.click(collapse);
+      const reopen = '[data-testid="reopen-agent-btn"]';
+      await page.waitForSelector(reopen, { visible: true });
+      await page.click(reopen);
+      await page.waitForSelector(reopen, {hidden: true});
+      const opens = () => collector.events.filter(e => e.event === 'element_clicked' && e.properties?.element === 'reopen_agent');
+      await waitForCondition(() => opens().length > 0, 10_000);
+      assert.equal(opens().length, 1);
+      assert.equal(opens()[0].properties?.trigger, 'floating_pill');
+
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
       // The dock validates empty prompts before calling the store's runNode.
