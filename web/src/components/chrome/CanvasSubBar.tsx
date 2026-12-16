@@ -1204,11 +1204,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             size="sm"
             className="otv-subbar-share-btn"
             onClick={() => openModal('export', 'bundle')}
-            title={t.workspace.shareBundle}
-            aria-label={t.workspace.shareBundle}
+            title={t.modals.exportTitle}
+            aria-label={t.modals.exportTitle}
             data-testid="share-bundle-btn"
           >
-            {t.workspace.shareBundle}
+            {t.modals.exportTitle}
           </Button>
         )}
 
@@ -1362,7 +1362,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   openModal('export', 'bundle');
                 }}
               >
-                {t.workspace.shareBundle}
+                {t.modals.exportTitle}
               </DropdownItem>
             )}
             {hasWorkspaceMoreItems && showSignInInMore && <DropdownSeparator />}

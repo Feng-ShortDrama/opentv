@@ -307,7 +307,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
         hasModels: Boolean(document.querySelector('[data-testid="more-menu-models"]')),
         hasBilling: Boolean(document.querySelector('[data-testid="more-menu-billing"]')),
         hasSaveTemplate: Boolean(document.querySelector('[data-testid="more-menu-save-template"]')),
-        hasShare: Boolean(document.querySelector('[data-testid="more-menu-share"]')),
+        shareText: document.querySelector('[data-testid="more-menu-share"]')?.textContent?.trim(),
         hasSignIn: Boolean(document.querySelector('[data-testid="more-menu-signin"]')),
         rect: r ? { left: r.left, right: r.right } : null,
       };
@@ -317,7 +317,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
     assert.equal(menu520.hasModels, true);
     assert.equal(menu520.hasBilling, true);
     assert.equal(menu520.hasSaveTemplate, true);
-    assert.equal(menu520.hasShare, true);
+    assert.equal(menu520.shareText, '导出与分享');
     assert.equal(menu520.hasSignIn, true);
     assert.ok(
       menu520.rect && menu520.rect.left >= 4 && menu520.rect.right <= 516,
