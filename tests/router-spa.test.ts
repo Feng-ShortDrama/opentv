@@ -582,6 +582,61 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
     await assertShutdownWithStreams(await eventServer(), ['/mcp']);
   });
 
+  it('filters sibling subtitles and opens only the chosen asset preview (OPEND-7326)', async context => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return context.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-asset-browser-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      enableWatcher: false, writeRuntimeState: false, prismCatalog: { env: 'off' },
+    });
+    context.after(() => handle.close());
+    const { project } = await handle.store.createProject({ name: 'Gallery' });
+    const assets = path.join(project.rootDir, 'assets');
+    await writeFile(path.join(assets, 'images/zoom.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>');
+    const image = await handle.store.registerExistingAsset(project.id, 'assets/images/zoom.svg', {
+      createdAt: '2020-01-01T00:00:00Z', width: 40, height: 30,
+    });
+    for (const name of ['final-01.srt', 'final-02.srt']) {
+      await writeFile(path.join(assets, 'videos', name), name);
+      await handle.store.registerExistingAsset(project.id, `assets/videos/${name}`, {
+        id: 'legacy-shared-id',
+      });
+    }
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    context.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.goto(url + '/assets');
+    const view = '[data-testid="assets-view"]';
+    const search = `${view} input`;
+    const names = () => page.$$eval(`${view} .otv-asset-body > [title]`, elements =>
+      elements.map(element => element.getAttribute('title')));
+    await page.waitForSelector(`${view} img`);
+    await page.type(search, 'zzznonexistent999');
+    await page.waitForSelector(`${view} .otv-card-pad`);
+    assert.deepEqual(await names(), []);
+    await page.$eval(search, element => (element as HTMLInputElement).select());
+    await page.keyboard.press('Backspace');
+    await page.$$eval(`${view} [role="tab"]`, tabs => {
+      const images = tabs.find(tab => tab.textContent?.includes('图片'));
+      if (!(images instanceof HTMLElement)) throw new Error('Missing Images tab');
+      images.click();
+    });
+    await page.waitForSelector(`${view} img`);
+    assert.deepEqual(await names(), [image.name]);
+    await page.click(`${view} img`);
+    await page.waitForFunction(() => document.querySelector<HTMLImageElement>('[role="dialog"] img')?.naturalWidth === 40);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[role="dialog"]', { hidden: true });
+    assert.deepEqual(await names(), [image.name]);
+  });
+
   it('renames only the chosen canvas and requires a fresh choice after each conflict (OPEND-7145)', async t => {
     const chrome = resolveChromeBinary();
     if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
