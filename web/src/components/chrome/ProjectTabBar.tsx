@@ -7,7 +7,7 @@ import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiChat3Line from 'open-design-ui/icons/chat-3-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiHome4Line from 'open-design-ui/icons/home-4-line';
 import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
@@ -193,7 +193,7 @@ export function ProjectTabBar() {
                 style={{ cursor: 'pointer' }}
                 title={proj.name}
               >
-                <RiGitBranchLine size={12} aria-hidden="true" />
+                <RiKanbanView size={12} aria-hidden="true" />
                 {isActive ? (
                   <input
                     key={proj.name}

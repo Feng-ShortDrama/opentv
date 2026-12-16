@@ -36,6 +36,7 @@ import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
+import RiPulseLine from 'open-design-ui/icons/pulse-line';
 import RiPushpinLine from 'open-design-ui/icons/pushpin-line';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
@@ -47,6 +48,7 @@ import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import RiVideoLine from 'open-design-ui/icons/video-line';
+import RiVidicon2Line from 'open-design-ui/icons/vidicon-2-line';
 import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Badge } from 'open-design-ui/badge';
@@ -2818,7 +2820,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('camera')}
               >
-                <RiVideoLine size={12} aria-hidden="true" />
+                <RiVidicon2Line size={12} aria-hidden="true" />
                 <span>{isZh ? '运镜' : 'Camera'}</span>
               </Button>
             )}
@@ -2831,7 +2833,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('rhythm')}
               >
-                <RiSparkling2Line size={12} aria-hidden="true" />
+                <RiPulseLine size={12} aria-hidden="true" />
                 <span>{isZh ? '节奏' : 'Rhythm'}</span>
               </Button>
             )}
@@ -2935,8 +2937,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       {(
                         [
                           { key: 'character', label: isZh ? '角色库' : 'Characters', icon: <RiUserAddLine size={13} aria-hidden="true" />, tab: 'character' as const },
-                          { key: 'camera', label: isZh ? '运镜' : 'Camera', icon: <RiVideoLine size={13} aria-hidden="true" />, tab: 'camera' as const },
-                          { key: 'rhythm', label: isZh ? '节奏' : 'Rhythm', icon: <RiSparkling2Line size={13} aria-hidden="true" />, tab: 'rhythm' as const },
+                          { key: 'camera', label: isZh ? '运镜' : 'Camera', icon: <RiVidicon2Line size={13} aria-hidden="true" />, tab: 'camera' as const },
+                          { key: 'rhythm', label: isZh ? '节奏' : 'Rhythm', icon: <RiPulseLine size={13} aria-hidden="true" />, tab: 'rhythm' as const },
                         ] as const
                       ).map((entry) => {
                         const pinned = pinnedVideoTools[entry.key];
