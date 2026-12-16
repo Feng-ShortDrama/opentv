@@ -259,7 +259,7 @@ test('session attachments, camera captures and templates store paths through leg
   const missing = JSON.stringify({ id: 'missing', projectId: project.id, billing: savedSession.billing });
   await writeFile(path.join(project.rootDir, 'sessions/missing.json'), missing);
   await writeFile(path.join(project.rootDir, 'sessions/invalid.json'), '[]');
-  const { buffer } = await exportProjectZip(store, project.id);
+  const { buffer } = await exportProjectZip(store, project.id, 'backup-with-sessions');
   const zip = await JSZip.loadAsync(buffer);
   assert.equal(zip.file('example/sessions/invalid.json'), null);
   assert.equal(JSON.parse(await zip.file('example/sessions/missing.json')!.async('string')).billing, undefined);

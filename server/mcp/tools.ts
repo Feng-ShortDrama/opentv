@@ -1153,7 +1153,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_export_project',
     title: 'Export Project Archive',
-    description: 'Export a project as a portable .opentv.zip archive including project.json, canvases, assets, and sessions.',
+    description: 'Export project.json, canvases and assets to a portable .opentv.zip archive. Agent conversations are excluded.',
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().min(1),

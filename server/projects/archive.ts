@@ -150,7 +150,9 @@ async function addDirectoryToZip(
   }
 }
 
-async function projectArchive(store: ProjectStore, projectId: string) {
+type ArchiveMode = 'share' | 'backup-with-sessions';
+
+async function projectArchive(store: ProjectStore, projectId: string, mode: ArchiveMode) {
   const project = await store.getProject(projectId);
   const slug =
     Array.from(
@@ -187,16 +189,19 @@ async function projectArchive(store: ProjectStore, projectId: string) {
     new Set(project.canvases?.map((ref) => ref.file)),
   );
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize);
-  await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
-  // Overlay current sessions by filename in the existing portable layout.
-  // Never include other agent state or copy session JSON without redaction.
-  const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
-  if (existsSync(runtimeDir)) {
-    for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
-      const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
-      if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
-        rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
+  // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
+  if (mode === 'backup-with-sessions') {
+    await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
+    // Overlay current sessions by filename in the existing portable layout.
+    // Never include other agent state or copy session JSON without redaction.
+    const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
+    if (existsSync(runtimeDir)) {
+      for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
+        if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
+        const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
+        if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
+          rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
+        }
       }
     }
   }
@@ -206,13 +211,13 @@ async function projectArchive(store: ProjectStore, projectId: string) {
 
 const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
 
-export async function exportProjectZip(store: ProjectStore, projectId: string) {
-  const { zip, filename } = await projectArchive(store, projectId);
+export async function exportProjectZip(store: ProjectStore, projectId: string, mode: ArchiveMode = 'share') {
+  const { zip, filename } = await projectArchive(store, projectId, mode);
   return { filename, buffer: await zip.generateAsync({ type: 'nodebuffer', ...compression }) };
 }
 
 export async function streamProjectZip(store: ProjectStore, projectId: string, progress: (percent: number) => void) {
-  const { zip, filename } = await projectArchive(store, projectId);
+  const { zip, filename } = await projectArchive(store, projectId, 'share');
   let last = 0;
   const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
     const step = Math.min(95, Math.floor(percent / 5) * 5);

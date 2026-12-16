@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -21,6 +21,26 @@ const ONE_PX_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
+
+// OPEND-7182: both imported and local conversations must stay on the sender's device.
+async function seedPrivateChats(project: ProjectMetadata) {
+  for (const [id, dir] of [['legacy', 'sessions'], ['current', 'agent/sessions']]) {
+    await mkdir(path.join(project.rootDir, dir), { recursive: true });
+    await writeFile(path.join(project.rootDir, dir, id + '.json'), JSON.stringify({
+      id, projectId: project.id, agentId: 'hermes', title: 'Private chat',
+      messages: [{ id: 'm1', role: 'user', content: 'PRIVATE_CHAT_' + id }],
+    }));
+  }
+}
+
+async function assertSharedBundle(zip: JSZip) {
+  for (const entry of Object.values(zip.files)) {
+    assert.doesNotMatch(entry.name, /(?:^|\/)(?:agent|sessions)\//);
+    if (!entry.dir && entry.name.endsWith('.json')) {
+      assert.doesNotMatch(await entry.async('string'), /PRIVATE_CHAT_/);
+    }
+  }
+}
 
 function resolveChromeBinary(): string | null {
   const candidates = [
@@ -97,6 +117,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     });
     const canvas2 = await serverA.store.createCanvas(project.id, { name: '画布 2' });
 
+    await seedPrivateChats(project);
     const exportRes = await serverA.app.request(`/api/projects/${project.id}/export?wait=1`);
     assert.equal(exportRes.status, 200);
     assert.equal(exportRes.headers.get('content-type'), 'application/zip');
@@ -115,6 +136,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
 
     const zipBytes = Buffer.from(await exportRes.arrayBuffer());
     const zip = await JSZip.loadAsync(zipBytes);
+    await assertSharedBundle(zip);
     let sawProjectJson = false;
     for (const [entryName, entry] of Object.entries(zip.files)) {
       if (entry.dir || entryName.includes('/assets/')) continue;
@@ -137,6 +159,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     });
     assert.equal(importRes.status, 201);
     const imported = (await importRes.json()) as { project: ProjectMetadata };
+    assert.deepEqual(await serverB.agentRuntime.listSessions(imported.project.id), []);
     await serverA.store.deleteProject(project.id, { deleteFiles: true });
 
     const canvasesB = await serverB.store.listCanvases(imported.project.id);
@@ -316,7 +339,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.ok(enModal.modalText.includes('Local paths are automatically stripped'));
     assert.ok(enModal.modalText.includes('Create → + → Import Bundle (.opentv.zip)'));
     assert.ok(enModal.modalText.includes('Projects → Import Bundle (.opentv.zip)'));
-    assert.doesNotMatch(enModal.modalText, /agent conversations|agent sessions/i);
+    assert.match(enModal.modalText, /Agent conversations are excluded/);
     assert.equal(enModal.bodyLeaksRootDir, false, 'UI must never display or toast local project.rootDir');
 
     const expectDialogFocus = async () => {
@@ -453,10 +476,11 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.ok(zhModal.modalText.includes('自动移除本机路径'));
     assert.ok(zhModal.modalText.includes('创作 → + → 导入项目包 (.opentv.zip)'));
     assert.ok(zhModal.modalText.includes('项目 → 导入项目包 (.opentv.zip)'));
-    assert.doesNotMatch(zhModal.modalText, /Agent 会话/);
+    assert.match(zhModal.modalText, /不包含 Agent 历史对话/);
     assert.equal(zhModal.bodyLeaksRootDir, false);
 
     // 3. Import the actual archive downloaded by the browser into isolated Server B.
+    await seedPrivateChats(project);
     const downloadPath = await mkdtemp(path.join(tmpRoot, 'download-'));
     const client = await page.createCDPSession();
     await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
@@ -473,12 +497,14 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     }
     assert.ok(filename && filename.includes('雨夜追踪'), `Expected Unicode archive name, got ${filename}`);
     const downloadedBuf = await readFile(path.join(downloadPath, filename));
+    await assertSharedBundle(await JSZip.loadAsync(downloadedBuf));
 
     const form = new FormData();
     form.set('file', new File([downloadedBuf], filename, { type: 'application/zip' }));
     const importRes = await fetch(`${urlB}/api/projects/import?wait=1`, { method: 'POST', body: form });
     assert.equal(importRes.status, 201);
     const importedData = (await importRes.json()) as { project: ProjectMetadata };
+    assert.deepEqual(await serverB.agentRuntime.listSessions(importedData.project.id), []);
 
     await page.goto(`${urlB}/projects/${importedData.project.id}/canvas/${canvas.id}`, {
       waitUntil: 'networkidle2',

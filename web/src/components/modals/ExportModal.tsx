@@ -361,8 +361,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   <ShieldCheck size={14} aria-hidden="true" />
                   <span>
                     {zh
-                      ? '打包全部画布、项目配置与媒体素材为单个 .opentv.zip 文件，自动移除本机路径。'
-                      : 'Packages all canvases, project config, and media assets into one .opentv.zip file. Local paths are automatically stripped.'}
+                      ? '包含全部画布（含提示词）、项目配置和媒体素材。自动移除本机路径，不包含 Agent 历史对话。'
+                      : 'Includes all canvases, prompts, project settings and media. Local paths are automatically stripped. Agent conversations are excluded.'}
                   </span>
                 </p>
                 <p className="otv-export-bundle-note">

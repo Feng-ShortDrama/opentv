@@ -6,7 +6,7 @@
 
 ## 1. Product Vision & Design Principles
 
-1. **Local-First Ownership**: Every project is a real directory on disk (`~/OpenTVProjects/<projectId>` or any user-linked local folder). No vendor lock-in: canvases, scripts, character sheets, generated frames, clips, audio stems, and agent sessions are plain JSON + media files with `.opentv.zip` portable export/import.
+1. **Local-First Ownership**: Every project is a real directory on disk (`~/OpenTVProjects/<projectId>` or any user-linked local folder). Project data and Agent conversations live in local JSON and media files. Shared `.opentv.zip` bundles include project settings, canvases, prompts and assets. Agent conversations stay on the sender’s device.
 2. **1/10-Cost Production Economics**: Curated access to high-efficiency multimodal models alongside flagship models — e.g. `minimax/h3-developer/image-to-video` ($0.015/s) and `alibaba/happywan/image-to-video` ($0.045/s) vs flagship `bytedance/seedance-2.5` ($0.125/s), plus `google/nano-banana-3` ($0.017/img) and `openai/gpt-image-2.5-flare` ($0.003/img) — cutting short-drama & motion-comic production cost by 5×–10×.
 3. **Dual-Mode Model Gateway**:
    - **Login Mode (OpenDesign Cloud)**: Automatic detection and login via `@powerformer/vela-cli`, fetching live OpenDesign media models when signed in.
@@ -35,11 +35,11 @@
 │   ├── videos/                   # Generated shot clips & final stitched MP4s
 │   ├── audio/                    # TTS dialogue, SFX, BGM stems
 │   └── scripts/                  # Scripts, shotlists, SRT subtitles
-└── sessions/
-    └── <sessionId>.json          # AgentSession message & tool-call history
+├── sessions/                     # Imported legacy conversations
+└── agent/sessions/               # New and continued conversations
 ```
 
-Portable ZIPs store each conversation once in `sessions/<sessionId>.json`. The runtime reads that location and writes new or continued conversations to `agent/sessions/<sessionId>.json`. When both copies exist, the runtime and exporter prefer the current copy in `agent/sessions/`. Opening a legacy conversation leaves the original file unchanged.
+Project downloads and MCP exports omit both session directories. OpenTV can still import conversations from older ZIPs. Opening a legacy conversation leaves the original file unchanged. When both copies exist, the runtime and explicit local backups prefer the current copy in `agent/sessions/`.
 
 ---
 
