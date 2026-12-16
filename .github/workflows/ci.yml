@@ -313,6 +313,7 @@ jobs:
 
       - name: Run offline core tests
         if: steps.scope.outputs.run_core != 'false'
+        timeout-minutes: 15
         env:
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
         run: npm run test:offline

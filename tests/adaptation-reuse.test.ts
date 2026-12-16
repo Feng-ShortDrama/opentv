@@ -149,7 +149,19 @@ test('API saves, builds, duplicates and re-shoots without mixing projects, shots
   assert.deepEqual(project.adaptationMeta, {
     runId: first.runId, sourceTitle: '原片名', sourceAnalysisId: analysisId, canvasId: workflow.canvasId,
   });
+  // Only the project snapshot is portable. Adjacent files and both chat stores stay private.
+  for (const rel of ['sessions/adapt/private.json', 'sessions/chat.json', 'agent/sessions/chat.json']) {
+    const file = path.join(project.rootDir, rel);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ id: 'chat', messages: [{ content: 'private' }] }));
+  }
+  // A chat embedded in an otherwise matching record must also be excluded.
+  await writeJsonAtomic(path.join(project.rootDir, 'sessions/remake/remake.json'), {
+    schemaVersion: 2, projectId: project.id, canvasId: workflow.canvasId,
+    shots: [{ messages: [{ content: 'private' }] }], cast: [],
+  });
   const zip = await JSZip.loadAsync((await exportProjectZip(store, project.id)).buffer);
+  assert.deepEqual(zip.file(/\/sessions\//).map(file => file.name.split('/sessions/')[1]), ['adapt/snapshot.json']);
   const snapshot = await zip.file(/\/sessions\/adapt\/snapshot.json$/)[0].async('string');
   assert.doesNotMatch(snapshot, /\/api\/remake|\.adaptations|workspacePath|libraryItemId/);
   const parsed = JSON.parse(snapshot);
