@@ -27,7 +27,7 @@ Separately licensed programs retain their own terms.
      hono, react, react-dom, zod, zustand, vite, jsonc-parser, proper-lockfile,
      toml-eslint-parser
    - BSD-3-Clause: smol-toml
-   - ISC: lucide-react, yaml
+   - ISC: yaml
    - Dual-Licensed (used strictly under MIT): jszip ("MIT OR GPL-3.0-or-later")
      is elected and used solely under the MIT license option.
 

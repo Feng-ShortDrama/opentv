@@ -1,6 +1,7 @@
 import { PortalContainer } from '../../productRoot';
 import { use, type CSSProperties, type ReactNode } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
 import { Button, type ButtonSize } from 'open-design-ui/button';
 import { ModelPicker } from './ModelPicker';
 import { cn } from 'open-design-ui/cn';
@@ -75,7 +76,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
       data-value={value}
     >
       <span className="otv-select-trigger-label">{selected?.shortLabel ?? displayLabel}</span>
-      <ChevronDown size={13} className="otv-select-trigger-chevron" aria-hidden="true" />
+      <RiArrowDownSLine size={13} className="otv-select-trigger-chevron" aria-hidden="true" />
     </Button>
   );
 
@@ -115,7 +116,7 @@ export function SelectDropdown(props: SelectDropdownProps) {
                 </span>
               )}
               <span className="otv-select-option-label">{opt.label}</span>
-              <Check
+              <RiCheckLine
                 size={13}
                 aria-hidden="true"
                 className="otv-select-option-check"

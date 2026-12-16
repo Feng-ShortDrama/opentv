@@ -46,6 +46,48 @@
       "rules": {
         "od/no-cjk-literal": "off"
       }
+    },
+    {
+      "files": [
+        "web/src/**/*.{ts,tsx}",
+        "packages/opentv/src/**/*.{ts,tsx}",
+        "tests/fixtures/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "lucide-react",
+                "message": "Use direct subpath imports from 'open-design-ui/icons/<name>' instead of 'lucide-react'."
+              },
+              {
+                "name": "open-design-ui/icons",
+                "allowTypeImports": true,
+                "message": "Import icons directly via 'open-design-ui/icons/<name>' (e.g. 'open-design-ui/icons/close-line') instead of the barrel entry."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "lucide-react/*",
+                  "react-icons",
+                  "react-icons/*",
+                  "@heroicons/*",
+                  "@radix-ui/react-icons",
+                  "@tabler/icons-react",
+                  "@phosphor-icons/*",
+                  "@remixicon/react",
+                  "@lobehub/icons",
+                  "@lobehub/icons/*"
+                ],
+                "message": "Use direct subpath imports from 'open-design-ui/icons/<name>' for UI icons."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import { RotateCcw } from 'lucide-react';
+import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import { Button } from 'open-design-ui/button';
 import type {
   Stage3DActor,
@@ -276,7 +276,7 @@ export const Director3DViewport = React.forwardRef<
   ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const [viewportSize, setViewportSize] = useState({ width: 960, height: 600 });
-    const [webglError, setWebglError] = useState<string | null>(null);
+    const [webglError, setWebglError] = useState(false);
 
     // Keep latest callbacks & props in refs so event listeners never read stale closures
     const callbacksRef = useRef({
@@ -369,12 +369,8 @@ export const Director3DViewport = React.forwardRef<
           alpha: false,
           powerPreference: 'high-performance',
         });
-      } catch (err) {
-        setWebglError(
-          err instanceof Error
-            ? `WebGL initialization failed: ${err.message}`
-            : 'WebGL is unavailable in this browser.',
-        );
+      } catch {
+        setWebglError(true);
         return;
       }
 
@@ -1486,7 +1482,9 @@ export const Director3DViewport = React.forwardRef<
         <div ref={containerRef} className="otv-d3d-canvas-host" />
 
         {webglError && (
-          <div className="otv-d3d-webgl-error">{webglError}</div>
+          <div className="otv-d3d-webgl-error">
+            {isZh ? '无法打开 3D 预览，请检查浏览器的硬件加速设置' : 'Cannot open 3D preview. Check browser hardware acceleration.'}
+          </div>
         )}
 
         {/* Top-Right Interactive 3D Axis Orientation Gizmo (Director View) */}
@@ -1550,7 +1548,7 @@ export const Director3DViewport = React.forwardRef<
                 variant="plain"
                 size="xs"
                 className="otv-d3d-axis-btn"
-                icon={<RotateCcw size={11} aria-hidden="true" />}
+                icon={<RiResetLeftLine size={11} aria-hidden="true" />}
                 onClick={() => snapDirectorAxis('reset')}
                 title={isZh ? '重置导演视角' : 'Reset Director View'}
               >

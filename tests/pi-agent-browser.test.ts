@@ -215,7 +215,9 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await page.keyboard.press('Escape');
   await page.type('[data-testid="home-composer-input"]', 'generate');
   await page.keyboard.press('Enter');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true, timeout: 12_000 });
   await visible('运行画布节点');
+  assert.doesNotMatch(await page.$eval('.otv-approval-dock', el => (el as HTMLElement).innerText), /opentv_run_node/);
   await visible('本次操作可能扣费');
   await click('拒绝', 'approve');
   await visible('你已拒绝本次可能产生的扣费，操作未执行。');
@@ -747,4 +749,5 @@ test('legacy Stage3D clears the stored prompt on acceptance across reloads while
   assert.equal(saved.stage3d?.lightingPreset, 'golden');
   assert.equal(received.length, 1);
   assert.match(received[0], /New dock brief/);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /opentv_build_3d_sculta|Three\.js Y-up|projectId:/);
 });
