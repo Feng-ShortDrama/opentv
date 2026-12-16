@@ -113,6 +113,7 @@ import {
   isCanonicalProjectId,
   mimeTypeFromFilename,
   ProjectStore,
+  type UserDataScope,
   clientProject,
 } from './projects/store.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
@@ -195,6 +196,9 @@ export interface ServerOptions {
   // Standalone owns the entire local store. A hosted adapter must supply
   // authorization before sharing a backend between users.
   canAccessProject?: (request: Request, projectId: string) => boolean;
+  // Resolve both IDs from an authenticated host session. Missing identity
+  // hides private libraries, including unowned standalone data.
+  getUserDataScope?: (request: Request) => UserDataScope | undefined;
   port?: number;
   host?: string;
   projectsDir?: string;
@@ -391,7 +395,7 @@ export async function createServer(
     options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
   );
 
-  const store = new ProjectStore(options.projectsDir);
+  const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
   await store.ensureRoot();
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
   const skillStore =
@@ -613,7 +617,19 @@ export async function createServer(
   const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
   // File lookups normalize project IDs, whereas event and job filters compare them verbatim.
   const canReadProject = (c: Context, id: string) => isCanonicalProjectId(id) && allowed(c, id);
+  if (options.canAccessProject) {
+    app.use('*', (c, next) => store.withUserDataScope(options.getUserDataScope?.(c.req.raw), next));
+    // These entry points discover projects without a project ID in the route.
+    const scopeProjects = (c: Context, next: () => Promise<void>) =>
+      store.withProjectAccess(id => canReadProject(c, id), next);
+    api.on('GET', ['/projects', '/assets', '/analytics/usage', '/agent/tasks'], scopeProjects);
+    api.on('POST', ['/projects', '/projects/link', '/projects/import', '/projects/from-template'], scopeProjects);
+    app.use('/api/remake/*', scopeProjects);
+  }
   api.use('/projects/:id/*', async (c, next) => {
+    // Hono also matches creation endpoints as :id. Neither has an existing project.
+    if (c.req.method === 'POST' && ['import', 'from-template'].some(route =>
+      c.req.path === `${basePath(c)}/projects/${route}`)) return next();
     if (!canReadProject(c, c.req.param('id'))) return c.notFound();
     await next();
   });
@@ -708,7 +724,7 @@ export async function createServer(
     return c.json({ projects: projects.map(clientProject), warnings: warnings.size ? [...warnings] : undefined });
   });
 
-  api.post('/projects', async (c) => {
+  api.post('/projects', c => store.withProjectCreation(async () => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
       name?: string;
@@ -772,7 +788,7 @@ export async function createServer(
     });
 
     return c.json({ ...result, project: clientProject(result.project) }, 201);
-  });
+  }));
 
   api.post('/projects/link', async (c) => {
     const body = (await c.req.json()) as {
@@ -836,10 +852,10 @@ export async function createServer(
     if (buffer.length > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
-      const result = await importProjectZip(store, buffer, {
+      const result = await store.withProjectCreation(() => importProjectZip(store, buffer, {
         name: customName,
         onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
-      });
+      }));
       progress(90, '正在注册项目');
       if (options.enableWatcher !== false) {
         watcher.watchProject(result.project);
@@ -1648,7 +1664,7 @@ export async function createServer(
     return assetResponse(c, result);
   });
 
-  async function checkRun(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
+  async function checkRun(c: Context, projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
     if (!revision || typeof revision !== 'string') throw new NodeValidationError('Check the canvas revision again.');
     const { models, warnings } = await providers.listModelsWithWarnings({ refresh: true });
     const canvas = await store.getCanvas(projectId, canvasId);
@@ -1657,13 +1673,13 @@ export async function createServer(
       (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
       throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
     }
-    const review = await reviewRun(store, projectId, canvasId, scope, revision, models);
+    const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id));
     return { review, models };
   }
 
-  async function checkedSelection(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>,
+  async function checkedSelection(c: Context, projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>,
     revision: unknown, confirmation: RunConfirmation) {
-    const { review, models } = await checkRun(projectId, canvasId, scope, revision);
+    const { review, models } = await checkRun(c, projectId, canvasId, scope, revision);
     const canvas = await store.getCanvas(projectId, canvasId);
     if (canvas.revision !== revision) throw new NodeValidationError('The canvas changed. Review it again.');
     return confirmRun(review, confirmation, canvas, models, await store.getProject(projectId));
@@ -1674,7 +1690,7 @@ export async function createServer(
     let scope;
     try { scope = parseWorkflowScope(body); }
     catch { return c.json({ error: 'Invalid run scope' }, 400); }
-    const { review } = await checkRun(c.req.param('id'), c.req.param('cid'), scope, body.expectedRevision);
+    const { review } = await checkRun(c, c.req.param('id'), c.req.param('cid'), scope, body.expectedRevision);
     return c.json(review);
   });
 
@@ -1693,7 +1709,7 @@ export async function createServer(
     const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
-      const checked = await checkedSelection(projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
+      const checked = await checkedSelection(c, projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
       Object.assign(overrides, checked.overrides.get(nodeId));
     }
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
@@ -1744,6 +1760,7 @@ export async function createServer(
       index,
       expectedRevision,
       selectionSeq,
+      id => canReadProject(c, id),
     );
     return c.json(result);
   });
@@ -1771,7 +1788,7 @@ export async function createServer(
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
     const checked = body.confirmation !== undefined
-      ? await checkedSelection(projectId, canvasId, scope, body.expectedRevision, body.confirmation)
+      ? await checkedSelection(c, projectId, canvasId, scope, body.expectedRevision, body.confirmation)
       : undefined;
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
@@ -2020,8 +2037,10 @@ export async function createServer(
                 }),
               );
 
+        // The legacy path-list API has no source ID. Only standalone callers
+        // can supply absolute paths outside the current project's assets.
         for (const rel of clipRelPaths) {
-          const abs = path.isAbsolute(rel)
+          const abs = !options.canAccessProject && path.isAbsolute(rel)
             ? rel
             : await store.resolveAssetAbsolutePath(projectId, rel);
           absClips.push({ path: abs });
@@ -2034,7 +2053,7 @@ export async function createServer(
           volume?: number;
         }> = [];
         for (const entry of audioRelPaths) {
-          const abs = path.isAbsolute(entry.path)
+          const abs = !options.canAccessProject && path.isAbsolute(entry.path)
             ? entry.path
             : await store.resolveAssetAbsolutePath(projectId, entry.path);
           rawAudios.push({
@@ -2428,14 +2447,14 @@ export async function createServer(
     };
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'template-project', message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
-      const result = await templateStore.instantiateProject(
+      const result = await store.withProjectCreation(() => templateStore.instantiateProject(
         store,
         body.templateId,
         {
           name: body.name, locale: body.locale, providers, signal,
           onPersist: () => progress(70, '正在保存模板', false),
         },
-      );
+      ));
       if (options.enableWatcher !== false) {
         watcher.watchProject(result.project);
       }
@@ -3699,7 +3718,7 @@ export async function createServer(
 
   app.all('/mcp', async (c) => {
     return handleMcpHttp(c.req.raw, {
-      canAccessProject: id => canReadProject(c, id),
+      canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
       store,
       executor,

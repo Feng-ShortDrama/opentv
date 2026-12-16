@@ -247,11 +247,13 @@ test('MCP adapt tools enforce projectScope isolation and reject unsafe paths', a
     ...deps,
     projectScope: { id: unrelated.id, writeArchive: async () => 'exports/p2.zip' },
   };
+  const readSource = t.mock.method(deps.adaptService!, 'getSession');
   const unrelatedList = await callOpenTvMcpTool('opentv_adapt_list_sources', {}, scopedUnrelated);
   assert.equal((unrelatedList.structuredContent as { totalCount: number }).totalCount, 0);
 
   const unrelatedReadBlocked = await callOpenTvMcpTool('opentv_adapt_get_source', { analysisId: id1 }, scopedUnrelated);
   assert.equal(unrelatedReadBlocked.isError, true);
+  assert.equal(readSource.mock.callCount(), 0);
 
   const badPath = await callOpenTvMcpTool('opentv_adapt_analyze', { filePath: '/etc/passwd' }, deps);
   assert.equal(badPath.isError, true);

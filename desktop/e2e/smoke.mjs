@@ -45,7 +45,7 @@ async function smoke(attempt) {
     await new Promise((resolve, reject) => provider.once('error', reject).listen(0, '127.0.0.1', resolve));
     const config = join(home, 'config.json');
     const contents = JSON.stringify({
-      settings: { defaultModels: { video: model }, telemetryEnabled: false },
+      settings: { locale: 'en-US', defaultModels: { video: model }, telemetryEnabled: false },
       providers: [{
         id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3', enabled: true,
         baseUrl: `http://127.0.0.1:${provider.address().port}`, notes: 'engine=sglang', defaultVideoModel: model,
@@ -99,17 +99,25 @@ async function smoke(attempt) {
     await checkPricing(page, capture);
 
     start('help');
-    const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
-      .filter(item => item.visible).map(item => [item.label, item.submenu.items.filter(i => i.visible).map(i => i.label)]));
-    for (const name of ['File', 'Edit', 'View']) assert.ok(menus.some(([label]) => label === name), name);
-    if (process.platform === 'darwin') {
-      assert.ok(menus[0][1].some(label => /Check for Updates|检查更新/.test(label)));
-    }
+    const checkMenus = async zh => {
+      const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+        .filter(item => item.visible).map(item => [item.label, item.submenu.items.filter(i => i.visible).map(i => i.label)]));
+      for (const name of zh ? ['文件', '编辑', '显示'] : ['File', 'Edit', 'View']) {
+        assert.ok(menus.some(([label]) => label === name), name);
+      }
+      if (process.platform === 'darwin') {
+        assert.ok(menus[0][1].includes(zh ? '检查更新…' : 'Check for Updates…'));
+        assert.ok(menus.some(([label]) => label === (zh ? '窗口' : 'Window')));
+      }
+    };
+    await checkMenus(false);
     // Windows uses a hidden title bar. Exercise the actual in-window Help and update entries.
     await ui('sidebar-user-btn').click();
+    await ui('locale-zh-btn').click();
     await ui('sidebar-settings-btn').click();
-    await ui('settings-nav-help').getByText(/^(帮助|Help)$/).click();
-    await page.getByRole('heading', { name: /^(帮助|Help)$/ }).waitFor();
+    await ui('settings-nav-help').getByText('帮助', { exact: true }).click();
+    await page.getByRole('heading', { name: '帮助', exact: true }).waitFor();
+    await checkMenus(true);
     await capture();
 
     start('about');

@@ -1,3 +1,4 @@
+import type { UiLocale } from '../../shared/ui-preferences.ts';
 import { contextBridge, ipcRenderer } from 'electron';
 
 declare const __OPENTV_TEST_BUILD__: boolean;
@@ -31,6 +32,7 @@ export interface OpenTVDesktopBridge {
   checkForUpdates: () => Promise<void>;
   subscribeUpdateChecking: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'prod' | 'test') => Promise<void>;
+  setLocale: (locale: UiLocale) => Promise<void>;
   setTheme: (theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => Promise<void>;
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
   openPath: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
@@ -67,6 +69,7 @@ const bridge: OpenTVDesktopBridge = {
     callback(checking);
     return () => { updateListeners.delete(callback); };
   },
+  setLocale: locale => ipcRenderer.invoke('opentv:set-locale', locale),
   setTheme: (theme, themeSource) => ipcRenderer.invoke('opentv:set-theme', theme, themeSource),
   openExternal: url => ipcRenderer.invoke('opentv:open-external', url),
   openPath: targetPath => ipcRenderer.invoke('opentv:open-path', targetPath),

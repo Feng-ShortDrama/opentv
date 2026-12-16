@@ -416,8 +416,10 @@ export class RemakeService {
   }
 
   private async libraryRoot() {
-    await mkdir(this.store.projectsRoot, { recursive: true });
-    const root = path.join(await realpath(this.store.projectsRoot), '.remake-library');
+    const userRoot = this.store.userDataRoot;
+    if (!userRoot) throw noItem();
+    await mkdir(userRoot, { recursive: true });
+    const root = path.join(await realpath(userRoot), '.remake-library');
     await mkdir(root, { recursive: true });
     if (await realpath(root) !== root) throw noItem();
     return root;
@@ -433,16 +435,17 @@ export class RemakeService {
 
   async listLibrary(kind?: string, query = '') {
     const [root, assets, materials] = await Promise.all([
-      this.libraryRoot(), this.store.listAssets(undefined, { kind: 'image' }), this.store.listMaterials(),
+      this.store.userDataRoot ? this.libraryRoot() : undefined,
+      this.store.listAssets(undefined, { kind: 'image' }), this.store.listMaterials(),
     ]);
     const items: RemakeLibraryItem[] = [];
     const linked = new Set<string>();
-    for (const entry of await readdir(root, { withFileTypes: true })) {
+    for (const entry of root ? await readdir(root, { withFileTypes: true }) : []) {
       const id = path.basename(entry.name, '.json');
       if (!entry.isFile() || !entry.name.endsWith('.json') || !portraitPattern.test(id)) continue;
       try {
         await this.libraryImage(id);
-        const { name, prompt, materialId } = JSON.parse(await readFile(path.join(root, entry.name), 'utf8'));
+        const { name, prompt, materialId } = JSON.parse(await readFile(path.join(entry.parentPath, entry.name), 'utf8'));
         if (materialId) linked.add(materialId);
         items.push({ id, name, prompt, materialId, kind: 'character', source: 'user', imageUrl: portraitUrl(id) });
       } catch { /* Skip incomplete entries. */ }
@@ -468,6 +471,7 @@ export class RemakeService {
   }
 
   async generateCast(input: { description: string; name?: string; aspectRatio?: string; styleHint?: string; imageModel?: string }, r?: RecordV2, trackingCtx?: RequestTrackingContext) {
+    const root = await this.libraryRoot();
     const model = input.imageModel || r?.imageModel || preferredAdaptImageModel(await this.models('image'), input.aspectRatio ?? '9:16');
     if (!model) throw new RemakeError(422, 'PORTRAIT_MODEL', '暂无可用的生图模型，请检查登录和模型供应商设置。');
     const description = input.description.trim();
@@ -513,7 +517,6 @@ export class RemakeService {
     const output = result.outputs[0];
     if (!output?.buffer.length) throw invalidMedia();
     const id = 'cast-' + randomUUID();
-    const root = await this.libraryRoot();
     await temporary(async dir => {
       const file = path.join(dir, 'portrait.png');
       await writeFile(file, output.buffer);
