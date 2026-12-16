@@ -83,3 +83,55 @@ test('preserves upstream error status and hides the response body', async (t) =>
   await assert.rejects(readRechargeWallet(apiUrl, token), { status: 401, message: /^Unable to read the current workspace API wallet\.$/ });
   assert.equal(mock.mock.callCount(), 1);
 });
+
+test('passes through AMR firstRechargeMaxUsd and manualRechargeCampaign when present and valid', async (t) => {
+  const campaign = {
+    startsAt: '2026-11-21T10:05:33.000Z',
+    endsBefore: '2027-12-04T16:00:00.000Z',
+  };
+  const promoSnapshot = {
+    ...snapshot,
+    firstRechargeMaxUsd: 3001,
+    manualRechargeCampaign: campaign,
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url.endsWith('/current') ? current : promoSnapshot));
+
+  assert.deepEqual(await readRechargeWallet(apiUrl, token), {
+    workspaceId: current.workspaceId,
+    workspaceName: current.workspaceName,
+    balanceCents: 101,
+    canRecharge: true,
+    firstTopUp: true,
+    firstRechargeMaxUsd: 3001,
+    repeatCampaign: campaign,
+  });
+});
+
+test('omits firstTopUp when user cannot recharge and degrades safely on malformed optional promo fields', async (t) => {
+  const noPermSnapshot = {
+    ...snapshot,
+    permissions: { canRecharge: false },
+    firstRechargeMaxUsd: 3001,
+  };
+  let mock = t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url.endsWith('/current') ? current : noPermSnapshot));
+  const noPermWallet = await readRechargeWallet(apiUrl, token);
+  assert.equal(noPermWallet.canRecharge, false);
+  assert.equal('firstTopUp' in noPermWallet, false);
+  mock.mock.restore();
+
+  const malformedPromoSnapshot = {
+    ...snapshot,
+    firstRechargeMaxUsd: 'not-a-number',
+    manualRechargeCampaign: { startsAt: 'invalid-date' },
+  };
+  mock = t.mock.method(globalThis, 'fetch', async (url: string) =>
+    Response.json(url.endsWith('/current') ? current : malformedPromoSnapshot));
+  const safeWallet = await readRechargeWallet(apiUrl, token);
+  assert.equal(safeWallet.balanceCents, 101);
+  assert.equal(safeWallet.canRecharge, true);
+  assert.equal('firstTopUp' in safeWallet, false);
+  assert.equal('repeatCampaign' in safeWallet, false);
+  mock.mock.restore();
+});

@@ -1,11 +1,14 @@
-// Cloud applies the highest matching tier to the whole purchase, not marginal bands.
-export const repeatTiers = [
-  { minimum: 200, percent: 10 },
-  { minimum: 500, percent: 15 },
-  { minimum: 1000, percent: 20 },
-  { minimum: 3000, percent: 25 },
-];
+import { DEFAULT_REPEAT_TIERS, type RepeatBonusTier } from '@shared/prism-pricing';
 
-export function repeatPercent(amount: number) {
-  return repeatTiers.findLast(tier => amount >= tier.minimum)?.percent ?? 0;
+// Cloud applies the highest matching tier to the whole purchase, not marginal bands.
+export const repeatTiers: RepeatBonusTier[] = DEFAULT_REPEAT_TIERS.map((tier) => ({ ...tier }));
+
+export function repeatPercent(amount: number, tiers: readonly RepeatBonusTier[] = repeatTiers) {
+  let matched = 0;
+  for (const tier of tiers) {
+    if (amount >= tier.minimum && tier.percent > matched) {
+      matched = tier.percent;
+    }
+  }
+  return matched;
 }

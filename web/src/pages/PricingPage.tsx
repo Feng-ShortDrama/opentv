@@ -3,24 +3,34 @@ import { Button } from 'open-design-ui/button';
 import snapshot from '../components/billing/go-pricing.json';
 import { useEffect, useState } from 'react';
 import { Check, Info, RefreshCw } from 'lucide-react';
-import { amounts, preview, usd, useBilling, useOffers } from '../components/billing/Billing';
+import { amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates } from '../components/billing/rates';
-import { repeatTiers } from '../components/billing/bonus';
+import { repeatTiers as defaultRepeatTiers } from '../components/billing/bonus';
 import './pricing.css';
 
 export default function PricingPage() {
-  const { t, locale, busy, checkout, wallet, signedIn, refresh, stale } = useBilling();
+  const { t: baseCopy, locale, busy, checkout, wallet, signedIn, refresh, stale } = useBilling();
+  const cmsConfig = usePricingCms(locale);
+  const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
+  const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
+  const activeRepeatTiers = cmsConfig.repeatTiers.length > 0 ? cmsConfig.repeatTiers : defaultRepeatTiers;
+  const minCustomUsd = cmsConfig.minCustomUsd;
+  const largeAmountThresholdUsd = cmsConfig.largeAmountThresholdUsd;
   const [category, select] = useState('all');
-  const [custom, setCustom] = useState('10');
+  const [custom, setCustom] = useState(String(minCustomUsd));
   const amount = Number(custom);
   const forbidden = wallet?.canRecharge === false;
   const disabled = busy || stale || forbidden || (signedIn && !wallet);
-  const first = preview && wallet?.firstTopUp;
-  const { repeat, bonusFor } = useOffers(preview ? wallet : undefined);
+  const first = Boolean(wallet?.firstTopUp);
+  const { repeat, bonusFor } = useOffers(wallet, {
+    firstBonusPercent: cmsConfig.firstTopUpBonusPercent,
+    repeatTiers: activeRepeatTiers,
+  });
+  const showOffers = preview || first || repeat;
   const max = first ? wallet?.firstRechargeMaxUsd : undefined;
   const aboveLimit = max != null && amount > max;
-  const valid = /^\d+$/.test(custom) && amount >= 10 && Number.isSafeInteger(amount * 100) && !aboveLimit;
+  const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
   const pay = preview ? t.pay : t.openRecharge;
   const customBonus = valid ? bonusFor(amount) : undefined;
   const customTotal = amount + (customBonus ?? 0) / 100;
@@ -33,8 +43,12 @@ export default function PricingPage() {
       .catch(() => { /* fail-open: retain the bundled catalog when the remote catalog is unavailable. */ });
     return () => controller.abort();
   }, []);
-  const models = rates.map(model => {
-    const { label, micros } = model.settings[0];
+  const baseRates = cmsConfig.featuredRates?.length ? cmsConfig.featuredRates : rates;
+  const models = baseRates.map(model => {
+    const baseSetting = model.settings[0];
+    const cmsMicros = model.unit === 'image' ? cmsConfig.modelMicrosBySlug[model.slug] : undefined;
+    const label = baseSetting.label;
+    const micros = typeof cmsMicros === 'number' && cmsMicros > 0 ? cmsMicros : baseSetting.micros;
     const cost = micros ? '$' + (micros / 1e6).toLocaleString(locale, {minimumFractionDigits: 2, maximumFractionDigits: 6}) : t.tokens;
     const output = (total: number) => micros
       ? Math.floor(Math.round(total * 100) * 10000 / micros).toLocaleString(locale)
@@ -69,7 +83,7 @@ export default function PricingPage() {
   const order = (unit: string) => groups.findIndex(([key]) => key === unit);
   media.sort((a, b) => order(a.unit) - order(b.unit) || rank(a.name) - rank(b.name) ||
     a.provider.localeCompare(b.provider) || b.name.split(' ')[0].localeCompare(a.name.split(' ')[0]));
-  const tiers = repeatTiers.map(t => usd(t.minimum) + ' +' + t.percent + '%').join(' · ');
+  const tiers = activeRepeatTiers.map(tier => usd(tier.minimum) + ' +' + tier.percent + '%').join(' · ');
   return <section className="tv-pricing">
     <div className="tv-title">
       <h1>{t.title}</h1>
@@ -91,15 +105,18 @@ export default function PricingPage() {
       {t.scope}<br />{t.expiry}
       {first && (' ' + t.firstInfo)}
       {repeat && (' ' + t.repeatInfo)}
-    </> : t.checkoutInfo}</p>
+    </> : <>
+      {t.checkoutInfo}
+      {(first || repeat) && <><br />{t.expiry}{first && (' ' + t.firstInfo)}{repeat && (' ' + t.repeatInfo)}</>}
+    </>}</p>
     {repeat && <div className="tv-tiers">{tiers}</div>}
     <div className="tv-packs">
-      {amounts.map(n => {
+      {presetAmounts.map(n => {
         const bonus = bonusFor(n);
         const total = n + (bonus ?? 0) / 100;
         return <article key={n}>
           <h2>{usd(n)}</h2>
-          {preview && <>
+          {showOffers && <>
             <div className="tv-bonus">{bonus ? '+' + usd(bonus / 100) + ' ' +
               (first ? t.first : t.repeat) : null}</div>
             <div>{signedIn && bonus != null ? (t.receive + ' ') + usd(total) : t.before}</div>
@@ -132,16 +149,16 @@ export default function PricingPage() {
         </span>)}
       </output>}
       <span id="tv-min" aria-live="polite">{aboveLimit ? (t.cap + ' ') + usd(max) :
-        !valid ? t.invalid : !preview ? t.min :
-        !signedIn ? t.bonusLogin :
+        !valid ? t.invalid :
+        !signedIn ? (preview ? t.bonusLogin : t.min) :
             first ? t.firstCustom :
             customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
-            repeat ? t.threshold : null}</span>
+            repeat ? t.threshold : t.min}</span>
       <Button type="submit" variant="plain" className="tv-pay" disabled={!valid || disabled}>{pay}</Button>
     </form>
-    <div className="tv-sales" data-large={valid && amount >= 1000}>
+    <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>
       {t.sales}
-      <a target="_blank" rel="noopener noreferrer" href="mailto:support@open-design.ai?subject=OpenTV%20team%20purchase">{t.contact} ↗</a>
+      <a target="_blank" rel="noopener noreferrer" href={`mailto:${cmsConfig.salesContactEmail}?subject=OpenTV%20team%20purchase`}>{t.contact} ↗</a>
     </div>
     <h2>{t.rates}</h2>
     <div className="tv-categories" role="group" aria-label={t.categories}>

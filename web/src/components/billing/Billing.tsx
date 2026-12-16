@@ -1,5 +1,12 @@
 /// <reference types="vite/client" />
 import { rechargeIntentUrl } from '@shared/link-billing';
+import {
+  buildFallbackPricingConfig,
+  DEFAULT_FIRST_TOPUP_BONUS_PERCENT,
+  DEFAULT_PRESETS_USD,
+  type OpenTvPricingCmsConfig,
+  type RepeatBonusTier,
+} from '@shared/prism-pricing';
 import { apiFetch } from '../../api/transport';
 import { external, getHost } from '../../host';
 import { isHostChromeMode } from '../../utils/hostChrome';
@@ -10,7 +17,7 @@ import { Info } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { repeatPercent } from './bonus';
 
-export const amounts = [20, 40, 100, 200, 400];
+export const amounts = [...DEFAULT_PRESETS_USD];
 export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing';
 declare const __OPENTV_MOUNTED__: boolean;
 const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
@@ -36,9 +43,16 @@ const sample: Wallet = {
   repeatCampaign: scenario === 'repeat' ? { startsAt: '2000-01-01T00:00:00Z', endsBefore: '2100-01-01T00:00:00Z' } : undefined,
 };
 
-export function useOffers(wallet?: Wallet) {
+export interface OfferOptions {
+  firstBonusPercent?: number;
+  repeatTiers?: readonly RepeatBonusTier[];
+}
+
+export function useOffers(wallet?: Wallet, options?: OfferOptions) {
   const [now, setNow] = useState(Date.now);
   const campaign = wallet?.repeatCampaign;
+  const firstBonusPercent = options?.firstBonusPercent ?? DEFAULT_FIRST_TOPUP_BONUS_PERCENT;
+  const activeRepeatTiers = options?.repeatTiers;
   useEffect(() => {
     if (!campaign) return;
     setNow(Date.now());
@@ -53,11 +67,32 @@ export function useOffers(wallet?: Wallet) {
     if (campaign && !repeat && !wallet.firstTopUp) return 0;
     const quoted = wallet.bonusCents?.[amount];
     if (quoted != null) return quoted;
-    if (repeat) return amount * repeatPercent(amount);
-    if (wallet.firstTopUp && (preview || wallet.firstRechargeMaxUsd != null)) return amount * 50;
+    if (repeat) return Math.round(amount * repeatPercent(amount, activeRepeatTiers));
+    if (wallet.firstTopUp && (preview || wallet.firstRechargeMaxUsd != null)) {
+      return Math.round(amount * firstBonusPercent);
+    }
     return wallet.firstTopUp ? undefined : 0;
   }
   return { repeat, bonusFor };
+}
+
+export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
+  const [config, setConfig] = useState<OpenTvPricingCmsConfig>(() => buildFallbackPricingConfig('prod', locale));
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch(`/pricing/config?locale=${encodeURIComponent(locale)}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: OpenTvPricingCmsConfig | null) => {
+        if (!controller.signal.aborted && data && Array.isArray(data.presetsUsd) && data.presetsUsd.length > 0) {
+          setConfig(data);
+        }
+      })
+      .catch(() => {
+        // fail-open: keep bundled fallback defaults when local server or Prism CMS is offline.
+      });
+    return () => controller.abort();
+  }, [locale]);
+  return config;
 }
 
 function useWallet() {

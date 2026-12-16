@@ -11,6 +11,13 @@ const currentWorkspace = z.object({
   permissions: z.object({ canManageBilling: z.boolean() }),
 });
 
+const manualRechargeCampaignSchema = z.object({
+  startsAt: z.string().datetime(),
+  endsBefore: z.string().datetime(),
+});
+
+const firstRechargeMaxUsdSchema = z.number().int().min(10).max(2_147_483_647);
+
 const billingSnapshot = z.object({
   workspaceId: z.string(),
   workspaceMemberId: z.string(),
@@ -20,6 +27,9 @@ const billingSnapshot = z.object({
   }),
   plan: z.object({}).nullable().optional(),
   permissions: z.object({ canRecharge: z.boolean() }).optional(),
+  // Optional promo eligibility fields from AMR; degrade safely if absent or malformed.
+  firstRechargeMaxUsd: firstRechargeMaxUsdSchema.optional().catch(undefined),
+  manualRechargeCampaign: manualRechargeCampaignSchema.optional().catch(undefined),
 });
 
 function walletError(status = 502) {
@@ -58,5 +68,14 @@ export async function readRechargeWallet(apiUrl: string, token: string) {
   if (!Number.isSafeInteger(balanceCents)) throw walletError();
   const canRecharge = current.data.role === 'owner' && current.data.lifecycleState === 'active'
     && current.data.permissions.canManageBilling && !!snapshot.data.plan && snapshot.data.permissions?.canRecharge === true;
-  return { workspaceId, workspaceName, balanceCents, canRecharge };
+  const firstRechargeMaxUsd = canRecharge ? snapshot.data.firstRechargeMaxUsd : undefined;
+  const repeatCampaign = snapshot.data.manualRechargeCampaign;
+  return {
+    workspaceId,
+    workspaceName,
+    balanceCents,
+    canRecharge,
+    ...(firstRechargeMaxUsd !== undefined ? { firstTopUp: true, firstRechargeMaxUsd } : {}),
+    ...(repeatCampaign ? { repeatCampaign } : {}),
+  };
 }
