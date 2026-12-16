@@ -3929,7 +3929,12 @@ describe('Desktop first-launch MCP auto-connect', () => {
       CLAUDE_DESKTOP_CONFIG_FILE: undefined,
       AGY_CONFIG_DIR: undefined,
       CURSOR_CONFIG_DIR: undefined,
+      // The runner may set an XDG directory independent of this fixture's HOME.
+      XDG_CONFIG_HOME: undefined,
+      OPENCODE_CONFIG: undefined,
       OPENCODE_CONFIG_DIR: undefined,
+      HERMES_HOME: undefined,
+      HERMES_DATA_DIR_SUFFIX: undefined,
     };
 
     // Empty home detects zero hosts (especially verifying claude does NOT falsely match $HOME)
