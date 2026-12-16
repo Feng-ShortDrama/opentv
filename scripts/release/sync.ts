@@ -120,7 +120,8 @@ switch (process.argv[2]) {
   }
   case 'card': {
     const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
-    const payload = json(buildCard(manifest, env.SYNCED === 'true'));
+    const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
+    const payload = json(buildCard(manifest, env.SYNCED === 'true', release.body));
     writeFileSync(card, payload);
     summary('### Feishu card\n\n```json\n' + payload + '```');
     break;

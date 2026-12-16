@@ -20,7 +20,7 @@
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign YouTube" /></a>
 </p>
 
-<p align="center"><a href="#quick-start">クイックスタート</a> · <a href="#agent-wall">対応 Agent</a> · <a href="#showcase">制作事例</a> · <a href="#features">主な特徴</a> · <a href="#publish-monetize">配信プラットフォームとロードマップ</a> · <a href="#technical-guide">MCP 設定</a> · <a href="#community">コミュニティ</a></p>
+<p align="center"><a href="#workspace">ワークスペース</a> · <a href="#quick-start">クイックスタート</a> · <a href="#agent-wall">対応 Agent</a> · <a href="#showcase">制作事例</a> · <a href="#features">主な特徴</a> · <a href="#publish-monetize">配信プラットフォームとロードマップ</a> · <a href="#technical-guide">MCP 設定</a> · <a href="#community">コミュニティ</a></p>
 
 <div align="center">
 
@@ -36,6 +36,50 @@
 - 🎬 **210+ ヒット作のワークフローをワンクリックでリミックス。** 210+ 種のショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
 - 🌍 **1 本作って世界中で収益化：** 🎨 制作 → 🗣️ 多言語展開 → 💰 グローバル配信。**MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
 - 💻 **ローカルファースト＆並列制限なし。** 透過的なローカルフォルダ管理＋ネイティブ Electron デスクトップアプリ。**ログイン不要の 100% BYOK**（631+ モデル）に対応し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** での一括利用も可能です。
+
+<a id="workspace"></a>
+
+## 🎛️ OpenDesign TV のワークスペース
+
+<details open>
+<summary><strong>画面プレビュー（6 枚）</strong></summary>
+
+<table width="100%">
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/workspace.ja.webp"><img src="docs/assets/readme/workspace.ja.webp" width="100%" alt="OpenDesign TV のキャンバス。左に人物と衣装の参考画像、中央に背景と絵コンテ、右に映像 2 カットと AI ディレクター"></a><br>
+<strong>制作キャンバス</strong>（Zeno の MV テンプレート<a href="https://r.open-design.ai/files/c6ab9fc7c809b45498e7f72e23019728a1b30a0a5c95ca02a6be87ecad701044">『UnTouchable』</a>より）
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/home.ja.webp"><img src="docs/assets/readme/studio/home.ja.webp" width="100%" alt="新規キャンバス、ローカルファイル、おすすめのテンプレートから制作を開始"></a><br>
+<strong>ホーム</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/adapt.ja.webp"><img src="docs/assets/readme/studio/adapt.ja.webp" width="100%" alt="動画リンク、物語、サンプル、ローカル動画からショートドラマを制作"></a><br>
+<strong>ショートドラマ化</strong>
+</td>
+</tr>
+<tr>
+<td colspan="2">
+<a href="docs/assets/readme/studio/editor.ja.webp"><img src="docs/assets/readme/studio/editor.ja.webp" width="100%" alt="タイムラインでカットの順序と長さを調整し、映像をプレビュー"></a><br>
+<strong>動画編集</strong>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/media.ja.webp"><img src="docs/assets/readme/studio/media.ja.webp" width="100%" alt="『UnTouchable』の参考画像 8 枚と動画クリップ 2 本"></a><br>
+<strong>プロジェクト素材</strong>
+</td>
+<td width="50%" valign="top">
+<a href="docs/assets/readme/studio/export.ja.webp"><img src="docs/assets/readme/studio/export.ja.webp" width="100%" alt="映像を確認し、出力形式、解像度、フレームレートを設定"></a><br>
+<strong>書き出しと共有</strong>
+</td>
+</tr>
+</table>
+
+</details>
 
 <a id="quick-start"></a>
 
