@@ -115,6 +115,7 @@ import {
   ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
+import { currentTextTarget } from './agents/text-target.ts';
 import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import {
@@ -222,6 +223,7 @@ function validateLoopbackMcpEndpoint(rawUrl: string): string {
 function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput | undefined {
   const body = raw as SendAgentMessageInput;
   if (!body || typeof body.content !== 'string'
+    || (body.singleReference !== undefined && (typeof body.singleReference !== 'string' || body.singleReference.length > 8000))
     || (body.mode !== undefined && !['auto', 'canvas-only', 'plan'].includes(body.mode))
     || (body.permissionMode !== undefined && !['auto', 'on-request'].includes(body.permissionMode))
     || (body.followUpMode !== undefined && !['queue', 'steer'].includes(body.followUpMode))
@@ -234,7 +236,7 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
   const { content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId } = body;
   return {
-    content, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
+    content, singleReference: body.singleReference, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
     attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
   };
@@ -2108,6 +2110,11 @@ export async function createServer(
   });
 
   // ==================== PROVIDERS, MODELS & ACCOUNT ====================
+
+  api.get('/providers/:id/text-target', async (c) => {
+    const target = await currentTextTarget(providers, c.req.param('id')).catch(() => null);
+    return c.json({ target }, 200, { 'Cache-Control': 'no-store' });
+  });
 
   api.get('/providers', async (c) => {
     const list = await providers.listProviders();

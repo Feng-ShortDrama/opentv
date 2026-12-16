@@ -8,6 +8,7 @@ import {
   type ResourceLoader, type ToolDefinition, type ToolCallEvent,
 } from '@earendil-works/pi-coding-agent';
 import { applyOpenCodeSession } from '../providers/compatible.ts';
+import { appendTextPath } from '../providers/text-url.ts';
 import { LinkError } from '../providers/link.ts';
 import { readErrorBody } from '../providers/error-body.ts';
 import { buildOpenDesignWorkspaceHeaders, WorkspaceUnavailableError } from '../providers/opendesign.ts';
@@ -26,6 +27,7 @@ import { classifyAgentTool, normalizeOpenTvToolName } from '../../shared/agent-u
 import { createOpenTvAgentTools } from './pi-tools.ts';
 
 interface PiTurn {
+  authorizeText: (route: import('./text-target.ts').TextRoute) => Promise<void>;
   session: AgentSession;
   assistantMsg: AgentMessage;
   prompt: string;
@@ -249,19 +251,24 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       if (!key) headers.delete('authorization');
       const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.href !== appendTextPath(new URL(baseUrl), 'chat/completions').href) {
+        throw new AgentTurnError('model_unavailable', 'The text endpoint changed.');
+      }
       applyOpenCodeSession(url, headers, deps.conversationKey);
-      await deps.turn?.checkLogin?.();
-      if (source.id === 'opentv-vela') {
-        try {
+      try {
+        // Revalidate the recipient and workspace on every tool continuation.
+        await turn.authorizeText({ providerId: source.providerId ?? 'opendesign-account', baseUrl, apiKey: key, workspaceId });
+        await deps.turn?.checkLogin?.();
+        if (source.id === 'opentv-vela') {
           const current = await deps.providers.getAgentLinkProfile('dispatch');
           if (!current || current.runtimeKey !== key || current.workspaceId !== workspaceId) {
             throw new WorkspaceUnavailableError();
           }
-        } catch (error) {
-          if (!(error instanceof WorkspaceUnavailableError)) throw error;
-          failure = new AgentTurnError(error.code, error.message);
-          throw failure;
         }
+      } catch (error) {
+        if (!(error instanceof WorkspaceUnavailableError)) throw error;
+        failure = new AgentTurnError(error.code, error.message);
+        throw failure;
       }
       signal.throwIfAborted();
       const response = await fetch(input, { ...init, headers, redirect: 'error' });
