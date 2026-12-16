@@ -88,7 +88,9 @@ describe('OpenTV Super Agent parity utilities', () => {
       },
       true,
     );
-    assert.equal(stitchApproval.heading, 'FFmpeg 合成成片');
+    assert.equal(stitchApproval.heading, '合成视频');
+    assert.doesNotMatch(stitchApproval.summary, /ffmpeg/i);
+    assert.equal(localizeAgentToolLabel('Stitched final video with FFmpeg', true), '合成最终视频');
     assert.match(stitchApproval.summary, /2 段视频/);
     assert.equal(stitchApproval.target, 'final-cut.mp4');
 

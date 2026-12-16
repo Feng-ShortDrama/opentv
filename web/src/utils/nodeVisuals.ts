@@ -22,10 +22,20 @@ export function openMediaLightbox(payload: MediaPreviewPayload): void {
 
 // Preserve saved node labels and prompt references in existing template projects.
 export function displayNodeLabel({ nodeType, label }: CanvasNodeData): string {
-  if (nodeType === 'editor' && (label === 'FFmpeg 竖屏成片' || label === 'FFmpeg 竖屏成片合成')) {
-    return '竖屏成片';
+  if (nodeType !== 'editor') return label;
+  switch (label) {
+    case 'FFmpeg 竖屏成片':
+    case 'FFmpeg 竖屏成片合成':
+      return '竖屏成片';
+    case 'FFmpeg 视频拼接导出':
+    case 'FFmpeg 成片剪辑器':
+    case 'FFmpeg Stitcher':
+      return label.slice('FFmpeg '.length);
+    case 'FFmpeg Editor':
+      return 'Video Editor';
+    default:
+      return label;
   }
-  return label;
 }
 
 export function formatShortModelName(modelId?: string, models?: ModelDescriptor[]): string {

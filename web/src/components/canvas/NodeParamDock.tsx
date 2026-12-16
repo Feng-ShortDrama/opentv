@@ -109,6 +109,7 @@ import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { canvasKey, planLabel, selectAudioNodeModel, selectDefaultAudioModel, showPricing, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
+import { buildWorkspacePath } from '@/router/paths';
 import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { activeVisualTake, measuredSpecs, outputDuration, requestSpecs } from '@/utils/takeSpecs';
@@ -544,8 +545,8 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
     const brief = promptText.trim();
     if (!brief || !activeProjectId || !activeCanvasId || dispatching) return;
     const fullPrompt = isZh
-      ? `请帮我为当前画布的 3D 场景节点（projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}）生成 3D 白模：「${brief}」。请直接调用 opentv_build_3d_sculta 生成居中、比例合理的 .glb 模型，并用 opentv_stage_update 挂载到该节点，同时配置 2 个 Three.js Y-up 合理机位（A 全景建立 + B 推近机位）方便我直接拖机位并录运镜白模。`
-      : `Please build a 3D model/scene for Stage3D node (projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
+      ? `请为选中的 3D 场景生成白模「${brief}」，居中放置并保持比例自然。设置全景和推近两个机位，方便我录制运镜。`
+      : `Build a centered, proportionate 3D model for the selected scene: "${brief}". Add an establishing shot and a push-in camera so I can record the movement.`;
 
     const submittedPrompt = promptText;
     let cleared = false;
@@ -560,11 +561,14 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
     setDispatching(true);
     try {
       if (isHostChromeMode() && typeof window !== 'undefined' && window.parent && window.parent !== window) {
+        // The embedded chat accepts plain Markdown only. Keep the exact target in the canvas link.
+        const path = buildWorkspacePath(activeProjectId, 'canvas', activeCanvasId);
+        const target = `${window.location.origin}${path}#node=${encodeURIComponent(node.id)}`;
         window.parent.postMessage(
           {
             source: 'opentv-studio',
             type: 'opentv:agent-prompt',
-            prompt: fullPrompt,
+            prompt: `${fullPrompt} [${isZh ? '查看画布' : 'View canvas'}](${target})`,
             projectId: activeProjectId,
             canvasId: activeCanvasId,
             nodeId: node.id,
@@ -637,7 +641,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
             }}
             placeholder={
               isZh
-                ? '描述想要的 3D 场景或物体模型，回车交给 Agent 生成并挂载（也可直接上传本地 .glb）…'
+                ? '描述场景或物体，按回车让 Agent 生成模型并添加到场景…'
                 : 'Describe any 3D scene or object for Agent to generate & load (or upload a .glb)…'
             }
             disabled={dispatching}
@@ -667,7 +671,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               title={isZh ? '导入本地 .glb / .gltf 3D 模型文件' : 'Upload local .glb / .gltf model'}
             >
               {uploadingGlb ? <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" /> : <RiUpload2Line size={12} aria-hidden="true" />}
-              <span>{isZh ? '上传 GLB' : 'Upload GLB'}</span>
+              <span>{isZh ? '上传模型' : 'Upload model'}</span>
             </Button>
 
             <span className="otv-dock-sep" aria-hidden="true" />
@@ -711,10 +715,10 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               variant="plain"
               className="otv-dock-inline-btn"
               onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
-              title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
+              title={isZh ? '查看或编辑建模代码' : 'View or edit modeling code'}
             >
               <RiCodeSSlashLine size={12} aria-hidden="true" />
-              <span>{isZh ? '源码' : 'Code'}</span>
+              <span>{isZh ? '建模代码' : 'Code'}</span>
             </Button>
           </div>
 

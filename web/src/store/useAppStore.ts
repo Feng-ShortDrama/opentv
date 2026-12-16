@@ -628,7 +628,7 @@ function makeDefaultNodeData(
         image: 'Image Node',
         video: 'Video Node',
         director: 'AI Director',
-        editor: 'FFmpeg Editor',
+        editor: 'Video Editor',
         audio: 'Audio & TTS',
         stage3d: '3D Director Stage',
       };
@@ -3690,7 +3690,7 @@ function createAppStore(
       }
       void get().refreshProjectAssets(activeProjectId);
       if (!silentToast) {
-        get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
+        get().pushToast(get().locale === 'zh-CN' ? '视频已合成' : 'Video export complete', 'success');
       }
       return res.asset;
     } catch (err) {
@@ -3702,7 +3702,9 @@ function createAppStore(
       if (detail?.code === 'node_validation_error' && detail.reason?.startsWith('media_input_')) {
         void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
       }
-      get().pushToast(err instanceof Error ? err.message : 'FFmpeg stitch failed', 'error');
+      const message = err instanceof Error ? err.message : '';
+      const fallback = get().locale === 'zh-CN' ? '视频合成失败，请检查视频和音频素材后重试' : 'Could not combine clips. Check your video and audio files and try again.';
+      get().pushToast(message && !/ffmpeg|ffprobe/i.test(message) ? message : fallback, 'error');
       return undefined;
     }
   },

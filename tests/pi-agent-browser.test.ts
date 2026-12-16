@@ -747,4 +747,5 @@ test('legacy Stage3D clears the stored prompt on acceptance across reloads while
   assert.equal(saved.stage3d?.lightingPreset, 'golden');
   assert.equal(received.length, 1);
   assert.match(received[0], /New dock brief/);
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /opentv_build_3d_sculta|Three\.js Y-up|projectId:/);
 });
