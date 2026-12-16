@@ -21,7 +21,6 @@ import {
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { isLocalCodingAgentModel } from '@shared/local-agent-models';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
@@ -3354,6 +3353,7 @@ function createAppStore(
     const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
     const {
       applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
+      confirmVideoSettings, evaluateNodesForRun,
       classifyNodeError, unchangedOutput,
     } = await import('./runPreflight');
     if (!stillOnCanvas(currentCanvas)) return;
@@ -3411,52 +3411,8 @@ function createAppStore(
 
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (requestedNode) {
-      if (
-        isLocalCodingAgentModel(requestedNode.data.model, requestedNode.data.providerId) &&
-        get().allLocalAgents.length === 0 &&
-        get().localAgents.length === 0
-      ) {
-        await get().refreshAgents().catch(() => {});
-        if (!stillOnCanvas(currentCanvas)) return;
-      }
-      const {
-        standalone,
-        modelsLoaded,
-        modelsStatus,
-        modelWarnings,
-        userSettings,
-        modelDefaults: hostDefaults,
-        localAgents,
-        allLocalAgents,
-      } = get();
-      const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
-      const textSelection = selectTextModels(
-        models,
-        providers,
-        Boolean(accountStatus?.signedIn),
-        userSettings.defaultModels?.text,
-        undefined,
-        undefined,
-        { native: true, hostDefaults: standalone ? undefined : hostDefaults },
-      );
-      const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
-      const availability = evaluateCanvasNodeAvailability({
-        forExecution: true,
-        node: requestedNode,
-        canvas: currentCanvas,
-        preferredVideoModelId: userSettings.defaultModels?.video,
-        models,
-        textModels: textSelection.textModels,
-        selectedTextModelId: textSelection.selectedModelId,
-        providers,
-        localAgents: discoveredAgents,
-        accountStatus,
-        standalone,
-        modelsLoaded,
-        modelsStatus,
-        modelWarnings,
-        isZh: locale === 'zh-CN',
-      });
+      const [{ availability }] = await evaluateNodesForRun(store, currentCanvas, [requestedNode], selectTextModels);
+      if (!stillOnCanvas(currentCanvas)) return;
       if (!availability.ready) {
         trackUiClick('canvas_run', 'run_blocked', {
           option_value: 'model_unavailable',
@@ -3468,7 +3424,7 @@ function createAppStore(
       }
       if (availability.videoSpec) {
         expectedVideoSpecs[nodeId] = availability.videoSpec;
-        if (!stillOnCanvas(currentCanvas) || (!needsReview && !confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN'))) return;
+        if (!needsReview && !confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN')) return;
       }
     }
 
@@ -3591,6 +3547,7 @@ function createAppStore(
     const canvas = get().getActiveCanvas();
     const {
       parseWorkflowScope, workflowInputIssues, showWorkflowErrors, needsProviderSetupForWorkflow, setupProvider, reviewRow, reviewBeforeRun,
+      confirmVideoSettings, evaluateNodesForRun,
       classifyNodeError, unchangedOutput,
     } = await import('./runPreflight');
     if (!canvas || !stillOnCanvas(canvas)) return;
@@ -3645,58 +3602,12 @@ function createAppStore(
     const targetNodes = nodeIds?.length
       ? activeNodes.filter((node) => nodeIds.includes(node.id))
       : activeNodes;
-    const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
-    if (!stillOnCanvas(canvas)) return;
     const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (targetNodes.length > 0) {
-      if (
-        targetNodes.some((node) => isLocalCodingAgentModel(node.data.model, node.data.providerId)) &&
-        get().allLocalAgents.length === 0 &&
-        get().localAgents.length === 0
-      ) {
-        await get().refreshAgents().catch(() => {});
-        if (!stillOnCanvas(canvas)) return;
-      }
-      const {
-        standalone,
-        modelsLoaded,
-        modelsStatus,
-        modelWarnings,
-        userSettings,
-        modelDefaults: hostDefaults,
-        localAgents,
-        allLocalAgents,
-      } = get();
-      const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
-      const textSelection = selectTextModels(
-        models,
-        providers,
-        Boolean(accountStatus?.signedIn),
-        userSettings.defaultModels?.text,
-        undefined,
-        undefined,
-        { native: true, hostDefaults: standalone ? undefined : hostDefaults },
-      );
       const plannedNodeIds = new Set(targetNodes.map(node => node.id));
-      for (const targetNode of targetNodes) {
-        const availability = evaluateCanvasNodeAvailability({
-          forExecution: true,
-          node: targetNode,
-          canvas,
-          plannedNodeIds,
-          preferredVideoModelId: userSettings.defaultModels?.video,
-          models,
-          textModels: textSelection.textModels,
-          selectedTextModelId: textSelection.selectedModelId,
-          providers,
-          localAgents: discoveredAgents,
-          accountStatus,
-          standalone,
-          modelsLoaded,
-          modelsStatus,
-          modelWarnings,
-          isZh: locale === 'zh-CN',
-        });
+      const results = await evaluateNodesForRun(store, canvas, targetNodes, selectTextModels, plannedNodeIds);
+      if (!stillOnCanvas(canvas)) return;
+      for (const { node: targetNode, availability } of results) {
         if (!availability.ready) {
           issues.push({ nodeId: targetNode.id, message: availability.reason });
           continue;

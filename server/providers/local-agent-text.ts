@@ -195,7 +195,7 @@ export async function generateLocalAgentText(
         signal: controller.signal,
         callbacks,
       });
-    } else if (canonicalAgentId === 'claude') {
+    } else if (canonicalAgentId === 'claude' || canonicalAgentId === 'openclaude') {
       await runClaudeStreamAdapter({
         bin,
         cwd: sandboxDir,

@@ -235,14 +235,14 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
           <>
             {showLocalAgentGroup && (
               <>
-                <div className="otv-model-group-label" data-testid="dock-local-agents-group">
+                <div className="otv-mention-section-label" data-testid="dock-local-agents-group">
                   {isZh ? '本地 Coding Agent' : 'Local Coding Agents'}
                 </div>
                 {localAgentModels.map(renderModelRow)}
               </>
             )}
             {showLocalAgentGroup && filteredModels.length > 0 && (
-              <div className="otv-model-group-label">
+              <div className="otv-mention-section-label">
                 {isZh ? '云端 / API 模型' : 'Cloud & API Models'}
               </div>
             )}

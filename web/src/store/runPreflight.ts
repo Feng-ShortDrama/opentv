@@ -1,7 +1,14 @@
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
-import { videoSettingChanges } from '../components/canvas/nodeModelAvailability';
+import { isLocalCodingAgentModel } from '@shared/local-agent-models';
+import {
+  confirmVideoSettings,
+  evaluateCanvasNodeAvailability,
+  videoSettingChanges,
+  type NodeModelAvailability,
+} from '../components/canvas/nodeModelAvailability';
+import type { selectTextModels as SelectTextModelsFn } from '../platform/models';
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { AppState } from './useAppStore';
 import type { api } from '../api/client';
@@ -13,6 +20,69 @@ export { unchangedOutput } from './unchangedOutput';
 export { classifyNodeError } from '../utils/monetization';
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
+export { confirmVideoSettings };
+
+export async function evaluateNodesForRun(
+  store: StoreApi<AppState>,
+  canvas: CanvasDocument | undefined,
+  nodes: readonly CanvasNode[],
+  selectTextModels: typeof SelectTextModelsFn,
+  plannedNodeIds?: ReadonlySet<string>,
+): Promise<Array<{ node: CanvasNode; availability: NodeModelAvailability }>> {
+  const initial = store.getState();
+  if (
+    initial.allLocalAgents.length === 0 &&
+    initial.localAgents.length === 0 &&
+    nodes.some((n) => isLocalCodingAgentModel(n.data.model, n.data.providerId))
+  ) {
+    await initial.refreshAgents().catch(() => {});
+  }
+  const {
+    models,
+    providers,
+    accountStatus,
+    standalone,
+    modelsLoaded,
+    modelsStatus,
+    modelWarnings,
+    userSettings,
+    modelDefaults: hostDefaults,
+    locale,
+    localAgents,
+    allLocalAgents,
+  } = store.getState();
+  const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
+  const textSelection = selectTextModels(
+    models,
+    providers,
+    Boolean(accountStatus?.signedIn),
+    userSettings.defaultModels?.text,
+    undefined,
+    undefined,
+    { native: true, hostDefaults: standalone ? undefined : hostDefaults },
+  );
+  return nodes.map((node) => ({
+    node,
+    availability: evaluateCanvasNodeAvailability({
+      forExecution: true,
+      node,
+      canvas,
+      plannedNodeIds,
+      preferredVideoModelId: userSettings.defaultModels?.video,
+      models,
+      textModels: textSelection.textModels,
+      selectedTextModelId: textSelection.selectedModelId,
+      providers,
+      localAgents: discoveredAgents,
+      accountStatus,
+      standalone,
+      modelsLoaded,
+      modelsStatus,
+      modelWarnings,
+      isZh: locale === 'zh-CN',
+    }),
+  }));
+}
 
 export interface WorkflowErrors {
   canvas: CanvasDocument;

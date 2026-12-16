@@ -9,6 +9,7 @@ import { resolveModelBrandId } from '../shared/brand-icons.ts';
 import {
   buildLocalCodingAgentModelId,
   buildLocalCodingAgentModels,
+  isLocalCodingAgentIdSupportedForNodeText,
   isLocalCodingAgentModel,
   LOCAL_CODING_AGENT_PROVIDER_ID,
   parseLocalCodingAgentId,
@@ -17,6 +18,7 @@ import { getModelPresentation } from '../shared/model-presentation.ts';
 import type { CanvasNode, LocalAgentInfo, ProviderConfig } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import { runCliFallbackAdapter } from '../server/agents/adapters.ts';
+import { BUILTIN_LOCAL_AGENTS } from '../server/agents/discovery.ts';
 import {
   buildLocalAgentTextPrompt,
   generateLocalAgentText,
@@ -413,15 +415,38 @@ describe('OPEND-7411: Local Coding Agents in Canvas Director & Text Nodes', () =
       `,
     );
 
+    const fakeOpenClaude = await writeFakeBin(
+      'fake-openclaude',
+      `
+      const args = process.argv.slice(2);
+      if (!args.includes('--permission-mode') || !args.includes('plan')) {
+        console.error('unexpected openclaude args: ' + JSON.stringify(args));
+        process.exit(2);
+      }
+      console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'OPENCLAUDE_PLAN_OK' }] } }));
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'OPENCLAUDE_PLAN_OK' }));
+      `,
+    );
+
     const bins: Record<string, string> = {
       dsh: fakeDsh,
       pi: fakePi,
       agy: fakeAgy,
       hermes: fakeHermes,
       opencode: fakeOpenCodeAcp,
+      openclaude: fakeOpenClaude,
       gemini: fakeBrokenAcp,
     };
     setLocalAgentBinaryResolverForTests((id) => bins[id] ?? null);
+
+    // Every built-in agent accepted by isLocalCodingAgentIdSupportedForNodeText must have
+    // a dedicated read-only adapter or ACP config so picker & server never disagree.
+    const dedicatedReadOnlyIds = new Set(['codex', 'claude', 'openclaude', 'pi', 'dsh', 'hermes', 'agy']);
+    for (const def of BUILTIN_LOCAL_AGENTS) {
+      if (!isLocalCodingAgentIdSupportedForNodeText(def.id)) continue;
+      const hasAdapter = dedicatedReadOnlyIds.has(def.id) || Boolean(def.acpArgs || def.acpBin);
+      assert.equal(hasAdapter, true, `Built-in agent "${def.id}" is advertised as supported but lacks a read-only adapter`);
+    }
 
     const reqMessages = [{ role: 'user' as const, content: 'Write a 1-sentence logline.' }];
 
@@ -436,6 +461,9 @@ describe('OPEND-7411: Local Coding Agents in Canvas Director & Text Nodes', () =
 
     const hermesRes = await generateLocalAgentText({ agentId: 'hermes', messages: reqMessages });
     assert.equal(hermesRes.content, 'HERMES_TODO_ONLY_OK');
+
+    const openClaudeRes = await generateLocalAgentText({ agentId: 'openclaude', messages: reqMessages });
+    assert.equal(openClaudeRes.content, 'OPENCLAUDE_PLAN_OK');
 
     const acpRes = await generateLocalAgentText({ agentId: 'opencode', messages: reqMessages });
     assert.equal(acpRes.content, 'ACP_MODE=plan|PERM=reject-once');
