@@ -67,15 +67,20 @@ export function channelObjects(manifest: Manifest, files: string, percentage?: n
   const copies = platforms.flatMap(platform => {
     const file = manifest.files.find(f => f.platform === platform.id);
     if (!file) return [];
-    return [{
+    const names = [`OpenDesign-TV${platform.suffix}`];
+    // Older READMEs linked directly to these three unversioned stable downloads.
+    if (manifest.channel === 'stable' && ['mac-arm64', 'mac-x64', 'win-x64'].includes(platform.id)) {
+      names.push(`OpenTV${platform.suffix}`);
+    }
+    return names.map(name => ({
       source: new URL(file.url).pathname.slice(1),
-      key: `${root}/latest/OpenDesign-TV${platform.suffix}`,
+      key: `${root}/latest/${name}`,
       headers: {
         contentType: 'application/octet-stream',
         cacheControl: 'max-age=300',
         contentDisposition: `attachment; filename="${file.name}"`,
       },
-    }];
+    }));
   });
   const feeds = ['latest-mac.yml', 'latest.yml'].flatMap(name => {
     if (!manifest.files.some(f => f.name === name)) {
