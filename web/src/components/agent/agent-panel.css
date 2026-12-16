@@ -593,7 +593,8 @@
 
 .otv-picker-popover {
   position: fixed;
-  z-index: 160;
+  /* Stay above transient error toasts (z-index: 200) when switching models after a failed turn. */
+  z-index: 210;
   display: flex;
   flex-direction: column;
   background: var(--otv-elevated);
