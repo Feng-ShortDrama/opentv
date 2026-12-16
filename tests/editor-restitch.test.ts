@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -12,7 +12,7 @@ import type { AssetRef, CanvasNode, CanvasNodeData, ScriptShot } from '../shared
 
 const exec = promisify(execFile);
 
-async function inspectMovie(file: string) {
+async function inspectMovie(file: string, burned = false) {
   const { stdout } = await exec('ffprobe', [
     '-v', 'error', '-show_entries', 'stream=codec_name,width,height,r_frame_rate', '-of', 'json', file,
   ]);
@@ -22,11 +22,21 @@ async function inspectMovie(file: string) {
   const video = streams.find(s => s.codec_name === 'h264');
   assert.ok(video);
   const hasTrack = streams.some(s => s.codec_name === 'mov_text');
-  const subtitles = hasTrack
-    ? (await exec('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:s:0', '-f', 'srt', '-'])).stdout
-    : '';
-  assert.equal(existsSync(file.replace(/\.mp4$/, '.srt')), hasTrack, 'SRT must match the MP4 subtitle track');
-  if (hasTrack) assert.ok(subtitles.trim(), 'Subtitle track must contain captions');
+  const sidecar = file.replace(/\.mp4$/, '.srt');
+  assert.equal(existsSync(sidecar), burned || hasTrack);
+  let subtitles = '';
+  if (burned) {
+    assert.equal(hasTrack, false, 'Burned captions must not create a second selectable track');
+    subtitles = await readFile(sidecar, 'utf8');
+    // The fixture is solid red. Bright pixels in the first cue must come from its white text.
+    const { stdout: pixels } = await exec('ffmpeg', [
+      '-v', 'error', '-ss', '0.5', '-i', file, '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-',
+    ], { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 });
+    assert.ok(pixels.some(value => value > 180), 'Expected visible captions in the rendered frame');
+  } else if (hasTrack) {
+    subtitles = (await exec('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:s:0', '-f', 'srt', '-'])).stdout;
+    assert.ok(subtitles.trim(), 'Subtitle track must contain captions');
+  }
   return { width: video.width, height: video.height, fps: video.r_frame_rate, subtitles };
 }
 
@@ -96,7 +106,7 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
     });
   }
 
-  async function restitch(overrides: Record<string, unknown> = {}) {
+  async function restitch(overrides: Record<string, unknown> = {}, burned = false) {
     const response = await app.request(`/api/projects/${project.id}/canvases/${canvas.id}/stitch?wait=1`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -104,7 +114,7 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
     });
     assert.equal(response.status, 200);
     const { asset } = await response.json() as { asset: AssetRef };
-    return inspectMovie(path.join(project.rootDir, asset.relativePath));
+    return inspectMovie(path.join(project.rootDir, asset.relativePath), burned);
   }
 
   await configure({ aspectRatio: '9:16', width: 720, height: 1280, fps: 25 });
@@ -132,7 +142,7 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
     subtitles: [{ id: 'line', text: 'Timeline caption', startSec: 0, endSec: 1 }],
   };
   for (const [saved, request] of [[false, undefined], [false, false], [false, true], [true, false], [true, true]]) {
-    const output = await restitch({ timeline: { ...timeline, burnSubtitles: saved }, burnSubtitles: request });
+    const output = await restitch({ timeline: { ...timeline, burnSubtitles: saved }, burnSubtitles: request }, saved && request);
     assert.deepEqual([output.width, output.height], [960, 720]);
     if (saved && request) assert.match(output.subtitles, /Timeline caption/);
     else assert.equal(output.subtitles, '', `saved=${saved}, request=${request}`);
