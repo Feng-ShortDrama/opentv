@@ -1183,6 +1183,29 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('.otv-storyboard', { timeout: 10_000 });
       assert.equal(await page.evaluate(() => window.location.pathname), storyboardPath);
 
+      // The back button must stay outside both scroll regions as the layout stacks.
+      await page.waitForSelector('.otv-sb-back-pill');
+      for (const width of [680, 1366]) {
+        await page.setViewport({ width, height: 860 });
+        const layout = await page.evaluate(() => {
+          const back = document.querySelector('.otv-sb-back-pill')!;
+          const button = back.getBoundingClientRect();
+          const regions = document.querySelectorAll('.otv-sb-overview-audio, .otv-sb-overview-media');
+          return {
+            clear: [...regions].every(region => {
+              const rect = region.getBoundingClientRect();
+              return rect.bottom <= button.top || rect.left >= button.right;
+            }),
+            centered: [...back.children].every(child => {
+              const rect = child.getBoundingClientRect();
+              return Math.abs(rect.top + rect.height / 2 - button.top - button.height / 2) < 1;
+            }),
+          };
+        });
+        assert.ok(layout.clear, `Back button overlaps storyboard content at ${width}px`);
+        assert.ok(layout.centered, `Back button icon and label misaligned at ${width}px`);
+      }
+
       // Navigate back to Canvas via browser History back -> store & view sync cleanly
       await page.evaluate(() => window.history.back());
       await page.waitForSelector('.react-flow__node', { timeout: 10_000 });
