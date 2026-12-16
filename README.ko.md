@@ -30,11 +30,11 @@
 
 # 📺 OpenDesign TV 소개
 
-OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
+✨ OpenDesign TV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **💸 1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 
-- 🚀 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **41개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
-- 🎬 **원클릭 리믹스 워크플로우.** 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
-- 💰 **드라마 한 편으로 글로벌 수익화: 제작 → 다국어 현지화 → 글로벌 배포.** **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
+- 🤖 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **41개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
+- 🎬 **210+ 원클릭 리믹스 숏드라마 워크플로우.** 210+개 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
+- 🌍 **숏드라마 한 편으로 글로벌 수익화:** 🎨 제작 → 🗣️ 다국어 현지화 → 💰 글로벌 배포. **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
 
 <a id="quick-start"></a>
