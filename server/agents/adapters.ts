@@ -17,8 +17,8 @@ import type {
   AgentUsage,
 } from '../../shared/agent-types.ts';
 import {
-  buildUnifiedDiffPreview,
   classifyAgentErrorCode,
+  buildUnifiedDiffPreview,
   classifyAgentTool,
   countUnifiedDiffStats,
   matchSupportedReasoning,
