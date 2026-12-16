@@ -497,7 +497,7 @@ export function FeaturedTemplateWall({
                     aria-label={`${t.home.previewSample} ${title}`}
                     onClick={() => openDetail(item, position)}
                   >
-                    {sample && (
+                    {variant === 'page' && sample && (
                       <span className="otv-featured-play" aria-hidden="true">
                         <RiPlayFill size={18} />
                       </span>
