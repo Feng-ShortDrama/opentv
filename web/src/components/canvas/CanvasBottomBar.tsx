@@ -88,7 +88,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const workflowDisabledReason = currentIds?.length === 0
     ? (isZh ? '未找到当前分镜，请重新拆解或手动选择节点' : 'Rebuild the shots or select nodes manually')
     : workflowDisabledReasonFor(currentIds);
-  const allDisabledReason = directorBranches && runMenuOpen ? workflowDisabledReasonFor() : undefined;
+  const hasOtherBranches = Boolean(directorBranches?.other.size);
+  const allDisabledReason = hasOtherBranches && runMenuOpen ? workflowDisabledReasonFor() : undefined;
   const runLabel = currentIds
     ? (isZh ? `运行当前分镜 (${currentIds.length})` : `Run current shots (${currentIds.length})`)
     : (isZh ? '运行全部' : 'Run All');
@@ -421,14 +422,14 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => void runWorkflow(currentIds ? { nodeIds: currentIds } : { all: true })}
             aria-label={runLabel}
             title={workflowDisabledReason ?? (currentIds
-              ? (isZh ? '仅运行标为「当前」的节点，保留其他分支' : 'Run only nodes marked Current. Keep other branches.')
+              ? (isZh ? '仅运行当前分镜，不重新拆解剧本' : 'Run current shots without rerunning the director.')
               : (isZh ? '按顺序运行整条画布工作流' : 'Run canvas workflow'))}
           >
             <span className="otv-bar-run-label">
               {isWorkflowRunning ? (isZh ? '运行中…' : 'Running…') : runLabel}
             </span>
           </Button>
-          {directorBranches && (
+          {hasOtherBranches && (
             <Popover open={runMenuOpen} onOpenChange={setRunMenuOpen}>
               <PopoverTrigger
                 render={

@@ -2850,4 +2850,16 @@ test('OPEND-7199: canvas defaults to the current director branch and only runs a
   assert.equal(submitted[1].all, true);
   assert.equal(submitted[1].nodeIds, undefined);
   assert.deepEqual(Object.keys(submitted[1].expectedVideoSpecs).sort(), ['new-video', 'old-video']);
+
+  // Deleting old shots must not switch the default back to rerunning the director.
+  await studio.store.deleteNode(project.id, canvas.id, 'old-video');
+  await studio.store.deleteNode(project.id, canvas.id, 'old-image');
+  await page.reload();
+  await page.locator('.otv-bar-run-btn').click();
+  await t.waitFor(() => assert.equal(submitted.length, 3));
+  assert.deepEqual(submitted[2].nodeIds, ['new-image', 'new-video']);
+  assert.equal(submitted[2].all, undefined);
+  assert.equal(await page.$('[data-testid="director-run-options"]'), null);
+  const title = await page.$eval('[data-id="new-image"] .otv-node-eyebrow-title', el => el.textContent);
+  assert.doesNotMatch(title ?? '', /当前|Current/);
 });

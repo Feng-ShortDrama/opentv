@@ -65,7 +65,7 @@ test('OPEND-7199: rerunning a director preserves earlier edits but schedules onl
   assert.ok(!mixed.current.has(editor.id));
   const single = nodes.filter(n => !branches.other.has(n.id));
   const singleEdges = edges.filter(e => !branches.other.has(e.source) && !branches.other.has(e.target));
-  assert.equal(getDirectorBranches(single, singleEdges), undefined);
+  assert.deepEqual(getDirectorBranches(single, singleEdges), { current: branches.current, other: new Set() });
   const removed = nodes.filter(n => !branches.current.has(n.id));
   const remainingEdges = edges.filter(e => !branches.current.has(e.source) && !branches.current.has(e.target));
   assert.equal(getDirectorBranches(removed, remainingEdges)?.current.size, 0);
@@ -94,4 +94,28 @@ test('OPEND-7199: match each director to its own live bindings without guessing 
   assert.deepEqual(branches.other, new Set(['one-draft', 'two-draft']));
   const rewired = edges.map(e => e.target === 'one-voice' ? { ...e, source: 'two' } : e);
   assert.deepEqual(getDirectorBranches(nodes, rewired)?.current, new Set(['two-voice']));
+});
+
+test('OPEND-7199: include stills-only edits but exclude mixed and audio-only edits', () => {
+  const { nodes } = BUILTIN_WORKFLOW_TEMPLATES.find(item => item.id === 'tpl-short-drama-9x16')!;
+  const director = nodes.find(n => n.type === 'director')!;
+  const image = nodes.find(n => n.type === 'image')!;
+  const audio = nodes.find(n => n.type === 'audio')!;
+  const editor = nodes.find(n => n.type === 'editor')!;
+  const shot = {
+    id: 'shot', index: 1, title: 'Shot', scene: '', visualPrompt: '', durationSec: 5,
+    imageNodeId: image.id, audioNodeId: audio.id,
+  };
+  const graph = [
+    { ...director, data: { ...director.data, scriptShots: [shot] } },
+    image, audio, editor, { ...image, id: 'old' },
+  ];
+  const branches = (...inputs: string[]) => getDirectorBranches(graph, [
+    ...[image.id, audio.id, 'old'].map(target => ({ id: target, source: director.id, target })),
+    ...inputs.map(source => ({ id: 'edit-' + source, source, target: editor.id })),
+  ])!;
+  assert.ok(branches(image.id).current.has(editor.id));
+  assert.ok(branches(image.id, audio.id).current.has(editor.id));
+  assert.ok(branches(image.id, 'old').other.has(editor.id));
+  assert.ok(branches(audio.id).other.has(editor.id));
 });

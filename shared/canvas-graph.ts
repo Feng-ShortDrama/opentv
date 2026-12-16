@@ -181,13 +181,18 @@ export function getDirectorBranches(nodes: CanvasNode[], edges: CanvasEdge[]) {
   if (!hasBindings && editors.length < 2) return;
   for (const editor of editors) {
     const sources = [...(incoming.get(editor.id) ?? [])];
-    if (sources.some(id => byId.get(id)?.type === 'video') && sources.every(id => current.has(id))) {
+    const hasVisual = sources.some(id => {
+      const type = byId.get(id)?.type;
+      return type === 'video' || type === 'image';
+    });
+    if (hasVisual && sources.every(id => current.has(id))) {
       current.add(editor.id);
     }
   }
   const other = new Set(nodes.filter(n => downstream.has(n.id) && !current.has(n.id) &&
     ['image', 'video', 'audio', 'editor'].includes(n.type)).map(n => n.id));
-  if (other.size) return { current, other };
+  // Even a single bound branch must not fall back to running the director again.
+  if (current.size || other.size) return { current, other };
 }
 
 export function findDownstreamNodeIds(

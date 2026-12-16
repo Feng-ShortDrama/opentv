@@ -102,7 +102,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const handleDownRef = useRef<{ x: number; y: number; dragged: boolean; side: 'left' | 'right' } | null>(null);
   const cleanupDragListenersRef = useRef<(() => void) | null>(null);
   const isZh = locale === 'zh-CN';
-  const branchLabel = directorBranches?.current.has(id)
+  const branchLabel = directorBranches?.other.size && directorBranches.current.has(id)
     ? (isZh ? '当前' : 'Current')
     : directorBranches?.other.has(id) ? (isZh ? '其他分支' : 'Other branch') : undefined;
   const title = branchLabel ? `${branchLabel} · ${displayLabel}` : displayLabel;
