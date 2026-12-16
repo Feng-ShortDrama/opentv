@@ -2301,7 +2301,7 @@ select optgroup {
 .otv-app:has(.otv-canvas-stage) > .otv-toast-stack {
   top: 180px;
   position-anchor: --otv-toast-stage;
-  top: max(calc(anchor(top) + var(--od-space-64)), calc(anchor(--otv-quick-edit bottom, 0px) + var(--od-space-8)));
+  top: max(calc(anchor(top) + var(--od-space-64)), calc(anchor(--otv-quick-edit bottom, 0px) + var(--od-space-8)), anchor(--otv-workflow-errors bottom, 0px));
 }
 
 /* On narrow screens the center of the window can fall inside the drawer. */
