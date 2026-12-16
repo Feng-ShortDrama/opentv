@@ -191,12 +191,15 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   // a different model's selection into an unlisted custom endpoint without confirmation.
   const prior = data.previousVoice;
   const inherited = prior && prior.voiceId === requested && (prior.model !== model?.id || prior.providerId !== model?.providerId);
-  const unlisted = !verified && !needsConfirmation && !inherited && !required && requested &&
-    !model?.capabilities?.voices?.length && (account || model?.providerKind === 'openai-compatible');
+  const unlisted = !verified && !needsConfirmation && !inherited && requested &&
+    !model?.capabilities?.voices?.length && (account || (!required && model?.providerKind === 'openai-compatible'));
   const voice = verified || (unlisted ? requested : undefined);
   const source = requested ? data.voiceSource === 'default' ? 'default' : 'selected' : voice ? 'default' : undefined;
-  const blocked = !voice && Boolean(requested || needsConfirmation || voices.length || required || account);
-  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification: !!unlisted && account } as const;
+  // A new account shot may have only a model ID while its individual schema is unavailable.
+  // Defer to dispatch without choosing a voice, never bypass an existing shot's confirmation.
+  const blocked = !voice && Boolean(requested || needsConfirmation || voices.length || required);
+  const pendingVerification = account && !blocked && (Boolean(unlisted) || !voice);
+  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification } as const;
 }
 
 // A shot keeps its own previous model and voice. Changing a model never consents to replacing a voice.

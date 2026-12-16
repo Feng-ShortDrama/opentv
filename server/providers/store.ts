@@ -3085,10 +3085,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         if (type === 'audio' && canonicalizeAudioRequest(context.mode, context.audioTrackKind) === 'text-to-speech') {
           const { model } = await service.resolveModel(rawModel || undefined, type, data.providerId, signal, context);
           const state = speechVoiceState(model, data);
-          // Partial account catalogs can still be verified against the individual schema at dispatch.
-          const canCheckSchema = model.providerKind === 'opendesign-account' && !model.capabilities?.voices?.length &&
-            !state.needsConfirmation;
-          if (state.blocked && !canCheckSchema) {
+          if (state.blocked) {
             throw new ModelUnavailableError(model.id, `${data.label || id}: choose a supported voice for this shot. 请为本镜选择可用音色。`);
           }
           continue;

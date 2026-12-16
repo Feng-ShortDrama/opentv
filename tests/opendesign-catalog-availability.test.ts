@@ -381,6 +381,46 @@ test('OPEND-7130: incomplete speech rows use the individual schema and preserve 
   assert.equal(audio.length, 1);
 });
 
+test('OPEND-7130: an empty account catalog defers a new shot to the schema without replacing historical voices', async t => {
+  const { state, signIn, audio, providers } = await createCatalogFixture(t);
+  const model = 'elevenlabs-v3';
+  state.mediaModels = [{ model, kind: 'audio_speech' }];
+  state.speechSchemaStatus = 503;
+  await signIn();
+  const [partial] = await providers.listModels({ providerId: 'opendesign-account', modality: 'audio' });
+  const fresh = speechVoiceState(partial, {});
+  assert.equal(fresh.blocked, false);
+  assert.equal(fresh.pendingVerification, true);
+  assert.equal(fresh.voice, undefined);
+  assert.deepEqual(reconcileNodeParamsForModel('audio', {}, partial), {});
+  const required = { ...partial, capabilities: { voiceRequired: true } };
+  assert.equal(speechVoiceState(required, {}).blocked, true);
+  assert.equal(speechVoiceState(required, { voiceId: ' el1 ' }).pendingVerification, true);
+  const target: CanvasNode = {
+    id: 'speech', type: 'audio', position: { x: 0, y: 0 },
+    data: { label: 'Voice', nodeType: 'audio', status: 'idle', mode: 'text-to-speech',
+      model: partial.id, providerId: partial.providerId, prompt: '对白' },
+  };
+  const adapter = createWorkflowProviderAdapter(providers);
+  await adapter.validateMediaBindings([target]);
+  const previousVoice = { model: 'opendesign:old', providerId: partial.providerId, voiceId: 'old', source: 'selected' } as const;
+  for (const history of [
+    { voiceSource: 'unconfirmed' as const },
+    { takeHistory: [{ id: 'take', prompt: '对白', createdAt: '2026-01-01' }] },
+    { voiceId: 'old', previousVoice },
+  ]) {
+    const data = { ...target.data, ...history };
+    assert.equal(speechVoiceState(partial, data).blocked, true);
+    await assert.rejects(adapter.validateMediaBindings([{ ...target, data }]), ModelUnavailableError);
+  }
+  await assert.rejects(generateOpenDesignAudio({ model, prompt: '对白' }), /voice schema unavailable/);
+  state.speechSchemaStatus = 200;
+  await assert.rejects(generateOpenDesignAudio({ model, prompt: '对白' }), /no supported voice/);
+  assert.equal(audio.length, 0);
+  await generateOpenDesignAudio({ model, prompt: '对白', voice: ' el1 ' });
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el1']);
+});
+
 test('OPEND-7130: a default alone is not an exhaustive voice list', async t => {
   const { state, signIn, audio, providers } = await createCatalogFixture(t);
   const model = 'elevenlabs-v3';
