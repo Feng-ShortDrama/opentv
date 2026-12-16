@@ -8,6 +8,7 @@ export type LocalH3RecommendationCode =
   | 'apple_comfyui_running'
   | 'apple_sglang_running'
   | 'apple_freevideo_running'
+  | 'apple_h3c_os_unsupported'
   | 'apple_h3c_ready'
   | 'apple_h3c_low_disk'
   | 'apple_h3c_recommended'

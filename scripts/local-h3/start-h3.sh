@@ -122,26 +122,6 @@ fi
 # 3. Launch installed FreeVideo or ComfyUI server (Linux headless)
 LAUNCHED_ENGINE="freevideo"
 
-# When invoked by the sidecar, keep the launcher alive as the group leader.
-# A standalone invocation still returns once registration completes.
-engine_pid=""
-launch_engine() {
-  local workdir="$1"
-  shift
-  (cd "$workdir" && exec nohup "$@" >>"$ENGINE_LOG" 2>&1) &
-  engine_pid=$!
-}
-
-launch_app() {
-  if [[ "${OPENTV_MANAGED_H3:-}" == 1 ]]; then
-    local executable
-    executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist")"
-    launch_engine "$1/Contents/MacOS" "./$executable"
-  else
-    open "$1"
-  fi
-}
-
 launch_python_server() {
   local workdir="$1"
   local py_bin="python3"
@@ -152,9 +132,9 @@ launch_python_server() {
   fi
 
   if [[ -x "${workdir}/start.sh" ]]; then
-    launch_engine "$workdir" bash ./start.sh
+    (cd "$workdir" && nohup bash ./start.sh >>"$ENGINE_LOG" 2>&1 &)
   elif [[ -f "${workdir}/main.py" ]]; then
-    launch_engine "$workdir" "$py_bin" main.py --listen 127.0.0.1 --port "$PORT"
+    (cd "$workdir" && nohup "$py_bin" main.py --listen 127.0.0.1 --port "$PORT" >>"$ENGINE_LOG" 2>&1 &)
   else
     return 1
   fi
@@ -181,7 +161,7 @@ elif [[ "$PLATFORM" == "Darwin" && ( -d "/Applications/FreeVideo.app" || -d "${H
   [[ -d "${HOME}/Applications/FreeVideo.app" ]] && APP_PATH="${HOME}/Applications/FreeVideo.app"
   [[ -d "${INSTALL_DIR}/FreeVideo.app" ]] && APP_PATH="${INSTALL_DIR}/FreeVideo.app"
   log "Launching ${APP_PATH}..."
-  launch_app "$APP_PATH"
+  open "$APP_PATH"
 elif [[ -d "${INSTALL_DIR}/FreeVideo" ]]; then
   LAUNCHED_ENGINE="freevideo"
   log "Starting FreeVideo from ${INSTALL_DIR}/FreeVideo (logs: ${ENGINE_LOG})..."
@@ -190,9 +170,9 @@ else
   log "No local MiniMax H3 runtime installed yet. Running setup-h3.sh first..."
   bash "$SCRIPT_DIR/setup-h3.sh" --mirror "$MIRROR" --engine "$ENGINE" --dir "$INSTALL_DIR" --port "$PORT"
   if [[ "$PLATFORM" == "Darwin" && -d "/Applications/FreeVideo.app" ]]; then
-    launch_app "/Applications/FreeVideo.app"
+    open "/Applications/FreeVideo.app"
   elif [[ "$PLATFORM" == "Darwin" && -d "${HOME}/Applications/FreeVideo.app" ]]; then
-    launch_app "${HOME}/Applications/FreeVideo.app"
+    open "${HOME}/Applications/FreeVideo.app"
   elif [[ -d "${INSTALL_DIR}/FreeVideo" ]]; then
     launch_python_server "${INSTALL_DIR}/FreeVideo"
   fi
@@ -211,12 +191,6 @@ done
 
 # 5. Register provider regardless so OpenTV knows the configured endpoint
 node "$SCRIPT_DIR/register-h3.mjs" --base-url "http://127.0.0.1:${PORT}" --engine "$LAUNCHED_ENGINE"
-
-if [[ "${OPENTV_MANAGED_H3:-}" == 1 && -n "$engine_pid" ]]; then
-  log "OpenTV supervising engine"
-  wait "$engine_pid"
-  exit $?
-fi
 
 if [[ "$READY" -eq 1 ]]; then
   print_ready_banner "$LAUNCHED_ENGINE" "http://127.0.0.1:${PORT}"

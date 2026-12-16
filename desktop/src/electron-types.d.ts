@@ -42,6 +42,7 @@ declare module 'electron' {
       executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
+      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string }) => void): void;
       on(event: 'will-prevent-unload', listener: (event: { preventDefault(): void }) => void): void;
       on(event: 'will-navigate', listener: (event: { url: string; preventDefault(): void }) => void): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
@@ -156,7 +157,7 @@ declare module 'electron' {
   }
 
   export const powerMonitor: {
-    on(event: 'resume', listener: () => void): void;
+    on(event: 'resume' | 'shutdown', listener: () => void): void;
     removeListener(event: 'resume', listener: () => void): void;
   };
 

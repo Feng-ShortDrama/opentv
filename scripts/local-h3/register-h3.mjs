@@ -16,8 +16,11 @@
  *     [--json]
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
+import { resolveOpenTvConfigPath } from '../../server/config-path.ts';
+import { withProviderConfigLock } from '../../server/providers/config-lock.ts';
+import { renameWithRetry } from '../../server/rename-with-retry.ts';
 import path from 'node:path';
 
 const VALID_ENGINES = new Set(['freevideo', 'comfyui', 'sglang', 'h3c']);
@@ -71,15 +74,10 @@ function parseArgs(argv) {
     }
   }
 
-  const resolvedConfigPath =
-    configPath ||
-    process.env.OPENTV_CONFIG_PATH?.trim() ||
-    path.join(os.homedir(), '.opentv', 'config.json');
-
   return {
     baseUrl,
     engine,
-    configPath: resolvedConfigPath,
+    configPath: configPath || resolveOpenTvConfigPath(),
     h3cBin,
     h3cModelDir,
     name: name || 'Local MiniMax H3 (Free)',
@@ -94,9 +92,7 @@ function buildNotes({ engine, h3cBin, h3cModelDir }) {
   return parts.join('; ');
 }
 
-function main() {
-  const opts = parseArgs(process.argv.slice(2));
-
+async function register(opts, assertLocked) {
   let current = {};
   if (existsSync(opts.configPath)) {
     const raw = readFileSync(opts.configPath, 'utf8').trim();
@@ -104,7 +100,7 @@ function main() {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         current = parsed;
-      }
+      } else throw new Error('Invalid configuration');
     }
   }
 
@@ -136,13 +132,17 @@ function main() {
     providers: existingProviders,
   };
 
-  mkdirSync(path.dirname(opts.configPath), { recursive: true });
   const tmpPath = `${opts.configPath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(nextConfig, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmpPath, opts.configPath);
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(nextConfig, null, 2)}\n`, { mode: 0o600 });
+    await renameWithRetry(tmpPath, opts.configPath, { assertLocked });
+  } finally {
+    await rm(tmpPath, { force: true });
+  }
 
   if (opts.json) {
-    process.stdout.write(`${JSON.stringify({ ok: true, configPath: opts.configPath, provider: updatedProvider }, null, 2)}\n`);
+    const { apiKey: _key, ...provider } = updatedProvider;
+    process.stdout.write(`${JSON.stringify({ ok: true, configPath: opts.configPath, provider }, null, 2)}\n`);
   } else {
     console.log(`Registered ${updatedProvider.name} (${opts.engine}) -> ${opts.baseUrl}`);
     console.log(`Config updated: ${opts.configPath}`);
@@ -150,7 +150,8 @@ function main() {
 }
 
 try {
-  main();
+  const opts = parseArgs(process.argv.slice(2));
+  await withProviderConfigLock(opts.configPath, (guard) => register(opts, guard));
 } catch (err) {
   console.error(`register-h3 failed: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
