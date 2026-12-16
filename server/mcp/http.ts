@@ -1,3 +1,4 @@
+import { mediaType, trustedSource, type Peer } from '../request-guard.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -583,64 +584,6 @@ function createSession(): HttpSessionRecord {
   return session;
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
-}
-
-function parseHostnameFromHostHeader(hostHeader: string): string | null {
-  const trimmed = hostHeader.trim();
-  if (!trimmed) return null;
-  try {
-    return new URL(`http://${trimmed}`).hostname;
-  } catch {
-    return null;
-  }
-}
-
-export function validateLoopbackRequest(req: Request): {
-  ok: true;
-  allowedOrigin?: string;
-} | {
-  ok: false;
-  error: string;
-} {
-  const hostHeader = req.headers.get('host')?.trim();
-  if (hostHeader) {
-    const hostname = parseHostnameFromHostHeader(hostHeader);
-    if (!hostname || !isLoopbackHostname(hostname)) {
-      return { ok: false, error: 'Forbidden: non-loopback Host header' };
-    }
-  } else {
-    try {
-      const urlHostname = new URL(req.url).hostname;
-      if (!isLoopbackHostname(urlHostname)) {
-        return { ok: false, error: 'Forbidden: non-loopback request host' };
-      }
-    } catch {
-      return { ok: false, error: 'Forbidden: invalid request URL' };
-    }
-  }
-
-  const originHeader = req.headers.get('origin')?.trim();
-  if (originHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      if (
-        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-        !isLoopbackHostname(parsed.hostname)
-      ) {
-        return { ok: false, error: 'Forbidden: non-loopback Origin header' };
-      }
-      return { ok: true, allowedOrigin: parsed.origin };
-    } catch {
-      return { ok: false, error: 'Forbidden: invalid Origin header' };
-    }
-  }
-
-  return { ok: true };
-}
-
 function corsHeaders(
   allowedOrigin?: string,
   extra: Record<string, string> = {},
@@ -795,6 +738,7 @@ async function handleJsonRpcMessage(
 export async function handleMcpHttp(
   req: Request,
   serverDeps: {
+    peer?: Peer;
     eventsShutdown?: AbortSignal;
     store: ProjectStore;
     canAccessProject?: McpDeps['canAccessProject'];
@@ -808,17 +752,14 @@ export async function handleMcpHttp(
     tracker?: OpenTvTracker;
   },
 ): Promise<Response> {
-  const originCheck = validateLoopbackRequest(req);
-  if (!originCheck.ok) {
-    return new Response(JSON.stringify({ error: originCheck.error }), {
-      status: 403,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      },
-    });
+  // This endpoint serves local agents even when Studio uses hosted REST routes.
+  if (!trustedSource(req, serverDeps.peer, false)) {
+    return Response.json({ error: 'Forbidden request source' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
   }
-  const allowedOrigin = originCheck.allowedOrigin;
+  const allowedOrigin = req.headers.get('origin') ?? undefined;
+  if (req.method === 'POST' && mediaType(req) !== 'application/json') {
+    return jsonResponse(415, { error: 'Content-Type must be application/json' }, allowedOrigin);
+  }
 
   if (req.method === 'OPTIONS') {
     return new Response(null, {
