@@ -9,10 +9,11 @@ on:
         default: prod
         options: [prod, test]
       mac_arm64_runner:
-        description: GitHub-hosted runner for the Apple silicon build
+        description: Apple silicon runner (select macos-15 or macos-26 for GitHub-hosted runners)
         type: choice
-        default: macos-15
+        default: blacksmith-6vcpu-macos-15
         options:
+          - blacksmith-6vcpu-macos-15
           - macos-15
           - macos-26
       include_linux:
@@ -79,9 +80,14 @@ jobs:
             if (!["none", "ssign"].includes(signer)) {
               throw new Error("WINDOWS_SIGNER must be none or ssign.");
             }
+            const macHost = process.env.MAC_ARM64_RUNNER;
+            if (!["blacksmith-6vcpu-macos-15", "macos-15", "macos-26"].includes(macHost)) {
+              throw new Error("Unsupported Apple silicon runner.");
+            }
+            // Keep artifact names and prewarmed R2 keys tied to the OS image.
             const include = [
               { runner: "windows-2025", arch: "x64", certum: signer === "ssign" },
-              { runner: process.env.MAC_ARM64_RUNNER === "macos-26" ? "macos-26" : "macos-15", arch: "arm64" },
+              { runner: macHost === "macos-26" ? "macos-26" : "macos-15", host: macHost, arch: "arm64" },
             ];
             if (process.env.INCLUDE_MAC_X64 === "true") {
               include.push({ runner: "macos-15-intel", arch: "x64" });
@@ -94,7 +100,7 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   package:
-    name: package (${{ matrix.runner }}, ${{ matrix.arch }})
+    name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
     environment: >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
@@ -105,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.host || matrix.runner }}
     timeout-minutes: 90
     env:
       OPENTV_API_ENV: ${{ inputs.api_env }}
@@ -428,6 +434,7 @@ jobs:
           fi
       - name: Verify signed macOS app
         if: runner.os == 'macOS' && inputs.sign
+        shell: bash
         working-directory: desktop
         env:
           NOTARIZE: ${{ inputs.notarize }}
@@ -440,10 +447,19 @@ jobs:
           [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "OpenDesign TV" ]]
           test -x "$app/Contents/MacOS/OpenTV"
           test -x "$app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
+          server="$app/Contents/Resources/app-server"
+          for binary in "$app/Contents/MacOS/OpenTV" "$server/connector/vela" "$server/media/ffmpeg" "$server/media/ffprobe"; do
+            lipo "$binary" -verify_arch "$(uname -m)"
+          done
+          for binary in "$server/media/ffmpeg" "$server/media/ffprobe"; do
+            xcrun vtool -show-build "$binary" | grep -E '^[[:space:]]*minos[[:space:]]+12\.0$'
+          done
           node scripts/smoke-sidecar.cjs "$app"
           codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
+            spctl --assess --type execute -vv "$app" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.log"
+            grep -Fx 'source=Notarized Developer ID' "$RUNNER_TEMP/gatekeeper.log"
             codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' release/*.dmg
             ls -l release/*.dmg release/*.zip
           else
