@@ -509,7 +509,7 @@ export async function createServer(
     const media = await getMediaToolStatus();
     return c.json({
       ok: true,
-      version: '0.1.0',
+      version: '0.1.1',
       projectsDir: store.projectsRoot,
       ...media,
     });
