@@ -31,6 +31,20 @@ export function shouldShowWorkflowNodes(previewNodeCount: number): boolean {
   return previewNodeCount > 0;
 }
 
+export function filterVisibleCategories<T extends { id: string }>(
+  categories: readonly T[],
+  items: readonly { category: string }[],
+  activeCategory: string,
+): T[] {
+  const populated = new Set<string>();
+  for (const item of items) {
+    if (item.category) populated.add(item.category);
+  }
+  return categories.filter(
+    (cat) => cat.id === 'recommended' || cat.id === activeCategory || populated.has(cat.id),
+  );
+}
+
 export function normalizeCreationPrompt(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
