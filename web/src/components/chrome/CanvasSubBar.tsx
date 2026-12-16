@@ -36,7 +36,8 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { RenameCanvasDialog } from './RenameCanvasDialog';
-import './canvas-subbar.css';
+import { LazyStyle } from '../common/LazyStyle';
+import canvasSubbarCss from './canvas-subbar.css?inline';
 
 interface PendingCanvasDelete {
   projectId: string;
@@ -204,6 +205,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       data-popover-open={anyPopoverOpen ? 'true' : undefined}
     >
       <div className="otv-row2-inner">
+      <LazyStyle id="canvas-subbar" css={canvasSubbarCss} />
       <div className="otv-row2-left">
         {!hostChrome && (
         <div

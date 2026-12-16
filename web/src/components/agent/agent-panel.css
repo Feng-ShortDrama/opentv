@@ -160,6 +160,7 @@
 /* ==================== EMPTY STATE ==================== */
 
 .otv-agent-empty-title {
+  margin-left: var(--od-space-8);
   font-size: var(--od-text-md);
   font-weight: 600;
   color: var(--otv-text-1);
@@ -207,17 +208,17 @@
   flex: 1 1 auto;
 }
 
-.otv-agent-prompt-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--otv-text-3);
+.otv-agent-prompt-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--otv-text-3);
   flex-shrink: 0;
-  transition: color 120ms ease;
+  transition: background 120ms ease;
 }
 
-.otv-agent-prompt-card:hover .otv-agent-prompt-icon {
-  color: var(--otv-text-1);
+.otv-agent-prompt-card:hover .otv-agent-prompt-dot {
+  background: var(--otv-text-1);
 }
 
 .otv-agent-prompt-title {

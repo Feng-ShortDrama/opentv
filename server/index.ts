@@ -15,7 +15,8 @@ import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { createDiagnosticsZip } from './diagnostics.ts';
-import { optimizeNodePrompt } from './prompt-optimizer.ts';
+import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
+import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
@@ -29,10 +30,12 @@ import type {
   CanvasDocument,
   CanvasNode,
   EditorTimelineState,
+  ImportedBlockedNode,
   LocalAgentInfo,
   MaterialCategory,
   ModelModality,
   NodeType,
+  ProjectExportOptions,
   ProjectMetadata,
   ProviderSaveInput,
   ProviderTestInput,
@@ -98,7 +101,7 @@ import {
   ProjectStore,
   clientProject,
 } from './projects/store.ts';
-import { normalizeCanvasMedia } from './projects/account-models.ts';
+import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
@@ -502,6 +505,14 @@ export async function createServer(
     });
   });
 
+  api.get('/github-stars', async (c) => {
+    const data = await readGithubStars();
+    if (!data) {
+      return c.json({ repository: OPENTV_STARS_REPOSITORY, stars: null, available: false });
+    }
+    return c.json(data);
+  });
+
   api.get('/tracking/config', (c) => {
     return c.json(tracker.getBrowserRuntimeConfig(), 200, {
       'Cache-Control': 'no-store',
@@ -743,7 +754,17 @@ export async function createServer(
         aspectRatio: result.project.aspectRatio,
         ctx,
       });
-      return result;
+      let blockedNodes: ImportedBlockedNode[] | undefined;
+      try {
+        const graphModels = await loadGraphModels(providers, result.canvas.nodes.map((n) => n.data));
+        const report = graphModels?.report(result.canvas.nodes);
+        if (report?.blockedNodes?.length) {
+          blockedNodes = report.blockedNodes;
+        }
+      } catch {
+        // Non-fatal: import must still succeed if provider catalog check fails
+      }
+      return { ...result, ...(blockedNodes ? { blockedNodes } : {}) };
     }, 201);
   });
 
@@ -828,6 +849,28 @@ export async function createServer(
     return c.json(result);
   });
 
+  api.post('/prompt/translate', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      prompt?: string;
+      nodeType?: NodeType;
+      targetLang?: 'zh' | 'en';
+    };
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      return c.json({ error: 'Prompt is required' }, 400);
+    }
+    const result = await translateNodePrompt(
+      createWorkflowProviderAdapter(providers),
+      {
+        prompt,
+        nodeType: body.nodeType,
+        targetLang: body.targetLang === 'zh' || body.targetLang === 'en' ? body.targetLang : undefined,
+      },
+      c.req.raw.signal,
+    );
+    return c.json(result);
+  });
+
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -874,16 +917,32 @@ export async function createServer(
       return c.json({ error: 'Submit exports with POST' }, 405, { Allow: 'POST' });
     }
     const projectId = c.req.param('id');
+    const body = c.req.method === 'POST'
+      ? ((await c.req.json().catch(() => ({}))) as { mode?: unknown; includeSessions?: unknown })
+      : {};
+    const rawMode = body.mode ?? c.req.query('mode');
+    const rawIncludeSessions = body.includeSessions ?? c.req.query('includeSessions');
+    const exportOpts: ProjectExportOptions = {};
+    if (rawMode === 'lightweight' || rawMode === 'full') {
+      exportOpts.mode = rawMode;
+    }
+    if (typeof rawIncludeSessions === 'boolean') {
+      exportOpts.includeSessions = rawIncludeSessions;
+    } else if (rawIncludeSessions === '0' || rawIncludeSessions === 'false') {
+      exportOpts.includeSessions = false;
+    } else if (rawIncludeSessions === '1' || rawIncludeSessions === 'true') {
+      exportOpts.includeSessions = true;
+    }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'));
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
-          const { buffer, filename } = await exportProjectZip(store, projectId);
+          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts);
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',

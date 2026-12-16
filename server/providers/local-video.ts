@@ -10,7 +10,9 @@ import type {
   LocalH3DoctorReport,
   ModelDescriptor,
   ProviderConfig,
+  ProviderTestResult,
 } from '../../shared/types.ts';
+import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -237,7 +239,7 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
 
 export async function testLocalVideoConnection(
   provider: ProviderConfig,
-): Promise<{ ok: boolean; message: string; modelCount?: number; latencyMs: number }> {
+): Promise<ProviderTestResult> {
   const startedAt = Date.now();
   const engine = detectLocalVideoEngine(provider);
   const modelCount = listLocalVideoModels(provider).length;
@@ -253,7 +255,7 @@ export async function testLocalVideoConnection(
         if (execErr?.code === 'ENOENT' || (!execErr?.stdout && !execErr?.stderr)) {
           return {
             ok: false,
-            message: `h3.c binary not runnable at "${bin}". Run setup-h3.sh --engine h3c first.`,
+            message: 'h3.c binary not runnable. Run setup-h3.sh --engine h3c first.',
             latencyMs: Date.now() - startedAt,
           };
         }
@@ -262,14 +264,16 @@ export async function testLocalVideoConnection(
       return {
         ok: true,
         message: weightsPresent
-          ? `h3.c ready (${bin}, weights: ${modelDir})`
-          : `h3.c binary ready (${bin}), model directory not found yet (${modelDir})`,
+          ? 'h3.c ready'
+          : 'h3.c binary ready, model directory not found yet.',
         modelCount,
         latencyMs: Date.now() - startedAt,
       };
     }
 
     const baseUrl = cleanHttpBaseUrl(provider.baseUrl);
+    const safeTarget = extractSafeEndpointTarget(baseUrl);
+    const targetSuffix = safeTarget ? ` (${safeTarget})` : '';
     if (engine === 'sglang') {
       const modelsUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`;
       const res = await fetch(modelsUrl, {
@@ -280,7 +284,7 @@ export async function testLocalVideoConnection(
       if (!res.ok) {
         return {
           ok: false,
-          message: `SGLang endpoint returned HTTP ${res.status} (${modelsUrl})`,
+          message: `SGLang endpoint returned HTTP ${res.status}${targetSuffix}`,
           latencyMs: Date.now() - startedAt,
         };
       }
@@ -306,7 +310,7 @@ export async function testLocalVideoConnection(
     if (!res.ok) {
       return {
         ok: false,
-        message: `${engine} endpoint returned HTTP ${res.status} (${baseUrl}/system_stats)`,
+        message: `${engine} endpoint returned HTTP ${res.status}${targetSuffix}`,
         latencyMs: Date.now() - startedAt,
       };
     }
@@ -324,11 +328,12 @@ export async function testLocalVideoConnection(
       latencyMs: Date.now() - startedAt,
     };
   } catch (err) {
-    return {
-      ok: false,
-      message: err instanceof Error ? err.message : String(err),
+    return buildProviderConnectionFailure(err, {
+      providerKind: 'local-video',
+      baseUrl: cleanHttpBaseUrl(provider.baseUrl),
+      apiKey: provider.apiKey,
       latencyMs: Date.now() - startedAt,
-    };
+    });
   }
 }
 

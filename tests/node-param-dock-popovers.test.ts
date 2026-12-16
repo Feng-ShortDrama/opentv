@@ -427,7 +427,8 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
           const count = '.otv-dock-char-count';
           await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '588', {}, count);
           await page.$eval('.otv-dock-prompt-input', editor => {
-            const text = editor.firstChild!;
+            const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+            const text = walker.nextNode() ?? editor.firstChild!;
             window.getSelection()!.setBaseAndExtent(text, 0, text, 80);
           });
           await page.waitForFunction(sel => document.querySelector(sel)?.textContent === '80/588', {}, count);
