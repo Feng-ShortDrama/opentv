@@ -1,24 +1,22 @@
 import React from 'react';
-import {
-  BookOpen,
-  Building2,
-  Camera,
-  Check,
-  Clock,
-  Clapperboard,
-  Film,
-  Globe,
-  Grid2x2,
-  Grid3x3,
-  LayoutGrid,
-  Package,
-  ScanFace,
-  Sparkles,
-  Sun,
-  User,
-  UserSquare2,
-  X,
-} from 'lucide-react';
+import RiArchiveLine from 'open-design-ui/icons/archive-line';
+import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
+import RiBuilding2Line from 'open-design-ui/icons/building-2-line';
+import RiCameraLine from 'open-design-ui/icons/camera-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFocus3Line from 'open-design-ui/icons/focus-3-line';
+import RiGlobeLine from 'open-design-ui/icons/globe-line';
+import RiGridLine from 'open-design-ui/icons/grid-line';
+import RiLayout2Line from 'open-design-ui/icons/layout-2-line';
+import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiSunLine from 'open-design-ui/icons/sun-line';
+import RiTimeLine from 'open-design-ui/icons/time-line';
+import RiUser3Line from 'open-design-ui/icons/user-3-line';
+import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import {
   IMAGE_SCENARIO_PRESETS,
@@ -30,36 +28,36 @@ import {
 function renderScenarioIcon(icon: ImageScenarioIconKey): React.ReactNode {
   switch (icon) {
     case 'storyboard-blocking':
-      return <Clapperboard size={14} aria-hidden="true" />;
+      return <RiClapperboardLine size={14} aria-hidden="true" />;
     case 'storyboard':
-      return <BookOpen size={14} aria-hidden="true" />;
+      return <RiBookOpenLine size={14} aria-hidden="true" />;
     case 'grid-25':
-      return <Grid3x3 size={14} aria-hidden="true" />;
+      return <RiGridLine size={14} aria-hidden="true" />;
     case 'grid-4':
-      return <Grid2x2 size={14} aria-hidden="true" />;
+      return <RiLayout2Line size={14} aria-hidden="true" />;
     case 'clock-3':
     case 'clock-5':
-      return <Clock size={14} aria-hidden="true" />;
+      return <RiTimeLine size={14} aria-hidden="true" />;
     case 'portrait-texture':
-      return <UserSquare2 size={14} aria-hidden="true" />;
+      return <RiUser3Line size={14} aria-hidden="true" />;
     case 'cinema-lighting':
-      return <Sun size={14} aria-hidden="true" />;
+      return <RiSunLine size={14} aria-hidden="true" />;
     case 'panorama-720':
-      return <Globe size={14} aria-hidden="true" />;
+      return <RiGlobeLine size={14} aria-hidden="true" />;
     case 'grid-9':
-      return <LayoutGrid size={14} aria-hidden="true" />;
+      return <RiLayoutGridLine size={14} aria-hidden="true" />;
     case 'char-3view':
-      return <Camera size={14} aria-hidden="true" />;
+      return <RiCameraLine size={14} aria-hidden="true" />;
     case 'face-3view':
-      return <ScanFace size={14} aria-hidden="true" />;
+      return <RiFocus3Line size={14} aria-hidden="true" />;
     case 'char-sheet':
-      return <User size={14} aria-hidden="true" />;
+      return <RiUserLine size={14} aria-hidden="true" />;
     case 'scene-sheet':
-      return <Building2 size={14} aria-hidden="true" />;
+      return <RiBuilding2Line size={14} aria-hidden="true" />;
     case 'product-sheet':
-      return <Package size={14} aria-hidden="true" />;
+      return <RiArchiveLine size={14} aria-hidden="true" />;
     default:
-      return <Film size={14} aria-hidden="true" />;
+      return <RiFilmLine size={14} aria-hidden="true" />;
   }
 }
 
@@ -103,7 +101,7 @@ export const DockImageScenarioPopover: React.FC<DockImageScenarioPopoverProps> =
                 <span className="otv-scenario-item-label">
                   {isZh ? item.labelZh : item.labelEn}
                 </span>
-                {active && <Check size={12} className="otv-scenario-item-check" aria-hidden="true" />}
+                {active && <RiCheckLine size={12} className="otv-scenario-item-check" aria-hidden="true" />}
               </Button>
             );
           })}
@@ -117,7 +115,7 @@ export const DockImageScenarioPopover: React.FC<DockImageScenarioPopoverProps> =
       {selectedScenarioId && (
         <div className="otv-scenario-active-bar">
           <span className="otv-scenario-active-hint">
-            <Sparkles size={11} aria-hidden="true" />
+            <RiSparkling2Line size={11} aria-hidden="true" />
             <span>{isZh ? '已启用专业出图模式' : 'Scenario preset active'}</span>
           </span>
           <Button
@@ -127,7 +125,7 @@ export const DockImageScenarioPopover: React.FC<DockImageScenarioPopoverProps> =
             className="otv-scenario-clear-btn"
             onClick={() => onSelectScenario(null)}
           >
-            <X size={11} aria-hidden="true" />
+            <RiCloseLine size={11} aria-hidden="true" />
             <span>{isZh ? '清除' : 'Clear'}</span>
           </Button>
         </div>

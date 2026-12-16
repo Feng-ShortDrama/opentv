@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
+import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import type { UniversalQuickSpawnItem } from '@shared/canvas-ports';
@@ -208,6 +210,11 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
     >
       <div className="otv-quick-connect-header">
         <span className="otv-quick-connect-title" title={headerTitle}>
+          {direction === 'downstream' ? (
+            <RiArrowRightLine size={12} aria-hidden="true" />
+          ) : (
+            <RiArrowLeftLine size={12} aria-hidden="true" />
+          )}
           <span className="otv-quick-connect-title-text">{headerTitle}</span>
         </span>
       </div>
@@ -265,7 +272,7 @@ export const QuickConnectMenu: React.FC<QuickConnectMenuProps> = ({
                   </span>
                 )}
                 {opt.nodeType === 'script' && (
-                  <ChevronRight size={13} className="otv-quick-connect-chevron" aria-hidden="true" />
+                  <RiArrowRightSLine size={13} className="otv-quick-connect-chevron" aria-hidden="true" />
                 )}
               </Button>
             );

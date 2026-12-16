@@ -1,7 +1,8 @@
 import { use, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { Dialog } from '@base-ui/react/dialog';
-import { AlertTriangle, X } from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button, type ButtonVariant } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -136,7 +137,7 @@ export function ConfirmDialog({
           >
             <div className="otv-modal-header">
               <div className="otv-confirm-header-title">
-                <AlertTriangle
+                <RiAlertLine
                   size={16}
                   className="otv-confirm-icon-danger"
                   aria-hidden="true"
@@ -149,7 +150,7 @@ export function ConfirmDialog({
                 size="xs"
                 disabled={loading}
                 aria-label={closeLabel}
-                icon={<X size={16} aria-hidden="true" />}
+                icon={<RiCloseLine size={16} aria-hidden="true" />}
                 onClick={onCancel}
                 data-testid={`${testId}-close`}
               />

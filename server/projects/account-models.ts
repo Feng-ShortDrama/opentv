@@ -158,6 +158,12 @@ export async function loadGraphModels(
           candidates[0]);
     if (!target) return;
     Object.assign(data, { model: target.id, providerId: target.providerId });
+    if (!match && target.id !== requested && typeof data.label === 'string' && data.label.trim()) {
+      const suffixRe = /\s*[·・-]\s*(?:MiniMax\s+H3(?:\s*Dev)?|H3(?:\s*Dev)?|HappyWan|Magi-?2|Seedance(?:\s*2\.5(?:\s*Flash)?)?|Nano\s*Banana\s*\d?)$/i;
+      if (suffixRe.test(data.label)) {
+        data.label = data.label.replace(suffixRe, ` · ${target.displayName}`);
+      }
+    }
     if (type === 'audio' && target.categories.includes('TEXT-TO-SPEECH') && !getSpeechVoices(target).length) return;
     Object.assign(data, reconcileNodeParamsForModel(type, data, target));
   }
@@ -178,6 +184,11 @@ export async function loadGraphModels(
       if (request) {
         const media = select(type, request);
         if (!isModelAvailable(media.entry)) {
+          // For signed-in OpenDesign accounts with a bare (provider-less) template image/video model,
+          // let unresolved preset/template models fall through to the OpenDesign catalog guidance below.
+          if (account && type !== 'audio' && !request.providerId && !request.prefix) {
+            // fall through to account catalog reporting
+          } else {
           const targetProviderId = media.providerId ?? request.providerId;
           const targetProvider = targetProviderId
             ? providers.find(provider => provider.id === targetProviderId)
@@ -201,14 +212,19 @@ export async function loadGraphModels(
                   ? `${targetProvider.name} is disabled. 请在模型供应商设置中启用 ${targetProvider.name}。`
                   : missingMediaModel(media.providerId, type, media.model),
           });
+          continue;
+          }
         } else if (type === 'audio' && media.entry) {
           checkVoice(id, data, media.entry);
+          continue;
         } else if (type === 'image' && media.entry?.providerKind === 'openai-compatible') {
           const baseUrl = providers.find(provider => provider.id === media.providerId)?.baseUrl ?? '';
           const { error } = compatibleImageSpec(media.entry.providerId, baseUrl, media.entry, data);
           if (error) blockedNodes.push({ nodeId: id, label: data.label, modality: type, reason: error });
+          continue;
+        } else {
+          continue;
         }
-        continue;
       }
       const modality = accountModality(type, data);
       if (!modality) continue;
@@ -266,7 +282,33 @@ export async function loadGraphModels(
       }
       if (!account) continue;
       const missing = missingAccountRequirement(modality, data, models, providers);
-      if (!missing) continue;
+      if (!missing) {
+        if (requestedModel && !requestedModel.startsWith('opendesign:')) {
+          const candidates = accountCandidates(models, modality, data);
+          if (
+            !matchAccountPreset(requestedModel, modality, candidates, data.mode) &&
+            !providers.some(
+              (p) =>
+                p.enabled &&
+                p.kind === 'openai-compatible' &&
+                Boolean(p.baseUrl?.trim()) &&
+                (!requiresCompatibleKey(p.id, p.baseUrl ?? '') || Boolean(p.hasApiKey)),
+            )
+          ) {
+            const suggestionsEn = candidates.slice(0, 3).map((m) => `${m.displayName} (${m.id})`).join(', ');
+            const suggestionsZh = candidates.slice(0, 3).map((m) => `${m.displayName} (${m.id})`).join('、');
+            blockedNodes.push({
+              nodeId: id,
+              label: data.label,
+              modality,
+              reason: candidates.length
+                ? `Model "${requestedModel}" is not available in the current OpenDesign workspace catalog (available: ${suggestionsEn}). Switch to an available OpenDesign model or configure an AtlasCloud API key in Settings. 当前 OpenDesign 账号目录不含模型「${requestedModel}」且尚未配置 AtlasCloud API Key，请切换为可用模型（如 ${suggestionsZh}）或前往设置配置 AtlasCloud 密钥。`
+                : missingAccountModelMessage(modality, false),
+            });
+          }
+        }
+        continue;
+      }
       const warning = warnings.find(w => modality === 'text' ? w.code !== 'media_catalog_failed' : w.code === 'media_catalog_failed');
       const explicitMissingProvider =
         data.providerId && data.providerId !== 'opendesign-account'

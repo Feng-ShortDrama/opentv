@@ -33,6 +33,17 @@ export default defineConfig({
       '@': path.resolve(rootDir, 'src'),
     },
   },
+  optimizeDeps: {
+    // Keep pure-ESM open-design-ui (including 100+ open-design-ui/icons/* subpaths) out of
+    // Vite's dev pre-bundler so lazy routes never trigger repeated dep re-optimization / 504s.
+    exclude: ['open-design-ui'],
+    include: [
+      'open-design-ui > @base-ui/react/menu',
+      'open-design-ui > @base-ui/react/popover',
+      'open-design-ui > @base-ui/react/slider',
+      'open-design-ui > @base-ui/react/tabs',
+    ],
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,
@@ -114,7 +125,7 @@ export default defineConfig({
           ) {
             return 'vendor-state';
           }
-          if (normalized.includes('/node_modules/lucide-react/')) {
+          if (normalized.includes('/node_modules/open-design-ui/dist/icons/')) {
             return 'vendor-icons';
           }
           if (

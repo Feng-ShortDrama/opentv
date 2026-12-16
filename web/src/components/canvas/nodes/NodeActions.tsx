@@ -1,5 +1,9 @@
 import { NodeToolbar, useStore } from '@xyflow/react';
-import { Copy, GitBranch, Maximize2, Play, Trash2 } from 'lucide-react';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -50,17 +54,17 @@ export function NodeActions({ id, busy, hovered, runDisabledReason, onPreview }:
   if (offset === null || shift === null) return null;
 
   const actions = [
-    ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: Maximize2, click: onPreview }] : []),
+    ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: RiExpandDiagonalLine, click: onPreview }] : []),
     {
       label: zh ? '运行此节点' : 'Run node',
       title: runDisabledReason || (zh ? '运行此节点' : 'Run node'),
-      icon: Play,
+      icon: RiPlayLine,
       click: () => run(id),
       disabled: busy || Boolean(runDisabledReason),
     },
-    { label: zh ? 'A/B 分支对比' : 'Branch A/B Compare', icon: GitBranch, click: () => branch(id) },
-    { label: zh ? '复制节点' : 'Duplicate', icon: Copy, click: () => duplicate(id) },
-    { label: zh ? '删除节点' : 'Delete', icon: Trash2, click: () => remove(id) },
+    { label: zh ? 'A/B 分支对比' : 'Branch A/B Compare', icon: RiGitBranchLine, click: () => branch(id) },
+    { label: zh ? '复制节点' : 'Duplicate', icon: RiFileCopyLine, click: () => duplicate(id) },
+    { label: zh ? '删除节点' : 'Delete', icon: RiDeleteBinLine, click: () => remove(id) },
   ];
 
   return (

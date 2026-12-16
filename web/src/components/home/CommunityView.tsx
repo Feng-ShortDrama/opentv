@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Play, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
@@ -297,7 +300,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                 size="lg"
                 disabled={busy}
                 loading={openingId === tpl.id}
-                icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
+                icon={openingId === tpl.id ? undefined : <RiPlayLine size={13} aria-hidden="true" />}
                 onClick={() => void handleOpenTemplate(tpl)}
               >
                 <span>{t.community.oneClickUse}</span>
@@ -360,7 +363,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
             type="button"
             variant="secondary"
             size="lg"
-            icon={<RefreshCw size={14} aria-hidden="true" />}
+            icon={<RiRefreshLine size={14} aria-hidden="true" />}
             onClick={() => void refreshTemplates()}
           >
             <span>{t.app.refresh}</span>
@@ -381,7 +384,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
               <div key={tpl.id} className="otv-card otv-card-pad" style={{ gap: 'var(--od-space-12)' }}>
                 <div className="otv-form-row">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', minWidth: 0 }}>
-                    <Sparkles size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
+                    <RiSparkling2Line size={16} style={{ color: 'var(--otv-accent-text)', flexShrink: 0 }} />
                     <strong
                       style={{
                         fontSize: 'var(--od-text-body)',
@@ -421,7 +424,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                     size="lg"
                     disabled={busy}
                     loading={openingId === tpl.id}
-                    icon={openingId === tpl.id ? undefined : <Play size={13} aria-hidden="true" />}
+                    icon={openingId === tpl.id ? undefined : <RiPlayLine size={13} aria-hidden="true" />}
                     onClick={() => void handleRemixServerTemplate(tpl)}
                     data-testid={`remix-template-${tpl.id}`}
                   >
@@ -434,7 +437,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
                     onClick={() => void deleteTemplate(tpl.id)}
                     title={t.app.delete}
                     aria-label={t.app.delete}
-                    icon={<Trash2 size={14} aria-hidden="true" />}
+                    icon={<RiDeleteBinLine size={14} aria-hidden="true" />}
                   />
                 </div>
               </div>

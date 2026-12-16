@@ -1,6 +1,8 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { ChevronRight, Image as ImageIcon, Maximize2 } from 'lucide-react';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
@@ -14,7 +16,6 @@ import {
   resolveMediaStageLayout,
 } from '@/utils/nodeVisuals';
 import { useMediaPreviewUrl } from './RecoverableMedia';
-import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
 
@@ -104,8 +105,8 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     },
     {
       mode: 'upscale',
-      label: isZh ? '图片高清' : 'HD Upscale',
-      icon: <Maximize2 size={13} aria-hidden="true" />,
+      label: isZh ? '图片高清放大' : 'HD Image Upscale',
+      icon: <RiExpandDiagonalLine size={13} aria-hidden="true" />,
     },
   ];
   const activeImageMode = nodeData.mode ? normalizeImageMode(nodeData.mode) : '';
@@ -145,7 +146,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <ImageIcon size={50} strokeWidth={1.25} />
+              <RiImageLine size={50} />
             </span>
           </div>
 
@@ -167,7 +168,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   {item.icon}
                   <span className="otv-empty-try-label">{item.label}</span>
-                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                  <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>
               ))}
             </div>

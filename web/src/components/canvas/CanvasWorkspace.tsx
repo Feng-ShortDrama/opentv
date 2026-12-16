@@ -26,8 +26,15 @@ import {
   type NodeTypes,
   type OnConnectStartParams,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
-import { AudioLines, FolderPlus, History, ImagePlus, MousePointer2, Search, SquarePlay, Upload } from 'lucide-react';
+import xyflowCss from '@xyflow/react/dist/style.css?inline';
+import RiVideoLine from 'open-design-ui/icons/video-line';
+import RiCursorLine from 'open-design-ui/icons/cursor-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
+import RiHistoryLine from 'open-design-ui/icons/history-line';
+import RiImageAddLine from 'open-design-ui/icons/image-add-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import {
   ASSET_UPLOAD_ACCEPT,
@@ -111,9 +118,9 @@ import { ScriptNode } from './nodes/ScriptNode';
 import { Stage3DNode } from '@/components/canvas/nodes/Stage3DEntry';
 import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
-import './workspace-panels.css';
 import { LazyStyle } from '../common/LazyStyle';
 import canvasEnhancementsCss from './canvas-enhancements.css?inline';
+import dockSemanticsCss from './dock-semantics.css?inline';
 
 const NODE_TYPES: NodeTypes = {
   text: TextNode,
@@ -1922,6 +1929,8 @@ const CanvasInner: React.FC = () => {
   return (
     <CanvasInteractionContext.Provider value={interactionCtx}>
       <RunReviewDialog />
+      <LazyStyle id="xyflow-style" css={xyflowCss} />
+      <LazyStyle id="dock-semantics" css={dockSemanticsCss} />
       <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
       <div
         ref={stageRef}
@@ -2087,7 +2096,7 @@ const CanvasInner: React.FC = () => {
             <div className="otv-empty-canvas-box">
               <div className="otv-empty-hint-pill">
                 <span>{isZh ? '双击画布' : 'Double-click canvas'}</span>
-                <MousePointer2 size={13} strokeWidth={1.6} className="otv-empty-hint-icon" aria-hidden="true" />
+                <RiCursorLine size={13} className="otv-empty-hint-icon" aria-hidden="true" />
                 <span>{isZh ? '创建节点' : 'Create node'}</span>
               </div>
 
@@ -2100,7 +2109,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => requestAssetDrawerTab('local')}
                 >
                   <span className="otv-empty-card-icon">
-                    <FolderPlus size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiFolderAddLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '连接本地资产库' : 'Local Asset Library'}
@@ -2115,7 +2124,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('image')}
                 >
                   <span className="otv-empty-card-icon">
-                    <ImagePlus size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiImageAddLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成图片' : 'Generate Image'}
@@ -2130,7 +2139,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('video')}
                 >
                   <span className="otv-empty-card-icon">
-                    <SquarePlay size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiVideoLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成视频' : 'Generate Video'}
@@ -2145,7 +2154,7 @@ const CanvasInner: React.FC = () => {
                   onClick={() => spawnNodeAtCenter('audio')}
                 >
                   <span className="otv-empty-card-icon">
-                    <AudioLines size={20} strokeWidth={1.5} aria-hidden="true" />
+                    <RiRhythmLine size={20} aria-hidden="true" />
                   </span>
                   <span className="otv-empty-card-title">
                     {isZh ? '生成音频' : 'Generate Audio'}
@@ -2211,7 +2220,7 @@ const CanvasInner: React.FC = () => {
                 aria-label={isZh ? '搜索节点' : 'Search nodes'}
                 data-testid="canvas-spawn-search"
               />
-              <Search size={14} className="otv-subtle" aria-hidden="true" />
+              <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
             </div>
 
             <div className="otv-spawn-picker-list">
@@ -2261,7 +2270,7 @@ const CanvasInner: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  <Upload size={15} aria-hidden="true" />
+                  <RiUpload2Line size={15} aria-hidden="true" />
                   <span>{isZh ? '上传' : 'Upload'}</span>
                 </span>
               </Button>
@@ -2276,7 +2285,7 @@ const CanvasInner: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                  <History size={15} aria-hidden="true" />
+                  <RiHistoryLine size={15} aria-hidden="true" />
                   <span>{isZh ? '从生成历史选择' : 'From Generation History'}</span>
                 </span>
               </Button>
@@ -2310,7 +2319,7 @@ const CanvasInner: React.FC = () => {
         {isDragOver && (
           <div className="otv-canvas-drop-overlay" data-testid="canvas-drop-overlay" aria-hidden="true">
             <div className="otv-canvas-drop-pill">
-              <Upload size={16} strokeWidth={1.75} />
+              <RiUpload2Line size={16} />
               <span>
                 {isZh
                   ? '松开即可添加到画布（支持图片、视频、音频、文本、3D 模型）'

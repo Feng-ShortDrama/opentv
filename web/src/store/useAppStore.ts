@@ -48,7 +48,6 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
-import { resolveNodeModeSwitchPatch } from '../components/canvas/nodeModeSelection';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -3090,20 +3089,12 @@ function createAppStore(
             ? 'lipsync'
             : null;
       if (autoMode) {
-        const modePatch = resolveNodeModeSwitchPatch({
-          nodeType: tgtNode.type,
-          nodeData: tgtNode.data,
-          modeId: autoMode,
-          models: get().models,
-          providers: get().providers,
-          accountStatus: get().accountStatus,
-          defaultModels: get().userSettings.defaultModels,
-        });
+        const targetId = tgtNode.id;
+        const activeCanvasIdSnapshot = activeCanvasId;
         const updatedTarget: CanvasNode = {
           ...tgtNode,
           data: {
             ...tgtNode.data,
-            ...modePatch,
             mode: autoMode,
           },
         };
@@ -3119,6 +3110,23 @@ function createAppStore(
           srcChannel === 'video' ? 'video' : 'audio',
           nodesById,
         );
+        void import('../components/canvas/nodeModeSelection').then(({ resolveNodeModeSwitchPatch }) => {
+          const state = get();
+          if (state.activeCanvasId !== activeCanvasIdSnapshot) return;
+          const liveCanvas = state.getActiveCanvas();
+          const liveNode = liveCanvas?.nodes.find((n) => n.id === targetId);
+          if (!liveNode || liveNode.type !== 'video' || liveNode.data.mode !== autoMode) return;
+          const modePatch = resolveNodeModeSwitchPatch({
+            nodeType: liveNode.type,
+            nodeData: liveNode.data,
+            modeId: autoMode,
+            models: state.models,
+            providers: state.providers,
+            accountStatus: state.accountStatus,
+            defaultModels: state.userSettings.defaultModels,
+          });
+          state.updateNode(targetId, { ...modePatch, mode: autoMode }, false);
+        });
       }
     }
 
@@ -3470,8 +3478,9 @@ function createAppStore(
       void get().refreshProjects();
     } catch (err) {
       const errorCode = classifyNodeError(err);
-      const limit = errorCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
+      const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
+      const limit = limitCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
       if (err instanceof JobCancelledError) {
         if (canUpdate) {
@@ -3525,11 +3534,15 @@ function createAppStore(
         get().pushToast(workspaceError ?? msg, 'warning');
         return;
       }
+      if (err instanceof ApiError && err.status === 409) {
+        refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
       if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
         set({ sessionExpired: true });
       }
-      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
       get().pushToast(msg, 'error', linkBilling(err));
     }
   },
@@ -3652,8 +3665,9 @@ function createAppStore(
     } catch (err) {
       if (err instanceof JobCancelledError) return;
       const errorCode = classifyNodeError(err);
-      const limit = errorCode
-        ? (await import('@shared/media-limit')).mediaLimitMessage(errorCode, locale === 'zh-CN') : undefined;
+      const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
+      const limit = limitCode
+        ? (await import('@shared/media-limit')).mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
       const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
       const detail =
         err instanceof ApiError && typeof err.body === 'object' && err.body !== null
@@ -3668,7 +3682,11 @@ function createAppStore(
           : undefined;
       const workspaceError = workspaceFailure(detail?.code, msg);
       if (workspaceError) return get().pushToast(workspaceError, 'warning');
-      if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
+      if (err instanceof ApiError && err.status === 409) {
+        refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
+        get().pushToast(msg, 'warning');
+        return;
+      }
       if (detail?.code === 'node_validation_error') {
         if (typeof detail.reason === 'string' && detail.reason.startsWith('media_input_')) {
           void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);

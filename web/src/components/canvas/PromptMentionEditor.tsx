@@ -41,7 +41,11 @@ import {
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical';
-import { Box, FileText, Film, Image as ImageIcon, Music } from 'lucide-react';
+import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiFileTextLine from 'open-design-ui/icons/file-text-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import React, {
   createContext,
   forwardRef,
@@ -102,16 +106,16 @@ const AT_TRIGGER_RE = /(?:^|[^A-Za-z0-9_])@([^\s@[\]]{0,24})$/;
 function renderKindIcon(kind: PromptMentionKind): ReactElement {
   switch (kind) {
     case 'image':
-      return <ImageIcon size={11} strokeWidth={1.9} aria-hidden="true" />;
+      return <RiImageLine size={11} aria-hidden="true" />;
     case 'video':
     case 'editor':
-      return <Film size={11} strokeWidth={1.9} aria-hidden="true" />;
+      return <RiFilmLine size={11} aria-hidden="true" />;
     case 'audio':
-      return <Music size={11} strokeWidth={1.9} aria-hidden="true" />;
+      return <RiMusic2Line size={11} aria-hidden="true" />;
     case 'stage3d':
-      return <Box size={11} strokeWidth={1.9} aria-hidden="true" />;
+      return <RiBox3Line size={11} aria-hidden="true" />;
     default:
-      return <FileText size={11} strokeWidth={1.9} aria-hidden="true" />;
+      return <RiFileTextLine size={11} aria-hidden="true" />;
   }
 }
 

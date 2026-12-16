@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { AlignLeft, ChevronRight, Film, Image as ImageIcon, Music, PenLine } from 'lucide-react';
+import RiAlignLeft from 'open-design-ui/icons/align-left';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiEditLine from 'open-design-ui/icons/edit-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
-import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
 const TEXT_STARTERS = {
@@ -62,7 +66,7 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich otv-text-empty-rich" style={{ minHeight: 244 }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <AlignLeft size={44} strokeWidth={1.35} />
+              <RiAlignLeft size={44} />
             </span>
           </div>
 
@@ -80,9 +84,9 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   selectNode(id);
                 }}
               >
-                <PenLine size={13} aria-hidden="true" />
+                <RiEditLine size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">{isZh ? '自己编写内容' : 'Write your own'}</span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
               <Button
                 type="button"
@@ -94,9 +98,9 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   applyStarter(isZh ? TEXT_STARTERS.t2v.zh : TEXT_STARTERS.t2v.en);
                 }}
               >
-                <Film size={13} aria-hidden="true" />
+                <RiFilmLine size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">{isZh ? '文生视频' : 'Text to Video'}</span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
               <Button
                 type="button"
@@ -108,9 +112,9 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   applyStarter(isZh ? TEXT_STARTERS.img2prompt.zh : TEXT_STARTERS.img2prompt.en);
                 }}
               >
-                <ImageIcon size={13} aria-hidden="true" />
+                <RiImageLine size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">{isZh ? '图片反推提示词' : 'Image to Prompt'}</span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
               <Button
                 type="button"
@@ -122,9 +126,9 @@ export const TextNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   applyStarter(isZh ? TEXT_STARTERS.t2m.zh : TEXT_STARTERS.t2m.en);
                 }}
               >
-                <Music size={13} aria-hidden="true" />
+                <RiMusic2Line size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">{isZh ? '文字生音乐' : 'Text to Music'}</span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
             </div>
           </div>

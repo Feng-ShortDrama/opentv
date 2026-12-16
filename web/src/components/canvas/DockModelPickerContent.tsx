@@ -1,5 +1,8 @@
 import React from 'react';
-import { ArrowUpRight, Lock, LogIn, Search } from 'lucide-react';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiLockLine from 'open-design-ui/icons/lock-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { getModelPresentation } from '@shared/model-presentation';
@@ -69,7 +72,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
       </div>
 
       <div className="otv-search-wrap" style={{ marginBottom: 'var(--od-space-8)' }}>
-        <Search size={13} className="otv-subtle" />
+        <RiSearchLine size={13} className="otv-subtle" />
         <input
           type="text"
           value={modelSearch}
@@ -90,7 +93,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
             type="button"
             variant="primary"
             size="sm"
-            icon={<LogIn size={11} aria-hidden="true" />}
+            icon={<RiLoginBoxLine size={11} aria-hidden="true" />}
             onClick={onSignIn}
           >
             <span>{isZh ? '登录 OpenDesign' : 'Sign in'}</span>
@@ -108,7 +111,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
             data-testid="model-picker-upgrade-banner"
           >
             <span className="otv-muted otv-model-banner-label">
-              <Lock size={11} aria-hidden="true" />
+              <RiLockLine size={11} aria-hidden="true" />
               <span>
                 {isZh
                   ? '托管图/视/音模型需 Go Plus 起解锁'
@@ -123,7 +126,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
               recommendedPlan="plus"
               variant="primary"
               size="sm"
-              icon={<ArrowUpRight size={11} aria-hidden="true" />}
+              icon={<RiArrowRightUpLine size={11} aria-hidden="true" />}
             >
               <span>{isZh ? '升级 Plus' : 'Upgrade'}</span>
             </AttributedOutboundLink>

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Info } from 'lucide-react';
+import RiInformationLine from 'open-design-ui/icons/information-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Slider } from 'open-design-ui/slider';
@@ -290,7 +290,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                           : 'Generate synchronized ambient audio & speech with video'
                   }
                 >
-                  <Info size={12} aria-hidden="true" />
+                  <RiInformationLine size={12} aria-hidden="true" />
                 </span>
               </span>
             </div>

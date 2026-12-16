@@ -1,17 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Film,
-  Maximize2,
-  Minimize2,
-  Pause,
-  Play,
-  SkipBack,
-  SkipForward,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
+import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiSkipBackLine from 'open-design-ui/icons/skip-back-line';
+import RiSkipForwardLine from 'open-design-ui/icons/skip-forward-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { EditorTimelineClip, EditorTimelineState } from '@shared/types';
@@ -368,7 +366,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             </div>
           ) : (
             <div className="otv-ve-stage-empty">
-              <Film size={28} strokeWidth={1.5} aria-hidden="true" />
+              <RiFilmLine size={28} aria-hidden="true" />
               <span>
                 {timeline.clips.some((c) => c.track === 'video')
                   ? isZh
@@ -434,7 +432,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             size="xs"
             aria-label={isZh ? '跳到开头' : 'Jump to start'}
             title={isZh ? '跳到开头' : 'Jump to start'}
-            icon={<SkipBack size={14} aria-hidden="true" />}
+            icon={<RiSkipBackLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
               onPlayheadChange(0);
@@ -446,7 +444,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             size="xs"
             aria-label={isZh ? '后退 0.1 秒' : 'Step -0.1s'}
             title={isZh ? '后退 0.1 秒 (←)' : 'Step -0.1s (←)'}
-            icon={<ChevronLeft size={14} aria-hidden="true" />}
+            icon={<RiArrowLeftSLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
               onPlayheadChange(Math.max(0, Number((playheadSec - 0.1).toFixed(2))));
@@ -459,7 +457,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             disabled={totalDuration <= 0}
             aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
             title={isZh ? '播放 / 暂停 (Space)' : 'Play / Pause (Space)'}
-            icon={playing ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+            icon={playing ? <RiPauseLine size={13} aria-hidden="true" /> : <RiPlayLine size={13} aria-hidden="true" />}
             onClick={() => {
               if (totalDuration <= 0) return;
               if (!playing && playheadSec >= totalDuration - 0.05) {
@@ -476,7 +474,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             size="xs"
             aria-label={isZh ? '前进 0.1 秒' : 'Step +0.1s'}
             title={isZh ? '前进 0.1 秒 (→)' : 'Step +0.1s (→)'}
-            icon={<ChevronRight size={14} aria-hidden="true" />}
+            icon={<RiArrowRightSLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
               onPlayheadChange(Math.min(totalDuration, Number((playheadSec + 0.1).toFixed(2))));
@@ -488,7 +486,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             size="xs"
             aria-label={isZh ? '跳到结尾' : 'Jump to end'}
             title={isZh ? '跳到结尾' : 'Jump to end'}
-            icon={<SkipForward size={14} aria-hidden="true" />}
+            icon={<RiSkipForwardLine size={14} aria-hidden="true" />}
             onClick={() => {
               onPlayingChange(false);
               onPlayheadChange(totalDuration);
@@ -509,7 +507,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             size="xs"
             aria-label={muted ? (isZh ? '取消静音' : 'Unmute preview') : (isZh ? '预览静音' : 'Mute preview')}
             title={muted ? (isZh ? '取消静音' : 'Unmute preview') : (isZh ? '预览静音' : 'Mute preview')}
-            icon={muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+            icon={muted ? <RiVolumeMuteLine size={14} aria-hidden="true" /> : <RiVolumeUpLine size={14} aria-hidden="true" />}
             onClick={onToggleMute}
           />
           <IconButton
@@ -518,7 +516,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             size="xs"
             aria-label={isFullscreen ? (isZh ? '退出全屏' : 'Exit fullscreen') : (isZh ? '全屏预览' : 'Fullscreen preview')}
             title={isFullscreen ? (isZh ? '退出全屏' : 'Exit fullscreen') : (isZh ? '全屏预览' : 'Fullscreen preview')}
-            icon={isFullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+            icon={isFullscreen ? <RiCollapseDiagonalLine size={14} aria-hidden="true" /> : <RiExpandDiagonalLine size={14} aria-hidden="true" />}
             onClick={() => void toggleFullscreen()}
           />
         </div>

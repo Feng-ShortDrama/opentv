@@ -314,6 +314,7 @@ export async function createServer(
   };
   if (options.enableWatcher !== false) {
     await watcher.syncProjects(store).catch(() => undefined);
+    watcher.watchProjectsRoot(store);
   }
 
   const providers = options.configPath

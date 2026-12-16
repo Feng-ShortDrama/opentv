@@ -1,5 +1,8 @@
 import React, { Component, Fragment, Suspense, type ErrorInfo, type ReactNode } from 'react';
-import { AlertTriangle, Home, RefreshCw, X } from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiCloseLine from 'open-design-ui/icons/close-line';
+import RiHome4Line from 'open-design-ui/icons/home-4-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { PortalContainer } from '../../productRoot';
@@ -218,7 +221,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
       >
         <div className="otv-form-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', minWidth: 0 }}>
-            <AlertTriangle size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
+            <RiAlertLine size={18} style={{ color: 'var(--otv-warning)', flexShrink: 0 }} />
             <strong style={{ fontSize: 'var(--od-text-body)' }}>
               {chunkError
                 ? isZh
@@ -236,7 +239,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
               size="md"
               onClick={this.handleClose}
               aria-label={isZh ? '关闭' : 'Close'}
-              icon={<X size={15} aria-hidden="true" />}
+              icon={<RiCloseLine size={15} aria-hidden="true" />}
             />
           )}
         </div>
@@ -255,7 +258,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             onClick={this.handleRetry}
             data-testid="route-error-retry"
           >
-            <RefreshCw size={13} aria-hidden="true" />
+            <RiRefreshLine size={13} aria-hidden="true" />
             <span>{isZh ? '重试' : 'Retry'}</span>
           </Button>
           {!this.context && (
@@ -275,7 +278,7 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
             </Button>
           ) : (
             <Button type="button" variant="ghost" size="lg" onClick={this.handleGoHome}>
-              <Home size={13} aria-hidden="true" />
+              <RiHome4Line size={13} aria-hidden="true" />
               <span>{isZh ? '返回首页' : 'Back to Home'}</span>
             </Button>
           )}

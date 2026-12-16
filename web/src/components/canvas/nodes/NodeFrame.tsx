@@ -2,7 +2,12 @@ import { mediaLimitMessage } from '@shared/media-limit';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
-import { AlertCircle, ArrowUpRight, KeyRound, Loader2, LogIn, RefreshCw } from 'lucide-react';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
+import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
+import RiKey2Line from 'open-design-ui/icons/key-2-line';
+import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import {
@@ -303,7 +308,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       <div className="otv-node-eyebrow">
         <div className="otv-node-eyebrow-left">
           <span className="otv-node-eyebrow-icon">
-            {isRunning || isUploading ? <Loader2 ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
+            {isRunning || isUploading ? <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" /> : getNodeTypeIcon(nodeType)}
           </span>
           <span className="otv-node-eyebrow-title" title={data.label}>
             {data.label}
@@ -332,7 +337,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                 void runNode(id);
               }}
             >
-              <RefreshCw size={10} aria-hidden="true" />
+              <RiRefreshLine size={10} aria-hidden="true" />
               <span>{isZh ? '上游已更新' : 'Stale'}</span>
             </Button>
           )}
@@ -407,7 +412,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
 
         {!isRunning && isUploading && (
           <div role="status" className="otv-node-uploading-badge">
-            <Loader2 ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
+            <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
             <span>{isZh ? '上传中…' : 'Uploading…'}</span>
           </div>
         )}
@@ -417,7 +422,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
         <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', width: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
-              <AlertCircle size={12} className="otv-node-error-icon" />
+              <RiErrorWarningLine size={12} className="otv-node-error-icon" />
               <span>
                 {data.errorCode === 'auth_expired'
                   ? isZh
@@ -441,7 +446,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     element="node_402_topup"
                     variant="primary"
                     size="sm"
-                    icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                    icon={<RiArrowRightUpLine size={11} aria-hidden="true" />}
                   >
                     <span>{isZh ? '充值 / 升级' : 'Top up / Upgrade'}</span>
                   </AttributedOutboundLink>
@@ -455,7 +460,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     recommendedPlan="plus"
                     variant="primary"
                     size="sm"
-                    icon={<ArrowUpRight size={11} aria-hidden="true" />}
+                    icon={<RiArrowRightUpLine size={11} aria-hidden="true" />}
                   >
                     <span>{isZh ? '升级 Plus 解锁' : 'Upgrade to Plus'}</span>
                   </AttributedOutboundLink>
@@ -467,7 +472,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     size="sm"
                     disabled={!canLogin}
                     title={canLogin ? undefined : t.app.hostSignInUnavailable}
-                    icon={<LogIn size={11} aria-hidden="true" />}
+                    icon={<RiLoginBoxLine size={11} aria-hidden="true" />}
                     onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
                   >
                     <span>{isZh ? '重新登录' : 'Sign in again'}</span>
@@ -478,7 +483,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    icon={<KeyRound size={11} aria-hidden="true" />}
+                    icon={<RiKey2Line size={11} aria-hidden="true" />}
                     onClick={() => openSettings('providers')}
                   >
                     <span>{isZh ? '配置密钥' : 'Use Own Key'}</span>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Scan } from 'lucide-react';
+import RiScanLine from 'open-design-ui/icons/scan-line';
 
 export const RatioGlyph: React.FC<{ ratio: string; size?: number }> = ({
   ratio,
@@ -7,12 +7,12 @@ export const RatioGlyph: React.FC<{ ratio: string; size?: number }> = ({
 }) => {
   const match = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/.exec(ratio.trim());
   if (!match) {
-    return <Scan size={size} strokeWidth={1.7} aria-hidden="true" />;
+    return <RiScanLine size={size} aria-hidden="true" />;
   }
   const wRatio = Number(match[1]);
   const hRatio = Number(match[2]);
   if (!Number.isFinite(wRatio) || !Number.isFinite(hRatio) || wRatio <= 0 || hRatio <= 0) {
-    return <Scan size={size} strokeWidth={1.7} aria-hidden="true" />;
+    return <RiScanLine size={size} aria-hidden="true" />;
   }
   const aspect = wRatio / hRatio;
   const w = Math.max(5, Math.round(size * Math.min(aspect, 1)));

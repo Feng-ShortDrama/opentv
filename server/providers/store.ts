@@ -174,6 +174,7 @@ export interface ImageGenerationRequest {
   saveToPath?: string;
   idempotencyKey?: string;
   onProgress?: (status: string) => void | Promise<void>;
+  onProgressUpdate?: (progress: number, message?: string) => void;
   signal?: AbortSignal;
 }
 
@@ -199,6 +200,7 @@ export interface VideoGenerationRequest {
   saveToPath?: string;
   idempotencyKey?: string;
   onProgress?: (status: string) => void | Promise<void>;
+  onProgressUpdate?: (progress: number, message?: string) => void;
   signal?: AbortSignal;
 }
 
@@ -1145,7 +1147,7 @@ export class ProviderService {
     const nextScope: GetAccountStatusOptions = await this.getOpenDesignScopeOptions();
     const updated = await getOpenDesignAccountStatus(true, nextScope);
     const providers = await this.loadInternalProviders();
-    const hasByokKey = providers.some((p) => p.kind !== 'opendesign-account' && p.enabled && Boolean(p.apiKey?.trim() || p.baseUrl?.trim()));
+    const hasByokKey = providers.some(isByokProviderReady);
     return {
       ...updated,
       mode: updated.signedIn && hasByokKey ? 'hybrid' : updated.signedIn ? 'opendesign' : 'byok',
@@ -2596,6 +2598,8 @@ export class ProviderService {
 
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
+      let atlasPolls = 0;
+      const atlasStarted = Date.now();
       const res = await generateAtlasImage({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -2607,7 +2611,13 @@ export class ProviderService {
         outscale: req.outscale,
         referenceImages: req.referenceImages,
         extraParams: req.extraParams,
-        onProgress: req.onProgress,
+        onProgress: async (status) => {
+          atlasPolls += 1;
+          await req.onProgress?.(status);
+          const elapsedSec = Math.max(0, Math.round((Date.now() - atlasStarted) / 1000));
+          const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 73) + Math.min(4, atlasPolls));
+          req.onProgressUpdate?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+        },
         signal: req.signal,
       });
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
@@ -2632,6 +2642,7 @@ export class ProviderService {
         background: req.background,
         referenceImages: req.referenceImages,
         idempotencyKey: req.idempotencyKey,
+        onProgress: req.onProgressUpdate,
         ...scope,
         signal: req.signal,
       });
@@ -2790,6 +2801,8 @@ export class ProviderService {
     if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
+      let atlasPolls = 0;
+      const atlasStarted = Date.now();
       const res = await generateAtlasVideo({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -2806,7 +2819,13 @@ export class ProviderService {
         aspectRatio: req.aspectRatio,
         generateAudio: req.generateAudio,
         extraParams: req.extraParams,
-        onProgress: req.onProgress,
+        onProgress: async (status) => {
+          atlasPolls += 1;
+          await req.onProgress?.(status);
+          const elapsedSec = Math.max(0, Math.round((Date.now() - atlasStarted) / 1000));
+          const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 73) + Math.min(3, atlasPolls));
+          req.onProgressUpdate?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+        },
         signal: req.signal,
       });
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
@@ -2824,6 +2843,7 @@ export class ProviderService {
       const scope = await this.getOpenDesignScopeOptions();
       const res = await generateOpenDesignVideo({
         beforeDispatch: req.beforeDispatch,
+        onProgress: req.onProgressUpdate,
         onReceipt: async (receipt, spec) => req.onReceipt?.({
           ...receipt,
           estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
@@ -3294,8 +3314,12 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       seed?: number;
       mode?: string;
       idempotencyKey?: string;
+      onProgress?: (progress: number, message?: string) => void;
       signal?: AbortSignal;
     }) {
+      let imgStatusPolls = 0;
+      let imgDirectProgress = false;
+      const imgStartedAt = Date.now();
       const res = await service.generateImage({
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
@@ -3312,6 +3336,21 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         consistencyImagePaths: input.consistencyImagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
         idempotencyKey: input.idempotencyKey,
+        onProgressUpdate: input.onProgress
+          ? (pct, message) => {
+              imgDirectProgress = true;
+              input.onProgress?.(pct, message);
+            }
+          : undefined,
+        onProgress: input.onProgress
+          ? (status) => {
+              if (imgDirectProgress) return;
+              imgStatusPolls += 1;
+              const elapsedSec = Math.max(0, Math.round((Date.now() - imgStartedAt) / 1000));
+              const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 30)) * 70) + Math.min(4, imgStatusPolls));
+              input.onProgress?.(pct, `生成图片中 (${status} · ${elapsedSec}s)...`);
+            }
+          : undefined,
         signal: input.signal,
       });
       return {
@@ -3331,6 +3370,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       beforeDispatch?: BeforeVideoDispatch;
       requiredProviderId?: string;
       onReceipt?: VideoGenerationRequest['onReceipt'];
+      onProgress?: (progress: number, message?: string) => void;
       model?: string;
       providerId?: string;
       prompt: string;
@@ -3350,10 +3390,28 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       idempotencyKey?: string;
       signal?: AbortSignal;
     }) {
+      let vidStatusPolls = 0;
+      let vidDirectProgress = false;
+      const vidStartedAt = Date.now();
       const res = await service.generateVideo({
         beforeDispatch: input.beforeDispatch,
         requiredProviderId: input.requiredProviderId,
         onReceipt: input.onReceipt,
+        onProgressUpdate: input.onProgress
+          ? (pct, message) => {
+              vidDirectProgress = true;
+              input.onProgress?.(pct, message);
+            }
+          : undefined,
+        onProgress: input.onProgress
+          ? (status) => {
+              if (vidDirectProgress) return;
+              vidStatusPolls += 1;
+              const elapsedSec = Math.max(0, Math.round((Date.now() - vidStartedAt) / 1000));
+              const pct = Math.min(88, 15 + Math.round((1 - Math.exp(-elapsedSec / 90)) * 70) + Math.min(4, vidStatusPolls));
+              input.onProgress?.(pct, `生成视频中 (${status} · ${elapsedSec}s)...`);
+            }
+          : undefined,
         model: input.model,
         mode: input.mode,
         nodeMode: input.nodeMode,

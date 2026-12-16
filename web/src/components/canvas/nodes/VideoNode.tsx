@@ -1,6 +1,11 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { ChevronRight, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayFill from 'open-design-ui/icons/play-fill';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeVideoMode } from '@shared/node-validation';
@@ -17,7 +22,6 @@ import {
   resolveMediaStageLayout,
 } from '@/utils/nodeVisuals';
 import { useMediaPreviewUrl } from './RecoverableMedia';
-import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 import { activeVisualTake, measuredSpecs, outputDuration } from '@/utils/takeSpecs';
 
@@ -57,7 +61,7 @@ const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
         onClick={onTogglePlay}
         aria-label={playing ? (isZh ? '暂停' : 'Pause') : (isZh ? '播放' : 'Play')}
       >
-        {playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
+        {playing ? <RiPauseLine size={12} aria-hidden="true" /> : <RiPlayLine size={12} aria-hidden="true" />}
       </Button>
       <span className="otv-video-hud-time">{formatMediaTime(currentTime, duration)}</span>
       <Slider
@@ -79,7 +83,7 @@ const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
         onClick={onToggleMute}
         aria-label={muted ? (isZh ? '取消静音' : 'Unmute') : (isZh ? '静音' : 'Mute')}
       >
-        {muted ? <VolumeX size={12} aria-hidden="true" /> : <Volume2 size={12} aria-hidden="true" />}
+        {muted ? <RiVolumeMuteLine size={12} aria-hidden="true" /> : <RiVolumeUpLine size={12} aria-hidden="true" />}
       </Button>
     </div>
   );
@@ -269,7 +273,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich" style={{ aspectRatio: cssAspect }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <Play size={46} strokeWidth={1.35} fill="currentColor" />
+              <RiPlayFill size={46} />
             </span>
           </div>
 
@@ -291,7 +295,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   {item.icon}
                   <span className="otv-empty-try-label">{item.label}</span>
-                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                  <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>
               ))}
             </div>

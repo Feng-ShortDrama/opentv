@@ -1,18 +1,16 @@
 import { useMemo, useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
-  Filter,
-  FolderOpen,
-  Monitor,
-  Plus,
-  RefreshCw,
-  Search,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
+import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
+import RiCheckLine from 'open-design-ui/icons/check-line';
+import RiComputerLine from 'open-design-ui/icons/computer-line';
+import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
+import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
+import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSearchLine from 'open-design-ui/icons/search-line';
+import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { resolveAgentBrandId } from '@shared/brand-icons';
 import { formatReasoningLabel, getAgentModelItems } from '@shared/agent-utils';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -220,7 +218,7 @@ export function LocalAgentsSection() {
         <div className="otv-sc-list-top">
           <div className="otv-sc-connected-row">
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-              <Monitor size={14} />
+              <RiComputerLine size={14} />
               <span>{isZh ? '已连接电脑' : 'Connected Computers'}</span>
             </span>
             <span className="otv-sc-pill otv-sc-pill--success">1</span>
@@ -244,7 +242,7 @@ export function LocalAgentsSection() {
 
           <div className="otv-sc-list-search-row">
             <div className="otv-sc-search-wrap">
-              <Search size={13} />
+              <RiSearchLine size={13} />
               <input
                 className="otv-sc-search-input"
                 value={agentQuery}
@@ -258,7 +256,7 @@ export function LocalAgentsSection() {
               size="sm"
               title={isZh ? '仅显示已安装' : 'Show installed only'}
               aria-label={isZh ? '仅显示已安装' : 'Show installed only'}
-              icon={<Filter size={13} aria-hidden="true" />}
+              icon={<RiFilter3Line size={13} aria-hidden="true" />}
               onClick={() => setOnlyInstalled((v) => !v)}
             />
           </div>
@@ -273,7 +271,7 @@ export function LocalAgentsSection() {
               size="xs"
               title={isZh ? '重新扫描' : 'Rescan'}
               aria-label={isZh ? '重新扫描' : 'Rescan'}
-              icon={<RefreshCw size={12} aria-hidden="true" />}
+              icon={<RiRefreshLine size={12} aria-hidden="true" />}
               onClick={() => void handleRefresh()}
             />
           </div>
@@ -310,7 +308,7 @@ export function LocalAgentsSection() {
             variant="secondary"
             size="sm"
             className="w-full"
-            icon={<Plus size={14} aria-hidden="true" />}
+            icon={<RiAddLine size={14} aria-hidden="true" />}
             onClick={() => setCreating(true)}
           >
             <span>{isZh ? '添加自定义 Agent' : 'Add custom Agent'}</span>
@@ -446,7 +444,7 @@ export function LocalAgentsSection() {
                   <span className="otv-sc-card-title">
                     {isZh ? '1 · 安装 Agent' : '1 · Install Agent'}
                   </span>
-                  {installOpen ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                  {installOpen ? <RiArrowUpSLine size={15} aria-hidden="true" /> : <RiArrowDownSLine size={15} aria-hidden="true" />}
                 </Button>
                 {installOpen && (
                   <div className="otv-sc-card-pad" style={{ borderTop: '1px solid var(--otv-border-subtle)' }}>
@@ -469,7 +467,7 @@ export function LocalAgentsSection() {
                           data-odui-component="button"
                           className={buttonClasses('secondary', buttonSizes.sm)}
                         >
-                          <ExternalLink size={13} aria-hidden="true" />
+                          <RiExternalLinkLine size={13} aria-hidden="true" />
                           <span>{isZh ? '官方指南' : 'Official guide'}</span>
                         </a>
                       )}
@@ -478,7 +476,7 @@ export function LocalAgentsSection() {
                         variant="secondary"
                         size="sm"
                         loading={refreshing}
-                        icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                        icon={refreshing ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                         onClick={() => void handleRefresh()}
                       >
                         <span>{isZh ? '重新检测' : 'Check again'}</span>
@@ -517,7 +515,7 @@ export function LocalAgentsSection() {
                   {activeAgent.loginHint && (
                     <div className="otv-sc-row-actions">
                       <span className="otv-sc-kbd">
-                        <Terminal size={12} style={{ marginRight: 6 }} />
+                        <RiTerminalBoxLine size={12} style={{ marginRight: 'var(--od-space-6)' }} />
                         {activeAgent.loginHint}
                       </span>
                     </div>
@@ -538,7 +536,7 @@ export function LocalAgentsSection() {
                       size="sm"
                       loading={inspecting}
                       disabled={inspecting || !activeAgent.installed}
-                      icon={inspecting ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                      icon={inspecting ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                       onClick={() => void handleInspectActive()}
                     >
                       <span>{isZh ? '探测当前' : 'Inspect'}</span>
@@ -548,7 +546,7 @@ export function LocalAgentsSection() {
                       variant="secondary"
                       size="sm"
                       loading={refreshing}
-                      icon={refreshing ? undefined : <RefreshCw size={13} aria-hidden="true" />}
+                      icon={refreshing ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >
                       <span>{isZh ? '扫描全部' : 'Rescan all'}</span>
@@ -559,7 +557,7 @@ export function LocalAgentsSection() {
                       size="sm"
                       title={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
                       aria-label={isZh ? '添加自定义模型 ID' : 'Add custom model ID'}
-                      icon={<Plus size={14} aria-hidden="true" />}
+                      icon={<RiAddLine size={14} aria-hidden="true" />}
                       onClick={() => setAddingModel((v) => !v)}
                     />
                   </div>
@@ -594,7 +592,7 @@ export function LocalAgentsSection() {
                 )}
 
                 <div className="otv-sc-search-wrap">
-                  <Search size={13} />
+                  <RiSearchLine size={13} />
                   <input
                     className="otv-sc-search-input"
                     value={modelQuery}
@@ -622,7 +620,7 @@ export function LocalAgentsSection() {
                         {isZh ? '使用该 Agent 自身配置的默认模型' : "Use the Agent's own default model"}
                       </div>
                     </div>
-                    {activeAgentSelectedModel === '' && <Check size={15} aria-hidden="true" />}
+                    {activeAgentSelectedModel === '' && <RiCheckLine size={15} aria-hidden="true" />}
                   </Button>
 
                   {filteredAgentModels.map((item) => {
@@ -653,7 +651,7 @@ export function LocalAgentsSection() {
                               : ''}
                           </div>
                         </div>
-                        {chosen && <Check size={15} aria-hidden="true" />}
+                        {chosen && <RiCheckLine size={15} aria-hidden="true" />}
                       </Button>
                     );
                   })}
@@ -705,7 +703,7 @@ export function LocalAgentsSection() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    icon={<FolderOpen size={13} aria-hidden="true" />}
+                    icon={<RiFolderOpenLine size={13} aria-hidden="true" />}
                     disabled={!activeAgent.installed || activeAgent.isCustom}
                     onClick={() => void handleUseInProject()}
                   >
@@ -718,7 +716,7 @@ export function LocalAgentsSection() {
                     type="button"
                     variant="danger"
                     size="sm"
-                    icon={<Trash2 size={13} aria-hidden="true" />}
+                    icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                     onClick={async () => {
                       await deleteCustomAgent(activeAgent.id);
                       setSelectedId(localAgents.find((a) => a.id !== activeAgent.id)?.id ?? 'agy');

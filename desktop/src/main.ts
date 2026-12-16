@@ -410,10 +410,37 @@ app.on('open-file', (event, filePath) => {
   }
 });
 
+function focusMainWindow(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  const wasMinimized = win.isMinimized();
+  const applyFocus = () => {
+    if (win.isDestroyed()) return;
+    if (platform === 'darwin') {
+      app.focus?.({ steal: true });
+    }
+    if (!win.isVisible()) win.show();
+    if (typeof win.moveTop === 'function') win.moveTop();
+    win.focus();
+    win.webContents.focus?.();
+  };
+  if (wasMinimized) {
+    win.once('restore', () => {
+      applyFocus();
+    });
+    win.restore();
+    applyFocus();
+    if (platform === 'darwin') {
+      // macOS deminiaturize animation can settle after restore() returns and drop key window focus.
+      setTimeout(() => applyFocus(), 150);
+    }
+    return;
+  }
+  applyFocus();
+}
+
 app.on('second-instance', (_event, argv) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    focusMainWindow(mainWindow);
   }
   const bundleArg = findBundleArg(argv);
   if (bundleArg) {
@@ -433,9 +460,7 @@ app.on('activate', () => {
   if (!mainWindow && app.isReady()) {
     void openMainWindow();
   } else if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    focusMainWindow(mainWindow);
   }
 });
 

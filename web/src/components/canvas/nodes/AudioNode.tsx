@@ -1,6 +1,14 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { AudioLines, ChevronRight, Film, Mic, Music, Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiMicLine from 'open-design-ui/icons/mic-line';
+import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiPauseLine from 'open-design-ui/icons/pause-line';
+import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
+import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
+import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
@@ -16,7 +24,6 @@ import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import { getUploadPreviewUrl } from '@/utils/uploadPreviewCache';
 import { usePreviewRetry } from './RecoverableMedia';
-import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
 const WAVE_BARS = [9, 17, 13, 22, 16, 25, 14, 19, 11, 21, 15, 18, 10, 16, 12, 20];
@@ -113,7 +120,7 @@ const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({
         onClick={togglePlay}
         aria-label={playing ? (isZh ? '暂停音频' : 'Pause audio') : (isZh ? '播放音频' : 'Play audio')}
       >
-        {playing ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+        {playing ? <RiPauseLine size={13} aria-hidden="true" /> : <RiPlayLine size={13} aria-hidden="true" />}
       </Button>
 
       <div className="otv-audio-wave-wrap">
@@ -151,7 +158,7 @@ const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({
           variant="ghost"
           size="sm"
           className="otv-audio-mute-btn"
-          icon={muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          icon={muted ? <RiVolumeMuteLine size={16} /> : <RiVolumeUpLine size={16} />}
           aria-label={muteLabel}
           title={muteLabel}
           onClick={(event) => {
@@ -242,17 +249,17 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     {
       mode: 'text-to-speech',
       label: isZh ? '配音旁白' : 'Voiceover TTS',
-      icon: <Mic size={13} aria-hidden="true" />,
+      icon: <RiMicLine size={13} aria-hidden="true" />,
     },
     {
       mode: 'text-to-music',
       label: isZh ? '音乐配乐' : 'Background Music',
-      icon: <Music size={13} aria-hidden="true" />,
+      icon: <RiMusic2Line size={13} aria-hidden="true" />,
     },
     {
       mode: 'text-to-sfx',
       label: isZh ? '场景音效' : 'Scene SFX',
-      icon: <AudioLines size={13} aria-hidden="true" />,
+      icon: <RiRhythmLine size={13} aria-hidden="true" />,
     },
   ];
 
@@ -300,7 +307,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich otv-audio-empty-rich" style={{ minHeight: 244 }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <AudioLines size={46} strokeWidth={1.3} />
+              <RiRhythmLine size={46} />
             </span>
             {audioEditorPrompt(nodeData) && (
               <div className="otv-media-empty-prompt" data-has-prompt="true">
@@ -327,7 +334,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 >
                   {item.icon}
                   <span className="otv-empty-try-label">{item.label}</span>
-                  <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                  <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
                 </Button>
               ))}
               <Button
@@ -340,11 +347,11 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   spawnAudioToVideo();
                 }}
               >
-                <Film size={13} aria-hidden="true" />
+                <RiFilmLine size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">
                   {isZh ? '音频生视频' : 'Audio to Video'}
                 </span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
             </div>
           </div>

@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
-import { AlignLeft, ChevronRight, Film, Plus, Sparkles, User, Users } from 'lucide-react';
+import RiAddLine from 'open-design-ui/icons/add-line';
+import RiAlignLeft from 'open-design-ui/icons/align-left';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGroupLine from 'open-design-ui/icons/group-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import type { CanvasNodeData, ScriptShot } from '@shared/types';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
-import '../dock-semantics.css';
 import { NodeFrame } from './NodeFrame';
 
 const STARTER_SCRIPT_ZH =
@@ -138,7 +143,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         <div className="otv-media-empty otv-media-empty-rich otv-script-empty-rich" style={{ minHeight: 236 }}>
           <div className="otv-empty-stage-center">
             <span className="otv-empty-stage-glyph" aria-hidden="true">
-              <AlignLeft size={44} strokeWidth={1.35} />
+              <RiAlignLeft size={44} />
             </span>
           </div>
 
@@ -156,11 +161,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   selectNode(id);
                 }}
               >
-                <Sparkles size={13} aria-hidden="true" />
+                <RiSparkling2Line size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">
                   {isZh ? '剧本生成分镜脚本' : 'Script to Storyboard'}
                 </span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
               <Button
                 type="button"
@@ -173,11 +178,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   selectNode(id);
                 }}
               >
-                <User size={13} aria-hidden="true" />
+                <RiUserLine size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">
                   {isZh ? '角色生成分镜脚本' : 'Character to Storyboard'}
                 </span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
               <Button
                 type="button"
@@ -190,11 +195,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                   selectNode(id);
                 }}
               >
-                <Film size={13} aria-hidden="true" />
+                <RiFilmLine size={13} aria-hidden="true" />
                 <span className="otv-empty-try-label">
                   {isZh ? '构思微剧分镜脚本' : 'Micro-Drama Storyboard'}
                 </span>
-                <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+                <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
               </Button>
             </div>
           </div>
@@ -230,11 +235,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 handleGenerateShotsFromScript();
               }}
             >
-              <Sparkles size={13} aria-hidden="true" />
+              <RiSparkling2Line size={13} aria-hidden="true" />
               <span className="otv-empty-try-label">
                 {isZh ? '生成分镜脚本文本' : 'Generate Script Text'}
               </span>
-              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>
 
             <Button
@@ -247,11 +252,11 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
                 addShot();
               }}
             >
-              <Plus size={13} aria-hidden="true" />
+              <RiAddLine size={13} aria-hidden="true" />
               <span className="otv-empty-try-label">
                 {isZh ? '手动添加分镜' : 'Add Shot Manually'}
               </span>
-              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>
 
             <Button
@@ -269,7 +274,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
               <span className="otv-empty-try-label">
                 {isZh ? '提取角色设定' : 'Extract Character Sheet'}
               </span>
-              <ChevronRight size={12} className="otv-empty-try-arrow" aria-hidden="true" />
+              <RiArrowRightSLine size={12} className="otv-empty-try-arrow" aria-hidden="true" />
             </Button>
           </div>
         </>
@@ -292,7 +297,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       {shots.length > 0 && (
         <div className="otv-node-footer-actions nodrag">
           <Button type="button" variant="secondary" size="sm" onClick={addShot} style={{ flex: '1 1 0', height: 32 }}>
-            <Plus size={12} aria-hidden="true" />
+            <RiAddLine size={12} aria-hidden="true" />
             <span>{isZh ? `添加分镜 (${shots.length})` : `Add Shot (${shots.length})`}</span>
           </Button>
           <Button
@@ -303,7 +308,7 @@ export const ScriptNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             style={{ flex: '0 0 auto', height: 32 }}
             onClick={() => void handleExtract()}
           >
-            {!extracting && <Users size={12} aria-hidden="true" />}
+            {!extracting && <RiGroupLine size={12} aria-hidden="true" />}
             <span>{isZh ? '提取角色' : 'Entities'}</span>
           </Button>
         </div>

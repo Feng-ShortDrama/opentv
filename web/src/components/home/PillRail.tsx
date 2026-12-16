@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
+import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useI18n } from '../../store/useI18n';
 
@@ -49,7 +50,7 @@ export function PillRail({ children, variant }: {
   }, []);
 
   const arrow = (left: boolean) => {
-    const Icon = left ? ChevronLeft : ChevronRight;
+    const Icon = left ? RiArrowLeftSLine : RiArrowRightSLine;
     const text = left ? t.home.scrollLeft : t.home.scrollRight;
     return (
       <IconButton

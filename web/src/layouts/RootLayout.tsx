@@ -1,7 +1,9 @@
 import { PortalContainer } from '../productRoot';
 import { use, useCallback, useEffect, useRef, useState } from 'react';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
-import { AlertTriangle, LogIn, Package } from 'lucide-react';
+import RiAlertLine from 'open-design-ui/icons/alert-line';
+import RiArchiveLine from 'open-design-ui/icons/archive-line';
+import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import { isZipArchiveFile } from '@shared/asset-drop';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
@@ -392,7 +394,7 @@ export function RootLayout() {
       {isBundleDragOver && (
         <div className="otv-bundle-drop-overlay" aria-hidden="true">
           <div className="otv-bundle-drop-pill">
-            <Package size={16} aria-hidden="true" />
+            <RiArchiveLine size={16} aria-hidden="true" />
             <span>{locale === 'zh-CN' ? '松开以导入 .opentv.zip 项目包' : 'Drop .opentv.zip bundle to import'}</span>
           </div>
         </div>
@@ -416,7 +418,7 @@ export function RootLayout() {
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-              <AlertTriangle size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
+              <RiAlertLine size={14} style={{ color: 'var(--otv-gold)' }} aria-hidden="true" />
               <span>
                 {locale === 'zh-CN'
                   ? 'OpenDesign 登录态已过期，当前画布与提示词已保留。'
@@ -430,7 +432,7 @@ export function RootLayout() {
                 size="sm"
                 disabled={!canLogin}
                 title={canLogin ? undefined : t.app.hostSignInUnavailable}
-                icon={<LogIn size={12} aria-hidden="true" />}
+                icon={<RiLoginBoxLine size={12} aria-hidden="true" />}
                 onClick={() => void loginOpenDesign({ hookId: 'session_expired_401' })}
               >
                 <span>{locale === 'zh-CN' ? '重新登录' : 'Sign in again'}</span>
