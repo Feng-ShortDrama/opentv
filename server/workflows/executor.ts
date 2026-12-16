@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { type ExpectedVideoSpecs, type VideoSpec, parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { editorRenderSettings } from './editor-render.ts';
 import { repairOnce } from '../remake/retake.ts';
 import { captureEnding, filmSequence, noteEnding, priorState, productionSequence, reviewFilm, shootingSchedule } from '../remake/production-review.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
@@ -311,25 +312,67 @@ function preserveShotNodeBindings(
   });
 }
 
-function dimensionsForAspect(
-  aspectRatio: AspectRatio | undefined,
-  resolution: string | undefined,
-): { width: number; height: number } {
-  const is1080 = resolution === '1080p' || resolution === '2k' || resolution === '4k';
-  switch (aspectRatio) {
-    case '16:9':
-      return is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
-    case '1:1':
-      return { width: 1080, height: 1080 };
-    case '4:3':
-      return { width: 1440, height: 1080 };
-    case '3:4':
-      return { width: 1080, height: 1440 };
-    case '9:16':
-    case 'auto':
-    default:
-      return is1080 ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
+// Empty slots advance subtitle timing through clips without a corresponding shot.
+type EditorShot = Partial<ScriptShot>;
+
+function resolveEditorShots(
+  canvas: CanvasDocument,
+  connectedShots: ScriptShot[],
+  clipNodeIds: Array<string | undefined>,
+): EditorShot[] {
+  const clipIndex = new Map<string, number>();
+  clipNodeIds.forEach((id, index) => {
+    if (id && !clipIndex.has(id)) clipIndex.set(id, index);
+  });
+
+  // A direct script is an explicit selection. Otherwise use the director's
+  // clip bindings or an actual script → image → video dependency (templates).
+  const matched = new Map<number, ScriptShot>();
+  const bind = (shot: ScriptShot, position?: number) => {
+    const index = shot.videoNodeId || shot.imageNodeId
+      ? clipIndex.get(shot.videoNodeId ?? '') ?? clipIndex.get(shot.imageNodeId ?? '')
+      : position;
+    if (index !== undefined && index < clipNodeIds.length && !matched.has(index)) {
+      matched.set(index, shot);
+    }
+  };
+  if (connectedShots.length) {
+    connectedShots.forEach(bind);
+  } else {
+    const visualIds = new Set(canvas.nodes.filter(n => n.type === 'image' || n.type === 'video').map(n => n.id));
+    const children = new Map<string, string[]>();
+    for (const { source, target } of canvas.edges) {
+      if (!visualIds.has(target)) continue;
+      if (!children.has(source)) children.set(source, []);
+      children.get(source)!.push(target);
+    }
+
+    const inferred = new Map<number, ScriptShot | null>();
+    for (const node of canvas.nodes) {
+      if (node.type !== 'director' && node.type !== 'script' && node.type !== 'text') continue;
+      const shots = node.data.scriptShots;
+      if (!shots?.length) continue;
+      if (shots.some(s => s.videoNodeId || s.imageNodeId)) {
+        for (const shot of shots) bind(shot);
+        continue;
+      }
+      const reachable = new Set([node.id]);
+      for (const id of reachable) {
+        for (const child of children.get(id) ?? []) reachable.add(child);
+      }
+      let position = 0;
+      clipNodeIds.forEach((id, index) => {
+        if (!id || !reachable.has(id)) return;
+        const shot = shots[position++];
+        // Never guess between two scripts that both feed this clip.
+        if (shot) inferred.set(index, inferred.has(index) ? null : shot);
+      });
+    }
+    for (const [index, shot] of inferred) {
+      if (shot && !matched.has(index)) matched.set(index, shot);
+    }
   }
+  return matched.size ? clipNodeIds.map((_, i) => matched.get(i) ?? {}) : [];
 }
 
 function toAssetRef(item: AssetItem): AssetRef {
@@ -920,7 +963,7 @@ export class WorkflowExecutor {
     plannedUpstreamNodeIds?: ReadonlySet<string>,
   ): Promise<{
     promptParts: string[];
-    shots: ScriptShot[];
+    shots: EditorShot[];
     directImagePaths: string[];
     missingImageInput: boolean;
     directFirstFramePath?: string;
@@ -962,7 +1005,7 @@ export class WorkflowExecutor {
       });
 
     const promptParts = upstreamTextParts(incomingEntries, plannedUpstreamNodeIds);
-    const shots: ScriptShot[] = [];
+    const connectedShots: ScriptShot[] = [];
     const imageEntries: Array<{ ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
     let missingImageInput = false;
     const videoAssets: Array<{ ref: AssetRef; node: CanvasNode; orderIdx: number }> = [];
@@ -995,7 +1038,7 @@ export class WorkflowExecutor {
         if (!seenTextNodeIds.has(up.id)) {
           seenTextNodeIds.add(up.id);
           if (up.data.scriptShots?.length) {
-            shots.push(...up.data.scriptShots);
+            connectedShots.push(...up.data.scriptShots);
           }
         }
       }
@@ -1164,7 +1207,6 @@ export class WorkflowExecutor {
 
     const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }> = [];
     const missingVideos: MediaInputCheckItem[] = [];
-    const videoNodeIdToClipIndex = new Map<string, number>();
     for (const entry of videoAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
@@ -1183,9 +1225,6 @@ export class WorkflowExecutor {
           continue;
         }
         rememberMeta(abs, entry.ref);
-        if (!videoNodeIdToClipIndex.has(entry.node.id)) {
-          videoNodeIdToClipIndex.set(entry.node.id, videoClipPaths.length);
-        }
         const clipDuration = entry.ref.durationSec ?? entry.node.data.durationSec;
         videoClipPaths.push({
           nodeId: entry.node.id,
@@ -1228,22 +1267,38 @@ export class WorkflowExecutor {
           ? videoClipPaths
           : resolvedImages.map((i) => ({ path: i.path, durationSec: 3 }));
 
-    const allCanvasShots =
-      shots.length > 0 ? shots : canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-    const audioNodeIdToClipIndex = new Map<string, number>();
+    const clipNodeIds = orderedVisualEntries.map(({ orderIdx }) => incomingEntries[orderIdx]?.source.id);
     const omittedAudio = new Set<string>();
-    for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
-      const shot = allCanvasShots[sIdx];
-      if (!shot.audioNodeId) continue;
-      if (shot.videoNodeId && videoNodeIdToClipIndex.has(shot.videoNodeId)) {
-        audioNodeIdToClipIndex.set(shot.audioNodeId, videoNodeIdToClipIndex.get(shot.videoNodeId)!);
-      } else if (node.id === 'adapt-editor' && shot.videoNodeId) {
-        // A partial preview must not move the missing shot's voice to its neighbour.
-        omittedAudio.add(shot.audioNodeId);
-      } else if (sIdx < clipsForTiming.length) {
-        audioNodeIdToClipIndex.set(shot.audioNodeId, sIdx);
+    let shots: EditorShot[] = connectedShots;
+    if (node.id === 'adapt-editor') {
+      // Validate the full adaptation script before narrowing it to the preview.
+      const script = connectedShots.length ? connectedShots : byId.get('adapt-script')?.data.scriptShots ?? [];
+      const present = new Set(clipNodeIds);
+      const missing = script.filter(s => s.videoNodeId && !present.has(s.videoNodeId) &&
+        byId.get(s.videoNodeId)?.data.status === 'completed');
+      if (missing.length) {
+        throw new NodeValidationError('第 ' + missing.map(s => s.index).join('、') +
+          ' 段的视频文件或合成连线缺失，请恢复素材或重拍后再合成。', 'editor_missing_media');
       }
+      const shotsByVideo = new Map<string, ScriptShot>();
+      for (const shot of script) {
+        if (!shot.videoNodeId) continue;
+        shotsByVideo.set(shot.videoNodeId, shot);
+        // A partial preview must not move the missing shot's voice to its neighbour.
+        if (shot.audioNodeId && !present.has(shot.videoNodeId)) omittedAudio.add(shot.audioNodeId);
+      }
+      // Silent shots advance the clock without turning scene names into captions.
+      shots = clipNodeIds.map(id => {
+        const shot = id && shotsByVideo.get(id);
+        return shot ? { dialogue: shot.dialogue, lines: shot.lines, audioNodeId: shot.audioNodeId } : {};
+      });
+    } else if (node.type === 'editor') {
+      shots = resolveEditorShots(canvas, connectedShots, clipNodeIds);
     }
+    const audioNodeIdToClipIndex = new Map<string, number>();
+    shots.forEach((shot, index) => {
+      if (shot.audioNodeId && index < clipsForTiming.length) audioNodeIdToClipIndex.set(shot.audioNodeId, index);
+    });
 
     const rawAudioTracks: Array<{
       path: string;
@@ -1329,7 +1384,7 @@ export class WorkflowExecutor {
       promptParts: [...promptParts, ...consistency.promptSnippets],
       missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
         (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
-      shots,
+      shots: node.id === 'adapt-editor' && node.data.burnSubtitles === false ? [] : shots,
       directImagePaths,
       directFirstFramePath: firstFrame?.path,
       directLastFramePath: lastFrame?.path,
@@ -1361,7 +1416,7 @@ export class WorkflowExecutor {
       clipIndex?: number;
       volume?: number;
     }>;
-    shots: ScriptShot[];
+    shots: EditorShot[];
   }> {
     const editorNode = canvas.nodes.find((n) => n.id === editorNodeId);
     if (!editorNode) {
@@ -1389,15 +1444,11 @@ export class WorkflowExecutor {
         'editor_missing_media',
       );
     }
-    const shots =
-      upstream.shots.length > 0
-        ? upstream.shots
-        : canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
     return {
       editorNode,
       clips,
       audioTracks: upstream.audioTracks,
-      shots,
+      shots: upstream.shots,
     };
   }
 
@@ -2396,43 +2447,17 @@ export class WorkflowExecutor {
             'editor_missing_media',
           );
         }
-        const editorAspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio;
-        resolvedTakeAspectRatio = editorAspectRatio;
-        const dims = dimensionsForAspect(
-          editorAspectRatio,
-          effectiveNode.data.resolution ?? '1080p',
-        );
+        const settings = editorRenderSettings(effectiveNode.data, project.aspectRatio);
+        resolvedTakeAspectRatio = settings.aspectRatio;
         const filename = `final-${Date.now()}-${randomUUID()}.mp4`;
         const relativePath = `assets/videos/${filename}`;
         const absOutputPath = path.join(project.rootDir, relativePath);
 
-        const canvasShots =
-          upstream.shots.length > 0
-            ? upstream.shots
-            : canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-        // In an adaptation the editor may be rendering a subset or a different
-        // order. Keep silent shots as timing gaps, never caption a scene name.
         const adaptation = effectiveNode.id === 'adapt-editor';
-        if (adaptation && canvasShots.length) {
-          const present = new Set(upstream.videoClipPaths.map(c => c.nodeId));
-          const missing = canvasShots.filter(s => s.videoNodeId && !present.has(s.videoNodeId) &&
-            canvas.nodes.some(n => n.id === s.videoNodeId && n.data.status === 'completed'));
-          if (missing.length) {
-            throw new NodeValidationError('第 ' + missing.map(s => s.index).join('、') +
-              ' 段的视频文件或合成连线缺失，请恢复素材或重拍后再合成。', 'editor_missing_media');
-          }
-        }
-        const shotsByVideo = new Map(canvasShots.map(s => [s.videoNodeId, s]));
-        const subtitleShots = adaptation
-          ? upstream.videoClipPaths.map(c => {
-              const shot = shotsByVideo.get(c.nodeId);
-              return { dialogue: shot?.dialogue, lines: shot?.lines };
-            })
-          : canvasShots;
         const subtitlesSrt =
-          subtitleShots.length > 0 && !(adaptation && effectiveNode.data.burnSubtitles === false)
+          upstream.shots.length > 0
             ? buildSrtFromShots(
-                subtitleShots,
+                upstream.shots,
                 clips.map((c) => c.durationSec ?? 5),
               )
             : undefined;
@@ -2449,9 +2474,9 @@ export class WorkflowExecutor {
           clips,
           audioTracks: upstream.audioTracks,
           outputPath: absOutputPath,
-          width: effectiveNode.data.width ?? dims.width,
-          height: effectiveNode.data.height ?? dims.height,
-          fps: effectiveNode.data.fps ?? 24,
+          width: settings.width,
+          height: settings.height,
+          fps: settings.fps,
           subtitlesSrt,
           burnSubtitles: effectiveNode.data.burnSubtitles,
           keepClipAudio: effectiveNode.data.keepClipAudio,

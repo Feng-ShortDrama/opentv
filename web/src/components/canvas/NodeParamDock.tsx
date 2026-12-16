@@ -153,6 +153,15 @@ const POPOVER_ALIGN: Record<DockPopoverKind, DockPopoverAlign> = {
 
 const TOP_ROW_POPOVERS = new Set<DockPopoverKind>(['add-ref', 'presets', 'at-ref', 'more']);
 
+function getCanvasElements(dock: HTMLElement | null) {
+  const stage = dock?.closest('.otv-flow-wrap');
+  const bottomBar = stage?.querySelector('.otv-canvas-bottom-bar');
+  const actions = dock?.dataset.nodeId
+    ? stage?.querySelector(`.otv-node-actions[data-id="${CSS.escape(dock.dataset.nodeId)}"]`)
+    : null;
+  return { stage, bottomBar, actions };
+}
+
 interface DockPopoverPortalProps {
   kind: DockPopoverKind;
   triggerRefs: React.RefObject<Partial<Record<DockPopoverKind, HTMLElement | null>>>;
@@ -216,11 +225,21 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
     const borderY = Math.max(0, popEl.offsetHeight - popEl.clientHeight);
     const naturalWidth = Math.max(popEl.offsetWidth, 160);
     const naturalHeight = Math.max(popEl.scrollHeight + borderY, popEl.offsetHeight, 48);
+    const { stage, bottomBar, actions } = getCanvasElements(dockRef.current);
+    const canvas = stage?.getBoundingClientRect();
+    const bar = bottomBar?.getBoundingClientRect();
 
     const next = computeDockPopoverLayout({
       triggerRect,
       popoverSize: { width: naturalWidth, height: naturalHeight },
       viewport: { width: window.innerWidth, height: window.innerHeight },
+      bounds: canvas && {
+        left: canvas.left,
+        right: canvas.right,
+        top: canvas.top,
+        bottom: bar?.height ? Math.min(canvas.bottom, bar.top) : canvas.bottom,
+      },
+      nodeActions: actions?.getBoundingClientRect(),
       align: POPOVER_ALIGN[kind],
       preferredPlacement: placementRef.current,
     });
@@ -256,6 +275,9 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
       ro = new ResizeObserver(() => updateLayout());
       if (localRef.current) ro.observe(localRef.current);
       if (dockRef.current) ro.observe(dockRef.current);
+      for (const element of Object.values(getCanvasElements(dockRef.current))) {
+        if (element) ro.observe(element);
+      }
     }
 
     return () => {
@@ -271,12 +293,12 @@ const DockPopoverPortal: React.FC<DockPopoverPortalProps> = ({
 
   if (typeof document === 'undefined') return null;
 
-  const portalStyle: React.CSSProperties = layout
+  const portalStyle: React.CSSProperties & { '--otv-popover-max-width'?: string } = layout
     ? {
         left: layout.left,
         top: layout.top,
         bottom: layout.bottom,
-        maxWidth: layout.maxWidth,
+        '--otv-popover-max-width': `${layout.maxWidth}px`,
         maxHeight: layout.maxHeight,
       }
     : {
@@ -627,7 +649,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadGlb(e.target.files)}
         />
 
-        <div>
+        <div className="otv-dock-body">
           <textarea
             className="otv-dock-textarea"
             rows={2}
@@ -1356,7 +1378,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     runInFlightRef.current = true;
     const task =
       node.type === 'editor'
-        ? stitchCanvas({ nodeId: node.id, aspectRatio: node.data.aspectRatio ?? '9:16' })
+        ? stitchCanvas({ nodeId: node.id })
         : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
@@ -1965,6 +1987,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     <div
       ref={dockRef}
       className="otv-param-dock-wrap nowheel"
+      data-node-id={node.id}
       data-placement={placement}
       data-popover-direction={resolvedPopoverDirection}
       data-embedded={embedded ? 'true' : undefined}

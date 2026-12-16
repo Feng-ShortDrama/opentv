@@ -6,3 +6,4 @@ export * from './material-presets.ts';
 export * from './canvas-ports.ts';
 export * from './canvas-graph.ts';
 export * from './prompt-mentions.ts';
+export * from './skill-catalog.ts';
