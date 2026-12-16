@@ -34,10 +34,6 @@ export const AMR_PROFILE_ENDPOINTS: Record<AmrProfileName, AmrProfileEndpoints> 
   },
 };
 
-const TRUSTED_LOGIN_URLS = new Set(
-  Object.values(AMR_PROFILE_ENDPOINTS).map((entry) => entry.loginUrl),
-);
-
 export function parseAmrProfileName(raw?: string): AmrProfileName {
   const normalized = (raw ?? '').trim().toLowerCase();
   if (normalized === 'test') return 'test';
@@ -60,7 +56,7 @@ export function safeRechargeUrl(value: unknown, fallback = 'https://go.open-desi
 // Authentication intents must not carry marketing parameters or a desktop credential.
 export function rechargeIntentUrl(intentId: string, loginBaseUrl?: string): string {
   const base =
-    typeof loginBaseUrl === 'string' && TRUSTED_LOGIN_URLS.has(loginBaseUrl)
+    typeof loginBaseUrl === 'string' && Object.values(AMR_PROFILE_ENDPOINTS).some(({ loginUrl }) => loginUrl === loginBaseUrl)
       ? loginBaseUrl
       : AMR_PROFILE_ENDPOINTS.prod.loginUrl;
   const url = new URL(base);

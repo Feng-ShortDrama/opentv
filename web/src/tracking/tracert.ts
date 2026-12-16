@@ -250,7 +250,8 @@ function syncInboundUtmAttribution(): UtmAttributionSnapshot {
 }
 
 function buildStatusSnapshot(): WebTrackingStatus {
-  const cfg = runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
+  // A mounted product must not read the host document's standalone analytics config.
+  const cfg = mounted ? null : runtimeConfig ?? readTrackingRuntimeConfigFromDocument();
   if (cfg && !runtimeConfig) {
     runtimeConfig = cfg;
   }
@@ -595,6 +596,7 @@ export function syncTrackingIdentity(account: AccountStatus | null): void {
 
 export function syncTrackingLocale(locale: string): void {
   currentLocale = locale;
+  if (mounted) return;
   if (lensClient && shouldCollectNow()) {
     try {
       lensClient.setContext({ locale }, { scope: 'browser' });

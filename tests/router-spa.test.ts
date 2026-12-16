@@ -1323,7 +1323,7 @@ describe('OpenTV History Router & SPA Fallback Tests', () => {
       await page.goto(`${url}/pricing?lang=ja`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.tv-estimates b', { visible: true });
       assert.equal(await page.evaluate(() => location.pathname), '/pricing');
-      assert.equal(await page.title(), '料金 · OpenTV');
+      assert.equal(await page.title(), '料金 · OpenDesign TV');
       assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
       assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
       assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
