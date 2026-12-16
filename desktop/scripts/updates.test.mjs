@@ -45,7 +45,7 @@ test('the packaged provider checks stable R2 feeds and resolves both Mac blockma
   }
 });
 
-test('NSIS checks the stable artifact and its SHA-512 before arming silent install on quit', async t => {
+async function nsisFixture(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-nsis-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const appUpdateConfigPath = path.join(dir, 'app-update.yml');
@@ -55,8 +55,10 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   const contents = Buffer.from('offline installer fixture');
   const url = '1.2.3/OpenTV-1.2.3-win-x64-setup.exe';
   const sha512 = createHash('sha512').update(contents).digest('base64');
-  let file;
+  let feed = { version: '1.2.3', files: [{ url, sha512 }] };
   let quit;
+  let restart;
+  const checks = [];
   const calls = [];
   const updater = new NsisUpdater(null, {
     isPackaged: true, version: '1.2.2', appUpdateConfigPath, userDataPath: dir, baseCachePath: dir,
@@ -71,7 +73,7 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   await once(server, 'listening');
   t.after(() => server.close());
   updater.httpExecutor = Object.assign(new ElectronHttpExecutor(), {
-    async request() { return JSON.stringify({ version: '1.2.3', files: [file] }); },
+    async request() { checks.push(feed.version); return JSON.stringify(feed); },
     createRequest(options, callback) {
       calls.push(options.protocol + '//' + options.hostname + options.path);
       return request({ hostname: '127.0.0.1', port: server.address().port }, callback);
@@ -80,21 +82,69 @@ test('NSIS checks the stable artifact and its SHA-512 before arming silent insta
   const updates = createDesktopUpdates({
     packaged: true, platform: 'win32', env: {}, load: async () => updater,
     notify: async notice => { calls.push(notice); },
-    showReady: v => calls.push('ready ' + v),
+    showReady(v, click) { calls.push('ready ' + v); restart = click; },
+    restartAndInstall: async () => { calls.push('restart'); },
+    confirmRestart: async v => { calls.push('confirm ' + v); return false; },
   });
-  for (file of [{ url }, { url, sha512, isAdminRightsRequired: true }, { url: 'https://example.invalid/setup.exe', sha512 }]) {
+  return {
+    url, sha512, calls, checks, updates, updater,
+    publish(file, version = '1.2.3') { feed = { version, files: [file] }; },
+    get quit() { return quit; },
+    click() { restart(); },
+  };
+}
+
+test('NSIS checks the stable artifact and its SHA-512 before arming silent install on quit', async t => {
+  const fixture = await nsisFixture(t);
+  const { url, sha512, updates, calls, publish } = fixture;
+  for (const file of [{ url }, { url, sha512, isAdminRightsRequired: true }, { url: 'https://example.invalid/setup.exe', sha512 }]) {
+    publish(file);
     await updates.check('manual');
     assert.deepEqual(calls.splice(0), ['failed']);
   }
-  file = { url, sha512: Buffer.alloc(64).toString('base64') };
+  publish({ url, sha512: Buffer.alloc(64).toString('base64') });
   await updates.check('manual');
   assert.deepEqual(calls.splice(0), [stable + url, 'download']);
-  assert.equal(quit, undefined);
-  file = { url, sha512 };
+  assert.equal(fixture.quit, undefined);
+  publish({ url, sha512 });
   await updates.check('scheduled');
   assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
-  quit(0);
+  fixture.quit(0);
   assert.deepEqual(calls, [[path.basename(url), ['--updated', '/S']]]);
+});
+
+test('NSIS retains the verified installer and its notification when a broken newer build appears', async t => {
+  const fixture = await nsisFixture(t);
+  const { updates, updater, url, calls, checks, publish } = fixture;
+  await updates.check('startup');
+  assert.deepEqual(calls.splice(0), [stable + url, 'ready 1.2.3']);
+  const original = updater.installerPath;
+  publish({ url: '1.2.4/OpenTV-1.2.4-win-x64-setup.exe', sha512: Buffer.alloc(64).toString('base64') }, '1.2.4');
+  await updates.check('scheduled');
+  assert.deepEqual(checks, ['1.2.3', '1.2.4']);
+  assert.equal(updater.installerPath, original);
+  assert.deepEqual(await readFile(original, 'utf8'), 'offline installer fixture');
+  await updates.check('manual');
+  fixture.click();
+  assert.deepEqual(calls.splice(0), ['confirm 1.2.3', 'restart']);
+  fixture.quit(0);
+  assert.deepEqual(calls, [[path.basename(url), ['--updated', '/S']]]);
+});
+
+test('a rejected sidecar stop disarms the real NSIS exit hook before quitting', async t => {
+  const fixture = await nsisFixture(t);
+  const { updates, updater, calls } = fixture;
+  await updates.check('startup');
+  assert.equal(typeof fixture.quit, 'function');
+  calls.length = 0;
+  const shutdown = createShutdown(
+    async () => { throw new Error('sidecar still running'); },
+    () => { calls.push('quit'); fixture.quit(0); },
+    () => calls.push('error'),
+  );
+  await shutdown.restartAndInstall(updater);
+  assert.deepEqual(calls, ['error', 'quit']);
+  assert.equal(updater.autoInstallOnAppQuit, false);
 });
 
 async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE: '/tmp/OpenTV' },
@@ -166,7 +216,7 @@ async function simulate({ packaged = true, platform = 'linux', env = { APPIMAGE:
   if (calls.includes('check')) {
     const automatic = platform === 'darwin' || (platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE);
     assert.equal(updater.autoDownload, automatic);
-    assert.equal(updater.autoInstallOnAppQuit, automatic);
+    assert.equal(updater.autoInstallOnAppQuit, automatic && !calls.includes('show error'));
   }
   return calls;
 }
@@ -332,7 +382,7 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
   assert.equal(calls.length, 4);
 });
 
-test('scheduled checks do not repeat a deferred prompt or download, while manual and newer releases still prompt', async t => {
+test('later checks retain a staged Mac or NSIS update while AppImage still announces newer versions', async t => {
   const userData = await mkdtemp(path.join(os.tmpdir(), 'opentv-recheck-'));
   t.after(() => rm(userData, { recursive: true, force: true }));
   for (const platform of ['darwin', 'win32', 'linux']) {
@@ -372,8 +422,11 @@ test('scheduled checks do not repeat a deferred prompt or download, while manual
     version = '1.2.4';
     await updates.check('scheduled');
     await updates.check('scheduled');
-    assert.deepEqual(prompts, ['1.2.3', manual, '1.2.4']);
-    assert.deepEqual(downloads, platform === 'linux' ? [] : ['1.2.3', '1.2.4']);
+    await updates.check('manual');
+    assert.deepEqual(prompts, platform === 'linux'
+      ? ['1.2.3', manual, '1.2.4', '1.2.4']
+      : ['1.2.3', manual, manual]);
+    assert.deepEqual(downloads, platform === 'linux' ? [] : ['1.2.3']);
   }
 });
 

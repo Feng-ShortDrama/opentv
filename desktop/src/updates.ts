@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 type Updater = Pick<AppUpdater, 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
-  'isUpdateSupported' | 'setFeedURL' | 'on' | 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall'>;
+  'isUpdateSupported' | 'setFeedURL' | 'on' | 'checkForUpdates' | 'quitAndInstall'>;
 
 export function createShutdown(stop: () => Promise<void>, quit: () => void, showInstallError: () => void) {
   let state: 'running' | 'stopping' | 'stopped' = 'running';
@@ -18,7 +18,11 @@ export function createShutdown(stop: () => Promise<void>, quit: () => void, show
       await stop();
     } catch {
       state = 'stopped';
-      if (updater) showInstallError();
+      if (updater) {
+        // NSIS also listens for normal quit. A failed restart must not install.
+        updater.autoInstallOnAppQuit = false;
+        showInstallError();
+      }
       quit();
       return;
     }
@@ -31,6 +35,7 @@ export function createShutdown(stop: () => Promise<void>, quit: () => void, show
     const fail = () => {
       if (failed) return;
       failed = true;
+      updater.autoInstallOnAppQuit = false;
       showInstallError();
       quit();
     };
@@ -160,18 +165,23 @@ export function createDesktopUpdates({
         });
       }
     }
-    // Reuse a staged update, but keep checking for newer releases.
-    updater.autoDownload = canInstall && !downloaded;
+    // A second download can clear electron-updater's entire pending directory.
+    // Pin the verified installer (or Squirrel's staged app) until this process exits.
+    if (downloaded) {
+      updater.autoDownload = false;
+      if (!manual) await updater.checkForUpdates().catch(() => {});
+      if (manual && await confirmRestart(downloaded)) await restartAndInstall(updater);
+      return;
+    }
+    updater.autoDownload = canInstall;
     const result = await updater.checkForUpdates();
     if (!result) return 'failed';
     if (!result.isUpdateAvailable) return 'current';
     const version = displayVersion(result.updateInfo.version);
-    if (canInstall && (!downloaded || (version && version !== downloaded))) {
+    if (canInstall) {
       try {
-        const download = downloaded ? updater.downloadUpdate() : result.downloadPromise;
-        if (!download) return 'download';
-        downloaded = undefined;
-        await download;
+        if (!result.downloadPromise) return 'download';
+        await result.downloadPromise;
         if (platform === 'darwin' && !await macReady) return 'download';
         downloaded = version;
       } catch {
@@ -181,9 +191,8 @@ export function createDesktopUpdates({
       }
     }
     if (!version) return 'failed';
-    if (!manual && prompted.has(version)) return;
-
     if (!canInstall) {
+      if (!manual && prompted.has(version)) return;
       const file = path.join(userData, 'skipped-release.txt');
       const skipped = await readFile(file, 'utf8').catch(() => '');
       if (!manual && skipped === version) return;
@@ -201,16 +210,12 @@ export function createDesktopUpdates({
       return;
     }
 
-    if (!manual) {
-      prompted.add(version);
-      showReady(version, () => {
-        if (updater && downloaded === version) void restartAndInstall(updater);
-      });
-      return;
+    if (manual) {
+      if (await confirmRestart(version)) await restartAndInstall(updater);
+    } else {
+      const ready = updater;
+      showReady(version, () => { void restartAndInstall(ready); });
     }
-    const restart = await confirmRestart(version);
-    if (restart !== undefined) prompted.add(version);
-    if (restart) await restartAndInstall(updater);
   }
 
   function check(source: 'startup' | 'scheduled' | 'manual') {

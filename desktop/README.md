@@ -164,7 +164,8 @@ are silent. Development and test-environment builds never check the feed.
 
 - Developer ID signed Macs and installed Windows NSIS builds download
   updates in the background. A silent notification appears once per
-  version when ready. Quit normally to install the update, or click the
+  version when ready. Later checks leave the staged version in place
+  until exit. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Closing the last Mac window leaves the
   app running, so use **Quit** to install.
