@@ -2389,6 +2389,28 @@ function mediaLimitCode(body: string): MediaLimit {
   return 'rate_limited';
 }
 
+export function parseUnknownRequestState(errText: string): { isUnknownState: boolean; taskId?: string } {
+  let parsed: Record<string, any> | undefined;
+  try {
+    const json = JSON.parse(errText);
+    if (json && typeof json === 'object') parsed = json as Record<string, any>;
+  } catch {
+    // plain text error body
+  }
+  const code = String(parsed?.code ?? parsed?.error?.code ?? '').trim().toLowerCase();
+  const isUnknownState = code === 'request_state_unknown' || /\brequest_state_unknown\b/i.test(errText);
+  const rawTaskId =
+    parsed?.task_id ??
+    parsed?.taskId ??
+    parsed?.data?.task_id ??
+    parsed?.data?.taskId ??
+    parsed?.error?.task_id ??
+    parsed?.error?.taskId ??
+    errText.match(/\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0];
+  const taskId = typeof rawTaskId === 'string' && rawTaskId.trim() ? rawTaskId.trim() : undefined;
+  return { isUnknownState, taskId };
+}
+
 export class OpenDesignMediaError extends Error {
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -2399,7 +2421,16 @@ export class OpenDesignMediaError extends Error {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
     const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
     const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
-    super(blocked ? '内容未通过审核，请调整后再试。' : mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    const unknownState = status === 409 ? parseUnknownRequestState(errText) : undefined;
+    const message = blocked
+      ? '内容未通过审核，请调整后再试。'
+      : mediaLimitMessage(code, false) ??
+        (unknownState?.isUnknownState
+          ? unknownState.taskId
+            ? `OpenDesign ${modality} submission state is pending confirmation (task ${unknownState.taskId}). Do not resubmit blindly — recover or retry after confirmation. 云端提交状态待确认（任务 ID：${unknownState.taskId}），请勿重复下单，稍后可按任务 ID 恢复。`
+            : `OpenDesign ${modality} submission state is unknown (HTTP 409 request_state_unknown). Check workspace orders before retrying to avoid duplicate charges. 云端提交状态未知，请先核对工作区订单再决定是否重试，避免重复扣费。`
+          : `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    super(message);
     this.limitCode = limit;
     this.status = status;
     if (status === 402 || (status === 403 && !blocked)) {
@@ -2501,6 +2532,17 @@ async function pollOpenDesignTask(
           `云端轮询中（已等待 ${formatElapsedZh(elapsedMs)}）`,
         );
         continue;
+      }
+      if (res.status === 409) {
+        const bodyText = await res.text().catch(() => '');
+        if (parseUnknownRequestState(bodyText).isUnknownState) {
+          const elapsedMs = Date.now() - startedAt;
+          onProgress?.(
+            Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
+            `云端正在确认任务状态（已等待 ${formatElapsedZh(elapsedMs)}）`,
+          );
+          continue;
+        }
       }
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }
@@ -2658,16 +2700,24 @@ export async function generateOpenDesignImage(opts: {
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
   });
+  let imageTaskId: string | undefined;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
+    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
+    if (parsed409?.isUnknownState && parsed409.taskId) {
+      imageTaskId = parsed409.taskId;
+    } else {
+      throw new OpenDesignMediaError('image', submitRes.status, errText, auth.workspaceId);
+    }
+  } else {
+    const submitted = (await submitRes.json()) as { task_id?: string };
+    imageTaskId = submitted.task_id;
   }
-  const submitted = (await submitRes.json()) as { task_id?: string };
-  if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
+  if (!imageTaskId) throw new Error('OpenDesign did not return task_id');
 
   opts.onProgress?.(18, '已提交云端，正在生成图片...');
   const task = await pollOpenDesignTask(
-    `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(submitted.task_id)}`,
+    `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(imageTaskId)}`,
     auth.token,
     180_000,
     opts.signal,
@@ -2684,7 +2734,7 @@ export async function generateOpenDesignImage(opts: {
   const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
-    taskId: submitted.task_id,
+    taskId: imageTaskId,
     resolution: payload.output?.resolution ?? payload.size,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
@@ -2856,7 +2906,13 @@ export async function recoverOpenDesignVideo(
       headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
       signal: AbortSignal.timeout(30_000),
     });
-    if (!res.ok) throw new Error(`OpenDesign task poll HTTP ${res.status}`);
+    if (!res.ok) {
+      if (res.status === 409) {
+        const bodyText = await res.text().catch(() => '');
+        if (parseUnknownRequestState(bodyText).isUnknownState) return;
+      }
+      throw new Error(`OpenDesign task poll HTTP ${res.status}`);
+    }
     const task = await res.json();
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
       await update('failed');
@@ -3017,28 +3073,57 @@ export async function generateOpenDesignVideo(opts: {
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
   }).catch(unknownSubmission);
+  let submittedTaskId: string | undefined;
+  let recoveredFromUnknown409 = false;
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
-    throw new OpenDesignMediaError('video', submitRes.status, errText, auth.workspaceId);
+    const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
+    if (parsed409?.isUnknownState) {
+      if (parsed409.taskId) {
+        submittedTaskId = parsed409.taskId;
+        recoveredFromUnknown409 = true;
+      } else {
+        return unknownSubmission();
+      }
+    } else {
+      throw new OpenDesignMediaError('video', submitRes.status, errText, auth.workspaceId);
+    }
+  } else {
+    const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
+    if (!submitted?.task_id) return unknownSubmission();
+    submittedTaskId = submitted.task_id;
   }
-  const submitted = await submitRes.json().catch(unknownSubmission) as { task_id?: string };
-  if (!submitted?.task_id) return unknownSubmission();
 
-  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submitted.task_id)}`;
+  const taskUrl = `${auth.apiUrl}/api/v1/media/videos/tasks/${encodeURIComponent(submittedTaskId)}`;
   const receipt = {
-    taskId: submitted.task_id, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
+    taskId: submittedTaskId, workspaceId: auth.workspaceId, accountHash: videoAccountHash(auth), modelId: opts.model,
   };
   await opts.onReceipt?.({ ...receipt, status: 'pending' }, spec);
-  opts.onProgress?.(15, '已提交云端，正在排队生成视频...');
-  const task = await pollOpenDesignTask(
-    taskUrl,
-    auth.token,
-    600_000,
-    opts.signal,
-    auth.workspaceId,
-    async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
-    opts.onProgress,
+  opts.onProgress?.(
+    15,
+    recoveredFromUnknown409
+      ? `云端提交状态确认中（${submittedTaskId}），正在自动同步任务结果...`
+      : '已提交云端，正在排队生成视频...',
   );
+  let task: Record<string, any>;
+  try {
+    task = await pollOpenDesignTask(
+      taskUrl,
+      auth.token,
+      600_000,
+      opts.signal,
+      auth.workspaceId,
+      async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, spec),
+      opts.onProgress,
+    );
+  } catch (err) {
+    if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
+      throw new Error(
+        `Video submission state is still pending confirmation (task ${submittedTaskId}). Saved for recovery without placing a duplicate order — retry or click Recover later. 视频提交状态待确认（任务 ID：${submittedTaskId}），已保存待恢复订单且未重复下单，请稍后重试或点击恢复订单。`,
+      );
+    }
+    throw err;
+  }
   invalidateOpenDesignStatusCache(auth.workspaceId);
   const actualCostUsd = videoCost(task);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, spec);
@@ -3046,7 +3131,7 @@ export async function generateOpenDesignVideo(opts: {
   const buf = await downloadVideo(taskUrl, auth, opts.signal);
   return {
     buffers: [buf],
-    taskId: submitted.task_id,
+    taskId: submittedTaskId,
     resolution: payload.resolution,
     duration: payload.duration,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
