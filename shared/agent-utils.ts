@@ -375,7 +375,7 @@ export function classifyAgentTool(
     case 'opentv_stitch_video_clips':
       return {
         category: 'media',
-        label: 'Stitched final video with FFmpeg',
+        label: 'Stitched final video',
         readOnly: false,
         healKey: 'opentv:stitch_video',
         summary: firstString(args.outputFilename, args.outputTitle, args.aspectRatio),
@@ -1085,8 +1085,10 @@ export function describeAgentApproval(
   const parsed = tryParseApprovalJson(rawDetail);
   const normTool = approval.tool ? normalizeOpenTvToolName(approval.tool) : '';
 
-  const nodeTitle = firstString(parsed?.title, parsed?.label, parsed?.name, approval.target);
-  const nodeId = firstString(parsed?.nodeId);
+  // Embedded approvals also use the tool name as their routing target.
+  const target = approval.target === approval.tool && normTool.startsWith('opentv_') ? undefined : approval.target;
+  const nodeTitle = firstString(parsed?.title, parsed?.label, parsed?.name, target);
+  const nodeId = firstString(parsed?.nodeId, /^Node (.+?) · /.exec(rawDetail)?.[1]);
   const filePath = firstString(parsed?.relativePath, parsed?.path, parsed?.filePath, parsed?.file_path, parsed?.TargetFile);
   const promptPreview = firstString(parsed?.prompt, parsed?.dialogueText);
 
@@ -1102,7 +1104,7 @@ export function describeAgentApproval(
         : nodes > 0
           ? `Create ${nodes} nodes and ${edges} connections on the active canvas.`
           : 'Create and connect workflow nodes on the active canvas.',
-      target: nodes > 0 ? (isZh ? `${nodes} 个节点` : `${nodes} nodes`) : approval.target,
+      target: nodes > 0 ? (isZh ? `${nodes} 个节点` : `${nodes} nodes`) : target,
       technicalDetail: rawDetail || undefined,
     };
   }
@@ -1194,7 +1196,7 @@ export function describeAgentApproval(
       summary: isZh
         ? `将从当前画布移除节点 ${nodeId || ''} 及其相连的连线。`.trim()
         : `Remove node ${nodeId || ''} and its edges from the canvas.`.trim(),
-      target: nodeId || approval.target,
+      target: nodeId || target,
       technicalDetail: rawDetail || undefined,
     };
   }
@@ -1210,7 +1212,7 @@ export function describeAgentApproval(
         : count > 0
           ? `Run ${count} workflow nodes in dependency order.`
           : parsed?.all === true ? 'Run all nodes on the current canvas.' : 'Run the workflow on the current canvas.',
-      target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : approval.target,
+      target: count > 0 ? (isZh ? `${count} 个节点` : `${count} nodes`) : target,
       technicalDetail: rawDetail || undefined,
     };
   }
@@ -1222,35 +1224,36 @@ export function describeAgentApproval(
         ? parsed.clipPaths.length
         : 0;
     return {
-      heading: isZh ? 'FFmpeg 合成成片' : 'Stitch final video',
+      heading: isZh ? '合成视频' : 'Stitch final video',
       summary: isZh
         ? clipCount > 0
-          ? `将使用 FFmpeg 拼接 ${clipCount} 段视频与音轨并导出最终成片。`
-          : '将使用 FFmpeg 拼接项目视频片段与音轨并导出成片。'
+          ? `将拼接 ${clipCount} 段视频与音轨并导出最终成片。`
+          : '将拼接项目视频片段与音轨并导出成片。'
         : clipCount > 0
           ? `Concatenate ${clipCount} clips and audio tracks into a final MP4.`
           : 'Stitch project video clips and audio into a final MP4.',
-      target: firstString(parsed?.outputTitle, parsed?.outputFilename, approval.target),
+      target: firstString(parsed?.outputTitle, parsed?.outputFilename, target),
       technicalDetail: rawDetail || undefined,
     };
   }
 
   if (normTool === 'run_node' || normTool === 'opentv_run_node' || approval.kind === 'generation') {
     const model = firstString(parsed?.model);
+    const node = nodeTitle || nodeId;
     return {
       heading: isZh ? '生成节点素材' : 'Generate node output',
       summary: promptPreview
         ? clipApprovalText(promptPreview, 130)
         : isZh
-          ? `即将运行节点 ${nodeTitle || nodeId || ''} 生成实际媒体内容。`.replace(/\s+/g, ' ').trim()
-          : `Run node ${nodeTitle || nodeId || ''} to generate media output.`.replace(/\s+/g, ' ').trim(),
-      target: model || nodeTitle || nodeId || approval.target,
+          ? (node ? `将运行「${node}」生成素材。` : '将运行当前节点生成素材。')
+          : (node ? `Run “${node}” to generate media.` : 'Run the current node to generate media.'),
+      target: model || node,
       technicalDetail: rawDetail || undefined,
     };
   }
 
   if (approval.kind === 'file' || normTool === 'write_canvas_file') {
-    const base = filePath ? basenameOfApprovalPath(filePath) : approval.target;
+    const base = filePath ? basenameOfApprovalPath(filePath) : target;
     return {
       heading: isZh ? '写入项目文件' : 'Edit project file',
       summary: isZh
@@ -1348,7 +1351,7 @@ const TOOL_LABELS_ZH: Record<string, string> = {
   'Run canvas workflow': '运行画布工作流',
   'Generate node output': '生成节点输出',
   'Executed canvas workflow': '执行画布工作流',
-  'Stitched final video with FFmpeg': 'FFmpeg 合成最终视频',
+  'Stitched final video': '合成最终视频',
   'Extracted characters & story entities': '提取角色与场景设定',
   'Applied workflow template': '应用工作流模板',
   'Cancelled background job': '取消后台任务',
@@ -1363,6 +1366,7 @@ const TOOL_LABELS_ZH: Record<string, string> = {
 };
 
 export function localizeAgentToolLabel(label: string, isZh: boolean): string {
+  if (label === 'Stitched final video with FFmpeg') label = 'Stitched final video';
   if (!isZh || !label) return label;
   const exact = TOOL_LABELS_ZH[label];
   if (exact) return exact;

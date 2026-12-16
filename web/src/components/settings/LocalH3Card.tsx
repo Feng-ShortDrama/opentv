@@ -282,7 +282,7 @@ export function LocalH3Card() {
             )}
             {localProvider && isReadyRunning && (
               <span className="otv-badge otv-badge-success">
-                {isZh ? '已接入 OpenTV' : 'Connected'}
+                {isZh ? '已接入 OpenDesign TV' : 'Connected'}
               </span>
             )}
           </div>
@@ -295,8 +295,8 @@ export function LocalH3Card() {
                 ? error
                 : isReadyRunning && localProvider
                   ? isZh
-                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenTV，可直接回画布免费生成视频。'
-                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenTV — generate locally at $0.'
+                    ? '本地 MiniMax H3 推理引擎与完整权重已就绪并接入 OpenDesign TV，可直接回画布免费生成视频。'
+                    : 'Local MiniMax H3 engine and full weights are ready and connected to OpenDesign TV — generate locally at $0.'
                   : report?.summary}
           </div>
         </div>
@@ -435,7 +435,7 @@ export function LocalH3Card() {
             {isLowDiskForWeights ? (
               isZh ? (
                 <>
-                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenTV，但{' '}
+                  <strong>为什么还不是「运行中」？</strong> <code>h3.c</code> 原生 Metal 推理引擎已编译完成并接入 OpenDesign TV，但{' '}
                   <code>MiniMax-H3 FL2VA</code> 完整权重约需 <strong>135 GB</strong> 硬盘（当前剩余{' '}
                   <strong>{report.hardware.freeDiskGb} GB</strong>），脚本已自动跳过下载以免撑爆磁盘。
                   <br />
@@ -626,7 +626,7 @@ export function LocalH3Card() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-4)' }}>
                 <div className="otv-form-row">
                   <span className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)' }}>
-                    {isZh ? '1. 首次一键安装（自动写入 OpenTV 配置）' : '1. One-time setup (auto-registers in OpenTV)'}
+                    {isZh ? '1. 首次一键安装（自动写入 OpenDesign TV 配置）' : '1. One-time setup (auto-registers in OpenDesign TV)'}
                   </span>
                   <Button
                     type="button"

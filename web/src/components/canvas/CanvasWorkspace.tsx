@@ -70,6 +70,7 @@ import type {
 import { api } from '@/api/client';
 import { previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
 import { OPENTV_ASSET_MIME, OPENTV_NODE_TYPE_MIME, OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
+import { displayNodeLabel } from '@/utils/nodeVisuals';
 import { spawnLocalFilesToCanvas } from '@/utils/importFilesToCanvas';
 import { LIBTV_NODE_MENU } from '../drawers/AddNodeDrawer';
 import { requestAssetDrawerTab } from '../drawers/AssetLibraryDrawer';
@@ -122,6 +123,23 @@ const NODE_TYPES: NodeTypes = {
   audio: AudioNode,
   stage3d: Stage3DNode,
 };
+
+// Reserve room for the dock when centering a node or choosing the dock anchor.
+function estimateDockHeight(type: NodeType) {
+  switch (type) {
+    case 'image':
+    case 'video':
+      return 224;
+    case 'audio':
+      return 240;
+    case 'stage3d':
+      return 124;
+    case 'editor':
+      return 84;
+    default:
+      return 184;
+  }
+}
 
 const EDGE_TYPES: EdgeTypes = {
   semantic: SemanticEdge,
@@ -243,6 +261,7 @@ const CanvasInner: React.FC = () => {
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
+  const activeTool = spacePanning ? 'pan' : canvasToolMode;
   const [dimsTick, setDimsTick] = useState(0);
   const [stageSize, setStageSize] = useState({ w: 0, h: 0, barTop: 0 });
   const [activeConnect, setActiveConnect] = useState<ActiveConnectState | null>(null);
@@ -398,17 +417,7 @@ const CanvasInner: React.FC = () => {
       const fallback = getDefaultNodeDimensions(target.type, target.data.aspectRatio);
       const nodeW = measured?.width ?? fallback.width;
       const nodeH = measured?.height ?? fallback.height;
-      const hasDock = target.type !== 'stage3d';
-      const dockH =
-        target.type === 'image' || target.type === 'video'
-          ? 296
-          : target.type === 'editor'
-            ? 84
-            : hasDock
-              ? 224
-              : 0;
-      const dockGap = hasDock ? 18 : 0;
-      const dockTotalH = dockH + dockGap;
+      const dockTotalH = estimateDockHeight(target.type) + 18;
       const topPad = 76;
       const bottomPad = 60;
 
@@ -853,7 +862,7 @@ const CanvasInner: React.FC = () => {
       setQuickConnect({
         anchorNodeId: anchor.id,
         anchorType: anchor.type,
-        anchorLabel: anchor.data.label,
+        anchorLabel: displayNodeLabel(anchor.data),
         anchorMode: canvasPortMode(anchor),
         direction,
         handleId: connectionState.fromHandle?.id ?? null,
@@ -1603,9 +1612,10 @@ const CanvasInner: React.FC = () => {
       stageW - dockHalfW - 16,
     );
 
-    const workbench = singleSelectedNode.type === 'stage3d' || singleSelectedNode.type === 'editor';
+    const visualDock = singleSelectedNode.type === 'image' || singleSelectedNode.type === 'video';
+    const isStage3D = singleSelectedNode.type === 'stage3d';
     const bottomSafeEdge = Math.floor(Math.min(stageH - 60, (stageSize.barTop || stageH) - 12));
-    const estimatedDockH = Math.min(singleSelectedNode.type === 'stage3d' ? 124 : 264, Math.max(40, bottomSafeEdge - 100));
+    const estimatedDockH = Math.min(estimateDockHeight(singleSelectedNode.type), Math.max(40, bottomSafeEdge - 100));
     const gap = 8;
     // Leave clearance above the node for both the floating eyebrow title (~28px*zoom)
     // and the 36px NodeActions toolbar so a flipped dock never obscures them.
@@ -1613,7 +1623,7 @@ const CanvasInner: React.FC = () => {
     const belowTop = Math.max(16, Math.ceil(nodeBottomY + gap));
     const roomBelow = bottomSafeEdge - belowTop;
     const spaceAbove = nodeTopY - topClearance - 12;
-    const compactHeight = workbench ? 40 : Math.min(200, estimatedDockH);
+    const compactHeight = Math.min(isStage3D ? 96 : 200, estimatedDockH);
     const panUp = Math.min(Math.max(0, estimatedDockH - roomBelow), Math.max(0, nodeTopY - 44));
     const fitBottom = stageH - bottomSafeEdge + estimatedDockH + gap;
     const flipAbove = spaceAbove >= estimatedDockH && roomBelow < estimatedDockH;
@@ -1650,10 +1660,12 @@ const CanvasInner: React.FC = () => {
       const halfCard = nodeWidth * viewport.zoom / 2;
       const sideSpace = (right ? stageW - nodeCenterX : nodeCenterX) - halfCard;
       const width = Math.min(540, stageW - 24, Math.floor(sideSpace - 36));
-      if (width >= (workbench ? 156 : 264)) {
+      if (width >= (isStage3D ? 156 : 264)) {
         return {
           placement: 'bottom',
           panUp: roomBelow + panUp >= estimatedDockH ? panUp : Math.min(panUp, Math.max(0, -roomBelow)),
+          // On selection/resize, refit instead of squeezing the model controls beside the card.
+          fitBottom: visualDock && width < 330 ? fitBottom : undefined,
           popoverDirection: 'down',
           style: {
             left: right ? stageW - width - 12 : 12,
@@ -1841,7 +1853,7 @@ const CanvasInner: React.FC = () => {
               screenX: e.clientX - rect.left,
               screenY: e.clientY - rect.top,
               nodeId: node.id,
-              nodeLabel: canvasNode?.data.label ?? node.id,
+              nodeLabel: canvasNode ? displayNodeLabel(canvasNode.data) : node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
               runDisabledReason:
                 availability && !availability.ready
@@ -1863,8 +1875,8 @@ const CanvasInner: React.FC = () => {
               edgeId: edge.id,
             });
           }}
-          panOnDrag={canvasToolMode === 'pan' || spacePanning ? true : [1]}
-          selectionOnDrag={canvasToolMode === 'select' && !spacePanning}
+          panOnDrag={activeTool === 'pan' ? true : [1]}
+          selectionOnDrag={activeTool === 'select'}
           zoomOnScroll={false}
           panOnScroll={false}
           zoomOnPinch={false}
@@ -2171,6 +2183,7 @@ const CanvasInner: React.FC = () => {
 
         {/* Bottom-Left Floating Toolbar */}
         <CanvasBottomBar
+          activeTool={activeTool}
           zoomPercent={Math.round(viewport.zoom * 100)}
           onSetZoom={(z, immediate) => void reactFlow.zoomTo(z, { duration: immediate ? 0 : 200 })}
           onFitView={() => void reactFlow.fitView({ padding: 0.2, duration: 250 })}

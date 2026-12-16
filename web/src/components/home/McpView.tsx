@@ -63,7 +63,7 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
     keywords: '诊断 自检 环境 健康 检查 doctor ffmpeg',
   },
   opentv_list_projects: {
-    summary: '列出本机所有 OpenTV 短剧/漫剧项目与最近更新时间。',
+    summary: '列出本机所有 OpenDesign TV 短剧/漫剧项目与最近更新时间。',
     keywords: '项目 列表 目录 查看',
   },
   opentv_create_project: {
@@ -75,7 +75,7 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
     keywords: '打开 切换 活跃 项目',
   },
   opentv_open_preview: {
-    summary: '在浏览器或已连接的 OpenTV 页面中直接聚焦并打开项目画布或指定视图。',
+    summary: '在浏览器或已连接的 OpenDesign TV 页面中直接聚焦并打开项目画布或指定视图。',
     keywords: '打开 预览 浏览器 跳转 聚焦 画布 preview studio',
   },
   opentv_export_project: {
@@ -193,43 +193,43 @@ const TOOL_ZH_SUMMARY: Record<string, { summary: string; keywords: string }> = {
 };
 
 const RESOURCE_ZH_DESC: Record<string, string> = {
-  'opentv://skills/director': 'OpenTV 导演总控规范：外部 Agent 如何编排画布节点与本地项目目录。',
+  'opentv://skills/director': 'OpenDesign TV 导演总控规范：外部 Agent 如何编排画布节点与本地项目目录。',
   'opentv://skills/short-drama': '9:16 竖屏短剧全流程指南：剧本 → 关键帧 → H3/HappyWan → 配音/BGM → FFmpeg 成片。',
   'opentv://skills/comic-drama': '国风/二次元漫剧制作指南：小说拆解 → 角色定妆 → 条漫分镜 → 动态成片。',
   'opentv://skills/sculta-3d': 'Sculta 纯 Rust 3D 预演指南：参数化搭景并将多视角参考图接入视频工作流。',
-  'opentv://project/current/canvas': '当前活跃 OpenTV 项目与画布的实时 JSON 快照。',
+  'opentv://project/current/canvas': '当前活跃 OpenDesign TV 项目与画布的实时 JSON 快照。',
 };
 
 const FALLBACK_RESOURCES = [
   {
     uri: 'opentv://skills/director',
     name: 'opentv-director',
-    title: 'OpenTV Director Playbook',
-    description: 'How coding agents operate an OpenTV local folder & MCP tools to build infinite-canvas video workflows.',
+    title: 'OpenDesign TV Director Playbook',
+    description: 'How coding agents operate an OpenDesign TV local folder & MCP tools to build infinite-canvas video workflows.',
   },
   {
     uri: 'opentv://skills/short-drama',
     name: 'opentv-short-drama',
-    title: 'OpenTV Short Drama Playbook',
+    title: 'OpenDesign TV Short Drama Playbook',
     description: 'End-to-end 9:16 vertical short drama production playbook (script -> keyframes -> H3/HappyWan -> TTS/BGM -> FFmpeg).',
   },
   {
     uri: 'opentv://skills/comic-drama',
     name: 'opentv-comic-drama',
-    title: 'OpenTV Motion Comic Playbook',
+    title: 'OpenDesign TV Motion Comic Playbook',
     description: 'End-to-end motion comic production playbook (novel -> character sheet -> panels -> motion video -> FFmpeg).',
   },
   {
     uri: 'opentv://skills/sculta-3d',
     name: 'opentv-3d-sculta',
-    title: 'OpenTV 3D Blocking with Sculta',
+    title: 'OpenDesign TV 3D Blocking with Sculta',
     description: 'How to model parametric 3D scenes & props with Sculta-Pipe and wire multi-view renders into video workflows.',
   },
   {
     uri: 'opentv://project/current/canvas',
     name: 'current-canvas',
     title: 'Current Active Canvas JSON',
-    description: 'Live JSON snapshot of the active or most recently updated OpenTV project and its active canvas.',
+    description: 'Live JSON snapshot of the active or most recently updated OpenDesign TV project and its active canvas.',
   },
 ];
 
@@ -560,7 +560,7 @@ export function McpView() {
           conflict: isConflict,
           message: isConflict
             ? isZh
-              ? '检测到已有非 OpenTV 托管的 opentv 配置，已暂停写入以防误覆盖。'
+              ? '检测到已有非 OpenDesign TV 托管的 opentv 配置，已暂停写入以防误覆盖。'
               : 'An unmanaged "opentv" entry already exists and was left untouched.'
             : `${client.name}: ${error instanceof Error ? error.message : String(error)}`,
         },
@@ -722,8 +722,8 @@ export function McpView() {
   }, [searchMatchedTools, toolCategory]);
 
   const starterPrompt = isZh
-    ? '帮我检查 OpenTV 本地环境，并列出当前项目。'
-    : 'Check my OpenTV local setup and list current projects.';
+    ? '帮我检查 OpenDesign TV 本地环境，并列出当前项目。'
+    : 'Check my OpenDesign TV local setup and list current projects.';
 
   const isManualOnly =
     Boolean(activeClient) &&
@@ -741,8 +741,8 @@ export function McpView() {
         </h1>
         <div className="otv-page-subtitle">
           {isZh
-            ? '让外部编码 Agent 本地直连操控 OpenTV 画布。'
-            : 'Let external coding Agents control OpenTV locally via MCP.'}
+            ? '让外部编码 Agent 本地直连操控 OpenDesign TV 画布。'
+            : 'Let external coding Agents control OpenDesign TV locally via MCP.'}
         </div>
       </div>
 
@@ -913,8 +913,8 @@ export function McpView() {
                 <>
                   <div className="otv-mcp-note">
                     {isZh
-                      ? '在 DeepSeek Harness 中以原生侧边栏插件运行 OpenTV。'
-                      : 'Run OpenTV as a native sidebar plugin inside DeepSeek Harness.'}
+                      ? '在 DeepSeek Harness 中以原生侧边栏插件运行 OpenDesign TV。'
+                      : 'Run OpenDesign TV as a native sidebar plugin inside DeepSeek Harness.'}
                   </div>
                   <div className="otv-kv-copy">
                     <code title={activeClient.nativePlugin.startCommand}>
@@ -959,7 +959,7 @@ export function McpView() {
                   {activeConnStatus === 'external_conflict' && (
                     <div className="otv-mcp-note">
                       {isZh
-                        ? '检测到已有非 OpenTV 托管的同名配置，默认保留未改动。'
+                        ? '检测到已有非 OpenDesign TV 托管的同名配置，默认保留未改动。'
                         : 'An unmanaged "opentv" entry exists and was left untouched.'}
                     </div>
                   )}
@@ -1222,11 +1222,11 @@ export function McpView() {
                         <div className="otv-subtle otv-mcp-transport-desc">
                           {setupTransport === 'stdio'
                             ? isZh
-                              ? '受管 Stdio（推荐）：无需常开 OpenTV。'
-                              : 'Managed Stdio (recommended): works even when OpenTV is closed.'
+                              ? '受管 Stdio（推荐）：无需常开 OpenDesign TV。'
+                              : 'Managed Stdio (recommended): works even when OpenDesign TV is closed.'
                             : isZh
-                              ? `HTTP (:${endpointPort})：需保持 OpenTV 运行。`
-                              : `HTTP (:${endpointPort}): requires OpenTV running.`}
+                              ? `HTTP (:${endpointPort})：需保持 OpenDesign TV 运行。`
+                              : `HTTP (:${endpointPort}): requires OpenDesign TV running.`}
                         </div>
                       </div>
                       <Tabs
@@ -1606,8 +1606,8 @@ export function McpView() {
                 {resources.map((res) => {
                   const desc = isZh ? RESOURCE_ZH_DESC[res.uri] ?? res.description : res.description;
                   const promptText = isZh
-                    ? `请先读取 OpenTV MCP 资源 ${res.uri}，然后按其中的规范协助我完成当前创作任务。`
-                    : `Read the OpenTV MCP resource ${res.uri} first, then follow it to assist with my workflow.`;
+                    ? `请先读取 OpenDesign TV MCP 资源 ${res.uri}，然后按其中的规范协助我完成当前创作任务。`
+                    : `Read the OpenDesign TV MCP resource ${res.uri} first, then follow it to assist with my workflow.`;
                   return (
                     <div key={res.uri} className="otv-mcp-resource-card">
                       <div className="otv-form-row otv-mcp-resource-row">

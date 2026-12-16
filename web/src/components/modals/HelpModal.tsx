@@ -36,11 +36,11 @@ export function HelpModal() {
             </span>
           </div>
           <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 6 }}>
-            <strong>2. {locale === 'zh-CN' ? '故事板 & FFmpeg 成片' : 'Storyboard & FFmpeg Render'}</strong>
+            <strong>2. {locale === 'zh-CN' ? '故事板与成片合成' : 'Storyboard & Video Export'}</strong>
             <span className="otv-muted">
               {locale === 'zh-CN'
                 ? '点击左下角切换至「故事板」视图，按镜头审阅并一键合成带音轨的 9:16 或 16:9 完整 MP4 成片。'
-                : 'Switch to Storyboard from the bottom-left bar to review shots and stitch a final MP4 via FFmpeg.'}
+                : 'Switch to Storyboard from the bottom-left bar to review shots and stitch a final MP4.'}
             </span>
           </div>
           <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 6 }}>
