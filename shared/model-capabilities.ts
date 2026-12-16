@@ -156,6 +156,7 @@ export function getAllowedDurations(model?: ModelDescriptor): number[] {
 
 export function getSpeechVoices(model?: ModelDescriptor): string[] {
   if (model?.capabilities?.voices?.length) return model.capabilities.voices;
+  if (model?.capabilities?.defaultVoice) return [model.capabilities.defaultVoice];
   if (model?.providerKind === 'atlascloud' && model.id.startsWith('google/gemini-') && model.id.endsWith('-tts')) {
     return ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede'];
   }
@@ -163,11 +164,54 @@ export function getSpeechVoices(model?: ModelDescriptor): string[] {
 }
 
 export function resolveSpeechVoice(model?: ModelDescriptor, ...candidates: unknown[]): string | undefined {
+  const requested = candidates.find((value): value is string => typeof value === 'string' && !!value.trim());
+  const voice = requested?.trim() || model?.capabilities?.defaultVoice?.trim();
+  return voice && getSpeechVoices(model).includes(voice) ? voice : undefined;
+}
+
+type SpeechData = Pick<CanvasNodeData, 'model' | 'providerId' | 'mode' | 'audioTrackKind' | 'voiceId' |
+  'speakerVoice' | 'voiceSource' | 'previousVoice' | 'takeHistory' | 'outputAssets'>;
+
+export function speechVoiceState(model: ModelDescriptor | undefined, data: SpeechData) {
+  const requested = data.speakerVoice?.trim() || data.voiceId?.trim();
   const voices = getSpeechVoices(model);
-  for (const candidate of [...candidates, model?.capabilities?.defaultVoice]) {
-    if (typeof candidate === 'string' && voices.includes(candidate.trim())) return candidate.trim();
-  }
-  return voices[0];
+  const hasHistory = data.voiceSource === 'unconfirmed' || Boolean(data.previousVoice) ||
+    data.takeHistory?.some(take => take.voiceId || !take.outputAssets?.length || take.outputAssets.some(asset => !asset.role || asset.role === 'voiceover')) ||
+    data.outputAssets?.some(asset => !asset.role || asset.role === 'voiceover');
+  const conflict = data.speakerVoice?.trim() && data.voiceId?.trim() && data.speakerVoice.trim() !== data.voiceId.trim();
+  const needsConfirmation = Boolean(conflict || (!requested && hasHistory));
+  const voice = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
+  const source = requested ? data.voiceSource === 'default' ? 'default' : 'selected' : voice ? 'default' : undefined;
+  const blocked = !voice && Boolean(requested || hasHistory || voices.length || model?.capabilities?.voiceRequired ||
+    model?.providerKind === 'opendesign-account');
+  return { requested, voice, voices, source, blocked, needsConfirmation } as const;
+}
+
+// A shot keeps its own previous model and voice. Changing a model never consents to replacing a voice.
+export function speechVoicePatch(current: SpeechData, patch: SpeechData, model?: ModelDescriptor): SpeechData {
+  const next = { ...current, ...patch };
+  const mode = canonicalizeAudioRequest(next.mode, next.audioTrackKind);
+  const changed = current.model !== next.model || current.providerId !== next.providerId;
+  const old = current.speakerVoice?.trim() || current.voiceId?.trim();
+  const explicit = patch.speakerVoice ?? patch.voiceId;
+  const prior = current.previousVoice;
+  const nonSpeech = mode === 'text-to-sfx' || mode === 'text-to-music';
+  const backup: SpeechData['previousVoice'] = (changed || nonSpeech) && old && current.model && old !== prior?.voiceId ? {
+    model: current.model, providerId: current.providerId, voiceId: old,
+    source: current.voiceSource === 'default' ? 'default' : 'selected',
+  } : prior;
+  const restore = changed && prior && prior.model === next.model && prior.providerId === next.providerId ? prior : undefined;
+  const voice = nonSpeech ? undefined : explicit?.trim() ?? restore?.voiceId ?? old ?? prior?.voiceId;
+  const source = explicit !== undefined ? (voice ? 'selected' : 'unconfirmed')
+    : restore?.source ?? (old ? current.voiceSource : prior?.source);
+  const state = speechVoiceState(model, { ...next, voiceId: voice, speakerVoice: voice, voiceSource: source });
+  const value = nonSpeech ? undefined : voice || state.voice;
+  return {
+    previousVoice: backup,
+    voiceId: value,
+    speakerVoice: value,
+    voiceSource: nonSpeech ? undefined : state.source ?? source,
+  };
 }
 
 export function speechVoiceLabel(id: string, isZh: boolean): string {
@@ -207,7 +251,7 @@ export function pickClosestDuration(allowed: number[], candidate?: number, defau
   return allowed[0];
 }
 
-type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'voiceId' | 'speakerVoice'>;
+type NodeModelParams = Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'> & SpeechData;
 
 export function reconcileNodeParamsForModel(
   nodeType: NodeType,
@@ -216,9 +260,11 @@ export function reconcileNodeParamsForModel(
 ): NodeModelParams {
   const patch: NodeModelParams = {};
   if (nodeType === 'audio' && model) {
-    const voice = resolveSpeechVoice(model, current.voiceId, current.speakerVoice);
-    if (voice !== current.voiceId || voice !== current.speakerVoice) {
-      return { voiceId: voice, speakerVoice: voice };
+    const { voice, source, requested, needsConfirmation } = speechVoiceState(model, current);
+    if (needsConfirmation) return patch;
+    const value = requested || voice;
+    if (value && (value !== current.voiceId || value !== current.speakerVoice || source !== current.voiceSource)) {
+      return { voiceId: value, speakerVoice: value, voiceSource: source };
     }
   }
   if (nodeType !== 'image' && nodeType !== 'video') return patch;

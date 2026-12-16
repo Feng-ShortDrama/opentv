@@ -22,6 +22,8 @@ import {
   modelMatchesMediaMode,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  speechVoicePatch,
+  speechVoiceState,
 } from '../shared/model-capabilities.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
@@ -297,17 +299,25 @@ const speechRows = [
 test('OPEND-7130: model picker reconciles both voice fields using speech schemas and catalog defaults', () => {
   const [eleven, byteplus] = speechRows.map(row => normalizeOpenDesignRow(row)!);
   assert.deepEqual(eleven.capabilities?.voices, ['el1', 'el2']);
-  assert.equal(eleven.defaultParams?.voice, 'el1');
+  assert.equal(eleven.defaultParams?.voice, undefined);
   assert.deepEqual(byteplus.paramSpecs?.find(spec => spec.key === 'voice')?.options, ['bp1', 'bp2']);
-  const old = { voiceId: 'Puck', speakerVoice: 'Zephyr' };
-  const first = reconcileNodeParamsForModel('audio', old, eleven);
-  assert.deepEqual(first, { voiceId: 'el1', speakerVoice: 'el1' });
-  const second = reconcileNodeParamsForModel('audio', first, byteplus);
-  assert.deepEqual(second, { voiceId: 'bp2', speakerVoice: 'bp2' });
-  assert.deepEqual(reconcileNodeParamsForModel('audio', second, byteplus), {});
-  assert.deepEqual(reconcileNodeParamsForModel('audio', second, findCuratedModel('gemini-tts')), {
-    voiceId: 'Zephyr', speakerVoice: 'Zephyr',
-  });
+  assert.deepEqual(reconcileNodeParamsForModel('audio', {}, eleven), {});
+  assert.equal(speechVoiceState(eleven, {}).blocked, true);
+  const initial = reconcileNodeParamsForModel('audio', {}, byteplus);
+  assert.deepEqual(initial, { voiceId: 'bp2', speakerVoice: 'bp2', voiceSource: 'default' });
+  assert.deepEqual(reconcileNodeParamsForModel('audio', initial, byteplus), {});
+  const old = { model: byteplus.id, voiceId: 'bp1', speakerVoice: 'bp1' };
+  const switched = { ...speechVoicePatch(old, { model: eleven.id }, eleven), model: eleven.id };
+  assert.equal(switched.voiceId, 'bp1');
+  assert.equal(speechVoiceState(eleven, switched).blocked, true);
+  const confirm = { ...switched, ...speechVoicePatch(switched, { voiceId: 'el2' }, eleven) };
+  assert.equal(confirm.voiceSource, 'selected');
+  assert.equal(speechVoicePatch(confirm, { model: byteplus.id }, byteplus).voiceId, 'bp1');
+  assert.equal(speechVoiceState(findCuratedModel('gemini-tts'), {}).blocked, true);
+  assert.equal(speechVoiceState(byteplus, {
+    takeHistory: [{ id: 'before', prompt: '原台词', createdAt: '2026-01-01' }],
+  }).blocked, true);
+  assert.equal(speechVoiceState(byteplus, { voiceId: 'bp1', speakerVoice: 'bp2' }).blocked, true);
 });
 
 test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and model-specific voices', async t => {
@@ -315,7 +325,7 @@ test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and
   state.mediaModels = speechRows;
   await signIn();
   const lines = ['列车即将进站', '芯片绝不能出港。告诉他们，三分钟足够我赶到。', '小心，码头已经布满暗哨，交易就在集装箱后！', '东西留下。今晚，谁也别想带走这枚芯片。'];
-  const voices = [undefined, 'Zephyr', 'zhiyu-calm-female', ' el2 '];
+  const voices = [undefined, 'el1', 'bp1', ' el2 '];
   await Promise.all([
     ...lines.map((text, index) => generateOpenDesignAudio({
       model: `opendesign:${speechRows[1 - index % 2].model}`, prompt: ` ${text}\n`, voice: voices[index],
@@ -330,7 +340,7 @@ test('OPEND-7124: parallel speech, music and SFX keep independent keys, text and
     const call = audio.find(item => item.key === `workflow:dialogue-${index}`);
     assert.equal(call?.path, '/api/v1/media/audio/speech');
     assert.deepEqual(call?.payload, {
-      model: speechRows[1 - index % 2].model, voice: ['bp2', 'el1', 'bp2', 'el2'][index], parameters: { text },
+      model: speechRows[1 - index % 2].model, voice: ['bp2', 'el1', 'bp1', 'el2'][index], parameters: { text },
     });
   });
   assert.deepEqual(audio.find(call => call.path.endsWith('/music'))?.payload,
@@ -350,13 +360,13 @@ test('OPEND-7130: incomplete speech rows use the individual schema and preserve 
   const speak = (voice?: string, model = 'elevenlabs-v3', prompt = '对白') =>
     generateOpenDesignAudio({ model, prompt, voice });
   await speak(' el2 ');
-  await speak('Zephyr');
-  await speak();
-  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2', 'el1', 'el1']);
+  await assert.rejects(speak('Zephyr'), /no supported voice/);
+  await assert.rejects(speak(), /no supported voice/);
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2']);
   await assert.rejects(speak('el2', 'elevenlabs-v3', '超长了'), /parameters.text.*2/);
   await assert.rejects(speak('Puck', 'unlisted-tts'), /no supported voice/);
   await assert.rejects(speak('bp1', 'byteplus-tts-2'), /voice schema unavailable/);
-  assert.equal(audio.length, 3);
+  assert.equal(audio.length, 1);
 });
 
 test('OPEND-7130: a default alone is not an exhaustive voice list', async t => {
@@ -405,12 +415,12 @@ test('OPEND-7130: a catalog outage uses the individual schema without trusting u
   await signIn();
   const speak = (voice: string, model = 'elevenlabs-v3') => generateOpenDesignAudio({ model, prompt: '对白', voice });
   await speak(' el2 ');
-  await speak('Fenrir');
-  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2', 'el1']);
+  await assert.rejects(speak('Fenrir'), /no supported voice/);
+  assert.deepEqual(audio.map(call => (call.payload as { voice: string }).voice), ['el2']);
   await assert.rejects(speak('Zephyr', 'byteplus-tts-2'), /voice schema unavailable/);
   state.mediaStatus = 403;
   await assert.rejects(speak('el2'), /403/);
-  assert.equal(audio.length, 2);
+  assert.equal(audio.length, 1);
 });
 
 test('OPEND-7130: expired voice catalogs cannot override a permission error or the current schema', async t => {
@@ -525,36 +535,36 @@ test('OPEND-7130: native and MCP model updates reconcile speech voices across mo
         [model, provider, voice, voice], `${tool} → ${model}`);
       return data;
     };
-    await check({ model: eleven }, eleven, account, 'el1');
-    await check({ data: { model: byteplus } }, byteplus, account, 'bp2');
+    await check({ model: eleven }, eleven, account, 'bp1');
+    await check({ data: { model: byteplus } }, byteplus, account, 'bp1');
     await check({ data: { model: eleven, speakerVoice: 'el2' } }, eleven, account, 'el2');
     await check({ mode: 'text-to-music', audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
-    await check({ mode: 'text-to-speech', audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    await check({ mode: 'text-to-speech', audioTrackKind: 'voiceover' }, eleven, account, 'el2');
     const score = await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
     assert.deepEqual([score.mode, score.audioTrackKind], ['text-to-music', 'bgm']);
-    const fromMusic = await check({ audioTrackKind: 'voiceover' }, eleven, account, 'el1');
+    const fromMusic = await check({ audioTrackKind: 'voiceover' }, eleven, account, 'el2');
     assert.deepEqual([fromMusic.mode, fromMusic.audioTrackKind], ['text-to-speech', 'voiceover']);
     await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
     const effect = await check({ audioTrackKind: 'sfx' }, 'opendesign:elevenlabs-sound-v3', account);
     assert.deepEqual([effect.mode, effect.audioTrackKind], ['text-to-sfx', 'sfx']);
-    const fromEffect = await check({ data: { audioTrackKind: 'voiceover' } }, eleven, account, 'el1');
+    const fromEffect = await check({ data: { audioTrackKind: 'voiceover' } }, eleven, account, 'el2');
     assert.deepEqual([fromEffect.mode, fromEffect.audioTrackKind], ['text-to-speech', 'voiceover']);
     await check({ audioTrackKind: 'bgm' }, 'opendesign:elevenlabs-music-v2', account);
-    const spoken = await check({ model: byteplus, mode: 'text-to-speech', dialogueText: '你好！' }, byteplus, account, 'bp2');
+    const spoken = await check({ model: byteplus, mode: 'text-to-speech', dialogueText: '你好！' }, byteplus, account, 'el2');
     assert.deepEqual([spoken.mode, spoken.audioTrackKind], ['text-to-speech', 'voiceover']);
     await check({ model: 'opendesign:elevenlabs-music-v2' }, 'opendesign:elevenlabs-music-v2', account);
-    const dialogue = await check({ data: { model: eleven } }, eleven, account, 'el1');
+    const dialogue = await check({ data: { model: eleven } }, eleven, account, 'el2');
     assert.deepEqual([dialogue.mode, dialogue.audioTrackKind], ['text-to-speech', 'voiceover']);
     await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: randomUUID() });
-    await check({ model: gemini }, gemini, 'atlascloud', 'Zephyr');
+    await check({ model: gemini }, gemini, 'atlascloud', 'el2');
     await providers.upsertProvider({ id: 'atlascloud', kind: 'atlascloud', enabled: true, apiKey: '' });
-    await check({ model: 'custom-voice', providerId: 'byok' }, 'custom-voice', 'byok');
+    await check({ model: 'custom-voice', providerId: 'byok' }, 'custom-voice', 'byok', 'el2');
     await check({ model: byteplus, voiceId: 'bp1' }, byteplus, account, 'bp1');
     await check({ model: 'custom-voice', providerId: 'byok', voiceId: 'custom-nova' }, 'custom-voice', 'byok', 'custom-nova');
-    await check({ model: 'private-voice' }, 'private-voice', 'byok');
+    await check({ model: 'private-voice' }, 'private-voice', 'byok', 'custom-nova');
     if (tool === 'opentv_update_node') {
       const takeHistory = [{ modelId: eleven }, { modelId: 'private-voice', providerId: 'byok' }];
-      await check({ activeTakeIndex: 0, data: { takeHistory } }, eleven, account, 'el1');
+      await check({ activeTakeIndex: 0, data: { takeHistory } }, eleven, account);
       await check({ activeTakeIndex: 1 }, 'private-voice', 'byok');
     }
   }
@@ -589,7 +599,7 @@ test('OPEND-7130: MCP take metadata cannot override a different target model or 
   const music = await update({ activeTakeIndex: 1 });
   assert.deepEqual([music.mode, music.audioTrackKind], ['text-to-music', 'bgm']);
   const dialogue = await update({ model: 'opendesign:byteplus-tts-2', mode: 'text-to-speech', dialogueText: '你好！' });
-  assert.deepEqual([dialogue.model, dialogue.audioTrackKind, dialogue.voiceId], ['opendesign:byteplus-tts-2', 'voiceover', 'bp2']);
+  assert.deepEqual([dialogue.model, dialogue.audioTrackKind, dialogue.voiceId], ['opendesign:byteplus-tts-2', 'voiceover', undefined]);
 });
 
 test('OPEND-7130: catalog failure during a canvas switch keeps the original canvas and custom provider', async t => {
@@ -617,7 +627,7 @@ test('OPEND-7130: catalog failure during a canvas switch keeps the original canv
   const original = (await deps.projectStore.getCanvas(project.id, canvas.id)).nodes[0].data;
   const copy = (await deps.projectStore.getCanvas(project.id)).nodes[0].data;
   assert.deepEqual([original.model, original.providerId, original.voiceId, original.speakerVoice],
-    ['byteplus-tts-2', 'byok', undefined, undefined]);
+    ['byteplus-tts-2', 'byok', 'old', 'old']);
   assert.deepEqual([copy.model, copy.providerId, copy.voiceId, copy.speakerVoice], ['private-a', 'byok', 'old', 'old']);
 });
 
@@ -709,13 +719,29 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   await page.keyboard.press('Escape');
   await page.waitForNetworkIdle();
   await choose('.react-flow__node', '角色对白配音');
-  assert.match(await page.locator('[data-testid="dock-params-btn"]').map(button => button.textContent).wait(), /el1/);
+  const paramsButton = '[data-testid="dock-params-btn"]';
+  const popoverButtons = '.otv-dock-popover-params button';
+  assert.match(await page.locator(paramsButton).map(button => button.textContent).wait(), /选择音色/);
+  assert.ok(await page.$('[data-testid="dock-run-btn"]:disabled'));
+  await page.click(paramsButton);
+  await choose(popoverButtons, 'el2');
+  await choose(popoverButtons, '取消');
+  assert.match(await page.$eval(paramsButton, button => button.textContent), /选择音色/);
+  await page.click(paramsButton);
+  await choose(popoverButtons, 'el2');
+  await choose(popoverButtons, '确认音色');
+  assert.match(await page.$eval(paramsButton, button => button.textContent), /el2/);
   await page.locator('[data-testid="dock-models-btn"]').click();
   await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:byteplus-tts-2');
   await page.click('[data-testid="dock-params-btn"]');
-  await page.waitForSelector('.otv-dock-popover-params .active[title="bp2"]');
+  await page.waitForSelector('.otv-dock-popover-params [title="bp2"]');
+  assert.equal(await page.$('.otv-dock-popover-params .active[title]'), null);
+  assert.ok(await page.$('[data-testid="dock-run-btn"]:disabled'));
   assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
     items.map(item => item.getAttribute('title'))), ['bp1', 'bp2']);
+  await choose(popoverButtons, '恢复原模型');
+  assert.match(await page.$eval(paramsButton, button => button.textContent), /el2/);
+  assert.equal(state.requests.some(request => request.startsWith('POST /api/v1/media/audio/')), false);
   await page.click('[data-testid="dock-models-btn"]');
   await choose('.otv-dock-popover-models .otv-mention-item', 'opendesign:elevenlabs-music-v2');
   assert.match(await page.$eval('[data-testid="dock-modes-btn"]', button => button.textContent), /背景音乐/);
@@ -727,8 +753,8 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   ]);
   const track = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find(item => item.type === 'audio')!;
   assert.deepEqual([track.data.model, track.data.providerId, track.data.mode, track.data.voiceId, track.data.speakerVoice],
-    ['byteplus-tts-2', 'byok', 'text-to-speech', undefined, undefined]);
-  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /模型默认/);
+    ['byteplus-tts-2', 'byok', 'text-to-speech', 'el2', 'el2']);
+  assert.match(await page.$eval('[data-testid="dock-params-btn"]', button => button.textContent), /选择音色/);
   const chooseMode = async (label: string) => {
     await page.click('[data-testid="dock-modes-btn"]');
     await choose('.otv-dock-popover-modes .otv-mention-item', label);
@@ -761,7 +787,7 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   };
   await checkMode('背景音乐', 'text-to-music', 'elevenlabs-music-v2');
   await checkMode('场景音效', 'text-to-sfx');
-  await checkMode('语音配音', 'text-to-speech', 'elevenlabs-v3', 'el1');
+  await checkMode('语音配音', 'text-to-speech', 'elevenlabs-v3', 'el2');
   await providers.upsertProvider({ id: 'atlascloud', apiKey: randomUUID() });
   await page.reload({ waitUntil: 'networkidle2' });
   await choose('.react-flow__node', '角色对白配音');
@@ -769,7 +795,8 @@ test('OPEND-7130: voiceover templates ignore a music default and the dock switch
   await page.click('[data-testid="dock-models-btn"]');
   await choose('.otv-dock-popover-models .otv-mention-item', 'google/gemini-2.5-flash-tts');
   await page.click('[data-testid="dock-params-btn"]');
-  await page.waitForSelector('.otv-dock-popover-params .active[title="Zephyr"]');
+  await page.waitForSelector('.otv-dock-popover-params [title="Zephyr"]');
+  assert.equal(await page.$('.otv-dock-popover-params .active[title]'), null);
   assert.deepEqual(await page.$$eval('.otv-dock-popover-params .otv-chip[title]', items =>
     items.map(item => item.getAttribute('title'))), ['Zephyr', 'Puck', 'Kore', 'Fenrir', 'Aoede']);
 });
@@ -1175,7 +1202,7 @@ test('OpenDesign rechecks consent after reference uploads and before each media 
   await assert.rejects(providers.generateVideo({
     ...guard, model: 'opendesign:magi-2', image: makeValidPng(200, 10, 10),
   }), /stale revision/);
-  await assert.rejects(providers.generateAudio({ ...guard, model: 'opendesign:voice' }), /stale revision/);
+  await assert.rejects(providers.generateAudio({ ...guard, model: 'opendesign:voice', voice: 'el1' }), /stale revision/);
   assert.equal(state.uploads.size, 2);
   assert.equal(state.requests.some(path => /^POST .*\/media\/(images|videos|audio)\//.test(path)), false);
 });
@@ -1740,16 +1767,16 @@ test('OPEND-7130: REST take switch restores the audio provider and reconciles bo
     const data = await postTake(audioNode.id, index);
     assert.deepEqual([data.model, data.providerId, data.voiceId, data.speakerVoice], [model, provider, voice, voice]);
   };
-  await assertAudio(0, eleven, 'opendesign-account', 'el1');
-  await assertAudio(1, gemini, 'atlascloud', 'Zephyr');
+  await assertAudio(0, eleven, 'opendesign-account');
+  await assertAudio(1, gemini, 'atlascloud');
   await assertAudio(3, gemini, 'byok');
   await assertAudio(4, gemini, 'byok');
   const score = await postTake(audioNode.id, 5);
   assert.deepEqual([score.mode, score.audioTrackKind, score.voiceId, score.speakerVoice], ['text-to-music', 'bgm', undefined, undefined]);
   const dialogue = await postTake(audioNode.id, 6);
   assert.deepEqual([dialogue.mode, dialogue.audioTrackKind, dialogue.voiceId, dialogue.speakerVoice], ['text-to-speech', 'voiceover', 'el2', 'el2']);
-  await assertAudio(2, byteplus, 'opendesign-account', 'bp2');
-  await assertAudio(0, eleven, 'opendesign-account', 'el1');
+  await assertAudio(2, byteplus, 'opendesign-account');
+  await assertAudio(0, eleven, 'opendesign-account');
   const imageData = await postTake(imageNode.id, 0);
   assert.equal(imageData.model, 'google/nano-banana-3-lite/text-to-image');
   assert.equal(imageData.providerId, 'byok');

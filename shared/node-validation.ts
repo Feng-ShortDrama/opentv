@@ -633,6 +633,11 @@ export function applyNodeOverrides(
   if (!hasAny) return node;
   const data = { ...node.data, ...definedPatch };
   if (node.type === 'audio' && normalizeAudioMode(data.mode, data.audioTrackKind, data.model) === 'text-to-speech') {
+    const voice = definedPatch.voiceId ?? definedPatch.speakerVoice;
+    if (typeof voice === 'string') {
+      data.voiceId = data.speakerVoice = voice.trim();
+      data.voiceSource = voice.trim() ? 'selected' : 'unconfirmed';
+    }
     if (typeof definedPatch.dialogueText === 'string' && definedPatch.prompt === undefined) {
       data.prompt = definedPatch.dialogueText;
     } else if (typeof definedPatch.prompt === 'string' && definedPatch.dialogueText === undefined && data.dialogueText?.trim()) {

@@ -187,6 +187,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }): Promise<{
     outputs: GeneratedMediaOutput[];
     model: string;
+    voiceId?: string;
     providerId?: string;
     costUsd?: number;
   }>;
@@ -1853,8 +1854,8 @@ export class WorkflowExecutor {
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const textOrPrompt = audioGenerationPrompt(effectiveNode, canvas, combinedPrompt);
-        const effectiveVoiceId =
-          effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
+        const effectiveVoiceId = audioMode === 'text-to-speech'
+          ? effectiveNode.data.speakerVoice || effectiveNode.data.voiceId : undefined;
         resolvedTakeDurationSec = effectiveNode.data.durationSec;
 
         dispatched = !this.providers.checksDispatch;
@@ -1873,6 +1874,11 @@ export class WorkflowExecutor {
         });
         usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
+
+        if (audioMode === 'text-to-speech' && res.voiceId) {
+          updatePatch.voiceId = updatePatch.speakerVoice = res.voiceId;
+          updatePatch.voiceSource = effectiveVoiceId ? effectiveNode.data.voiceSource ?? 'selected' : 'default';
+        }
 
         const savedRefs: AssetRef[] = [];
         for (let i = 0; i < res.outputs.length; i++) {
@@ -2023,7 +2029,7 @@ export class WorkflowExecutor {
         modelId: usedModel,
         providerId: usedProviderId,
         ...(effectiveNode.type === 'audio' && updatePatch.outputAssets?.[0]?.role === 'voiceover'
-          ? { voiceId: effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
+          ? { voiceId: updatePatch.voiceId || effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
           : {}),
         ...(isVisualNode && resolvedTakeAspectRatio !== undefined
           ? { aspectRatio: resolvedTakeAspectRatio }

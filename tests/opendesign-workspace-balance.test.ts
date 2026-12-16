@@ -893,10 +893,12 @@ test('OPEND-7130: speech catalog and schema fallback both use the selected works
   const { state, signInAs } = await createWorkspaceFixture(t);
   await signInAs('amy');
   const request = { model: 'opendesign:byteplus-tts-2', prompt: '你好', workspaceId: 'ws_nexu_team', voice: 'Puck' };
-  await generateOpenDesignAudio(request);
+  await assert.rejects(generateOpenDesignAudio(request), /no supported voice/);
+  await generateOpenDesignAudio({ ...request, voice: 'ws_nexu_team-voice' });
   clearOpenDesignCaches();
   state.mediaStatus = 503;
-  await generateOpenDesignAudio(request);
+  await assert.rejects(generateOpenDesignAudio(request), /no supported voice/);
+  await generateOpenDesignAudio({ ...request, voice: 'ws_nexu_team-fallback' });
   assert.deepEqual(state.speechVoices, ['ws_nexu_team-voice', 'ws_nexu_team-fallback']);
 });
 

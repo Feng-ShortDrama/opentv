@@ -69,12 +69,11 @@ import {
   getAllowedAspectRatios,
   getAllowedDurations,
   getAllowedResolutions,
-  getSpeechVoices,
   isModelAvailable,
   modelMatchesMediaMode,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
-  resolveSpeechVoice,
+  speechVoiceState,
   speechVoiceLabel,
 } from '@shared/model-capabilities';
 import {
@@ -303,6 +302,77 @@ interface NodeParamDockProps {
   placement?: 'bottom' | 'top';
   popoverDirection?: 'up' | 'down';
   embedded?: boolean;
+}
+
+function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
+  state: ReturnType<typeof speechVoiceState>;
+  data: CanvasNode['data'];
+  isZh: boolean;
+  apply: (patch: Partial<CanvasNode['data']>) => void;
+  cancel: () => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const [refreshing, setRefreshing] = useState(false);
+  const { voice, voices, requested, blocked, source } = state;
+  const selected = draft ?? voice;
+  const previous = data.previousVoice;
+  const projectId = useAppStore(s => s.activeProjectId);
+  const sample = selected && data.takeHistory?.findLast(take =>
+    take.voiceId === selected && take.modelId === data.model && take.providerId === data.providerId,
+  )?.outputAssets?.find(asset => asset.kind === 'audio' && asset.role === 'voiceover');
+  return (
+    <div className="otv-form-stack" style={{ gap: 'var(--od-space-8)', overflowWrap: 'anywhere' }}>
+      <strong>{isZh ? '本镜音色' : 'Voice for this shot'}</strong>
+      <span className="otv-subtle" role="status">
+        {blocked && requested
+          ? isZh ? `原音色 ${requested} 暂不可用，台词和旧配音已保留。` : `${requested} is unavailable. Your dialogue and audio are saved.`
+          : voice ? (source === 'default' ? (isZh ? '模型默认 · ' : 'Model default · ') : (isZh ? '已选 · ' : 'Selected · ')) + voice
+          : blocked ? (isZh ? '请先确认音色，再生成配音。' : 'Confirm a voice before generating speech.')
+          : (isZh ? '此模型使用内置音色。' : 'This model uses its built-in voice.')}
+      </span>
+      {voices.length > 0 ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-4)', maxHeight: '25vh', overflowY: 'auto' }}>
+          {voices.map(id => (
+            <Button key={id} type="button" variant="plain" title={id} aria-pressed={selected === id}
+              className={cn('otv-chip', selected === id && 'active')} onClick={() => setDraft(id)}>
+              {speechVoiceLabel(id, isZh)}
+            </Button>
+          ))}
+        </div>
+      ) : blocked && (
+        <Button type="button" variant="secondary" size="xs" loading={refreshing}
+          onClick={async () => {
+            setRefreshing(true);
+            try { await useAppStore.getState().refreshModels({ refresh: true }); }
+            finally { setRefreshing(false); }
+          }}>
+          {isZh ? '重新加载音色' : 'Reload voices'}
+        </Button>
+      )}
+      {sample && (
+        <audio controls preload="none" style={{ width: '100%' }} src={api.getAssetFileUrl(projectId, sample)}
+          aria-label={isZh ? '试听已有配音' : 'Play existing take'} />
+      )}
+      {blocked && previous && (
+        <Button type="button" size="xs" variant="secondary" title={previous.model}
+          onClick={() => apply({ model: previous.model, providerId: previous.providerId, mode: 'text-to-speech', audioTrackKind: 'voiceover' })}>
+          {isZh ? '恢复原模型' : 'Restore model'} · {speechVoiceLabel(previous.voiceId, isZh)}
+        </Button>
+      )}
+      {voices.length > 0 && (
+        <>
+          <span className="otv-subtle">{isZh ? '只改本镜，确认后不会自动生成。' : 'Only this shot changes. Generating is a separate step.'}</span>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-4)' }}>
+            <Button type="button" size="xs" variant="plain" onClick={cancel}>{isZh ? '取消' : 'Cancel'}</Button>
+            <Button type="button" size="xs" variant="primary" disabled={!draft || !voices.includes(draft)}
+              onClick={() => apply({ voiceId: draft, speakerVoice: draft })}>
+              {isZh ? '确认音色' : 'Confirm voice'}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 function getModalityForNode(type: CanvasNode['type']): ModelModality {
@@ -928,7 +998,21 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       }),
     [canvas, node, locale, activeProjectEntities, canvasMediaHealth],
   );
-  const isRunBlocked = !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
+  const isAudioNode = node.type === 'audio';
+  const audioMode =
+    node.data.mode === 'text-to-sfx' || node.data.mode === 'text-to-music'
+      ? node.data.mode
+      : 'text-to-speech';
+  const supportsTtsVoice =
+    isAudioNode &&
+    audioMode === 'text-to-speech' &&
+    (!effectiveModel?.supportedModes?.length ||
+      effectiveModel.supportedModes.includes('text-to-speech'));
+  const voiceState = speechVoiceState(effectiveModel, node.data);
+  const voiceBlocked = supportsTtsVoice && voiceState.blocked;
+  const voiceLabel = voiceState.voice ? speechVoiceLabel(voiceState.voice, isZh)
+    : voiceBlocked ? (isZh ? '选择音色' : 'Choose voice') : (isZh ? '模型默认' : 'Model default');
+  const isRunBlocked = voiceBlocked || !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -1225,19 +1309,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     });
   };
 
-  const isAudioNode = node.type === 'audio';
-  const audioMode =
-    node.data.mode === 'text-to-sfx' || node.data.mode === 'text-to-music'
-      ? node.data.mode
-      : 'text-to-speech';
-  const supportsTtsVoice =
-    isAudioNode &&
-    audioMode === 'text-to-speech' &&
-    (!effectiveModel?.supportedModes?.length ||
-      effectiveModel.supportedModes.includes('text-to-speech'));
-  const voices = getSpeechVoices(effectiveModel);
-  const voice = resolveSpeechVoice(effectiveModel, node.data.speakerVoice || node.data.voiceId);
-  const voiceLabel = voice ? speechVoiceLabel(voice, isZh) : (isZh ? '模型默认' : 'Model default');
   const audioTrackRoleLabel =
     (node.data.audioTrackKind ?? (audioMode === 'text-to-music' ? 'bgm' : audioMode === 'text-to-sfx' ? 'sfx' : 'voiceover')) ===
     'bgm'
@@ -3208,26 +3279,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     {node.type === 'audio' && (
                       <>
                         {supportsTtsVoice ? (
-                          <div>
-                            <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
-                              {isZh ? '配音音色' : 'Speaker Voice'}
-                            </div>
-                            <div style={{ display: 'flex', gap: 'var(--od-space-4)', flexWrap: 'wrap' }}>
-                              {!voices.length && <span className="otv-muted">{voiceLabel}</span>}
-                              {voices.map((id) => (
-                                <Button
-                                  key={id}
-                                  type="button"
-                                  variant="plain"
-                                  title={id}
-                                  className={cn('otv-chip', voice === id && 'active')}
-                                  onClick={() => updateNode(node.id, { voiceId: id, speakerVoice: id })}
-                                >
-                                  {speechVoiceLabel(id, isZh)}
-                                </Button>
-                              ))}
-                            </div>
-                          </div>
+                          <SpeechVoicePicker
+                            key={[node.id, node.data.providerId, node.data.model, node.data.activeTakeIndex, voiceState.requested].join('/')}
+                            state={voiceState}
+                            isZh={isZh}
+                            data={node.data}
+                            apply={patch => {
+                              updateNode(node.id, patch, true, true);
+                              setOpenPop(null);
+                            }}
+                            cancel={() => setOpenPop(null)}
+                          />
                         ) : (
                           <div>
                             <div className="otv-subtle" style={{ fontSize: 'var(--od-text-xs)', marginBottom: 'var(--od-space-4)' }}>
@@ -3295,6 +3357,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             title={
               conflict?.message ??
               mediaIssue?.message ??
+              (voiceBlocked ? voiceLabel : undefined) ??
               (invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined)
             }
           >
@@ -3321,7 +3384,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   ? conflictAction
                   : mediaIssue
                     ? translations.workspace.replaceMedia
-                    : isRunBlocked
+                    : voiceBlocked && nodeModelCheck.ready ? voiceLabel : isRunBlocked
                   ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
                     ? isZh
                       ? '请先登录'

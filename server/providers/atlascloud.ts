@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { getSpeechVoices } from '../../shared/model-capabilities.ts';
 import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
 import { formatMediaInputDiagnostics, NodeValidationError } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
@@ -943,6 +944,7 @@ async function pollAtlasPrediction(opts: {
 }
 
 export interface AtlasMediaOutput {
+  voiceId?: string;
   urls: string[];
   predictionId: string;
 }
@@ -1285,6 +1287,7 @@ export async function generateAtlasAudio(opts: {
   model: string;
   prompt: string;
   voice?: string;
+  beforeDispatch?: () => Promise<void>;
   duration?: number;
   categories?: string[];
   extraParams?: Record<string, unknown>;
@@ -1307,19 +1310,20 @@ export async function generateAtlasAudio(opts: {
     [isTts ? 'text' : 'prompt']: opts.prompt,
   };
 
+  let voiceId: string | undefined;
   if (isTts) {
-    const requestedVoice = opts.voice?.trim();
-    if (requestedVoice) {
-      if (schema?.voice?.enum?.length) {
-        const matched = schema.voice.enum.find((v) => String(v).toLowerCase() === requestedVoice.toLowerCase());
-        payload.voice = matched ?? schema.voice.default ?? schema.voice.enum[0];
-      } else {
-        payload.voice = requestedVoice;
-      }
-    } else if (schema?.voice?.default && !payload.voice) {
-      payload.voice = schema.voice.default;
+    if (!opts.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
+    const voices = schema?.voice?.enum?.length ? schema.voice.enum.map(String) : getSpeechVoices(curated);
+    const preferred = typeof schema?.voice?.default === 'string' ? schema.voice.default : curated?.capabilities?.defaultVoice;
+    const requested = opts.voice?.trim() || preferred;
+    voiceId = voices.length ? voices.find(item => item.toLowerCase() === requested?.toLowerCase()) : preferred;
+    if ((!voiceId && (requested || voices.length || schema?.voice)) || (!voices.length && requested !== preferred)) {
+      throw new Error('Choose a supported voice for this shot. 请为本镜选择可用音色。');
     }
+    if (voiceId) payload.voice = voiceId;
+    else delete payload.voice;
   } else {
+    delete payload.voice;
     if (opts.duration !== undefined && (!schema || schema.duration)) {
       payload.duration = normalizeDurationForSchema(opts.duration, schema?.duration?.enum);
     }
@@ -1328,6 +1332,7 @@ export async function generateAtlasAudio(opts: {
     }
   }
 
+  await opts.beforeDispatch?.();
   await opts.onProgress?.('submitting');
   const submitRes = await fetch(`${baseUrl}/api/v1/model/generateAudio`, {
     method: 'POST',
@@ -1343,7 +1348,7 @@ export async function generateAtlasAudio(opts: {
   if (['completed', 'succeeded'].includes(String(data.status || '').toLowerCase())) {
     const immediate = extractPredictionOutputs(data, 'audio');
     if (immediate.length > 0) {
-      return { urls: immediate, predictionId: String(data.id || 'sync') };
+      return { urls: immediate, voiceId, predictionId: String(data.id || 'sync') };
     }
   }
   const predictionId = String(data.id || '');
@@ -1359,5 +1364,5 @@ export async function generateAtlasAudio(opts: {
     onProgress: opts.onProgress,
     signal: opts.signal,
   });
-  return { urls, predictionId };
+  return { urls, predictionId, voiceId };
 }

@@ -1259,7 +1259,7 @@ function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<stri
   );
   const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
   const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
-  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : voices[0];
+  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : undefined;
   const max = schema?.properties?.parameters?.properties?.text?.maxLength
     ?? (row.limits as { max_prompt_length?: number } | undefined)?.max_prompt_length;
   return {
@@ -2608,7 +2608,7 @@ export async function generateOpenDesignAudio(opts: {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+}): Promise<{ urls: string[]; taskId: string; voiceId?: string; actualCostUsd?: number }> {
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
@@ -2656,10 +2656,8 @@ export async function generateOpenDesignAudio(opts: {
       model = normalizeOpenDesignRow({ model: modelId, kind: 'audio_speech', input_schema: schema }) ?? undefined;
     }
     voice = resolveSpeechVoice(model, requested, catalogDefault);
-    if (!voice && (!requested || requested === model?.capabilities?.defaultVoice)) voice = model?.capabilities?.defaultVoice;
-    const needsVoice = requested || model?.capabilities?.voiceRequired || catalogModel?.capabilities?.voiceRequired;
-    if (!model || (needsVoice && !voice)) {
-      throw new Error(`OpenDesign ${modelId}: no supported voice available. Refresh the model catalog.`);
+    if (!model || !voice) {
+      throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
     }
     const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
     if (max && Array.from(text).length > max) {
@@ -2713,6 +2711,7 @@ export async function generateOpenDesignAudio(opts: {
   const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
+    ...(voice ? { voiceId: voice } : {}),
     taskId: submitted.task_id,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
