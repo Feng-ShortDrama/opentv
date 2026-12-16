@@ -2,7 +2,6 @@ import { FLAGSHIP_VIDEO_BENCHMARK_USD_PER_SEC } from '../../shared/model-presets
 import type {
   CanvasNode,
   NodeTake,
-  ProjectMetadata,
   TakeUsage,
   UsageAnalyticsSummary,
   UsageCostSources,
@@ -47,9 +46,7 @@ export function takeUsage(node: CanvasNode, take: NodeTake): TakeUsage {
 export async function computeUsageAnalytics(
   store: ProjectStore,
 ): Promise<UsageAnalyticsSummary> {
-  // Older project files have no order history. Only explicit receipt amounts establish settlement.
-  type UsageOrder = { status: string; take: NodeTake; actualCostUsd?: number };
-  const projects: Array<ProjectMetadata & { videoOrders?: UsageOrder[] }> = await store.listProjects();
+  const projects = await store.listProjects();
   const byProject: UsageAnalyticsSummary['byProject'] = [];
   type Group = UsageAnalyticsSummary['byModality'][string];
   const byModality: Record<string, Group> = {};
@@ -62,6 +59,7 @@ export async function computeUsageAnalytics(
 
   for (const project of projects) {
     const canvasRefs = await store.listCanvases(project.id).catch(() => []);
+    let rawLocalCost = 0;
     let projNodeCost = 0;
     let projGenerations = 0;
     const recorded = new Set<string>();
@@ -89,6 +87,7 @@ export async function computeUsageAnalytics(
         trackSource(group);
         return group;
       };
+      rawLocalCost += take.costUsd;
       projNodeCost += cost;
       projGenerations++;
       trackSource(sources);
@@ -132,12 +131,11 @@ export async function computeUsageAnalytics(
       addTake({ id, createdAt, modality: 'video', modelId, durationSec, costUsd: costUsd ?? 0 });
     }
 
-    const effectiveProjectCost = Number(
-      Math.max(project.totalCostUsd ?? 0, projNodeCost).toFixed(6),
-    );
-    if (effectiveProjectCost > projNodeCost) {
-      estimatedSeedanceBaselineUsd += effectiveProjectCost - projNodeCost;
-    }
+    // Subtract the original local amounts before applying receipts. Otherwise a lower
+    // settlement (including zero) would reappear as an unattributed legacy cost.
+    const legacyCost = Math.max(0, (project.totalCostUsd ?? 0) - rawLocalCost);
+    const effectiveProjectCost = Number((projNodeCost + legacyCost).toFixed(6));
+    estimatedSeedanceBaselineUsd += legacyCost;
 
     totalCostUsd += effectiveProjectCost;
     totalGenerations += projGenerations;

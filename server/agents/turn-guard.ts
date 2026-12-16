@@ -1,3 +1,4 @@
+import { actionBlockMessage, type ActionBlockReason } from '../../shared/agent-action.ts';
 import { randomUUID } from 'node:crypto';
 import type { AgentExecutionMode, AgentExplicitSettings, AgentSession, CanvasDocument, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
@@ -38,6 +39,7 @@ export class TurnGuard {
   readonly progress: TurnProgress;
   private writing?: { kind: 'stage' | 'tool'; done: PromiseWithResolvers<void> };
   private canvasGuidance?: string;
+  private selectedWorkflow = false;
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
   private readonly workflowIds = new Set<string>();
@@ -107,12 +109,51 @@ export class TurnGuard {
       guarded: true,
       expectedRevision: b.revision,
       idempotencyKey: nodeId ? this.taskId + ':' + nodeId : this.taskId,
-      authorizedNodeIds: b.executionScope === 'selected' ? b.selectedNodeIds : undefined,
+      authorizedNodeIds: b.executionScope === 'selected' || (nodeId === undefined && this.selectedWorkflow)
+        ? b.selectedNodeIds : undefined,
       // runWorkflow returns only at completion. Bind the executor-created ID
       // immediately so the same turn can inspect or cancel a running workflow.
       onWorkflowStarted: nodeId ? undefined : (id: string) => { this.workflowIds.add(id); },
       requiredProviderIds: b.requiredProviderIds,
     };
+  }
+
+  blockReason?: ActionBlockReason;
+
+  // Check before showing an approval, and again inside the serialized write.
+  workflowIssue(args: Record<string, unknown>, selectedOnly = false): 'scope' | 'selection' | { retry: string } | undefined {
+    const b = this.binding;
+    if (args.canvasId !== undefined && args.canvasId !== b.canvasId) {
+      return { retry: this.canvasGuidance ?? 'Use the canvas bound to this turn.' };
+    }
+    // Keep the current user's selected-run restriction for retries and the serialized invocation.
+    this.selectedWorkflow ||= selectedOnly;
+    const restricted = this.selectedWorkflow || b.executionScope === 'selected';
+    const selectedTargets = () => ({
+      retry: `Workflow blocked. Omit all and pass non-empty, unique nodeIds from ${JSON.stringify(b.selectedNodeIds)} only.`,
+    });
+    let scope;
+    try {
+      scope = parseWorkflowScope(args);
+    } catch {
+      if (restricted && b.selectedNodeIds.length) return selectedTargets();
+      return { retry: b.executionScope === 'all'
+        ? 'Pass non-empty, unique nodeIds or all:true, never both.'
+        : 'Pass non-empty, unique nodeIds for the requested nodes. Do not pass all.' };
+    }
+    if (restricted) {
+      if (!b.selectedNodeIds.length) return 'selection';
+      if ('all' in scope || scope.nodeIds.some(id => !b.selectedNodeIds.includes(id))) return selectedTargets();
+    }
+    if ('all' in scope) return b.executionScope === 'all' ? undefined : 'scope';
+    const next = new Set([...this.executed, ...scope.nodeIds]);
+    if (this.requiresWholeCanvas(next)) return 'scope';
+  }
+
+  private requiresWholeCanvas(next: Set<string>) {
+    const b = this.binding;
+    if (b.executionScope || b.initialNodeIds.length <= 1 || !b.initialNodeIds.every(id => next.has(id))) return false;
+    return !this.selectedWorkflow || [...next].some(id => !b.selectedNodeIds.includes(id));
   }
 
   async invoke<T>(
@@ -134,8 +175,9 @@ export class TurnGuard {
     if (b.mode === 'plan' || (b.mode === 'canvas-only' && executeTools.has(name))) {
       throw new Error('Tool disabled in ' + b.mode + ' mode: ' + name);
     }
-    if (name === 'run_workflow' && 'all' in parseWorkflowScope(args) && b.executionScope !== 'all') {
-      throw new Error('Full workflow requires explicit whole-canvas permission. Ask the user to choose that scope.');
+    if (name === 'run_workflow') {
+      const issue = this.workflowIssue(args);
+      if (issue) throw new Error(typeof issue === 'string' ? actionBlockMessage(issue) : issue.retry);
     }
     if (b.executionScope === 'selected' && name !== 'run_workflow' && name !== 'cancel_job') {
       const target = name === 'import_asset' && !args.createNode ? args.attachToNodeId : args.nodeId;
@@ -162,7 +204,7 @@ export class TurnGuard {
       const next = new Set(this.executed);
       if (name === 'run_node' && typeof args.nodeId === 'string') next.add(args.nodeId);
       if (name === 'run_workflow' && Array.isArray(args.nodeIds)) for (const id of args.nodeIds) next.add(id);
-      if (!b.executionScope && b.initialNodeIds.length > 1 && b.initialNodeIds.every(id => next.has(id))) {
+      if (this.requiresWholeCanvas(next)) {
         throw new Error('Select whole-canvas permission before running every existing node.');
       }
       if (name === 'batch_build_workflow' && args.replaceExisting && canvas.nodes.length && b.executionScope !== 'all') {

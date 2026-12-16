@@ -131,8 +131,13 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   };
   const visible = (text: string) => page.waitForFunction((s) => document.body.innerText.includes(s), {}, text);
   await visible('Delete Canvas Node');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true });
+  await page.click('[aria-label="Collapse panel"]');
+  await page.waitForSelector('[data-testid="reopen-agent-btn"][aria-label="Awaiting approval"]');
+  await page.click('[data-testid="reopen-agent-btn"]');
+  await page.waitForSelector('.otv-approval-dock [role="timer"]', { visible: true });
   await click('Deny', 'approve');
-  await visible('The action was not approved and did not run.');
+  await visible('You declined this action. It did not run.');
   assert.equal(await page.evaluate(() => document.body.innerText.includes('Tool result received')), false);
   await page.type('.otv-agent-composer textarea', 'hold');
   await page.keyboard.press('Enter');
@@ -192,7 +197,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   await visible('运行画布节点');
   await visible('本次操作可能扣费');
   await click('拒绝', 'approve');
-  await visible('此操作未获批准，已跳过。');
+  await visible('你已拒绝本次可能产生的扣费，操作未执行。');
   await page.type('.otv-agent-composer textarea', 'login');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('.otv-recovery-header')?.textContent?.includes('请先登录'));
@@ -405,6 +410,13 @@ test('first stage messages and setup replay persist the actual session destinati
         if (panel) {
           await page.locator('.react-flow__node[data-id="stage"]').click();
           await page.waitForFunction(() => document.querySelector('.otv-agent-chips-row')?.textContent?.includes('1 nodes'));
+          await page.click('[data-testid="agent-scope"]');
+          await page.locator('[data-testid="agent-scope-option-selected"]').click();
+          await page.click('.otv-composer-settings-btn');
+          await page.locator('[data-composer-mode="plan"]').click();
+          await page.waitForSelector('[data-testid="agent-scope"][data-value=""]');
+          await page.locator('[data-composer-mode="auto"]').click();
+          await page.keyboard.press('Escape');
           await page.click('[data-testid="agent-scope"]');
           await page.locator('[data-testid="agent-scope-option-selected"]').click();
           await page.type(input, '@');

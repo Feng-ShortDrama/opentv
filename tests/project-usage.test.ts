@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -182,36 +182,39 @@ test('OPEND-7134: library assets add no usage until a successful generation', as
   assert.deepEqual(after.byModel, [{ modelId: model, count: 1, costUsd: 0.0006 }]);
 });
 
-test('OPEND-7143: distinguish settled video orders, estimates and missing speech costs', async t => {
+test('OPEND-7143: unverified local costs and missing speech costs are not settlements', async t => {
   const { store, ids, usage } = await setup(t);
-  const take = { id: 'paid', createdAt: new Date().toISOString(), costUsd: 1, prompt: '', modelId: 'video-model' };
-  const { node } = await store.addNode(...ids, { type: 'video', data: { takeHistory: [take] } });
-  await store.addNode(...ids, { type: 'audio', data: { takeHistory: [{ ...take, modelId: 'tts', id: 'speech', costUsd: 0 }] } });
+  const take = { id: 'speech', createdAt: new Date().toISOString(), modelId: 'tts', costUsd: 0, prompt: '' };
+  await store.addNode(...ids, { type: 'audio', data: { takeHistory: [take] } });
   await store.addNode(...ids, { type: 'image', data: { lastCostUsd: 0.015 } });
-  const order = {
-    id: 'job', taskId: 'task', accountHash: 'mock', canvasId: ids[1], nodeId: 'video',
-    status: 'saved', actualCostUsd: 1, take: { ...take, createdAt: new Date(0).toISOString() },
-  };
-  const videoOrders = [
-    order,
-    { ...order, id: 'free', taskId: 'free', actualCostUsd: 0, take: { ...take, id: 'free', modelId: 'free', costUsd: 0 } },
-    { ...order, id: 'estimate', taskId: 'estimate', status: 'succeeded', actualCostUsd: undefined,
-      take: { ...take, id: 'estimate', costUsd: 0.18 } },
-    { ...order, id: 'failed', taskId: 'failed', status: 'failed', take: { ...take, id: 'failed' } },
-  ];
-  const project = await store.getProject(ids[0]);
-  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, videoOrders }));
   const summary = await usage();
-  assert.equal(summary.settledCostUsd, 1);
-  assert.equal(summary.byProject[0].settledCostUsd, 1);
-  assert.equal(summary.byModality.video.settledCostUsd, 1);
-  assert.equal(summary.byModel[0].settledCostUsd, 1);
+  assert.equal(summary.settledCostUsd, undefined);
   assert.equal(summary.unknownCostCount, 1);
   assert.equal(summary.byModality.audio.unknownCostCount, 1);
   assert.equal(summary.byModality.audio.settledCostUsd, undefined);
-  assert.equal(summary.totalCostUsd, 1.195);
-  assert.equal(summary.byModel.find(m => m.modelId === 'free')?.settledCostUsd, 0);
-  assert.equal(summary.totalGenerations, 5);
-  await store.deleteNode(...ids, node.id);
-  assert.deepEqual(await usage(), summary);
+  assert.equal(summary.byProject[0].unknownCostCount, 1);
+  assert.equal(summary.byModel.find(m => m.modelId === 'tts')?.unknownCostCount, 1);
+  assert.equal(summary.totalCostUsd, 0.015);
+  assert.equal(summary.totalGenerations, 2);
+});
+
+test('OPEND-7143: a zero receipt replaces the recorded estimate without erasing legacy spend', async t => {
+  const { store, ids, usage } = await setup(t);
+  const take = {
+    id: 'take-video', createdAt: new Date().toISOString(), modelId: 'opendesign:happywan',
+    costUsd: 0.225, durationSec: 5, prompt: '',
+  };
+  const { node } = await store.addNode(...ids, { type: 'video', data: { takeHistory: [take] } });
+  await store.addProjectCost(ids[0], take.costUsd, {
+    id: 'job', taskId: 'task', accountHash: 'mock', canvasId: ids[1], nodeId: node.id,
+    status: 'succeeded', actualCostUsd: 0, take,
+  });
+  const summary = await usage();
+  assert.equal(summary.totalCostUsd, 0);
+  assert.equal(summary.settledCostUsd, 0);
+  assert.equal(summary.byProject[0].costUsd, 0);
+  assert.equal(summary.byModality.video.costUsd, 0);
+  assert.equal(summary.byModel[0].costUsd, 0);
+  await store.addProjectCost(ids[0], 0.015);
+  assert.equal((await usage()).totalCostUsd, 0.015);
 });
