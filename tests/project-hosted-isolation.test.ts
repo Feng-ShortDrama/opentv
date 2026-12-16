@@ -384,3 +384,63 @@ test('authorized hosted extraction still saves default presets only in the priva
     assert.equal(library.includes(saved.id), session === 'owner');
   }
 });
+
+test('restricted MCP rejects caller-selected export paths and still supports managed archives', async t => {
+  const { root, store, providers, executor, allowed, request } = await fixture(t);
+  const { project } = await store.createProject({ name: 'Export' });
+  allowed.add(project.id);
+  const outputPath = path.join(root, 'outside.zip');
+  const args = { projectId: project.id };
+  const name = 'opentv_export_project';
+  const response = await request('/mcp', 'owner', {
+    jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name, arguments: { ...args, outputPath } },
+  });
+  assert.equal((await response.json()).result.isError, true);
+  await assert.rejects(fs.stat(outputPath), { code: 'ENOENT' });
+  const deps = { projectStore: store, providers, executor, canAccessProject: (id: string) => allowed.has(id) };
+  const managed = await callOpenTvMcpTool(name, args, deps);
+  assert.equal(path.dirname(String(managed.structuredContent?.outputPath)), project.rootDir);
+  const scoped = await callOpenTvMcpTool(name, args, {
+    ...deps, projectScope: { id: project.id, writeArchive: async () => 'exports/host.zip' },
+  });
+  assert.equal(scoped.structuredContent?.relativePath, 'exports/host.zip');
+});
+
+test('MCP doctor only uses remembered IDs belonging to an accessible project and canvas', async t => {
+  const { store, providers, executor, allowed } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Available' });
+  const tab = await store.createCanvas(project.id, { name: 'Second', activate: false });
+  t.mock.method(providers, 'getAccountStatus', async () => null);
+  const state = { currentProjectId: 'revoked', currentCanvasId: 'private-tab' };
+  const doctor = async () => {
+    const result = await callOpenTvMcpTool('opentv_doctor', {}, {
+      projectStore: store, providers, executor, canAccessProject: id => allowed.has(id), state,
+    });
+    const workspace = result.structuredContent?.workspace as { activeProjectId: string | null; activeCanvasId: string | null };
+    return [workspace.activeProjectId, workspace.activeCanvasId];
+  };
+  assert.deepEqual(await doctor(), [null, null]);
+  allowed.add(project.id);
+  assert.deepEqual(await doctor(), [project.id, canvas.id]);
+  state.currentProjectId = project.id;
+  assert.deepEqual(await doctor(), [project.id, canvas.id]);
+  state.currentCanvasId = tab.id;
+  assert.deepEqual(await doctor(), [project.id, tab.id]);
+  allowed.clear();
+  assert.deepEqual(await doctor(), [null, null]);
+});
+
+test('sessionless hosted MCP requests do not inherit another caller’s active tab', async t => {
+  const { store, providers, allowed, request } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Shared' });
+  const tab = await store.createCanvas(project.id, { name: 'Second', activate: false });
+  allowed.add(project.id);
+  t.mock.method(providers, 'getAccountStatus', async () => null);
+  const call = async (user: string, name: string, args = {}) => (await (await request('/mcp', user, {
+    jsonrpc: '2.0', method: 'tools/call', id: 1, params: { name, arguments: args },
+  })).json()).result.structuredContent;
+  const current = await call('owner', 'opentv_get_canvas', { projectId: project.id, canvasId: tab.id });
+  assert.equal(current.canvas.id, tab.id);
+  const next = await call('other-account', 'opentv_doctor');
+  assert.equal(next.workspace.activeCanvasId, canvas.id);
+});

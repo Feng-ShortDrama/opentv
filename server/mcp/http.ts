@@ -990,7 +990,8 @@ export async function handleMcpHttp(
     ...(serverDeps.onProjectCreated ? { onProjectCreated: serverDeps.onProjectCreated } : {}),
     skillStore: serverDeps.skillStore,
     turn,
-    state: session?.state ?? (turn ? {} : fallbackState),
+    // Sessionless hosted requests can come from unrelated accounts.
+    state: session?.state ?? (turn || serverDeps.canAccessProject ? {} : fallbackState),
     ...(serverDeps.tracker ? { tracker: serverDeps.tracker } : {}),
     transport: 'http',
     locale: req.headers.get('accept-language')?.split(',')[0]?.trim(),

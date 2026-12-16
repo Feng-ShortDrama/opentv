@@ -1076,16 +1076,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           audio: models.filter((m) => m.modality === 'audio').length,
         };
       }
-      const activeProjectId = deps.state?.currentProjectId ?? projects[0]?.id ?? null;
-      const activeProject = activeProjectId
-        ? projects.find((p) => p.id === activeProjectId)
-        : projects[0];
-      const activeCanvasId =
-        deps.state?.currentProjectId &&
-        deps.state.currentProjectId === activeProjectId &&
-        deps.state.currentCanvasId
-          ? deps.state.currentCanvasId
-          : activeProject?.activeCanvasId ?? null;
+      const currentProject = projects.find(p => p.id === deps.state?.currentProjectId);
+      const currentCanvas = currentProject?.canvases.find(c => c.id === deps.state?.currentCanvasId);
+      const activeProject = currentProject ?? projects[0];
+      const activeProjectId = activeProject?.id ?? null;
+      const activeCanvasId = currentCanvas?.id ?? activeProject?.activeCanvasId ?? null;
       return {
         ok: true,
         server: {
@@ -3749,10 +3744,10 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
     deps.signal?.throwIfAborted();
-    // Standalone file inputs accept paths anywhere under projectsRoot, including
-    // linked media without a verifiable owner. Scoped clients must use asset references.
-    if (hasProjectRestrictions(deps) && (parsed.sourcePath || parsed.filePath)) {
-      throw new Error('Use a project asset instead of a local file path.');
+    // Restricted clients cannot select server filesystem paths for reads or writes.
+    if (hasProjectRestrictions(deps)) {
+      if (parsed.sourcePath || parsed.filePath) throw new Error('Use a project asset instead of a local file path.');
+      if (parsed.outputPath) throw new Error('Omit outputPath to export to the managed project location.');
     }
     const { turn } = deps;
     // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
