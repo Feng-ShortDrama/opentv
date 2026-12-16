@@ -674,7 +674,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       && e.properties.element === element).map(e => e.properties!);
     const results = () => collector.events.filter(e => e.event === 'external_navigation_result').map(e => e.properties!);
     await page.goto(url + '/pricing');
-    await page.waitForSelector('.tv-wallet button');
+    await page.waitForSelector('.tv-title .tv-refresh');
     await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
     await page.focus('.tv-packs .tv-info');
     await waitForCondition(() => events('model_info').length === 1);

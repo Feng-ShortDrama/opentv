@@ -66,6 +66,9 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const configReady = new Promise<void>(resolve => { releaseConfig = resolve; });
   page.on('request', req => {
     const target = new URL(req.url());
+    if (target.origin === url && target.pathname === '/api/pricing/go') {
+      return void req.respond({ contentType: 'application/json', body: '[]' });
+    }
     if (holdConfig && target.origin === url && target.pathname === '/api/pricing/config') {
       if (target.searchParams.get('locale') !== 'en-US') return void req.abort();
       void configReady.then(() => req.respond({
@@ -105,9 +108,27 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   assert.ok(await page.$('.tv-custom .tv-pay:disabled'));
   await page.click('[data-testid="sidebar-user-btn"]');
   await page.click('[data-testid="locale-zh-btn"]');
-  await page.waitForFunction(() => document.querySelector('.tv-title h1')?.textContent === '充值余额');
+  await page.waitForFunction(() => document.querySelector('.tv-title h1')?.textContent === '充值');
   assert.equal(await fieldValue(), '12');
   await page.keyboard.press('Escape');
+  assert.equal(await page.$('.tv-title .tv-wallet, .tv-title .tv-workspace'), null);
+  assert.doesNotMatch(await page.$eval('.tv-pricing > p', el => el.textContent ?? ''), /永久有效|30 天/);
+  const expiry = '.tv-expiry [role="tooltip"]';
+  await page.waitForSelector(expiry, { hidden: true });
+  await page.hover('.tv-expiry');
+  await page.waitForSelector(expiry, { visible: true });
+  assert.match(await page.$eval(expiry, el => el.textContent ?? ''), /充值本金永久有效，赠金到账后 30 天内有效/);
+  await page.mouse.move(0, 0);
+  await page.waitForSelector(expiry, { hidden: true });
+  await page.focus('.tv-expiry');
+  await page.waitForSelector(expiry, { visible: true });
+  await page.click('.tv-categories button:nth-child(2)');
+  const videoPrices = await page.$$eval('.tv-rates tbody tr', rows =>
+    rows.map(row => row.querySelector('td:last-child')?.textContent));
+  assert.equal(videoPrices.length, 7);
+  assert.ok(videoPrices.every(price => price?.endsWith(' / 条')));
+  assert.equal(videoPrices[0], '$0.6912 / 条');
+  assert.match(await page.$eval('.tv-rates [role="tooltip"]', el => el.textContent ?? ''), /720p · 5秒 · 有参考视频/);
   holdConfig = false;
   await page.evaluate(() => {
     const button = document.querySelector<HTMLButtonElement>('.tv-packs .tv-pay')!;
@@ -122,9 +143,9 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const otherTab = await browser.newPage();
   await otherTab.bringToFront();
   await page.bringToFront();
-  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$30'));
+  await page.waitForFunction(() => document.querySelector('.tv-balance strong')?.textContent?.includes('$30'));
   workspace.activeWorkspaceId = 'B';
-  await page.click('.tv-wallet button');
+  await page.click('.tv-title .tv-refresh');
   await page.waitForSelector('.tv-packs .tv-pay:disabled');
   assert.equal(targets.length, 1);
 

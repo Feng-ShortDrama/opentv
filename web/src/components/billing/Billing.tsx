@@ -260,9 +260,9 @@ export const WalletBalance = mounted ? () => null : StandaloneWalletBalance;
 
 function StandaloneWalletBalance() {
   const { wallet, t, signedIn } = useBilling();
-  const hint = t.balanceHint;
+  const hint = wallet && !preview ? wallet.workspaceName + ' · ' + t.balanceHint : t.balanceHint;
   return <div className="tv-balance">
-    <strong tabIndex={0}>
+    <strong tabIndex={0} aria-live="polite">
       <span>{t.balance} · </span>
       {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}
       <RiInformationLine size={14} />

@@ -1,5 +1,6 @@
 import { apiFetch } from '../api/transport';
 import { Button } from 'open-design-ui/button';
+import { IconButton } from 'open-design-ui/icon-button';
 import snapshot from '../components/billing/go-pricing.json';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -95,7 +96,11 @@ export default function PricingPage() {
     return () => controller.abort();
   }, []);
   const baseRates = cmsConfig.featuredRates?.length ? cmsConfig.featuredRates : rates;
-  const models = baseRates.map(model => {
+  // A CMS card selection can omit videos that are still listed in the catalog.
+  const extraClips = rates
+    .filter(m => m.unit === 'clip' && !baseRates.some(rate => rate.slug === m.slug))
+    .map(m => ({ ...m, featured: false }));
+  const models = [...baseRates, ...extraClips].map(model => {
     const baseSetting = model.settings[0];
     const cmsMicros = model.unit === 'image' ? cmsConfig.modelMicrosBySlug[model.slug] : undefined;
     const label = baseSetting.label;
@@ -104,7 +109,7 @@ export default function PricingPage() {
     const output = (total: number) => micros
       ? Math.floor(Math.round(total * 100) * 10000 / micros).toLocaleString(locale)
       : t.request;
-    return { ...model, label: localizedSpec(label, locale), cost, output };
+    return { ...model, label: localizedSpec(label, locale), micros, cost, output };
   });
 
   const cards = models.filter(m => m.featured);
@@ -120,12 +125,17 @@ export default function PricingPage() {
   const media = catalog.map(row => {
     const model = models.find(m => m.slug === row.slug);
     const name = model?.name ?? row.name;
-    const cost = row.type === 'llm'
+    // The per-clip estimate uses the same setting as the cards. A raw token or
+    // per-second rate cannot be relabelled as a clip if the setting is missing.
+    const clip = row.type === 'video' && model?.unit === 'clip' && model.micros ? model : undefined;
+    const cost = row.type === 'video'
+      ? (clip ? clip.cost + ' / ' + t.clip : '—')
+      : row.type === 'llm'
       ? `${t.input} ${row.input} · ${t.output} ${row.output} / ${t.million}`
       : row.price.replace(/\s*\/\s*(.+)$/, (_, unit) => ' / ' + (units[unit] ?? unit));
-    const label = model && model.unit !== 'request'
-      ? model.label + ' · ' + model.cost + ' / ' + (row.type === 'video' ? t.clip : t.image)
-      : row.provider + ' · ' + row.name;
+    const label = clip?.label ?? (model?.unit === 'image'
+      ? model.label + ' · ' + model.cost + ' / ' + t.image
+      : row.provider + ' · ' + row.name);
     return { name, cost, label, slug: row.slug, unit: row.type, provider: row.provider,
       icon: model ? `/model-icons/${model.icon}.svg` : row.icon };
   });
@@ -138,31 +148,24 @@ export default function PricingPage() {
   return <section className="tv-pricing">
     <div className="tv-title">
       <h1>{t.title}</h1>
-      <div className="tv-wallet">
-        {preview && <span>{t.preview}</span>}
-        {wallet && <span className="tv-workspace">{preview ? t.workspace : wallet.workspaceName}</span>}
-        {signedIn ? <>
-          <strong aria-live="polite">{t.balance} · {wallet ? usd(wallet.balanceCents / 100) : '—'} USD</strong>
-          {!preview && <Button variant="plain" type="button" onClick={() => {
-            trackUiClick('pricing', 'refresh_balance', context);
-            refresh();
-          }} disabled={busy}>
-            <RiRefreshLine size={14} aria-hidden="true" />{t.refresh}
-          </Button>}
-        </> : <span>{t.signIn}</span>}
-      </div>
+      <Button type="button" variant="plain" className="tv-info tv-expiry" aria-label={t.expiry}>
+        <RiInformationLine size={16} aria-hidden="true" />
+        <span role="tooltip">{t.expiry}</span>
+      </Button>
+      {!preview && signedIn && <IconButton type="button" variant="plain" className="tv-refresh"
+        icon={<RiRefreshLine size={15} aria-hidden="true" />} aria-label={t.refresh} title={t.refresh}
+        disabled={busy} onClick={() => {
+          trackUiClick('pricing', 'refresh_balance', context);
+          refresh();
+        }} />}
     </div>
     {signedIn && (forbidden || stale) && <p className="tv-warning" role="status">
       {forbidden && t.forbidden} {stale && (wallet ? t.stale : t.unavailable)}
     </p>}
-    <p>{preview ? <>
-      {t.scope}<br />{t.expiry}
+    <p>{preview ? t.scope : t.checkoutInfo}
       {first && (' ' + firstInfo)}
       {repeat && (' ' + t.repeatInfo)}
-    </> : <>
-      {t.checkoutInfo}
-      {(first || repeat) && <><br />{t.expiry}{first && (' ' + firstInfo)}{repeat && (' ' + t.repeatInfo)}</>}
-    </>}</p>
+    </p>
     {repeat && <div className="tv-tiers">{tiers}</div>}
     <div className="tv-packs">
       {presetAmounts.map(n => {

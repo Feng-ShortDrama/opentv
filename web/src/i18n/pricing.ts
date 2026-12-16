@@ -4,7 +4,7 @@ export const pricingLabels = { 'zh-CN': '定价', 'en-US': 'Pricing', 'ja-JP': '
 
 const copy = {
   'zh-CN': {
-    usage: '用量', title: '充值余额', workspace: '个人工作区', preview: '预览',
+    usage: '用量', title: '充值', workspace: '个人工作区', preview: '预览',
     pay: '充值 ↗', balance: '可用余额', balanceHint: 'API 钱包余额', signIn: '登录后查看余额。',
     refresh: '刷新余额', stale: '余额可能已过期', forbidden: '当前工作区无充值权限',
     checkoutInfo: '请在充值窗口核对工作区、金额和优惠。如果金额不同，请重新输入所选金额后再付款。模型用量按所选金额估算。', openRecharge: '打开充值窗口',
@@ -21,7 +21,7 @@ const copy = {
     guest: '预览 · 需登录后继续', demo: '预览 · Stripe 结账 {amount}，未下单', unavailable: '充值服务暂不可用', failed: '无法打开 Stripe，请稍后再试',
   },
   'en-US': {
-    usage: 'Usage', title: 'Top up your balance', workspace: 'Personal workspace', preview: 'Preview',
+    usage: 'Usage', title: 'Top up', workspace: 'Personal workspace', preview: 'Preview',
     pay: 'Top up ↗', balance: 'Balance', balanceHint: 'API wallet balance', signIn: 'Sign in to view your balance.',
     refresh: 'Refresh balance', stale: 'Balance may be out of date', forbidden: 'You don’t have permission to top up this workspace.',
     checkoutInfo: 'Check the workspace, amount and offers in the top-up window. If the amount differs, enter your selected amount before paying. Model usage estimates are based on the selected amount.', openRecharge: 'Open top-up window',
@@ -38,7 +38,7 @@ const copy = {
     guest: 'Preview · Sign in to continue', demo: 'Preview · Stripe Checkout {amount} · No order created', unavailable: 'Top-up service unavailable', failed: 'Could not start Stripe Checkout. Please retry.',
   },
   'ja-JP': {
-    usage: '利用状況', title: '残高をチャージ', workspace: '個人ワークスペース', preview: 'プレビュー',
+    usage: '利用状況', title: 'チャージ', workspace: '個人ワークスペース', preview: 'プレビュー',
     pay: 'チャージ ↗', balance: '利用可能残高', balanceHint: 'API ウォレット残高', signIn: 'ログインして残高を確認してください。',
     refresh: '残高を更新', stale: '残高が最新でない可能性があります。', forbidden: 'このワークスペースにチャージする権限がありません。',
     checkoutInfo: 'チャージ画面でワークスペース、金額、特典をご確認ください。金額が異なる場合は、お支払い前に選択した金額を入力してください。モデルの使用量は選択した金額に基づく目安です。', openRecharge: 'チャージ画面を開く',
@@ -55,7 +55,7 @@ const copy = {
     guest: 'プレビュー · ログインが必要です', demo: 'プレビュー · Stripe で{amount}の決済をシミュレーションしました。注文は作成されていません。', unavailable: '現在チャージできません。', failed: 'Stripe を開けませんでした。後でもう一度お試しください。',
   },
   'ko-KR': {
-    usage: '사용량', title: '잔액 충전', workspace: '개인 워크스페이스', preview: '미리보기',
+    usage: '사용량', title: '충전', workspace: '개인 워크스페이스', preview: '미리보기',
     pay: '충전 ↗', balance: '사용 가능 잔액', balanceHint: 'API 지갑 잔액', signIn: '로그인하여 잔액을 확인하세요.',
     refresh: '잔액 새로고침', stale: '잔액이 최신 정보가 아닐 수 있습니다.', forbidden: '이 워크스페이스에 충전할 권한이 없습니다.',
     checkoutInfo: '충전 창에서 워크스페이스, 금액과 혜택을 확인하세요. 금액이 다르면 결제 전에 선택한 금액을 다시 입력하세요. 모델 사용량은 선택한 금액을 기준으로 추정합니다.', openRecharge: '충전 창 열기',

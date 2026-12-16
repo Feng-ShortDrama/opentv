@@ -6,27 +6,21 @@
   color: var(--otv-text-1);
 }
 .tv-title, .tv-custom, .tv-sales { display: flex; align-items: center; flex-wrap: wrap; }
-.tv-title { justify-content: space-between; gap: var(--od-space-8); }
-.tv-wallet { display: flex; align-items: center; flex-wrap: wrap; gap: var(--od-space-8) var(--od-space-14); min-width: 0; }
-.tv-workspace { overflow-wrap: anywhere; }
-.tv-wallet strong { font-variant-numeric: tabular-nums; }
-.tv-wallet button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--od-space-6);
-  padding: var(--od-space-6) var(--od-space-10);
-  border: 0;
-  border-radius: var(--od-radius-md);
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent);
-  cursor: pointer;
+.tv-title { gap: var(--od-space-6); }
+.tv-title .tv-refresh { margin-left: auto; }
+.tv-title .tv-expiry span {
+  inset: calc(100% + var(--od-space-4)) auto auto 0;
+  max-width: min(320px, 60cqi);
+  white-space: normal;
+  text-align: left;
+  font-size: var(--od-text-sm);
+  font-weight: 400;
+  line-height: 1.5;
 }
-.tv-wallet button:disabled { opacity: .5; cursor: not-allowed; }
-.tv-wallet button:hover:not(:disabled) { text-decoration: underline; }
 .tv-pricing .tv-warning { color: var(--otv-danger); font-weight: 600; }
 .tv-title h1, .tv-pricing h2 { margin: 0; font-size: var(--od-text-step-26); font-weight: 750; letter-spacing: -.045em; }
 .tv-pricing > h2 { font-size: var(--od-text-title); margin: var(--od-space-24) 0 var(--od-space-14); }
-.tv-title span, .tv-pricing p, .tv-sales, .tv-estimates { color: var(--otv-text-2); }
+.tv-pricing p, .tv-sales, .tv-estimates { color: var(--otv-text-2); }
 .tv-pricing p { margin: var(--od-space-8) 0 0; }
 .tv-packs article .tv-pay { color: var(--otv-accent); background: var(--otv-accent-soft); }
 .tv-packs { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: var(--od-space-12); position: relative; }
