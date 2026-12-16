@@ -82,6 +82,11 @@ export function generateLicenses(desktop) {
       }
       const id = `${pkg.name}@${pkg.version}`;
       if (pkg.license === 'UNLICENSED') {
+        // Prism has no public license. Keep its notice separate from Vela's permission statement.
+        if (id === '@powerformer/prism-client@1.0.1') {
+          licenses.set(id, `${id} (UNLICENSED)\n\nProprietary. No public license is granted.`);
+          continue;
+        }
         if (!['@powerformer/vela-cli', `@powerformer/vela-cli-${process.platform}-${process.arch}`].includes(pkg.name)) {
           throw new Error(`Unrecognized private dependency: ${id}`);
         }

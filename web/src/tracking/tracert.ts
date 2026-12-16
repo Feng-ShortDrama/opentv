@@ -63,6 +63,8 @@ interface TrackingEventDraftLike {
 
 // Only standalone owns the browser SDK. The mounted entry leaves analytics
 // to its host and never imports the client or accumulates a local queue.
+declare const __OPENTV_MOUNTED__: boolean;
+const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 type TrackingLoader = () => Promise<typeof import('./tracert-client')>;
 let loadTracking: TrackingLoader | undefined;
 export function registerTrackingLoader(loader: TrackingLoader): void {
@@ -101,7 +103,7 @@ let currentLocale = 'zh';
 let latestAccount: AccountStatus | null = null;
 let lastIdentifiedUserId: string | null = null;
 let bootQueue: QueuedEvent[] = [];
-let pendingInitialLanding: RawLandingSnapshot | null = captureInitialLanding();
+let pendingInitialLanding: RawLandingSnapshot | null = mounted ? null : captureInitialLanding();
 let lastSeenLocationSearch: string | null = null;
 let utmSyncedOnce = false;
 let currentUtmSnapshot: UtmAttributionSnapshot = Object.freeze({
@@ -530,7 +532,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
 }
 
 export async function initWebTracking(input: InitWebTrackingInput): Promise<void> {
-  if (!loadTracking) return;
+  if (mounted || !loadTracking) return;
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
@@ -562,6 +564,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 }
 
 export function syncTrackingConsent(enabled: boolean): void {
+  if (mounted) return;
   consentEnabled = Boolean(enabled);
   if (consentEnabled !== true || isBrowserDntEnabled()) {
     bootQueue = [];
@@ -583,6 +586,7 @@ export function syncTrackingConsent(enabled: boolean): void {
 }
 
 export function syncTrackingIdentity(account: AccountStatus | null): void {
+  if (mounted) return;
   latestAccount = account;
   if (lensClient && shouldCollectNow()) {
     applyIdentity(lensClient, account);
@@ -605,7 +609,7 @@ export function trackEvent(
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (!loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
+  if (mounted || !loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
   if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked)) return;
 
   const surface = detectClientSurface();
@@ -666,7 +670,7 @@ export function createTrackingEntryId(): string {
 }
 
 export function getTrackingAttributionHeaders(): Record<string, string> {
-  if (!shouldCollectNow()) return {};
+  if (mounted || !shouldCollectNow()) return {};
   return buildUtmSnapshotHeaders(syncInboundUtmAttribution());
 }
 
