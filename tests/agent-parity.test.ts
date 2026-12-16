@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -337,7 +338,13 @@ describe('AgentRuntime streaming, step-by-step approval & alwaysAllow', () => {
 });
 
 describe('OpenTV Super Agent performance regressions', () => {
-  it('fast-paths resolveMentions and keeps startTurn instant even when listModels is slow', async () => {
+  it('fast-paths resolveMentions and keeps startTurn instant even when listModels is slow', async t => {
+    const previousPi = process.env.OPENTV_PI_AGENT;
+    process.env.OPENTV_PI_AGENT = '1';
+    t.after(() => {
+      if (previousPi === undefined) delete process.env.OPENTV_PI_AGENT;
+      else process.env.OPENTV_PI_AGENT = previousPi;
+    });
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-perf-turn-'));
     const handle = await createServer({
       port: 0,
@@ -378,7 +385,15 @@ describe('OpenTV Super Agent performance regressions', () => {
       assert.equal(listModelsCalls, 0, 'Plain prompt must not fetch remote model catalog');
       assert.deepEqual(resolved.contextLines, []);
 
-      // startTurn must return the initial running snapshot immediately (< 250ms), NOT wait 1500ms for listModels
+      // Detect cold imports even on machines fast enough to pass the wall-clock check.
+      let piRequested = false;
+      const hook = registerHooks({
+        resolve(specifier, context, next) {
+          if (specifier === './pi-embedded.ts') piRequested = true;
+          return next(specifier, context);
+        },
+      });
+      t.after(() => hook.deregister());
       const t0 = performance.now();
       const startRes = await agentRuntime.startTurn(project.id, session.id, {
         content: '策划一部 16:9 赛博古风短片《赛博长安》',
@@ -394,6 +409,7 @@ describe('OpenTV Super Agent performance regressions', () => {
 
       // Cleanly abort background run so tmpDir cleanup does not race
       await agentRuntime.stopSession(project.id, session.id);
+      assert.equal(piRequested, false, 'Stopping at handoff must avoid loading Pi');
     } finally {
       await handle.close();
       await new Promise((r) => setTimeout(r, 80));
