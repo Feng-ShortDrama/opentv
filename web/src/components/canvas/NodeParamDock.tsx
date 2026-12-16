@@ -652,7 +652,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
           onChange={(e) => void handleUploadGlb(e.target.files)}
         />
 
-        <div>
+        <div className="otv-dock-body">
           <textarea
             className="otv-dock-textarea"
             rows={2}
