@@ -8,7 +8,6 @@ import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -38,6 +37,20 @@ export function AssetsView() {
 
   useEffect(() => {
     void refreshAllAssets();
+    const handleFocus = () => {
+      void refreshAllAssets();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAllAssets();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [refreshAllAssets]);
 
   const visibleAssets = allAssets.filter((a) => {
@@ -97,15 +110,6 @@ export function AssetsView() {
               : 'Browse all locally generated images, clips, audio stems, and stitched finals'}
           </div>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          icon={<RiRefreshLine size={14} aria-hidden="true" />}
-          onClick={() => void refreshAllAssets()}
-        >
-          <span>{t.app.refresh}</span>
-        </Button>
       </div>
 
       <div className="otv-filter-bar">
