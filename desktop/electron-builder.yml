@@ -38,12 +38,13 @@ extraResources:
     to: app-server/scripts/local-h3
   - from: ../web/dist
     to: app-server/web/dist
+    filter: ["**/*", "!og-image*.png", "!robots.txt", "!sitemap.xml"]
   - from: ../examples
     to: app-server/examples
     filter:
-      - short-drama-neon-rain/thumb-1.png
+      - short-drama-neon-rain/thumb-1.webp
       - short-drama-neon-rain/final.mp4
-      - comic-drama-cyber-changan/thumb-1.png
+      - comic-drama-cyber-changan/thumb-1.webp
       - comic-drama-cyber-changan/final.mp4
   - from: ../LICENSE
     to: app-server/LICENSE
@@ -53,12 +54,14 @@ extraResources:
     to: app-server/THIRD_PARTY_LICENSES
 
 asar: true
+electronLanguages: [en, zh_CN, ja, ko]
 
 mac:
   # ShipIt relaunches from the installed path. Keep its executable identity
   # independent of the display name and the DMG's OpenDesign TV.app filename.
   extendInfo:
     CFBundleExecutable: OpenTV
+    CFBundleLocalizations: [en, zh_CN, ja, ko]
   icon: build/icon.icns
   category: public.app-category.video
   hardenedRuntime: true
@@ -83,6 +86,8 @@ dmg:
       path: /Applications
 
 win:
+  # Bare en would keep both en-GB.pak and en-US.pak on Windows and Linux.
+  electronLanguages: &pakLanguages [en-US, zh_CN, ja, ko]
   # Preserve the installed executable, NSIS directory and managed MCP command from 0.1.0.
   executableName: OpenTV
   icon: build/icon.png
@@ -109,6 +114,7 @@ nsis:
   uninstallDisplayName: OpenDesign TV
 
 linux:
+  electronLanguages: *pakLanguages
   executableName: opentv
   syncDesktopName: true
   icon: build/icon.png

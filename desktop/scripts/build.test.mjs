@@ -34,6 +34,18 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('desktop keeps the supported locales and excludes site metadata from the web bundle', async () => {
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  const { electronLanguages, extraResources, mac, linux, win } = packager.config;
+  assert.deepEqual(electronLanguages, ['en', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(mac.extendInfo.CFBundleLocalizations, electronLanguages);
+  assert.deepEqual(win.electronLanguages, ['en-US', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(linux.electronLanguages, win.electronLanguages);
+  const web = extraResources.find(entry => entry.to === 'app-server/web/dist');
+  assert.ok(web.filter.includes('!og-image*.png'));
+});
+
 test('Mac DMG and updater preserve both installed paths and the pre-launch MCP command', async t => {
   const { createMacApp } = require('app-builder-lib/out/electron/electronMac.js');
   const { parsePlistFile, savePlistFile } = require('app-builder-lib/out/util/plist.js');
@@ -58,6 +70,7 @@ test('Mac DMG and updater preserve both installed paths and the pre-launch MCP c
   assert.equal(info.CFBundleName, 'OpenDesign TV');
   assert.equal(info.CFBundleDisplayName, 'OpenDesign TV');
   assert.equal(info.CFBundleExecutable, 'OpenTV');
+  assert.deepEqual(info.CFBundleLocalizations, ['en', 'zh_CN', 'ja', 'ko']);
   assert.equal(await readFile(path.join(contents, 'MacOS', 'OpenTV'), 'utf8'), 'Electron');
 
   // SQRLUpdater only permits renaming when the installed filename matches its

@@ -196,6 +196,12 @@ async function main() {
     const projectCount = await countProjects();
     await page.click(cover);
     await page.waitForSelector('dialog[open] video', { visible: true });
+    const preview = await page.$eval('dialog[open] video', video => ({
+      src: new URL(video.src).pathname, poster: new URL(video.poster).pathname,
+    }));
+    assert.equal(preview.src, '/api/remake/sample-media/sample-cyber-changan/video');
+    assert.match(preview.poster, /\.webp$/);
+    await page.waitForFunction(() => document.querySelector('dialog[open] video')?.readyState >= 1);
     await page.keyboard.press('Escape');
     await page.waitForSelector('dialog[open] video', { hidden: true });
     assert.equal(await countProjects(), projectCount);

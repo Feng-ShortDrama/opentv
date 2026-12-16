@@ -48,6 +48,20 @@ test('mounted previews use only the four bundled files and support byte ranges',
   }
 });
 
+test('mounted video previews work with just the packaged remake files', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opentv-samples-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = new Hono();
+  registerExamplePreviews(app, root);
+  for (const id of ids) {
+    await mkdir(path.join(root, id));
+    await writeFile(path.join(root, id, 'final.mp4'), id);
+    const response = await app.request(`${prefix}/${id}/preview.mp4`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), id);
+  }
+});
+
 test('a bundled preview cannot escape its directory through a link', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-preview-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
