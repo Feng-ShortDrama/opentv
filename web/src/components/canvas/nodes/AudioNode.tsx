@@ -7,7 +7,7 @@ import { Slider } from 'open-design-ui/slider';
 import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
-import { resolveSpeechVoice, speechVoiceLabel } from '@shared/model-capabilities';
+import { speechVoiceState, speechVoiceLabel } from '@shared/model-capabilities';
 import { getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
@@ -101,7 +101,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             ? '角色配音'
             : 'Voiceover';
   const isTts = Boolean(nodeData.model || !output) && mode !== 'text-to-music' && mode !== 'text-to-sfx' && mode !== 'text-to-sound-effects';
-  const voice = isTts && resolveSpeechVoice(model, nodeData.speakerVoice || nodeData.voiceId);
+  const { voice } = speechVoiceState(model, nodeData);
   const voiceDisplay = voice ? speechVoiceLabel(voice, isZh) : formatVoiceDisplay(nodeData.voiceId || nodeData.speakerVoice);
   const eyebrowRight = [modeLabel, isTts ? voiceDisplay : ''].filter(Boolean).join(' · ');
 

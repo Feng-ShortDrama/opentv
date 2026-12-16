@@ -17,21 +17,26 @@ import {
   matchOpenDesignModel,
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
+  reconcileNodeParamsForModel,
 } from '../../../../shared/model-capabilities.ts';
 import { findCuratedModel, resolveModelAlias } from '../../../../shared/model-presets.ts';
 import {
+  connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
+  resolveCanvasVideoMode,
 } from '../../../../shared/node-validation.ts';
 import type {
   AccountStatus,
+  CanvasDocument,
   CanvasNode,
   ModelCatalogWarning,
   ModelDescriptor,
   ModelModality,
   ProviderConfig,
 } from '../../../../shared/types.ts';
+import type { ExpectedVideoSpecs, VideoSpec } from '../../../../shared/workflow-scope.ts';
 
 export type CatalogLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type CatalogAvailabilityState = 'loading' | 'error' | 'ready';
@@ -50,6 +55,7 @@ export type NodeModelUnavailableKind =
 export type NodeModelAvailability =
   | {
       ready: true;
+      videoSpec?: VideoSpec;
       catalogState: CatalogAvailabilityState;
     }
   | {
@@ -905,7 +911,32 @@ export function evaluateNodeModelAvailability(
   return { ready: true, catalogState };
 }
 
+export function videoSettingChanges(nodes: CanvasNode[], specs: ExpectedVideoSpecs) {
+  const changes: string[] = [];
+  for (const { id, data } of nodes) {
+    const next = specs[id];
+    if (!next) continue;
+    const duration = data.durationSec ?? 5;
+    const resolution = data.resolution ?? '720p';
+    if (duration === next.durationSec && resolution.toLowerCase() === next.resolution.toLowerCase()) continue;
+    changes.push(`${data.label || data.title || id} · ${duration}s ${resolution} → ${next.durationSec}s ${next.resolution}`);
+  }
+  return changes;
+}
+
+export function confirmVideoSettings(nodes: CanvasNode[], specs: ExpectedVideoSpecs, isZh: boolean) {
+  const changes = videoSettingChanges(nodes, specs);
+  if (!changes.length) return true;
+  const message = isZh
+    ? '当前模型不支持原视频规格。确定使用以下规格运行，或取消后在节点参数中重新选择。'
+    : 'The current model no longer supports these video settings. Confirm to run with the changes below, or cancel to choose settings in the node.';
+  return window.confirm([message, ...changes].join('\n'));
+}
+
 export function evaluateCanvasNodeAvailability(params: {
+  canvas?: CanvasDocument;
+  plannedNodeIds?: ReadonlySet<string>;
+  preferredVideoModelId?: string;
   forExecution?: boolean;
   node: CanvasNode;
   models: readonly ModelDescriptor[];
@@ -952,6 +983,34 @@ export function evaluateCanvasNodeAvailability(params: {
     textModels,
     selectedTextModelId,
   });
+  if (params.forExecution && result.ready && node.type === 'video') {
+    let model = mappedOpenDesignModel ?? currentModel;
+    if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
+        node.data.providerId === 'opendesign-account')) {
+      const { canvas, plannedNodeIds } = params;
+      const hasImage = node.data.inputAssets?.some(asset => asset.kind === 'image') ||
+        canvas?.edges.some(edge => {
+          if (edge.target !== node.id) return false;
+          const source = canvas.nodes.find(item => item.id === edge.source);
+          if (!source) return false;
+          const assets = connectedImageAssets(source, 'video', edge.targetHandle?.trim());
+          return assets && (plannedNodeIds?.has(source.id) || assets.some(asset => asset.kind === 'image'));
+        });
+      model = pickPreferredOpenDesignModel('video', odModelsForModality, {
+        preferredModelId: params.preferredVideoModelId,
+        mode: resolveCanvasVideoMode(params.canvas, node, hasImage),
+      });
+    }
+    // Match the executor defaults before checking the account catalog.
+    const durationSec = node.data.durationSec ?? 5;
+    const resolution = node.data.resolution ?? '720p';
+    // A configured BYOK route can share an alias with an account model.
+    const patch = model?.providerKind === 'opendesign-account' &&
+      !providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)
+      ? reconcileNodeParamsForModel('video', { durationSec, resolution }, model)
+      : {};
+    result.videoSpec = { durationSec: patch.durationSec ?? durationSec, resolution: patch.resolution ?? resolution };
+  }
   // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
   if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
       node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||

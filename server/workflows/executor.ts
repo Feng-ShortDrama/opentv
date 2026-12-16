@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
+import { type ExpectedVideoSpecs, parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -197,12 +197,14 @@ export interface ProviderGatewayLike extends AudioModelSource {
   }): Promise<{
     outputs: GeneratedMediaOutput[];
     model: string;
+    voiceId?: string;
     providerId?: string;
     costUsd?: number;
   }>;
 }
 
 export interface RunNodeOptions extends ExecutionOptions {
+  expectedVideoSpecs?: ExpectedVideoSpecs;
   workflowJobId?: string;
   videoRuns?: Map<string, { count: number; fingerprint: string; job: WorkflowJob }>;
   videoVersionLimit?: number;
@@ -228,6 +230,7 @@ export interface RunNodeOptions extends ExecutionOptions {
 }
 
 export interface RunWorkflowOptions extends ExecutionOptions {
+  expectedVideoSpecs?: ExpectedVideoSpecs;
   reviewedOverrides?: ReadonlyMap<string, RunChoice>;
   onWorkflowStarted?: (jobId: string) => void;
   all?: boolean;
@@ -254,6 +257,34 @@ function bindExecutionProvider(node: CanvasNode, options: ExecutionOptions) {
     node: requiredProviderId ? { ...node, data: { ...node.data, providerId: requiredProviderId } } : node,
     requiredProviderId,
   };
+}
+
+function preserveShotNodeBindings(
+  prevShots: ScriptShot[] | undefined,
+  nextShots: ScriptShot[],
+  canvasNodes: CanvasNode[],
+): ScriptShot[] {
+  if (!prevShots?.length) return nextShots;
+  const nodeIds = new Set(canvasNodes.map((n) => n.id));
+  const sameCount = prevShots.length === nextShots.length;
+  return nextShots.map((shot, idx) => {
+    const matched =
+      prevShots.find((p) => p.index === shot.index) ?? (sameCount ? prevShots[idx] : undefined);
+    if (!matched) return shot;
+    const next: ScriptShot = { ...shot };
+    if (matched.imageNodeId && nodeIds.has(matched.imageNodeId)) {
+      next.imageNodeId = matched.imageNodeId;
+    }
+    if (matched.videoNodeId && nodeIds.has(matched.videoNodeId)) {
+      next.videoNodeId = matched.videoNodeId;
+    }
+    const nextHasDialogue = Boolean(shot.dialogue?.trim());
+    const prevHadDialogue = Boolean(matched.dialogue?.trim());
+    if (matched.audioNodeId && nodeIds.has(matched.audioNodeId) && (nextHasDialogue || !prevHadDialogue)) {
+      next.audioNodeId = matched.audioNodeId;
+    }
+    return next;
+  });
 }
 
 function dimensionsForAspect(
@@ -528,6 +559,8 @@ export class WorkflowExecutor {
   private nodeExecutionKey(projectId: string, canvasId: string, nodeId: string): string {
     return `${projectId}:${canvasId}:${nodeId}`;
   }
+
+  private readonly nodeTakeSelectionSeq = new Map<string, number>();
 
   isNodeRunning(projectId: string, canvasId: string, nodeId: string): boolean {
     return this.activeNodeJobs.has(this.nodeExecutionKey(projectId, canvasId, nodeId));
@@ -882,6 +915,12 @@ export class WorkflowExecutor {
     missingConsistencyImages: MediaInputCheckItem[];
     missingVideos: MediaInputCheckItem[];
     missingAudios: MediaInputCheckItem[];
+    unreadyUpstreamVideoNodes: Array<{
+      id: string;
+      label: string;
+      status: string;
+      errorMessage?: string;
+    }>;
   }> {
     const projectId = project.id;
     const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
@@ -903,6 +942,13 @@ export class WorkflowExecutor {
     const imageEntries: Array<{ ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
     let missingImageInput = false;
     const videoAssets: Array<{ ref: AssetRef; node: CanvasNode; orderIdx: number }> = [];
+    const unreadyUpstreamVideoNodes: Array<{
+      id: string;
+      label: string;
+      status: string;
+      errorMessage?: string;
+    }> = [];
+    const seenUnreadyVideoIds = new Set<string>();
     const audioAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
     const seenTextNodeIds = new Set<string>();
     const seenVideoKeys = new Set<string>();
@@ -970,13 +1016,25 @@ export class WorkflowExecutor {
           const refs = up.data.outputAssets?.length
             ? up.data.outputAssets
             : up.data.inputAssets ?? [];
-          for (const r of refs) {
-            if (r.kind === 'video') {
-              const key = `${up.id}:${r.id}:${r.relativePath}`;
-              if (!seenVideoKeys.has(key)) {
-                seenVideoKeys.add(key);
-                videoAssets.push({ ref: r, node: up, orderIdx: entryIdx });
-              }
+          const videoRefs = refs.filter((r) => r.kind === 'video');
+          if (
+            node.type === 'editor' &&
+            (videoRefs.length === 0 || up.data.status === 'error') &&
+            !seenUnreadyVideoIds.has(up.id)
+          ) {
+            seenUnreadyVideoIds.add(up.id);
+            unreadyUpstreamVideoNodes.push({
+              id: up.id,
+              label: up.data.label || up.id,
+              status: up.data.status,
+              errorMessage: up.data.errorMessage,
+            });
+          }
+          for (const r of videoRefs) {
+            const key = `${up.id}:${r.id}:${r.relativePath}`;
+            if (!seenVideoKeys.has(key)) {
+              seenVideoKeys.add(key);
+              videoAssets.push({ ref: r, node: up, orderIdx: entryIdx });
             }
           }
         }
@@ -1254,6 +1312,62 @@ export class WorkflowExecutor {
       missingConsistencyImages: consistency.missingMediaItems,
       missingVideos,
       missingAudios,
+      unreadyUpstreamVideoNodes,
+    };
+  }
+
+  async resolveEditorStitchInputs(
+    project: ProjectMetadata,
+    canvas: CanvasDocument,
+    editorNodeId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    editorNode: CanvasNode;
+    clips: Array<{ path: string; durationSec?: number }>;
+    audioTracks: Array<{
+      path: string;
+      role?: 'voiceover' | 'bgm' | 'sfx';
+      startSec?: number;
+      clipIndex?: number;
+      volume?: number;
+    }>;
+    shots: ScriptShot[];
+  }> {
+    const editorNode = canvas.nodes.find((n) => n.id === editorNodeId);
+    if (!editorNode) {
+      throw new NodeValidationError(`Node not found: ${editorNodeId}`);
+    }
+    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode);
+    if (upstream.unreadyUpstreamVideoNodes.length > 0) {
+      const labels = upstream.unreadyUpstreamVideoNodes.map((u) => `「${u.label}」`).join('、');
+      throw new NodeValidationError(
+        `剪辑器连接的上游镜头尚未就绪或生成失败（${labels}），请先完成或重新生成缺失镜头，或断开该连接后再合成。`,
+        'editor_missing_media',
+      );
+    }
+    const mediaItems = this.collectConsumedMediaItemsForValidation(editorNode, upstream);
+    await assertValidMediaInputs(mediaItems, { signal });
+    const clips =
+      upstream.visualClips.length > 0
+        ? upstream.visualClips
+        : upstream.videoClipPaths.length > 0
+          ? upstream.videoClipPaths
+          : upstream.directImagePaths.map((p) => ({ path: p, durationSec: 3 }));
+    if (clips.length === 0) {
+      throw new NodeValidationError(
+        '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。',
+        'editor_missing_media',
+      );
+    }
+    const shots =
+      upstream.shots.length > 0
+        ? upstream.shots
+        : canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+    return {
+      editorNode,
+      clips,
+      audioTracks: upstream.audioTracks,
+      shots,
     };
   }
 
@@ -1412,6 +1526,13 @@ export class WorkflowExecutor {
     const firstFramePath = videoMode === 'image-to-video' || videoMode === 'first-last-frame'
       ? upstream.directFirstFramePath : undefined;
     const lastFramePath = videoMode === 'first-last-frame' ? upstream.directLastFramePath : undefined;
+    if (effectiveNode.type === 'editor' && upstream.unreadyUpstreamVideoNodes.length > 0) {
+      const labels = upstream.unreadyUpstreamVideoNodes.map((u) => `「${u.label}」`).join('、');
+      throw new NodeValidationError(
+        `剪辑器连接的上游镜头尚未就绪或生成失败（${labels}），请先完成或重新生成缺失镜头，或断开该连接后再合成。`,
+        'editor_missing_media',
+      );
+    }
     const mediaItems = this.collectConsumedMediaItemsForValidation(
       effectiveNode,
       upstream,
@@ -1462,9 +1583,10 @@ export class WorkflowExecutor {
 
   private async saveVideoOutputs(
     projectId: string, canvasId: string, nodeId: string,
-    take: Pick<NodeTake, 'modelId' | 'prompt'>, outputs: GeneratedMediaOutput[],
+    take: Pick<NodeTake, 'modelId' | 'prompt' | 'durationSec'>, outputs: GeneratedMediaOutput[],
   ) {
     const savedRefs: AssetRef[] = [];
+    let measured = false;
     for (let i = 0; i < outputs.length; i++) {
       const out = outputs[i];
       const ext = extFromMime(out.mimeType, '.mp4');
@@ -1480,6 +1602,7 @@ export class WorkflowExecutor {
         model: take.modelId,
         prompt: take.prompt,
         source: 'generated',
+        durationSec: take.durationSec,
       });
       let emittedAsset = saved;
       try {
@@ -1493,11 +1616,12 @@ export class WorkflowExecutor {
           saved.relativePath,
           {
             ...saved,
-            durationSec: probe.hasVideo && probe.durationSec > 0 ? probe.durationSec : undefined,
+            durationSec: probe.hasVideo && probe.durationSec > 0 ? probe.durationSec : take.durationSec,
             width: probe.width || undefined,
             height: probe.height || undefined,
           },
         );
+        if (i === 0) measured = probe.hasVideo && probe.durationSec > 0;
         emittedAsset = enriched;
         savedRefs.push(toAssetRef(enriched));
       } catch {
@@ -1510,7 +1634,7 @@ export class WorkflowExecutor {
         payload: { asset: emittedAsset },
       });
     }
-    return savedRefs;
+    return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
   }
 
   private async recordVideoOrder(projectId: string, order: VideoOrder) {
@@ -1549,10 +1673,12 @@ export class WorkflowExecutor {
       const history = node.data.takeHistory ?? [];
       let canvas = current;
       if (!history.some(take => take.id === order.take.id)) {
-        const outputAssets = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
+        const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
           [{ buffer, mimeType: 'video/mp4' }]);
         canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
-          outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource: 'file', outputAssets }], activeTakeIndex: history.length,
+          ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
+          ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
+          outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
           lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
           staleReason: undefined, staleSince: undefined,
         }, undefined, new ExecutionRevision(current.revision));
@@ -1667,6 +1793,7 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let videoOrder: VideoOrder | undefined;
+    let videoMetadataSource: NodeTake['outputMetadataSource'];
     const setVideoOrder = (order: VideoOrder) => {
       videoOrder = order;
       return this.recordVideoOrder(project.id, order);
@@ -1783,7 +1910,11 @@ export class WorkflowExecutor {
             signal: controller.signal,
           });
           const parsed = parseShotsFromLlm(res.text);
-          updatePatch.scriptShots = parsed.shots;
+          updatePatch.scriptShots = preserveShotNodeBindings(
+            effectiveNode.data.scriptShots,
+            parsed.shots,
+            canvas.nodes,
+          );
           updatePatch.outputText = parsed.shots
             .map(
               (s) =>
@@ -1833,7 +1964,16 @@ export class WorkflowExecutor {
           signal: controller.signal,
         });
         const parsed = parseShotsFromLlm(res.text);
-        updatePatch.scriptShots = parsed.shots;
+        const shouldAutoWire =
+          options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
+        updatePatch.scriptShots =
+          shouldAutoWire && !options.authorizedNodeIds
+            ? parsed.shots
+            : preserveShotNodeBindings(
+                effectiveNode.data.scriptShots,
+                parsed.shots,
+                canvas.nodes,
+              );
         updatePatch.outputText = parsed.shots
           .map((s) => `Shot ${s.index}: ${s.title} — ${s.scene}`)
           .join('\n');
@@ -1841,8 +1981,6 @@ export class WorkflowExecutor {
         usedProviderId = res.providerId ?? usedProviderId;
         costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
 
-        const shouldAutoWire =
-          options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
         if (shouldAutoWire && !options.authorizedNodeIds) {
           canvas = await this.autoWireDirectorShots(
             project.id,
@@ -1943,13 +2081,29 @@ export class WorkflowExecutor {
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateVideo({
-          beforeDispatch,
+          beforeDispatch: async (submission, spec) => {
+            if (!spec) return beforeDispatch(submission);
+            // The catalog can change between confirmation and the actual gateway request.
+            if (options.expectedVideoSpecs) {
+              const expected = options.expectedVideoSpecs[nodeId];
+              if (!expected || expected.durationSec !== spec.durationSec ||
+                  typeof expected.resolution !== 'string' ||
+                  expected.resolution.toLowerCase() !== spec.resolution?.toLowerCase()) {
+                throw new NodeValidationError('视频规格已变化，请刷新并重新确认。Video settings changed. Refresh and confirm again.');
+              }
+            }
+            resolvedTakeDurationSec = spec.durationSec ?? durationSec;
+            resolvedTakeResolution = spec.resolution ?? effectiveNode.data.resolution;
+            if (options.overrides?.durationSec === undefined) updatePatch.durationSec = resolvedTakeDurationSec;
+            if (options.overrides?.resolution === undefined) updatePatch.resolution = resolvedTakeResolution;
+            await beforeDispatch(submission);
+          },
           onReceipt: async event => {
             const { modelId, estimatedCostUsd, ...task } = event;
             const { taskId, workspaceId, status, actualCostUsd } = task;
             const take = {
               id: `take-${jobId}`, createdAt: startedAt, modelId, providerId: 'opendesign-account',
-              prompt: combinedPrompt, aspectRatio, durationSec, resolution: resolvedTakeResolution,
+              prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
               costUsd: actualCostUsd ?? estimatedCostUsd,
             };
             job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
@@ -1983,8 +2137,11 @@ export class WorkflowExecutor {
         usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
-        updatePatch.outputAssets = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
-          { modelId: usedModel, prompt: combinedPrompt }, res.outputs);
+        // Retain the gateway duration for asset indexing if probing fails, but never label it as measured.
+        const savedVideo = await this.saveVideoOutputs(project.id, canvas.id, nodeId,
+          { modelId: usedModel, prompt: combinedPrompt, durationSec: videoOrder?.take.durationSec }, res.outputs);
+        updatePatch.outputAssets = savedVideo.outputAssets;
+        videoMetadataSource = savedVideo.outputMetadataSource;
         costUsd = videoOrder?.take.costUsd ?? res.costUsd ??
           (usedModel ? computeEstimatedCostUsd(usedModel, { durationSec }) : 0);
       } else if (effectiveNode.type === 'audio') {
@@ -1996,8 +2153,8 @@ export class WorkflowExecutor {
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const textOrPrompt = audioGenerationPrompt(effectiveNode, canvas, combinedPrompt);
-        const effectiveVoiceId =
-          effectiveNode.data.speakerVoice || effectiveNode.data.voiceId;
+        const effectiveVoiceId = audioMode === 'text-to-speech'
+          ? effectiveNode.data.speakerVoice || effectiveNode.data.voiceId : undefined;
         resolvedTakeDurationSec = effectiveNode.data.durationSec;
 
         dispatched = !this.providers.checksDispatch;
@@ -2016,6 +2173,11 @@ export class WorkflowExecutor {
         });
         usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
+
+        if (audioMode === 'text-to-speech' && res.voiceId) {
+          updatePatch.voiceId = updatePatch.speakerVoice = res.voiceId;
+          updatePatch.voiceSource = effectiveVoiceId ? effectiveNode.data.voiceSource ?? 'selected' : 'default';
+        }
 
         const savedRefs: AssetRef[] = [];
         for (let i = 0; i < res.outputs.length; i++) {
@@ -2166,7 +2328,7 @@ export class WorkflowExecutor {
         modelId: usedModel,
         providerId: usedProviderId,
         ...(effectiveNode.type === 'audio' && updatePatch.outputAssets?.[0]?.role === 'voiceover'
-          ? { voiceId: effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
+          ? { voiceId: updatePatch.voiceId || effectiveNode.data.speakerVoice || effectiveNode.data.voiceId }
           : {}),
         ...(isVisualNode && resolvedTakeAspectRatio !== undefined
           ? { aspectRatio: resolvedTakeAspectRatio }
@@ -2177,7 +2339,7 @@ export class WorkflowExecutor {
         ...(effectiveNode.type === 'image' || effectiveNode.type === 'video'
           ? {
               mode: validationContext.mode,
-              outputMetadataSource: 'file' as const,
+              outputMetadataSource: effectiveNode.type === 'video' ? videoMetadataSource : 'file' as const,
               ...(effectiveNode.type === 'image' ? { outscale: effectiveNode.data.outscale } : {}),
             }
           : {}),
@@ -2337,8 +2499,18 @@ export class WorkflowExecutor {
     nodeId: string,
     takeIndex: number,
     expectedRevision?: string,
-  ): Promise<{ node: CanvasNode; canvas: CanvasDocument }> {
+    selectionSeq?: number,
+  ): Promise<{ node: CanvasNode; canvas: CanvasDocument; ignored?: boolean }> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
+    const seqKey = this.nodeExecutionKey(projectId, canvas.id, nodeId);
+    if (selectionSeq !== undefined) {
+      const latestSeq = this.nodeTakeSelectionSeq.get(seqKey) ?? 0;
+      if (selectionSeq < latestSeq) {
+        const existingNode = canvas.nodes.find((n) => n.id === nodeId);
+        if (!existingNode) throw new Error(`Node not found: ${nodeId}`);
+        return { node: existingNode, canvas, ignored: true };
+      }
+    }
     if (expectedRevision !== undefined && expectedRevision !== canvas.revision) {
       throw new CanvasRevisionConflictError(expectedRevision, canvas.revision ?? '');
     }
@@ -2348,6 +2520,7 @@ export class WorkflowExecutor {
       nodeId,
       { activeTakeIndex: takeIndex },
     );
+    let ignoredStaleSeq = false;
     const { canvas: updatedCanvas, meta: updatedNode } = await this.store.mutateCanvas<CanvasNode>(
       projectId,
       canvas.id,
@@ -2355,6 +2528,14 @@ export class WorkflowExecutor {
         const existing = current.nodes.find(node => node.id === nodeId);
         if (!existing) {
           throw new Error(`Node not found: ${nodeId}`);
+        }
+        if (selectionSeq !== undefined) {
+          const latestSeq = this.nodeTakeSelectionSeq.get(seqKey) ?? 0;
+          if (selectionSeq < latestSeq) {
+            ignoredStaleSeq = true;
+            return { patch: {}, meta: existing };
+          }
+          this.nodeTakeSelectionSeq.set(seqKey, selectionSeq);
         }
         const takes = existing.data.takeHistory;
         const chosen = takes?.[takeIndex];
@@ -2410,6 +2591,9 @@ export class WorkflowExecutor {
       },
       { expectedRevision: expectedRevision ?? canvas.revision },
     );
+    if (ignoredStaleSeq) {
+      return { node: updatedNode, canvas: updatedCanvas, ignored: true };
+    }
     const nodeLabel = updatedNode.data.label || updatedNode.type;
     const stalePropagated = await this.propagateDownstreamStale(
       projectId,
@@ -2838,6 +3022,7 @@ export class WorkflowExecutor {
             batch.map((node) =>
               this.runNode(project.id, initialCanvas.id, node.id, {
                 guarded,
+                expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,
                 onRejected: () => { rejected = true; },
                 authorizedNodeIds: options.authorizedNodeIds,

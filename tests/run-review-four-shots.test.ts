@@ -220,6 +220,17 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
   try {
     const page = await browser.newPage();
+    const extraDialogs: string[] = [];
+    page.on('dialog', async dialog => {
+      extraDialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+    let submitted: Record<string, { durationSec: number; resolution: string }> | undefined;
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/canvases/' + original.id + '/run')) {
+        submitted = JSON.parse(request.postData() ?? '{}').expectedVideoSpecs;
+      }
+    });
     page.setDefaultTimeout(5500);
     await page.setViewport({ width: 1440, height: 900 });
     await page.goto(url + buildWorkspacePath(original.projectId, 'canvas', original.id));
@@ -244,7 +255,7 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
     zeroDispatch();
     await open();
     assert.equal(await page.$$eval('.otv-run-row[data-state="blocked"]', el => el.length), 2);
-    await choose('02', '720p');
+    await choose('02', '10');
     await choose('03', '/edit');
     assert.equal(await disabled(), false);
     await click(submit);
@@ -254,6 +265,9 @@ test('OPEND-7140 browser walks through all four shots and can cancel and recheck
       .some(job => job.kind === 'workflow' && job.status === 'completed');
     for (let i = 0; i < 120 && !completed(); i++) await new Promise(r => setTimeout(r, 100));
     assert.ok(completed());
+    assert.deepEqual(extraDialogs, []);
+    assert.deepEqual(submitted?.['02'], { durationSec: 10, resolution: '720p' });
+    assert.equal(videoCalls[0].duration, 10);
     assert.ok((await read()).nodes.every(n => n.data.status === 'completed'));
     assert.equal(imageCalls.length, 2);
     assert.equal(videoCalls.length, 1);

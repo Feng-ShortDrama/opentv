@@ -56,7 +56,9 @@ export function videoChoices(data: CanvasNode['data'], model?: ModelDescriptor):
 export function reviewRow(canvas: CanvasDocument, node: CanvasNode, models: readonly ModelDescriptor[], targets: Set<string>): RunRow {
   const row: RunRow = { id: node.id, label: node.data.label || (typeof node.data.title === 'string' && node.data.title) || node.id, state: 'run', choices: [] };
   const model = reviewModel(node, models);
-  const choices = node.type === 'video' ? videoChoices(node.data, model) : [];
+  // A single account video already has a confirmation for its resolved gateway defaults.
+  const singleAccountVideo = targets.size === 1 && model?.providerKind === 'opendesign-account';
+  const choices = node.type === 'video' && !singleAccountVideo ? videoChoices(node.data, model) : [];
   if (choices.length) {
     const { durationSec, resolution } = node.data;
     const current = [durationSec === undefined ? '' : durationSec + 's', resolution].filter(Boolean).join(' · ');

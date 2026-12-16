@@ -3666,7 +3666,10 @@ if (args.at(-1).includes('FAIL')) {
     );
     await handle.providers.upsertProvider({ id: 'opendesign-account', kind: 'opendesign-account', enabled: true });
 
-    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id);
+    await assert.rejects(executor.runNode(projectId, execCanvas.id, bareAud.id), /choose a supported voice/);
+    assert.equal(submittedCalls.some(call => call.path === '/api/v1/media/audio/speech'), false);
+    const audRun = await executor.runNode(projectId, execCanvas.id, bareAud.id, { overrides: { voiceId: 'bp1' } });
+    assert.equal(audRun.node.data.takeHistory?.at(-1)?.voiceId, 'bp1');
     assert.equal(audRun.node.data.status, 'completed');
     assert.equal(audRun.node.data.model, 'opendesign:byteplus-tts-2');
     assert.equal(audRun.node.data.providerId, 'opendesign-account');

@@ -3,7 +3,7 @@ import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
-import type { WorkflowScope } from '@shared/workflow-scope';
+import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type {
   AccountStatus,
   AgentChoiceCardResponse,
@@ -523,7 +523,7 @@ export const api = {
 
   async runNode(
     projectId: string, canvasId: string, nodeId: string, overrides: Record<string, unknown> | undefined,
-    expectedRevision: string, accountScope = 'local', confirmation?: RunConfirmation,
+    expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -531,12 +531,12 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...overrides, expectedRevision, confirmation }),
+      body: JSON.stringify({ ...overrides, expectedRevision, expectedVideoSpecs, confirmation }),
     });
   },
 
   async runWorkflow(
-    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local', confirmation?: RunConfirmation,
+    projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string, accountScope = 'local', expectedVideoSpecs?: ExpectedVideoSpecs, confirmation?: RunConfirmation,
   ): Promise<{
     job?: WorkflowJob;
     canvas?: CanvasDocument;
@@ -544,7 +544,7 @@ export const api = {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/run`, {
       method: 'POST',
       headers: { 'X-OpenTV-Account-Scope': accountScope },
-      body: JSON.stringify({ ...scope, expectedRevision, confirmation }),
+      body: JSON.stringify({ ...scope, expectedRevision, expectedVideoSpecs, confirmation }),
     });
   },
 
@@ -612,12 +612,16 @@ export const api = {
     nodeId: string,
     index: number,
     expectedRevision: string,
-  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode }> {
+    selectionSeq?: number,
+  ): Promise<{ canvas?: CanvasDocument; node?: CanvasNode; ignored?: boolean }> {
     return request(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/nodes/${encodeURIComponent(nodeId)}/takes/${index}`,
       {
         method: 'POST',
-        body: JSON.stringify({ expectedRevision }),
+        body: JSON.stringify({
+          expectedRevision,
+          ...(selectionSeq !== undefined ? { selectionSeq } : {}),
+        }),
       },
     );
   },

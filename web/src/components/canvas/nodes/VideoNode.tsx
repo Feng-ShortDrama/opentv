@@ -82,6 +82,8 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const previewSubtitle = [
     formatShortModelName(take?.modelId, models),
     measuredSpecs('video', isZh, mediaWidth, mediaHeight, duration),
+    take && [isZh ? '提交规格' : 'Submitted', take.resolution?.toUpperCase(),
+      take.durationSec ? take.durationSec + 's' : undefined].filter(Boolean).join(' · '),
   ]
     .filter(Boolean)
     .join(' · ');

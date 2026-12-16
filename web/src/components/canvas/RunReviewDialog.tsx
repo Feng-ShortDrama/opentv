@@ -11,7 +11,7 @@ export function RunReviewDialog() {
   return pending ? <Review key={pending.review.signature} {...pending} /> : null;
 }
 
-function Review({ review, finish }: NonNullable<AppState['runReview']>) {
+function Review({ review, notices, finish }: NonNullable<AppState['runReview']>) {
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const [selections, setSelections] = useState<Record<string, number>>({});
   const unresolved = review.rows.filter(r => r.state === 'blocked' && !Object.hasOwn(selections, r.id)).length;
@@ -27,8 +27,9 @@ function Review({ review, finish }: NonNullable<AppState['runReview']>) {
             </div>
             <div className="otv-modal-body">
               <Dialog.Description className="otv-confirm-description">
-                {zh ? '调整只对本次运行生效，画布保留原设置。' : 'Adjustments apply to this run only. Canvas settings stay unchanged.'}
+                {zh ? '手动选择只对本次运行生效，画布保留原设置。' : 'Your selections apply to this run only. Canvas settings stay unchanged.'}
               </Dialog.Description>
+              {notices.map((notice, i) => <div key={i} className="otv-run-row-hint">{notice}</div>)}
               {review.rows.map(row => {
                 const selected = Object.hasOwn(selections, row.id);
                 const blocked = row.state === 'blocked' && !selected;

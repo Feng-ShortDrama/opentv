@@ -1,7 +1,8 @@
 import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
-import type { CanvasDocument } from '@shared/types';
-import type { WorkflowScope } from '@shared/workflow-scope';
+import type { CanvasDocument, CanvasNode } from '@shared/types';
+import { videoSettingChanges } from '../components/canvas/nodeModelAvailability';
+import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { AppState } from './useAppStore';
 import type { api } from '../api/client';
 
@@ -10,11 +11,17 @@ export { applyNodeOverrides, validateCanvasNodeInputs, validateCanvasWorkflowInp
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
 
+interface ReviewContext {
+  reviewRun: typeof api.reviewRun;
+  store: StoreApi<AppState>;
+  signal: AbortSignal;
+  stillOnCanvas: (doc: CanvasDocument) => boolean;
+  regenerationWarning: (canvasId: string, targets: CanvasNode[]) => string | undefined;
+}
+
 export async function reviewBeforeRun(
-  reviewRun: typeof api.reviewRun,
-  store: StoreApi<AppState>,
-  signal: AbortSignal,
-  stillOnCanvas: (doc: CanvasDocument) => boolean,
+  { reviewRun, store, signal, stillOnCanvas, regenerationWarning }: ReviewContext,
+  specs: ExpectedVideoSpecs,
   doc: CanvasDocument,
   scope: WorkflowScope,
   revision: string,
@@ -30,6 +37,13 @@ export async function reviewBeforeRun(
       initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
       return;
     }
+    // Fold automatic adjustments for unpinned models and existing order warnings
+    // into this one review. Reused shots do not submit a new request.
+    const states = new Map(review.rows.map(row => [row.id, row.state]));
+    const targets = doc.nodes.filter(n => states.has(n.id) && states.get(n.id) !== 'reuse');
+    const notices = videoSettingChanges(targets.filter(n => states.get(n.id) === 'run'), specs);
+    const warning = regenerationWarning(doc.id, targets);
+    if (warning) notices.push(warning);
     store.getState().runReview?.finish();
     const confirmation = await new Promise<RunConfirmation | undefined>(resolve => {
       const cancel = () => finish();
@@ -39,10 +53,22 @@ export async function reviewBeforeRun(
         resolve(value);
       };
       signal.addEventListener('abort', cancel, { once: true });
-      store.setState({ runReview: { review, finish } });
+      store.setState({ runReview: { review, notices, finish } });
     });
     if (!confirmation) return;
-    if (current()) return confirmation;
+    if (current()) {
+      for (const row of review.rows) {
+        const selected = row.choices[confirmation.selections[row.id]];
+        if (row.reason === 'spec' && selected && specs[row.id]) {
+          const prior = specs[row.id];
+          specs[row.id] = {
+            durationSec: selected.durationSec ?? prior.durationSec,
+            resolution: selected.resolution ?? prior.resolution,
+          };
+        }
+      }
+      return confirmation;
+    }
     initial.pushToast(zh ? '画布或模型已变化，请重新检查。' : 'Canvas or models changed. Check again.', 'warning');
   } catch (err) {
     initial.pushToast(err instanceof Error ? err.message : zh ? '请重新检查画布。' : 'Check the canvas again.', 'error');

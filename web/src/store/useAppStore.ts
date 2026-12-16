@@ -20,7 +20,7 @@ import {
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
 import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
-import { parseWorkflowScope, type WorkflowScope } from '@shared/workflow-scope';
+import { type ExpectedVideoSpecs, parseWorkflowScope, type WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 import {
@@ -51,6 +51,7 @@ import {
   matchOpenDesignModel,
   modelMatchesMediaMode,
   reconcileNodeParamsForModel,
+  speechVoicePatch,
   selectMediaModel,
 } from '@shared/model-capabilities';
 import type {
@@ -782,7 +783,7 @@ export interface AppState {
   canvasInputMode: CanvasInputMode;
   canvasScrollbarMode: CanvasScrollbarMode;
   syncState: 'synced' | 'syncing' | 'error';
-  runReview?: { review: RunReview; finish: (selection?: RunConfirmation) => void };
+  runReview?: { review: RunReview; notices: string[]; finish: (selection?: RunConfirmation) => void };
   modal: ModalState;
   toasts: ToastItem[];
   sessionExpired: boolean;
@@ -1331,12 +1332,17 @@ function createAppStore(
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
   }
 
-  function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
+  function regenerationWarning(canvasId: string, targets: CanvasNode[]) {
     const state = store.getState();
     const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
       order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
       targets.some(node => node.type === 'video' && node.id === order.nodeId));
-    return !outstanding || window.confirm(videoOrders[state.locale].regenerate);
+    return outstanding ? videoOrders[state.locale].regenerate : undefined;
+  }
+
+  function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
+    const warning = regenerationWarning(canvasId, targets);
+    return !warning || window.confirm(warning);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -1350,7 +1356,8 @@ function createAppStore(
     const take = pendingTakes.get(key);
     if (take) {
       const revision = await take;
-      return mayProceed() ? revision : undefined;
+      if (!mayProceed()) return;
+      if (revision) return revision;
     }
     const doc = store.getState().canvases[key];
     if (action === 'run') await store.getState().saveActiveCanvas(true);
@@ -1377,6 +1384,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
+  const takeSelectionSeqByNode = new Map<string, number>();
   const mediaHealthSeq = new Map<string, number>();
   const hasCanvasMediaRef = (doc?: CanvasDocument) =>
     Boolean(
@@ -2603,14 +2611,9 @@ function createAppStore(
       }
     }
 
-    if (existingNode.type === 'audio' && (
-      (dataPatch.model && dataPatch.model !== existingNode.data.model) ||
-      (dataPatch.providerId && dataPatch.providerId !== existingNode.data.providerId)
-    )) {
-      const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId);
-      const params = model ? reconcileNodeParamsForModel('audio', { ...existingNode.data, ...dataPatch }, model)
-        : { voiceId: dataPatch.voiceId, speakerVoice: dataPatch.speakerVoice };
-      dataPatch = { ...dataPatch, providerId: dataPatch.providerId ?? model?.providerId, ...params };
+    if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
+      const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
+      dataPatch = { ...dataPatch, ...speechVoicePatch(existingNode.data, dataPatch, model) };
     }
 
     const patchKeys = Object.keys(dataPatch) as Array<keyof CanvasNodeData>;
@@ -3311,6 +3314,7 @@ function createAppStore(
       return;
     }
 
+    const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (requestedNode) {
       const {
         standalone,
@@ -3329,10 +3333,12 @@ function createAppStore(
         undefined,
         { native: true, hostDefaults: standalone ? undefined : hostDefaults },
       );
-      const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
+      const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
       const availability = evaluateCanvasNodeAvailability({
         forExecution: true,
         node: requestedNode,
+        canvas: currentCanvas,
+        preferredVideoModelId: userSettings.defaultModels?.video,
         models,
         textModels: textSelection.textModels,
         selectedTextModelId: textSelection.selectedModelId,
@@ -3348,6 +3354,10 @@ function createAppStore(
         get().pushToast(availability.reason, 'warning');
         return;
       }
+      if (availability.videoSpec) {
+        expectedVideoSpecs[nodeId] = availability.videoSpec;
+        if (!stillOnCanvas(currentCanvas) || (!needsReview && !confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN'))) return;
+      }
     }
 
     const prevStatus = targetNode?.data.status ?? 'idle';
@@ -3360,9 +3370,11 @@ function createAppStore(
     if (!stillOnCanvas(currentCanvas)) return;
     // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision || (targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+    if (!revision || (!needsReview && targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
     const confirmation = needsReview && currentCanvas
-      ? await reviewBeforeRun(api.reviewRun, store, signal, stillOnCanvas, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
+      ? await reviewBeforeRun(
+          { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
+          expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
     if (needsReview && !confirmation) return;
     const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
     if (onTarget()) get().updateNode(
@@ -3378,7 +3390,7 @@ function createAppStore(
       false,
     );
     try {
-      const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, ...(confirmation ? [confirmation] : []));
+      const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
@@ -3500,6 +3512,8 @@ function createAppStore(
     const targetNodes = nodeIds?.length
       ? activeNodes.filter((node) => nodeIds.includes(node.id))
       : activeNodes;
+    const { evaluateCanvasNodeAvailability, confirmVideoSettings } = await import('../components/canvas/nodeModelAvailability');
+    const expectedVideoSpecs: ExpectedVideoSpecs = Object.create(null);
     if (targetNodes.length > 0) {
       const {
         standalone,
@@ -3518,11 +3532,14 @@ function createAppStore(
         undefined,
         { native: true, hostDefaults: standalone ? undefined : hostDefaults },
       );
-      const { evaluateCanvasNodeAvailability } = await import('../components/canvas/nodeModelAvailability');
+      const plannedNodeIds = new Set(targetNodes.map(node => node.id));
       for (const targetNode of targetNodes) {
         const availability = evaluateCanvasNodeAvailability({
           forExecution: true,
           node: targetNode,
+          canvas,
+          plannedNodeIds,
+          preferredVideoModelId: userSettings.defaultModels?.video,
           models,
           textModels: textSelection.textModels,
           selectedTextModelId: textSelection.selectedModelId,
@@ -3542,16 +3559,19 @@ function createAppStore(
           get().pushToast(label ? `${label}: ${availability.reason}` : availability.reason, 'warning');
           return;
         }
+        if (availability.videoSpec) expectedVideoSpecs[targetNode.id] = availability.videoSpec;
       }
     }
-    if (!stillOnCanvas(canvas)) return;
+    if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
     const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-    if (!revision || !confirmVideoRegeneration(activeCanvasId, targetNodes)) return;
+    if (!revision || (!needsReview && !confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
     const confirmation = needsReview
-      ? await reviewBeforeRun(api.reviewRun, store, signal, stillOnCanvas, canvas, scope, revision) : undefined;
+      ? await reviewBeforeRun(
+          { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
+          expectedVideoSpecs, canvas, scope, revision) : undefined;
     if (needsReview && !confirmation) return;
     try {
-      const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, ...(confirmation ? [confirmation] : []));
+      const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
@@ -3714,19 +3734,40 @@ function createAppStore(
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const key = canvasKey(activeProjectId, activeCanvasId);
+    const nodeSeqKey = `${key}:${nodeId}`;
+    const seq = (takeSelectionSeqByNode.get(nodeSeqKey) ?? 0) + 1;
+    takeSelectionSeqByNode.set(nodeSeqKey, seq);
     // Chain later takes and sends to this write before yielding to the next click.
     const pending = prepareCanvas(activeProjectId, activeCanvasId, 'take').then(async (revision) => {
       if (!revision) return;
-      const { canvas } = await api.selectNodeTake(activeProjectId, activeCanvasId, nodeId, index, revision);
-      if (!canvas || hasUnsavedChanges(key)) {
-        get().pushToast(get().locale === 'zh-CN' ? '请核对最新素材版本。' : 'Check the latest take.', 'warning');
-        return;
+      // If a newer click on this same node already queued while waiting, skip the stale request.
+      if (takeSelectionSeqByNode.get(nodeSeqKey) !== seq) {
+        return revision;
       }
-      applyRemoteCanvas(activeProjectId, activeCanvasId, canvas);
-      return get().canvases[key]?.revision === canvas.revision ? canvas.revision : undefined;
+      const { canvas } = await api.selectNodeTake(
+        activeProjectId,
+        activeCanvasId,
+        nodeId,
+        index,
+        revision,
+        seq,
+      );
+      if (!canvas || hasUnsavedChanges(key)) {
+        if (takeSelectionSeqByNode.get(nodeSeqKey) === seq) {
+          get().pushToast(get().locale === 'zh-CN' ? '请核对最新素材版本。' : 'Check the latest take.', 'warning');
+        }
+        return canvas?.revision;
+      }
+      if (takeSelectionSeqByNode.get(nodeSeqKey) === seq) {
+        applyRemoteCanvas(activeProjectId, activeCanvasId, canvas);
+        return get().canvases[key]?.revision === canvas.revision ? canvas.revision : undefined;
+      }
+      return canvas.revision;
     }).catch((err) => {
       if (err instanceof ApiError && err.status === 409) refreshRemoteCanvas(activeProjectId, activeCanvasId);
-      get().pushToast(err instanceof Error ? err.message : 'Failed to switch take', 'error');
+      if (takeSelectionSeqByNode.get(nodeSeqKey) === seq) {
+        get().pushToast(err instanceof Error ? err.message : 'Failed to switch take', 'error');
+      }
       return undefined;
     });
     pendingTakes.set(key, pending);

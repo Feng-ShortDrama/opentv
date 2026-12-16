@@ -2042,6 +2042,30 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
         document.querySelector('.otv-param-dock')?.getAttribute('data-catalog-state') === 'ready' &&
         !document.querySelector('[data-testid="dock-model-unavailable-banner"]'),
     );
+    // The model is available again, but Gemini has no declared default. Neither a new shot
+    // nor a different provider's old voice can silently pick the first suggestion.
+    const confirmAtlasVoice = async () => {
+      const ready = await readDockRun();
+      assert.equal(ready.catalogState, 'ready');
+      assert.equal(ready.disabled, true);
+      assert.match(ready.text, /选择音色/);
+      await page.click('[data-testid="dock-params-btn"]');
+      const panel = '.otv-dock-popover-params';
+      await page.waitForSelector(panel + ' [title="Puck"]');
+      assert.equal(await page.$(panel + ' .otv-chip[title][aria-pressed="true"]'), null);
+      await page.click(panel + ' [title="Puck"]');
+      assert.equal((await readDockRun()).disabled, true);
+      await page.$$eval(panel + ' button', buttons => {
+        const confirm = buttons.find(button => button.textContent?.includes('确认音色'));
+        if (!(confirm instanceof HTMLButtonElement)) throw new Error('Missing voice confirmation');
+        confirm.click();
+      });
+      await page.waitForSelector(panel, { hidden: true });
+      await page.waitForSelector('[data-testid="dock-run-btn"]:enabled');
+      assert.equal(runRequests, 0);
+      assert.equal(mediaGenerateHits, 0);
+    };
+    await confirmAtlasVoice();
     const atlasRecoveredDock = await readDockRun();
     assert.equal(atlasRecoveredDock.disabled, false);
     assert.match(atlasRecoveredDock.text, /生成/);
@@ -2051,6 +2075,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await page.waitForSelector('[data-testid="dock-model-unavailable-banner"]', { visible: true });
     await switchModel.click();
     await page.waitForFunction(() => !document.querySelector('[data-testid="dock-model-unavailable-banner"]'));
+    await confirmAtlasVoice();
     const byokSwitchedDock = await readDockRun();
     assert.equal(byokSwitchedDock.disabled, false);
     assert.match(byokSwitchedDock.text, /生成/);
@@ -2109,3 +2134,59 @@ for (const [model, providerId] of [
     }
   });
 }
+
+it('OPEND-7140: a configured Ark video ignores account limits for the same model alias', () => {
+  const model = 'doubao-seedance-1-5-pro';
+  const result = evaluateCanvasNodeAvailability({
+    node: makeVideoNode({ model, providerId: undefined, mode: 'text-to-video', durationSec: 8, resolution: '1080p' }),
+    models: [{ ...MAGI_VIDEO, id: `opendesign:${model}`, aliases: [model],
+      capabilities: { durations: [4], resolutions: ['480p'] } }],
+    providers: [OD_PROVIDER, ATLAS_NO_KEY, {
+      id: 'volcengine-ark', name: 'Ark', kind: 'openai-compatible', enabled: true,
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', hasApiKey: true,
+    }],
+    accountStatus: SIGNED_IN_SINGLE_WS, forExecution: true, modelsLoaded: true,
+    modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.deepEqual(result.ready && result.videoSpec, { durationSec: 8, resolution: '1080p' });
+});
+
+it('OPEND-7140: an unbound video uses the preferred account model for confirmation', () => {
+  const lite = {
+    ...MAGI_VIDEO, id: 'opendesign:lite',
+    capabilities: { durations: [4], resolutions: ['480p'] },
+  };
+  const input = {
+    node: makeVideoNode({ model: undefined, providerId: undefined, durationSec: 8, resolution: '1080p' }),
+    providers: [OD_PROVIDER, ATLAS_NO_KEY], accountStatus: SIGNED_IN_SINGLE_WS,
+    forExecution: true, modelsLoaded: true, modelWarnings: [], isZh: false,
+  };
+  const only = evaluateCanvasNodeAvailability({ ...input, models: [lite] });
+  assert.deepEqual(only.ready && only.videoSpec, { durationSec: 4, resolution: '480p' });
+  const preferred = evaluateCanvasNodeAvailability({
+    ...input, models: [MAGI_VIDEO, lite], preferredVideoModelId: lite.id,
+  });
+  assert.deepEqual(preferred.ready && preferred.videoSpec, { durationSec: 4, resolution: '480p' });
+});
+
+it('OPEND-7140: a connected stage capture selects the image-to-video default without a frame handle', () => {
+  const node = makeVideoNode({ model: undefined, mode: undefined, durationSec: 8, resolution: '1080p' });
+  const stage: CanvasNode = {
+    id: 'stage', type: 'stage3d', position: { x: 0, y: 0 },
+    data: { label: 'Stage', nodeType: 'stage3d', status: 'completed', stage3d: {
+      actors: [], cameras: [{ id: 'a', label: 'Frame', position: [0, 1, 0], target: [0, 0, 0], lastCapturePath: 'frame.png' }],
+    } },
+  };
+  const result = evaluateCanvasNodeAvailability({
+    node,
+    canvas: { nodes: [stage, node], edges: [{ id: 'edge', source: stage.id, target: node.id }] } as CanvasDocument,
+    models: [
+      { ...MAGI_VIDEO, categories: ['TEXT-TO-VIDEO'], supportedModes: ['text-to-video'] },
+      { ...MAGI_VIDEO, id: 'opendesign:frame', categories: ['IMAGE-TO-VIDEO'], supportedModes: ['image-to-video'],
+        capabilities: { durations: [4], resolutions: ['480p'] } },
+    ],
+    providers: [OD_PROVIDER], accountStatus: SIGNED_IN_SINGLE_WS,
+    forExecution: true, modelsLoaded: true, modelWarnings: [], isZh: false,
+  });
+  assert.deepEqual(result.ready && result.videoSpec, { durationSec: 4, resolution: '480p' });
+});
