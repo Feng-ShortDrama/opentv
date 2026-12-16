@@ -16,6 +16,7 @@ import {
   $isParagraphNode,
   $isRangeSelection,
   $isTextNode,
+  BLUR_COMMAND,
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
   COPY_COMMAND,
@@ -31,6 +32,7 @@ import {
   KEY_ESCAPE_COMMAND,
   KEY_TAB_COMMAND,
   PASTE_COMMAND,
+  SELECTION_CHANGE_COMMAND,
   type DOMExportOutput,
   type EditorConfig,
   type EditorState,
@@ -81,6 +83,7 @@ export interface PromptMentionEditorProps {
   ariaLabel?: string;
   expanded?: boolean;
   onChange: (nextValue: string) => void;
+  onSelectionChange?: (selection: string) => void;
   onAtTrigger?: (query: string | null) => void;
   onSubmit?: () => void;
   onEditorMouseDown?: () => void;
@@ -423,6 +426,7 @@ function PromptEditorPlugins({
   isZh,
   mentionMenuOpen,
   onChange,
+  onSelectionChange,
   onAtTrigger,
   onSubmit,
   onMenuKey,
@@ -435,6 +439,7 @@ function PromptEditorPlugins({
   isZh: boolean;
   mentionMenuOpen: boolean;
   onChange: (nextValue: string) => void;
+  onSelectionChange?: (selection: string) => void;
   onAtTrigger?: (query: string | null) => void;
   onSubmit?: () => void;
   onMenuKey?: (action: PromptMentionMenuKeyAction) => void;
@@ -452,6 +457,8 @@ function PromptEditorPlugins({
   mentionMenuOpenRef.current = mentionMenuOpen;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
   const onAtTriggerRef = useRef(onAtTrigger);
   onAtTriggerRef.current = onAtTrigger;
   const onSubmitRef = useRef(onSubmit);
@@ -506,6 +513,29 @@ function PromptEditorPlugins({
           if (!$isRangeSelection($getSelection())) {
             $getRoot().selectEnd();
           }
+          return false;
+        },
+        COMMAND_PRIORITY_LOW,
+      ),
+      editor.registerCommand(
+        SELECTION_CHANGE_COMMAND,
+        () => {
+          const cb = onSelectionChangeRef.current;
+          if (!cb) return false;
+          const selection = $getSelection();
+          if ($isRangeSelection(selection) && !selection.isCollapsed()) {
+            cb(serializeSelectionSlice(selection) ?? selection.getTextContent());
+          } else {
+            cb('');
+          }
+          return false;
+        },
+        COMMAND_PRIORITY_LOW,
+      ),
+      editor.registerCommand(
+        BLUR_COMMAND,
+        () => {
+          onSelectionChangeRef.current?.('');
           return false;
         },
         COMMAND_PRIORITY_LOW,
@@ -717,6 +747,7 @@ export const PromptMentionEditor = forwardRef<PromptMentionEditorHandle, PromptM
       ariaLabel,
       expanded = false,
       onChange,
+      onSelectionChange,
       onAtTrigger,
       onSubmit,
       onEditorMouseDown,
@@ -881,6 +912,7 @@ export const PromptMentionEditor = forwardRef<PromptMentionEditorHandle, PromptM
               isZh={isZh}
               mentionMenuOpen={mentionMenuOpen}
               onChange={onChange}
+              onSelectionChange={onSelectionChange}
               onAtTrigger={onAtTrigger}
               onSubmit={onSubmit}
               onMenuKey={onMenuKey}

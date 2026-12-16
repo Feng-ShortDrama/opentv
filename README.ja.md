@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/readme/opentv-logo.svg" width="400" alt="OpenTV"></p>
 
-<p align="center"><strong>🎬 Higgsfield &amp; LibTV のオープンソース代替 —— AI 動画制作コストを 1/10 に削減し、100 万再生ヒットと 10 万ドル級ショートドラマを実現 ⚡</strong></p>
+<p align="center"><strong>Higgsfield &amp; LibTV のオープンソース代替 —— AI 動画制作コストを 1/10 に削減し、100 万再生ヒットと 10 万ドル級ショートドラマを実現</strong></p>
 
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ja.webp" width="100%" alt="OpenTV —— Higgsfield & LibTV のオープンソース代替。22 のローカル AI Agent と 1/10 コストのマルチモーダルモデルで、9:16 ショートドラマ・モーションコミック・AI 映像を制作。">
@@ -20,19 +20,19 @@
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/assets/readme/badges/youtube.svg" alt="OpenDesign YouTube" /></a>
 </p>
 
-<p align="center"><a href="#quick-start">⚡ クイックスタート</a> · <a href="#agent-wall">🤖 対応 Agent</a> · <a href="#showcase">🎬 制作事例</a> · <a href="#features">✨ 主な特徴</a> · <a href="#publish-monetize">🌍 配信プラットフォームとロードマップ</a> · <a href="#technical-guide">🛠️ MCP 設定</a> · <a href="#community">🤝 コミュニティ</a></p>
+<p align="center"><a href="#quick-start">クイックスタート</a> · <a href="#agent-wall">対応 Agent</a> · <a href="#showcase">制作事例</a> · <a href="#features">主な特徴</a> · <a href="#publish-monetize">配信プラットフォームとロードマップ</a> · <a href="#technical-guide">MCP 設定</a> · <a href="#community">コミュニティ</a></p>
 
 <div align="center">
 
-🌐 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md)
 
 </div>
 
-# 🎥 OpenTV とは
+# OpenTV とは
 
 OpenTV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
 
-- 🚀 **ネイティブ BYOA：手元のコーディング Agent でドラマ全編を演出。** **35 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
+- 🚀 **ネイティブ BYOA：手元のコーディング Agent でドラマ全編を演出。** **41 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
 - 🎬 **ヒット作のワークフローをワンクリックでリミックス。** ショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
 - 💰 **1 本作って世界中で収益化：制作 → 多言語展開 → グローバル配信。** **MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
 - 💻 **ローカルファースト＆並列制限なし。** 透過的なローカルフォルダ管理＋ネイティブ Electron デスクトップアプリ。**ログイン不要の 100% BYOK**（631+ モデル）に対応し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** での一括利用も可能です。
@@ -43,7 +43,7 @@ OpenTV は、**オープンソース・ローカルファーストの Higgsfield
 
 動作要件：**Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
 
-### 💻 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
+### 1. ネイティブデスクトップアプリを起動（macOS / Windows / Linux）
 
 ローカルエンジン内蔵、ネイティブフォルダ選択、ローカル CLI Agent 自動検出に対応（プリビルド版は [GitHub Releases](https://github.com/nexu-io/opentv/releases) で順次公開予定）：
 
@@ -53,7 +53,7 @@ cd opentv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
 
-### 🤖 2. ワンコマンドで 22 のローカル Agent を接続（BYOA）
+### 2. ワンコマンドで 22 のローカル Agent を接続（BYOA）
 
 ホスト設定・内蔵 Skill 導入・MCP ハンドシェイク検証を自動実行します（詳細は [`install.md`](install.md) または Studio 内の `/mcp-hub` を参照）：
 
@@ -68,15 +68,16 @@ npm run mcp:check
 OpenTV MCP ツールと opentv://skills/short-drama を使って、9:16 サイバーパンク推理ショートドラマを作成してください。キャラクターと画風を固定し、MiniMax H3 と HappyWan で各カットを生成、Gemini TTS で吹き替え、FFmpeg で SRT 字幕付き final.mp4 を書き出してください。
 ```
 
-### 🎭 3. 内蔵プロダクション Skill
+### 3. 内蔵プロダクション Skill
 
 [`skills/`](skills/) に収録され、5 つの MCP Resources（ライブキャンバス状態 `opentv://project/current/canvas` を含む）として公開されます：
-- 🎬 **`opentv-director`**（`opentv://skills/director`）：無限キャンバス DAG 設計、キャラクター固定、マルチテイク管理。
-- 📱 **`opentv-short-drama`**（`opentv://skills/short-drama`）：9:16 縦型ドラマの冒頭 3 秒フック構成と 1/10 コストモデル設計。
-- 🎨 **`opentv-comic-drama`**（`opentv://skills/comic-drama`）：小説からの絵コンテ分解、キャラ三面図固定、モーションコミック合成。
-- 🧊 **`opentv-3d-sculta`**（`opentv://skills/sculta-3d`）：GPU 不要の純 Rust **Sculta** 3D ホワイトボックス配置と多視点レンダリング連携。
+- **`opentv-director`**（`opentv://skills/director`）：無限キャンバス DAG 設計、キャラクター固定、マルチテイク管理。
+- **`opentv-short-drama`**（`opentv://skills/short-drama`）：9:16 縦型ドラマの冒頭 3 秒フック構成と 1/10 コストモデル設計。
+- **`opentv-drama-adaptation`** (`opentv://skills/drama-adaptation`) — シーンの分析から脚本の翻案、演出までの手順を案内します。
+- **`opentv-comic-drama`**（`opentv://skills/comic-drama`）：小説からの絵コンテ分解、キャラ三面図固定、モーションコミック合成。
+- **`opentv-3d-sculta`**（`opentv://skills/sculta-3d`）：GPU 不要の純 Rust **Sculta** 3D ホワイトボックス配置と多視点レンダリング連携。
 
-### 🌐 4. ソースから Web Studio を起動（ブラウザモード）
+### 4. ソースから Web Studio を起動（ブラウザモード）
 
 ```sh
 git clone https://github.com/nexu-io/opentv.git
@@ -87,7 +88,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="agent-wall"></a>
 
-🤖 **22 のローカル Agent に対応（BYOA）** · [Agent を選ぶ →](#choose-agent)
+**22 のローカル Agent に対応（BYOA）** · [Agent を選ぶ](#choose-agent)
 
 <p align="center"><a href="#choose-agent"><picture><source media="(max-width: 600px)" srcset="docs/assets/readme/agents/local-agents.mobile.png"><img src="docs/assets/readme/agents/local-agents.png" width="100%" alt="WorkBuddy, Codex CLI, Claude Code, OpenCode, Hermes, Antigravity, Gemini CLI, Grok Build, Kimi CLI, Cursor Agent, Qwen Code, Qoder CLI, GitHub Copilot, Pi, Kiro CLI, Kilo, Mistral Vibe, DeepSeek TUI, Reasonix, Aider, Devin, Trae CLI"></picture></a></p>
 
@@ -97,52 +98,52 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 実機で完走した完成作品（[`examples/`](examples/)）と再利用テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）を同梱。編集可能な DAG、カット別コスト明細、ローカル FFmpeg 生成の `final.mp4` を含みます。
 
-### 🎞️ 実機完成作品
+### 実機完成作品
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/neon-rain-cover.png"><img src="docs/assets/readme/showcase/neon-rain-preview.gif" width="100%" alt="Neon Rain — 9:16 サイバーパンク短編ドラマ"></picture><br>
-<strong>🌃 Neon Rain（ネオンレイン）</strong> · <code>9:16 ショートドラマ · $0.338 · 76% 削減</code><br>
+<strong>Neon Rain（ネオンレイン）</strong> · <code>9:16 ショートドラマ · $0.338 · 76% 削減</code><br>
 <code>DeepSeek V4.1</code> → <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>HappyWan</code> → <code>Gemini TTS</code> → FFmpeg。<br>
-<a href="examples/short-drama-neon-rain/final.mp4">▶️ final.mp4 を視聴</a> · <a href="examples/short-drama-neon-rain/cost-report.json">🧾 コスト明細 →</a>
+<a href="examples/short-drama-neon-rain/final.mp4">final.mp4 を視聴</a> · <a href="examples/short-drama-neon-rain/cost-report.json">コスト明細 →</a>
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/showcase/cyber-changan-cover.png"><img src="docs/assets/readme/showcase/cyber-changan-preview.gif" width="100%" alt="Cyber Chang'an — 16:9 モーションコミック"></picture><br>
-<strong>🏮 Cyber Chang’an（サイバー長安）</strong> · <code>16:9 モーションコミック · $0.614 · Codex CLI</code><br>
+<strong>Cyber Chang’an（サイバー長安）</strong> · <code>16:9 モーションコミック · $0.614 · Codex CLI</code><br>
 ローカル <strong>Codex CLI</strong> が自動演出：<code>GPT Image 2.5</code> + <code>Nano Banana 3</code> → <code>MiniMax H3</code> + <code>MAGI-2</code> → FFmpeg。<br>
-<a href="examples/comic-drama-cyber-changan/final.mp4">▶️ final.mp4 を視聴</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">🧾 コスト明細 →</a>
+<a href="examples/comic-drama-cyber-changan/final.mp4">final.mp4 を視聴</a> · <a href="examples/comic-drama-cyber-changan/cost-report.json">コスト明細 →</a>
 </td>
 </tr>
 </table>
 
-### 🖥️ Studio コア画面
+### Studio コア画面
 
 <table width="100%">
 <tr>
 <td width="50%" valign="top">
 <img src="docs/assets/canvas-workspace.png" width="100%" alt="OpenTV 無限キャンバス DAG"><br>
-<strong>🧩 無限キャンバス DAG</strong> · 7 種ノード、A/B 比較、v1/v2 テイク管理、リアルタイムコスト計測。
+<strong>無限キャンバス DAG</strong> · 7 種ノード、A/B 比較、v1/v2 テイク管理、リアルタイムコスト計測。
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/storyboard-mode.png" width="100%" alt="OpenTV ストーリーボード"><br>
-<strong>🎞️ ストーリーボード &amp; 一貫性ロック</strong> · キャラ・画風を全カット固定し、ローカル FFmpeg で 1080p + SRT 出力。
+<strong>ストーリーボード &amp; 一貫性ロック</strong> · キャラ・画風を全カット固定し、ローカル FFmpeg で 1080p + SRT 出力。
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 <img src="docs/assets/agent-mentions.png" width="100%" alt="OpenTV BYOA Agent パネル"><br>
-<strong>🤖 BYOA Agent コパイロット</strong> · <code>@model / @node / @asset</code> 参照に対応。サイドバー／フローティング切替可。
+<strong>BYOA Agent コパイロット</strong> · <code>@model / @node / @asset</code> 参照に対応。サイドバー／フローティング切替可。
 </td>
 <td width="50%" valign="top">
 <img src="docs/assets/node-param-dock.png" width="100%" alt="OpenTV パラメータドック"><br>
-<strong>🎛️ フローティング設定ドック</strong> · モデル・比率・秒数・リップシンク・Ref2V・見積り費用を即座に調整。
+<strong>フローティング設定ドック</strong> · モデル・比率・秒数・リップシンク・Ref2V・見積り費用を即座に調整。
 </td>
 </tr>
 </table>
 
 <details>
-<summary><strong>🖼️ その他 6 枚の画面スクリーンショットとテンプレート一覧を展開</strong></summary>
+<summary><strong>その他 6 枚の画面スクリーンショットとテンプレート一覧を展開</strong></summary>
 
 <table width="100%">
 <tr>
@@ -172,11 +173,11 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 ## ✨ 主な特徴
 
-### ⚔️ 1. クローズド SaaS（LibTV / Higgsfield / OpenArt）との比較
+### 1. クローズド SaaS（LibTV / Higgsfield / OpenArt）との比較
 
 | 比較項目 | クローズド SaaS 動画ツール | OpenTV |
 | --- | --- | --- |
-| **Agent 構成** | 固定の組み込みアシスタントのみ | **ネイティブ BYOA + 35 Headless MCP ツール**（GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH） |
+| **Agent 構成** | 固定の組み込みアシスタントのみ | **ネイティブ BYOA + 41 Headless MCP ツール**（GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH） |
 | **並列実行** | クラウド側の厳格な直列制限 | **ローカル並列スケジューリング** + マルチプロバイダ BYOK + SHA-256 楽観ロック |
 | **モデルとコスト** | 独自クレジット制（1 話 `~$15–$50+`） | **オープン BYOK**（631+ モデル）+ **OpenDesign Go** 原価直結（**`~$1.50–$3.50`/話**） |
 | **統合プラン** | Agent と動画クレジットが別課金 | **ワンストップ統合**：デスクトップ `cc-switch` 連携（予定）で Agent と動画を 1 プランでカバー |
@@ -185,7 +186,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="model-wall"></a> <a id="cost-models"></a>
 
-### 🧠 2. フルスタック 1/10 コスト・マルチモーダルモデル（BYOK + OpenDesign Go）
+### 2. フルスタック 1/10 コスト・マルチモーダルモデル（BYOK + OpenDesign Go）
 
 <p>
   <img src="docs/assets/readme/models/minimax-h3.svg" width="144" alt="MiniMax H3">&nbsp;&nbsp;
@@ -214,7 +215,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 | **リップシンク・延長・超解像** | `VEED Lip-Sync`（`$0.013`）、`Video Upscaler`（`$0.018`） | `Sync Lip-Sync v3`、`H3 Ref2V`、`HappyWan Extend` |
 | **音声・マスタリング** | `Gemini 2.5 Flash TTS`（`$0.004`）、ローカル **FFmpeg**（`$0`） | `ElevenLabs v3`、`BytePlus Speech`、`Suno`、3D プリビズ（予定） |
 
-#### 💸 10 倍コスト削減比較
+#### 10 倍コスト削減比較
 
 | プラットフォーム / 構成 | 代表モデル | 秒単価目安 | 60 秒エピソード予算 |
 | --- | --- | --- | --- |
@@ -225,7 +226,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 | **OpenTV 1/10 コスト構成** | `minimax/h3-developer` · `nano-banana-3` | **`$0.015/s` · `$0.017/枚`** | **`~$1.50 – $3.50`** |
 | **OpenTV ローカル H3**（ロードマップ） | デスクトップ内蔵ローカル MiniMax H3 | **`$0/s`** | **`$0` 推論費** |
 
-### 🔄 3. 自動化された映像制作ループ
+### 3. 自動化された映像制作ループ
 
 1. **自動脚本分解 & キャスティング**：小説やプロットからキャラ・背景・小道具を抽出しボイスを割り当て。
 2. **キャラクター & 画風ロック**：固定したビジュアル特徴と参照フレームを下流の全画像・`Ref2V` 動画ノードへ自動注入。
@@ -239,7 +240,7 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 脚本と絵コンテ制作は一度だけ。OpenTV で多言語吹き替え・リップシンク・字幕を一括展開し、世界の高収益ショートドラマ＆広告市場へ同時配信して、最初の **10 万ドル級ヒット作** を実現しましょう：
 
-### 🌍 グローバル高収益プラットフォーム一覧
+### グローバル高収益プラットフォーム一覧
 
 | 地域・市場 | 主要プラットフォーム | 収益モデル & 海外展開 |
 | --- | --- | --- |
@@ -251,12 +252,12 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 | **🇮🇩🇮🇳 東南アジア・インド** | **Melolo**、**PineDrama**、**FreeReels**、**Story TV**、**QuickTV**、**Kuku TV** | **急成長市場への大量展開**：1/10 コストで多言語量産し高成長トラフィックを獲得 |
 | **🌍 SNS & 獲得広告** | **Instagram Reels**、**TikTok**、**YouTube Shorts**、**Meta / AppLovin** | **獲得広告・コマース収益**：冒頭 3 秒 UGC 広告＋**OpenTV × OpenGame** 連携 |
 
-### 🗺️ 対応状況とロードマップ
+### 対応状況とロードマップ
 
 | 領域 | 現在対応済み | ロードマップ（開発中） |
 | --- | --- | --- |
 | **100+ ヒットテンプレート** | 標準 4 テンプレート + 任意キャンバス保存 + `.opentv.zip` | **TOP 100 ショートドラマ・連続漫劇・広告テンプレート**（BUMP / ReelShort / DramaBox 準拠） |
-| **ワン・プラン Agent 連携** | OpenDesign Go ログイン + `npm run setup` + 35 MCP ツール | **デスクトップ `cc-switch` 同期**（Codex / Claude / Antigravity / Hermes / OpenCode）+ **DSH / WorkBuddy / ChatGPT** |
+| **ワン・プラン Agent 連携** | OpenDesign Go ログイン + `npm run setup` + 41 MCP ツール | **デスクトップ `cc-switch` 同期**（Codex / Claude / Antigravity / Hermes / OpenCode）+ **DSH / WorkBuddy / ChatGPT** |
 | **高度 VLM & 3D プリビズ** | `text` / `script` / `director` LLM ノード | **GPT-6.3 Astra 映像フレーム読解＆自動字幕** + **Blender / 純 Rust 3D (`Sculta`)** 白箱プリビズ連携 |
 | **ローカル `$0/s` GPU 推論** | デュアルゲートウェイ（OpenDesign Go + BYOK）+ Electron | **デスクトップワンクリック MiniMax H3 / ComfyUI ローカル導入**（API 費ゼロで無制限生成） |
 | **プラグイン & Skill 市場** | 内蔵 3 Skill + MCP Resources | **Feishu / Notion / 小説プラットフォーム連携プラグイン** + **Skill マーケットプレイス** |
@@ -264,11 +265,11 @@ npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は n
 
 <a id="technical-guide"></a>
 
-## 🛠️ Headless MCP 設定と 35 ツール
+## 🛠️ Headless MCP 設定と 41 ツール
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
-### 🔌 ローカル Agent を接続（QR 不要 · 専用 `/mcp-hub` 画面）
+### ローカル Agent を接続（QR 不要 · 専用 `/mcp-hub` 画面）
 
 Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:41730/mcp`）に対応。`npm run setup -- --host <agent>` または `/mcp-hub` からワンクリック設定できます：
 
@@ -323,11 +324,12 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 }
 ```
 
-### 🧰 35 個の Headless MCP ツール
+### 41 個の Headless MCP ツール
 
 | グループ | ツール | 用途 |
 | --- | --- | --- |
 | **アカウント（2）** | `opentv_account_login`, `opentv_account_status` | ブラウザでの OpenDesign ログインと API キー状態確認 |
+| **短編ドラマの翻案 (6)** | `opentv_analyze_reference`, `opentv_adapt_analyze`, `opentv_adapt_list_sources`, `opentv_adapt_get_source`, `opentv_adapt_draft_script`, `opentv_adapt_build_workflow` | 参考映像の分析、素材の検索、脚本の下書き、編集可能なワークフローの作成 |
 | **プロジェクト・診断（7）** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 環境・FFmpeg 診断、プロジェクト、プレビュー・キャンバスタブ管理 |
 | **キャンバス構成（8）** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | ノード操作、テイク切替、DAG 一括構築＆楽観ロック |
 | **素材・検査（4）** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | ローカル素材取込、キャラ・音声抽出、FFprobe 検証 |
@@ -341,9 +343,9 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 
 ショートドラマ／広告テンプレート（[`server/projects/templates.ts`](server/projects/templates.ts)）、演出 Skill（[`skills/`](skills/)）、ローカル GPU／BYOK アダプタ（[`server/providers/`](server/providers/)）などのコントリビューションを歓迎します。
 
-🐛 [Issue を投稿](https://github.com/nexu-io/opentv/issues) · 💬 [Discord](https://discord.com/invite/M7NnHS9gNa) · 📢 [@OpenDesignHQ](https://x.com/OpenDesignHQ) · 🛠️ [@OpenDesignDevs](https://x.com/OpenDesignDevs)
+[Issue を投稿](https://github.com/nexu-io/opentv/issues) · [Discord](https://discord.com/invite/M7NnHS9gNa) · [@OpenDesignHQ](https://x.com/OpenDesignHQ) · [@OpenDesignDevs](https://x.com/OpenDesignDevs)
 
-🌟 **OpenDesign オープンソースファミリー：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
+**OpenDesign オープンソースファミリー：** [OpenDesign](https://github.com/nexu-io/open-design) · [OpenMotion](https://github.com/nexu-io/openmotion) · [OpenGame](https://github.com/nexu-io/opengame) · **OpenTV**
 
 <a id="acknowledgements"></a>
 
@@ -355,13 +357,13 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | 無限キャンバスエンジン、22 Agent 連携、ローカル動画マスタリング |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | コミュニティ参考 | ショートドラマ／漫劇パイプライン、無限キャンバス UX の着想（[`docs/REFERENCES.md`](docs/REFERENCES.md)） |
 
-## 👥 コントリビューター
+## コントリビューター
 
 <a href="https://github.com/nexu-io/opentv/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=nexu-io/opentv&amp;max=500&amp;columns=20&amp;anon=1" alt="OpenTV Contributors" />
 </a>
 
-## ⭐ Star History
+## Star History
 
 <a href="https://www.star-history.com/#nexu-io/opentv&amp;Date">
   <picture>
@@ -371,6 +373,6 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
   </picture>
 </a>
 
-## 📄 ライセンス
+## ライセンス
 
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE)

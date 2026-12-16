@@ -77,6 +77,9 @@ import {
   testCompatibleConnection,
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
+import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
+import { READER } from '../remake/episode-video.ts';
+import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
@@ -2474,6 +2477,37 @@ export class ProviderService {
     };
   }
 
+  async generateAdaptationText(opts: Pick<Parameters<typeof generateOpenDesignText>[0],
+    'model' | 'messages' | 'temperature' | 'maxTokens' | 'signal'>) {
+    const scope = await this.getOpenDesignScopeOptions();
+    const enabled = (await this.listProviders()).some(p => p.enabled && p.kind === 'opendesign-account');
+    if (!enabled) throw new Error('请先在设置中启用 OpenDesign。');
+    return generateOpenDesignText({ ...opts, ...scope });
+  }
+
+  async reviewOpenDesignFrames({ system, prompt, images, signal }: FrameReviewRequest): Promise<string> {
+    // Never route a user's frames to a default BYOK text provider.
+    const scope = await this.getOpenDesignScopeOptions();
+    const enabled = (await this.listProviders()).some(p => p.enabled && p.kind === 'opendesign-account');
+    if (!enabled) throw new Error('OpenDesign is disabled');
+    const catalog = await listOpenDesignTextModels(false, signal, scope);
+    const model = ['opendesign:deepseek-v4.1-flash-1214', 'opendesign:deepseek-v4.1-flash']
+      .find(id => catalog.some(m => m.id === id && isModelAvailable(m)));
+    if (!model) throw new NoAccountModelError('text');
+    signal.throwIfAborted();
+    const result = await generateOpenDesignText({
+      ...scope, model, signal, temperature: 0.1, maxTokens: 2500, responseFormat: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: [
+          { type: 'text', text: prompt },
+          ...images.map(url => ({ type: 'image_url' as const, image_url: { url } })),
+        ] },
+      ],
+    });
+    return result.content ?? '';
+  }
+
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
     if (hasWorkflowAccount()) return this.dispatchText(req);
     // Direct Agent, prompt optimization and entity calls can await model discovery before dispatch.
@@ -3123,10 +3157,67 @@ export function getProviderService(): ProviderService {
  * Adapts `ProviderService` to `WorkflowExecutor`'s `ProviderGatewayLike` interface.
  */
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
+  // A production take includes voices. Only send it to the current account's
+  // video reader, never to the default text model or another provider.
+  const reviewVideo: TakeReviewer = async ({ system, prompt, video, signal, checkAccount }) => {
+    signal.throwIfAborted();
+    const catalogSignal = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+    const models = await service.listModels({
+      modality: 'text', providerId: 'opendesign-account', signal: catalogSignal,
+    });
+    catalogSignal.throwIfAborted();
+    if (!models.some(m => m.id === 'opendesign:' + READER && isModelAvailable(m))) return '';
+    await checkAccount?.();
+    signal.throwIfAborted();
+    const result = await service.generateAdaptationText({
+      model: READER, signal, temperature: 0.1, maxTokens: 8192,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: video } },
+        ] },
+      ],
+    });
+    signal.throwIfAborted();
+    return result.finishReason === 'length' ? '' : result.content?.trim() ?? '';
+  };
   return {
     checksDispatch: true,
     withWorkflowAccount: <T>(run: () => Promise<T>) => service.withWorkflowAccount(undefined, run),
     listModels: service.listModels.bind(service),
+    async preflightAdaptationMedia(nodes: CanvasNode[], signal?: AbortSignal) {
+      const labels = { image: '图片', video: '视频', audio: '配音' };
+      const requests = new Map<string, { type: keyof typeof labels; model: string }>();
+      for (const { type, data } of nodes) {
+        if (type !== 'image' && type !== 'video' && type !== 'audio') continue;
+        const model = data.model?.trim();
+        if (!model?.startsWith('opendesign:') || (data.providerId && data.providerId !== 'opendesign-account')) continue;
+        requests.set(type + ':' + model, { type, model });
+      }
+      if (!requests.size) return;
+      signal?.throwIfAborted();
+      const account = await service.getAccountStatus();
+      if (!account.signedIn) {
+        if (account.error) throw new Error('暂时无法核实 OpenDesign 账号，请稍后重试。');
+        throw new MissingProviderCredentialsError('请先登录 OpenDesign，再继续开拍。');
+      }
+      const { models, warnings } = await service.listModelsWithWarnings({
+        providerId: 'opendesign-account', refresh: true, signal,
+      });
+      signal?.throwIfAborted();
+      // A catalog outage may return stale rows. It is not evidence of removal.
+      if (warnings.some(w => w.code === 'media_catalog_failed')) return;
+      for (const { type, model } of requests.values()) {
+        const current = models.find(m => m.modality === type &&
+          (m.id === model || m.aliases?.some(a => a.toLowerCase() === model.toLowerCase())));
+        if (!isModelAvailable(current)) {
+          const name = current?.displayName || model.slice('opendesign:'.length);
+          throw new ModelUnavailableError(model,
+            `当前工作区无法使用${labels[type]}模型「${name}」。请在「模型与声音设置」更换${labels[type]}模型后继续，已完成的素材会保留。`);
+        }
+      }
+    },
     async validateMediaBindings(
       nodes: CanvasNode[],
       signal?: AbortSignal,
@@ -3262,6 +3353,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       return service.resolveNodeModelBinding(input);
     },
 
+    reviewFrames: (input: FrameReviewRequest) => service.reviewOpenDesignFrames(input),
+    reviewVideo,
     async generateText(input: {
       beforeDispatch?: () => Promise<void>;
       model?: string;

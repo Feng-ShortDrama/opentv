@@ -55,7 +55,7 @@ import {
   linkRoot,
   parseUpstreamAvailability,
 } from './link.ts';
-import { mimeTypeFromPath } from './atlascloud.ts';
+import { mimeTypeFromPath, type ChatMessage } from './atlascloud.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -2332,11 +2332,12 @@ export class OpenDesignMediaError extends Error {
 
   constructor(modality: 'image' | 'video' | 'audio', status: number, errText: string, workspaceId?: string) {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
-    const code = status === 402 ? 'insufficient_balance' : status === 403 ? 'tier_limit_exceeded' : limit;
-    super(mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
+    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
+    const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
+    super(blocked ? '内容未通过审核，请调整后再试。' : mediaLimitMessage(code, false) ?? `OpenDesign ${modality} submit HTTP ${status}: ${errText.slice(0, 300)}`);
     this.limitCode = limit;
     this.status = status;
-    if (status === 402 || status === 403) {
+    if (status === 402 || (status === 403 && !blocked)) {
       const destination = new URL(cleanOpenDesignOutboundUrl(status === 402 ? 'billing_recharge' : 'billing_plan'));
       if (workspaceId) destination.searchParams.set('workspaceId', workspaceId);
       this.billing = {
@@ -2351,6 +2352,11 @@ export class OpenDesignMediaError extends Error {
 
 function stripProviderPrefix(modelId: string): string {
   return modelId.startsWith('opendesign:') ? modelId.slice('opendesign:'.length) : modelId;
+}
+
+function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 function formatElapsedZh(elapsedMs: number): string {
@@ -2412,10 +2418,16 @@ async function pollOpenDesignTask(
     signal?.throwIfAborted();
     await delay(2_500, undefined, { signal });
     pollCount += 1;
-    const res = await fetch(taskUrl, {
-      headers: pollHeaders,
-      signal: signal ?? AbortSignal.timeout(30_000),
-    });
+    let res: Response;
+    try {
+      res = await fetch(taskUrl, {
+        headers: pollHeaders,
+        signal: combinedSignal(30_000, signal),
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      continue;
+    }
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) {
         const elapsedMs = Date.now() - startedAt;
@@ -2431,7 +2443,10 @@ async function pollOpenDesignTask(
     if (task.status === 'succeeded') return task;
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
       await onFailed?.();
-      throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}`);
+      // Support can find failed media without collecting a prompt or credentials.
+      const id = new URL(taskUrl).pathname.split('/').pop();
+      const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
+      throw new Error(`OpenDesign task ${task.status}: ${JSON.stringify(task.error ?? {})}${ref}`);
     }
     const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
     onProgress?.(progress, message);
@@ -3007,23 +3022,25 @@ export async function generateOpenDesignAudio(opts: {
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
 }): Promise<{ urls: string[]; taskId: string; voiceId?: string; actualCostUsd?: number }> {
+  const modelId = stripProviderPrefix(opts.model);
+  const cats = (opts.categories ?? []).join(' ').toLowerCase();
+  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects') || modelId === 'elevenlabs-sound-v3';
+  const isMusic = cats.includes('music') || modelId.includes('music');
+  if (!isSfx && !isMusic && !opts.prompt?.trim()) {
+    throw new Error('请先填写配音台词后再生成语音（parameters.text 不能为空）。');
+  }
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
       : undefined;
   const auth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const modelId = stripProviderPrefix(opts.model);
   const headers = {
     Authorization: `Bearer ${auth.token}`,
     'Content-Type': 'application/json',
     'Idempotency-Key': opts.idempotencyKey?.trim() || randomUUID(),
     ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
-  const cats = (opts.categories ?? []).join(' ').toLowerCase();
-  const isSfx = cats.includes('sfx') || modelId.includes('sound-effects') || modelId === 'elevenlabs-sound-v3';
-  const isMusic = cats.includes('music') || modelId.includes('music');
-
   const endpoint = isSfx
     ? '/api/v1/media/audio/sound-effects'
     : isMusic
@@ -3107,8 +3124,23 @@ export async function generateOpenDesignAudio(opts: {
   };
 }
 
+export interface OpenDesignContentPart {
+  type: 'text' | 'image_url';
+  text?: string;
+  image_url?: { url: string };
+}
+
+export interface OpenDesignChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | OpenDesignContentPart[] | null;
+  tool_calls?: ChatMessage['tool_calls'];
+  tool_call_id?: string;
+  name?: string;
+}
+
 export async function generateOpenDesignText(
-  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError'> & {
+  opts: Omit<CompatibleTextOptions, 'baseUrl' | 'apiKey' | 'redirect' | 'httpError' | 'messages'> & {
+    messages: Array<ChatMessage | OpenDesignChatMessage>;
     authorizeText?: (route: import('../agents/text-target.ts').TextRoute) => Promise<void>;
     workspaceId?: string;
     workspaceByUser?: Record<string, string>;
@@ -3126,6 +3158,7 @@ export async function generateOpenDesignText(
   try {
     const res = await generateCompatibleText({
       ...opts,
+      messages: opts.messages as ChatMessage[],
       onReasoningDelta: undefined,
       baseUrl: linkRoot(linkBaseUrl) + '/v1',
       apiKey: runtimeKey,

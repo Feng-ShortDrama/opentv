@@ -13,7 +13,7 @@ import {
   supportsVisualPresets,
 } from '@shared/node-presets';
 import type { MaterialCategory, MaterialPreset } from '@shared/types';
-import { MaterialVisualPreview, getMaterialCategoryIcon } from '@/components/common/MaterialVisualPreview';
+import { MaterialVisualPreview } from '@/components/common/MaterialVisualPreview';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { OPENTV_PRESET_MIME } from '@/utils/canvasDrop';
@@ -148,17 +148,14 @@ export const MaterialSquareDrawer: React.FC = () => {
       <Tabs
         variant="line"
         size="sm"
+        className="otv-od-tabs-scroll"
         value={category}
         onValueChange={(value) => setCategory(value as MaterialCategory)}
       >
-        <TabsList scrollable aria-label={isZh ? '素材分类' : 'Material categories'}>
+        <TabsList aria-label={isZh ? '素材分类' : 'Material categories'}>
           <TabsIndicator />
           {MATERIAL_CATEGORY_TABS.map((tab) => (
-            <TabsTrigger
-              key={tab.id}
-              value={tab.id}
-              icon={getMaterialCategoryIcon(tab.id, 14)}
-            >
+            <TabsTrigger key={tab.id} value={tab.id} className="px-2">
               {isZh ? tab.label : tab.labelEn}
             </TabsTrigger>
           ))}
@@ -188,6 +185,7 @@ export const MaterialSquareDrawer: React.FC = () => {
           type="button"
           variant="primary"
           size="sm"
+          className="gap-1 px-2.5"
           icon={
             category === 'character' ? (
               <RiUserAddLine size={13} aria-hidden="true" />

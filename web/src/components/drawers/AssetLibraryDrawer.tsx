@@ -20,13 +20,18 @@ import {
   inferAspectRatioFromDimensions,
 } from '@shared/asset-drop';
 import { isExternalAssetUrl } from '@shared/asset-urls';
-import type { AssetItem } from '@shared/types';
+import type { AssetCategory, AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { OPENTV_ASSET_MIME } from '@/utils/canvasDrop';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 
 type AssetDrawerTab = 'local' | 'history' | 'team' | 'upload';
+
+const assetCategoryNames: Record<AssetCategory, string> = {
+  character: '角色', scene: '场景', item: '道具', image: '图片', video: '视频',
+  final: '成片', audio: '音频', script: '剧本', model3d: '3D 模型', other: '其他',
+};
 
 let pendingAssetDrawerTab: AssetDrawerTab | null = null;
 
@@ -239,14 +244,14 @@ export const AssetLibraryDrawer: React.FC = () => {
           size="sm"
           value={scope}
           onValueChange={(value) => setScope(value as 'project' | 'all')}
-          className="flex-1 min-w-0"
+          className="otv-asset-scope"
         >
           <TabsList className="w-full" aria-label={isZh ? '素材范围' : 'Asset scope'}>
             <TabsIndicator />
-            <TabsTrigger value="project" className="flex-1">
+            <TabsTrigger value="project" className="px-2">
               {isZh ? '本项目' : 'Project'}
             </TabsTrigger>
-            <TabsTrigger value="all" className="flex-1">
+            <TabsTrigger value="all" className="px-2">
               {isZh ? '全部项目' : 'All Projects'}
             </TabsTrigger>
           </TabsList>
@@ -373,6 +378,7 @@ export const AssetLibraryDrawer: React.FC = () => {
           )}
           {filtered.map((asset) => {
             const src = api.getAssetFileUrl(asset.projectId, asset);
+            const category = asset.kind === 'model3d' ? asset.kind : (asset.category ?? asset.kind);
             return (
               <div
                 key={`${asset.projectId}:${asset.relativePath}`}
@@ -408,7 +414,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                     ) : (
                       <RiImageLine size={10} aria-hidden="true" />
                     )}
-                    {asset.kind === 'model3d' ? '3D GLB' : (asset.category ?? asset.kind)}
+                    {isZh ? assetCategoryNames[category] : category === 'model3d' ? '3D model' : category}
                   </span>
                 </div>
                 <div className="otv-asset-footer">

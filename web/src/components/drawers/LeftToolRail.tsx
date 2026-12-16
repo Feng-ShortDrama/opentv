@@ -36,12 +36,7 @@ export const LeftToolRail: React.FC = () => {
     const created = addNode('stage3d');
     if (created) {
       requestFocusNode(created.id);
-      pushToast(
-        isZh
-          ? '已添加 3D 场景节点：在下方输入一句话让 Agent 建模，或直接上传 .glb'
-          : 'Added 3D Stage node: describe a 3D model below for Agent, or upload .glb',
-        'success',
-      );
+      pushToast(isZh ? '已添加 3D 场景' : '3D stage added', 'success');
     } else {
       openModal('sculta-3d');
     }

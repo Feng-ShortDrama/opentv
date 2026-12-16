@@ -93,7 +93,8 @@ test('OPEND-7150: preview mute advances playback without editing the clip or fol
   });
   const samples = execFileSync(ffmpeg, ['-v', 'error', '-i', result.outputPath, '-vn', '-f', 's16le', '-']);
   assert.ok(new Int16Array(samples.buffer, samples.byteOffset, samples.length / 2).some(sample => Math.abs(sample) > 500));
-  await page.locator('.otv-canvas-tab:not(.active)').click();
+  await page.locator('[data-testid="canvas-switcher-btn"]').click();
+  await page.locator(`[data-testid="canvas-menu-item-${other.id}"]`).click();
   await page.waitForFunction(el => !el.isConnected && (el as HTMLAudioElement).paused, {}, original);
   await page.waitForSelector(buttons);
   assert.ok(await page.$eval('.otv-audio-player audio', el => !(el as HTMLAudioElement).muted));

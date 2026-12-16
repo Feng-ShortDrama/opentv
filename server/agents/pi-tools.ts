@@ -66,6 +66,10 @@ async function waitForResult(result: Promise<OpenTvToolResult>, signal?: AbortSi
 const workspaceTools = new Set([
   'opentv_create_project', 'opentv_list_projects', 'opentv_open_project', 'opentv_open_preview',
   'opentv_account_login', 'opentv_account_status',
+  // External ingestion, shared source history and project creation belong to
+  // the workspace client. Embedded tools stay within the session project.
+  'opentv_analyze_reference', 'opentv_adapt_analyze', 'opentv_adapt_list_sources',
+  'opentv_adapt_get_source', 'opentv_adapt_draft_script', 'opentv_adapt_build_workflow',
 ]);
 const projectDescriptions: Record<string, string> = {
   opentv_local_h3_status: 'Inspect local MiniMax H3 and Sculta readiness (status only).',

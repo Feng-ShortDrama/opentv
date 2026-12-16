@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
@@ -40,6 +41,7 @@ import type {
   MaterialPreset,
   NodeType,
   VideoOrder,
+  ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
@@ -296,6 +298,7 @@ export interface CreateProjectInput {
   kind?: ProjectMetadata['kind'];
   aspectRatio?: AspectRatio;
   tags?: string[];
+  adaptationMeta?: ProjectAdaptationMeta;
   initialCanvasName?: string;
   initialNodes?: CanvasNode[];
   initialEdges?: CanvasEdge[];
@@ -440,6 +443,20 @@ export class ProjectStore {
     } finally {
       if (!lost) await release();
     }
+  }
+
+  // A canvas mutator may register assets and set a cover while already holding
+  // project.json. Serialize those nested writes without reacquiring the file lock.
+  private readonly canvasWrites = new AsyncLocalStorage<{
+    id: string; active: boolean; tail: Promise<void>;
+  }>();
+
+  private async withMetadataWrite<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const scope = this.canvasWrites.getStore();
+    if (!scope?.active || scope.id !== projectId) return this.withProjectLock(projectId, fn);
+    const next = scope.tail.then(fn);
+    scope.tail = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   private async withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
@@ -650,6 +667,7 @@ export class ProjectStore {
       ],
       totalCostUsd: 0,
       tags: input.tags ?? [],
+      ...(input.adaptationMeta ? { adaptationMeta: { ...input.adaptationMeta, canvasId: canvas.id } } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -677,7 +695,7 @@ export class ProjectStore {
       >
     >,
   ): Promise<ProjectMetadata> {
-    return this.withProjectLock(projectId, async () => {
+    return this.withMetadataWrite(projectId, async () => {
       const project = await this.getProject(projectId);
       const updated: ProjectMetadata = {
         ...project,
@@ -1089,7 +1107,16 @@ export class ProjectStore {
           throw new CanvasRevisionConflictError(options.expectedRevision, currentRevision);
         }
       }
-      const { patch, meta } = await mutator(canvas);
+      const scope = { id: projectId, active: true, tail: Promise.resolve() };
+      const { patch, meta } = await this.canvasWrites.run(scope, async () => {
+        try {
+          return await mutator(canvas);
+        } finally {
+          // Detached callbacks must acquire their own lock after this scope closes.
+          scope.active = false;
+          await scope.tail;
+        }
+      });
       const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options);
       return { canvas: updated, meta };
     });
@@ -1359,7 +1386,7 @@ export class ProjectStore {
     mutate: (index: Record<string, AssetItem>) => boolean | void | Promise<boolean | void>,
   ): Promise<void> {
     // Atomic replacement alone cannot prevent two writers from reading the same snapshot.
-    await this.withProjectLock(project.id, async () => {
+    await this.withMetadataWrite(project.id, async () => {
       const index = await this.readAssetIndex(project.rootDir);
       if (await mutate(index) === false) return;
       await writeJsonAtomic(
