@@ -130,11 +130,15 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
   const plan = useAppStore(selectPlan);
   const standalone = useAppStore(s => s.standalone);
-  const tierLabel = !standalone ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter : accountStatus?.signedIn
-    ? `${planLabel ? `OpenDesign ${planLabel}` : pendingPlanLabel(isZh)} · ${scope.shortBadge}`
-    : isZh
-      ? '开源本地版'
-      : 'Local Studio';
+  const tierLabel = !standalone
+    ? formatPlanTierLabel(plan, isZh) ?? t.app.memberCenter
+    : !accountStatus
+      ? pendingPlanLabel(isZh)
+      : accountStatus.signedIn
+        ? `${planLabel ? `OpenDesign ${planLabel}` : pendingPlanLabel(isZh)} · ${scope.shortBadge}`
+        : isZh
+          ? '开源本地版'
+          : 'Local Studio';
 
   const handleRefreshAll = async () => {
     setCloudBusy(true);

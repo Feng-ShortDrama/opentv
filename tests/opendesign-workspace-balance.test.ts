@@ -1554,6 +1554,36 @@ done
   return { ...fixture, browser, page, url, finish };
 }
 
+test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { page, url } = fixture;
+  let unavailable = true;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (unavailable && new URL(request.url()).pathname === '/api/account/status') {
+      void request.respond({ status: 503, contentType: 'application/json', body: '{}' });
+    } else {
+      void request.continue();
+    }
+  });
+  const headline = '[data-testid="settings-usage-plan-label"]';
+  const tier = '.otv-savings-pass-foot > span';
+  const failed = page.waitForResponse(r => r.url().includes('/api/account/status') && r.status() === 503);
+  await page.goto(`${url}/settings/usage`, { waitUntil: 'domcontentloaded' });
+  await failed;
+  await page.waitForSelector(tier);
+  const pending = await page.$eval(headline, el => el.textContent);
+  assert.match(pending ?? '', /套餐待获取|Plan pending/);
+  assert.equal(await page.$eval(tier, el => el.textContent), pending);
+
+  unavailable = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(sel => /OpenTV 开源社区版|OpenTV Open Source/.test(
+    document.querySelector(sel)?.textContent ?? ''), {}, headline);
+  assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
+});
+
 test('OPEND-7139: signed-in usage shows a pending plan with a billing link, then Plus on reload', async t => {
   const fixture = await loginBrowser(t);
   if (!fixture) return;
