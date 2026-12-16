@@ -283,7 +283,7 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       });
       const templateStore = new TemplateStore(customTemplatesPath, catalog);
 
-      // List templates: Prism visible card present, hidden draft filtered out, repository starters merged
+      // List templates: Prism visible card present, hidden draft filtered out, legacy starters omitted online
       const templates = await templateStore.listTemplates(undefined, { locale: 'zh-CN', refresh: true });
       const prismCard = templates.find((t) => t.id === 'tpl-prism-bundle-case');
       assert.ok(prismCard, 'Visible Prism template should be listed');
@@ -291,6 +291,19 @@ describe('OpenTV Template CMS + Storage Guardrails', () => {
       assert.equal(prismCard.coverImageUrl, `${baseUrl}/covers/demo.png`);
       assert.equal(prismCard.bundleSha256, zipHash);
       assert.equal(templates.some((t) => t.id === 'tpl-prism-hidden-draft'), false);
+      assert.equal(
+        templates.some((t) => t.source === 'repository' || t.source === 'builtin'),
+        false,
+        'Repository/built-in starters must not be merged when Prism catalog is populated',
+      );
+      assert.equal(
+        (await templateStore.listTemplates('mv', { locale: 'zh-CN' })).length,
+        0,
+        'Empty category filter must not leak fallback starters when Prism catalog is populated',
+      );
+      // Direct ID lookup remains backward-compatible for legacy starters
+      const legacyById = await templateStore.getTemplate('tpl-short-drama-9x16', { locale: 'en-US' });
+      assert.ok(legacyById?.name.includes('Neon Rain'), 'Legacy starter should still resolve via getTemplate');
 
       // Instantiate remote bundle template into a fresh ProjectStore
       const destProjectsDir = await makeTempDir('opentv-dest-proj-');
