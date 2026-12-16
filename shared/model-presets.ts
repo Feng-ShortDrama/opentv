@@ -956,9 +956,6 @@ const OPENDESIGN_COST_MODEL_MAP: Record<string, string> = {
   'doubao-seedance-2-5-260628': 'bytedance/seedance-2.5/image-to-video',
   'doubao-seedance-2-5-flash-261115': 'bytedance/seedance-2.5-flash/image-to-video',
   'kling-4.5-preview': 'kwaivgi/kling-v3.0-pro/image-to-video',
-  'happywan-lite': 'alibaba/happywan/image-to-video',
-  'nano-banana-3-lite': 'google/nano-banana-3/text-to-image',
-  'nano-banana-2-lite': 'google/nano-banana-2/text-to-image',
   'seedream-5.0-flash': 'bytedance/seedream-v5.0-flash/text-to-image',
   'seedream-5.0-pro': 'bytedance/seedream-v5.0-flash/text-to-image',
   'seedream-5.5': 'bytedance/seedream-v5.0-flash/text-to-image',
@@ -1011,7 +1008,12 @@ function positiveFinite(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-type GenerationQuantity = { durationSec?: number; count?: number; charCount?: number; totalTokens?: number };
+export function isLiteModelId(id: string): boolean {
+  return /-lite(?:$|\/)/i.test(id.trim());
+}
+
+type GenerationQuantity = { durationSec?: number; count?: number; charCount?: number; totalTokens?: number; resolution?: string };
+type PricedModel = Pick<ModelDescriptor, 'modality' | 'priceUsd' | 'priceUnit' | 'priceUsdByResolution' | 'capabilities'> & { id?: string };
 
 export function audioPriceUnit(raw: string) {
   const unit = raw.toLowerCase().replace(/[\s,_-]/g, '').replace(/^per/, '');
@@ -1029,10 +1031,15 @@ export function audioPrice(priceUsd: number, unit: string): Pick<ModelDescriptor
 }
 
 export function quoteModelGenerationCostUsd(
-  model: Pick<ModelDescriptor, 'modality' | 'priceUsd' | 'priceUnit'>,
+  model: PricedModel,
   opts: GenerationQuantity = {},
 ): number | undefined {
-  const { priceUsd, priceUnit, modality } = model;
+  const { priceUnit, modality, priceUsdByResolution, capabilities } = model;
+  const resolution = (opts.resolution ?? capabilities?.defaultResolution)?.trim().toLowerCase();
+  const checkSpec = priceUsdByResolution || (model.id && isLiteModelId(model.id));
+  if (checkSpec && resolution && capabilities?.resolutions?.length &&
+      !capabilities.resolutions.some(value => value.toLowerCase() === resolution)) return;
+  const priceUsd = priceUsdByResolution && resolution ? priceUsdByResolution[resolution] : model.priceUsd;
   if (priceUsd === undefined || !Number.isFinite(priceUsd) || priceUsd <= 0) return;
   const count = Math.max(1, positiveFinite(opts.count, 1));
   let quantity = count;
@@ -1043,7 +1050,9 @@ export function quoteModelGenerationCostUsd(
       quantity *= opts.charCount / (priceUnit === '1k-chars' ? 1000 : 1);
       break;
     case 'second':
-      quantity *= positiveFinite(opts.durationSec, modality === 'video' ? 5 : 0);
+      if (checkSpec && capabilities?.durations?.length && opts.durationSec !== undefined &&
+          !capabilities.durations.includes(opts.durationSec)) return;
+      quantity *= positiveFinite(opts.durationSec, modality === 'video' ? capabilities?.defaultDuration ?? 5 : 0);
       break;
     case '1m-tokens':
       if (modality !== 'text') return;
@@ -1069,13 +1078,13 @@ export function computeEstimatedCostUsd(modelId: string, opts: GenerationQuantit
 }
 
 export function estimateModelGenerationCostUsd(
-  model: Pick<ModelDescriptor, 'id' | 'modality' | 'providerKind' | 'priceUsd' | 'priceUnit'>,
+  model: PricedModel & Pick<ModelDescriptor, 'id' | 'providerKind'>,
   opts: GenerationQuantity & { actualCostUsd?: number } = {},
 ): number {
   if (typeof opts.actualCostUsd === 'number' && Number.isFinite(opts.actualCostUsd) && opts.actualCostUsd > 0) {
     return Number(opts.actualCostUsd.toFixed(5));
   }
-  if (model.modality === 'audio' || model.priceUsd !== undefined || model.priceUnit !== undefined) {
+  if (model.modality === 'audio' || model.priceUsd !== undefined || model.priceUnit !== undefined || isLiteModelId(model.id)) {
     return quoteModelGenerationCostUsd(model, opts) ?? 0;
   }
 

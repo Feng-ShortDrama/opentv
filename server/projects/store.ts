@@ -9,13 +9,13 @@ import {
   readdir,
   readFile,
   realpath,
-  rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl } from '../../shared/asset-urls.ts';
 import { canvasPortMode } from '../../shared/canvas-ports.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
@@ -161,7 +161,7 @@ export async function writeJsonAtomic(filePath: string, data: unknown): Promise<
   const tmpPath = `${filePath}.tmp-${randomUUID()}`;
   try {
     await writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    await rename(tmpPath, filePath);
+    await renameWithRetry(tmpPath, filePath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }

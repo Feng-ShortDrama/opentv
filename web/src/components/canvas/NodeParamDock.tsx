@@ -7,14 +7,17 @@ import {
   resolveMappedOpenDesignModel,
   shouldShowCatalogErrorNotice,
 } from './nodeModelAvailability';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   AtSign,
+  Box,
   Check,
   ChevronDown,
+  Code2,
   Link2,
+  Loader2,
   Lock,
   LogIn,
   MoreHorizontal,
@@ -23,7 +26,9 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Upload,
+  UserPlus,
   Volume2,
   VolumeX,
   X,
@@ -38,6 +43,7 @@ import {
   computeEstimatedCostUsd,
   DEFAULT_MODEL_BY_MODALITY,
   getCostSavingsBadge,
+  isLiteModelId,
   quoteModelGenerationCostUsd,
   validUpscaleSpec,
 } from '@shared/model-presets';
@@ -81,13 +87,15 @@ import type {
   ModelDescriptor,
   ModelModality,
   NodeStylePresets,
+  Stage3DState,
 } from '@shared/types';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { planLabel, selectAudioNodeModel, selectDefaultAudioModel, showPricing, useAppStore } from '@/store/useAppStore';
+import { canvasKey, planLabel, selectAudioNodeModel, selectDefaultAudioModel, showPricing, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
+import { isHostChromeMode } from '@/utils/hostChrome';
 import { formatShortModelName } from '@/utils/nodeVisuals';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -293,7 +301,332 @@ function getModalityForNode(type: CanvasNode['type']): ModelModality {
   return 'text';
 }
 
-export const NodeParamDock: React.FC<NodeParamDockProps> = ({
+const STAGE3D_LIGHTING_ORDER = ['studio', 'cyber', 'golden'] as const;
+const STAGE3D_LIGHTING_LABELS: Record<(typeof STAGE3D_LIGHTING_ORDER)[number], { zh: string; en: string }> = {
+  studio: { zh: '棚拍光', en: 'Studio' },
+  cyber: { zh: '赛博光', en: 'Cyber' },
+  golden: { zh: '落日光', en: 'Golden' },
+};
+const STAGE3D_FIGURE_COLORS = ['#22d3ee', '#fb7185', '#f5b942', '#a78bfa', '#34d399', '#fb923c'];
+const stage3dPromptDrafts = new Map<string, string>();
+const stage3dDraftListeners = new Set<() => void>();
+
+function subscribeStage3dDrafts(listener: () => void): () => void {
+  stage3dDraftListeners.add(listener);
+  return () => {
+    stage3dDraftListeners.delete(listener);
+  };
+}
+
+function setStage3dDraft(key: string, value: string): void {
+  if (value) stage3dPromptDrafts.set(key, value);
+  else stage3dPromptDrafts.delete(key);
+  for (const listener of stage3dDraftListeners) listener();
+}
+
+const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
+  node,
+  anchorStyle,
+  placement = 'bottom',
+  popoverDirection,
+}) => {
+  const locale = useAppStore((s) => s.locale);
+  const isZh = locale === 'zh-CN';
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const updateNode = useAppStore((s) => s.updateNode);
+  const openModal = useAppStore((s) => s.openModal);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const refreshProjectAssets = useAppStore((s) => s.refreshProjectAssets);
+  const setAgentDock = useAppStore((s) => s.setAgentDock);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const sendAgentMessage = useAppStore((s) => s.sendAgentMessage);
+
+  const [dispatching, setDispatching] = useState(false);
+  const [uploadingGlb, setUploadingGlb] = useState(false);
+  const draftKey = `${activeProjectId ?? ''}:${activeCanvasId ?? ''}:${node.id}`;
+  const promptText = useSyncExternalStore(
+    subscribeStage3dDrafts,
+    () => stage3dPromptDrafts.get(draftKey) ?? node.data.prompt ?? '',
+    () => node.data.prompt ?? '',
+  );
+  const glbInputRef = useRef<HTMLInputElement>(null);
+
+  const setDraft = (next: string) => {
+    setStage3dDraft(draftKey, next);
+  };
+
+  const stage: Stage3DState = node.data.stage3d ?? { cameras: [], actors: [] };
+  const lighting = (stage.lightingPreset ?? 'studio') as (typeof STAGE3D_LIGHTING_ORDER)[number];
+  const actorCount = Array.isArray(stage.actors) ? stage.actors.length : 0;
+  const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
+
+  const patchStage = (patch: Partial<Stage3DState>) => {
+    updateNode(node.id, {
+      stage3d: {
+        ...stage,
+        ...patch,
+      },
+    });
+  };
+
+  const handleCycleLighting = () => {
+    const idx = STAGE3D_LIGHTING_ORDER.indexOf(lighting);
+    const next = STAGE3D_LIGHTING_ORDER[(idx + 1) % STAGE3D_LIGHTING_ORDER.length];
+    patchStage({ lightingPreset: next });
+  };
+
+  const handleAddReferenceFigure = () => {
+    const current = Array.isArray(stage.actors) ? stage.actors : [];
+    if (current.length >= 6) {
+      pushToast(isZh ? '最多支持 6 个比例人偶' : 'Maximum 6 reference figures', 'info');
+      return;
+    }
+    const idx = current.length;
+    const letter = String.fromCharCode(65 + idx);
+    patchStage({
+      actors: [
+        ...current,
+        {
+          id: `actor-${Date.now().toString(36)}`,
+          label: isZh ? `人偶 ${letter}` : `Figure ${letter}`,
+          color: STAGE3D_FIGURE_COLORS[idx % STAGE3D_FIGURE_COLORS.length],
+          position: [idx === 0 ? 0 : ((idx % 3) - 1) * 1.1, 0, idx === 0 ? 0 : -0.8],
+          rotationY: 0,
+          height: 1.72,
+        },
+      ],
+    });
+    pushToast(
+      isZh ? '已添加 1.7m 参考人偶（可在卡片「参考人偶」抽屉调整或移除）' : 'Added 1.7m scale figure',
+      'info',
+    );
+  };
+
+  const handleUploadGlb = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file || !activeProjectId) return;
+    setUploadingGlb(true);
+    try {
+      const uploaded = await api.uploadAsset(activeProjectId, file, {
+        category: 'model3d',
+      });
+      patchStage({ glbRelativePath: uploaded.relativePath });
+      updateNode(node.id, { status: 'completed' });
+      await refreshProjectAssets(activeProjectId);
+      pushToast(
+        isZh ? `已加载 3D 模型：${file.name}` : `Loaded 3D model: ${file.name}`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setUploadingGlb(false);
+      if (glbInputRef.current) glbInputRef.current.value = '';
+    }
+  };
+
+  const handleAskAgentBuild3D = async () => {
+    const brief = promptText.trim();
+    if (!brief || !activeProjectId || !activeCanvasId || dispatching) return;
+    const fullPrompt = isZh
+      ? `请帮我为当前画布的 3D 场景节点（projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}）生成 3D 白模：「${brief}」。请直接调用 opentv_build_3d_sculta 生成居中、比例合理的 .glb 模型，并用 opentv_stage_update 挂载到该节点，同时配置 2 个 Three.js Y-up 合理机位（A 全景建立 + B 推近机位）方便我直接拖机位并录运镜白模。`
+      : `Please build a 3D model/scene for Stage3D node (projectId: ${activeProjectId}, canvasId: ${activeCanvasId}, nodeId: ${node.id}): "${brief}". Call opentv_build_3d_sculta to generate a centered, well-proportioned .glb, then attach it with opentv_stage_update along with 2 Three.js Y-up cameras (A establishing + B push-in) so I can record camera-move whitebox MP4 right away.`;
+
+    const submittedPrompt = promptText;
+    const clearDraft = () => {
+      if ((stage3dPromptDrafts.get(draftKey) ?? '') === submittedPrompt) {
+        setStage3dDraft(draftKey, '');
+      }
+    };
+
+    setDispatching(true);
+    try {
+      if (isHostChromeMode() && typeof window !== 'undefined' && window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          {
+            source: 'opentv-studio',
+            type: 'opentv:agent-prompt',
+            prompt: fullPrompt,
+            projectId: activeProjectId,
+            canvasId: activeCanvasId,
+            nodeId: node.id,
+          },
+          '*',
+        );
+        clearDraft();
+        pushToast(
+          isZh ? '已发送给左侧 Agent 开始生成 3D 模型…' : 'Sent 3D brief to host Agent…',
+          'success',
+        );
+        return;
+      }
+
+      setAgentDock('sidebar');
+      const sessionId = activeSessionId[canvasKey(activeProjectId, activeCanvasId)];
+      if (await sendAgentMessage(activeProjectId, sessionId, { content: fullPrompt, canvasId: activeCanvasId }, clearDraft)) {
+        clearDraft();
+        pushToast(
+          isZh ? '已交给右侧 Agent 生成 3D 模型…' : 'Sent 3D brief to Agent…',
+          'success',
+        );
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : isZh ? '发送给 Agent 失败' : 'Failed to dispatch to Agent',
+        'error',
+      );
+    } finally {
+      setDispatching(false);
+    }
+  };
+
+  return (
+    <div
+      className="otv-param-dock-wrap nowheel"
+      data-placement={placement}
+      data-popover-direction={resolvedPopoverDirection}
+      style={anchorStyle}
+      onClick={(e) => e.stopPropagation()}
+      data-testid="stage3d-param-dock"
+    >
+      <div className="otv-param-dock otv-param-dock-slim">
+        <input
+          ref={glbInputRef}
+          type="file"
+          accept=".glb,.gltf,model/gltf-binary,model/gltf+json"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleUploadGlb(e.target.files)}
+        />
+
+        <div style={{ padding: 'var(--od-space-10) var(--od-space-12) var(--od-space-6)' }}>
+          <textarea
+            className="otv-dock-textarea"
+            rows={2}
+            value={promptText}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleAskAgentBuild3D();
+              }
+            }}
+            placeholder={
+              isZh
+                ? '描述想要的 3D 场景或物体模型，回车交给 Agent 生成并挂载（也可直接上传本地 .glb）…'
+                : 'Describe any 3D scene or object for Agent to generate & load (or upload a .glb)…'
+            }
+            disabled={dispatching}
+            data-testid="stage3d-ai-prompt-input"
+            style={{
+              width: '100%',
+              resize: 'none',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              color: 'var(--otv-text-1)',
+              fontSize: 'var(--od-text-sm)',
+              lineHeight: 1.5,
+              fontFamily: 'inherit',
+            }}
+          />
+        </div>
+
+        <div className="otv-dock-footer-bar">
+          <div className="otv-dock-footer-controls">
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              disabled={uploadingGlb || !activeProjectId}
+              onClick={() => glbInputRef.current?.click()}
+              title={isZh ? '导入本地 .glb / .gltf 3D 模型文件' : 'Upload local .glb / .gltf model'}
+            >
+              {uploadingGlb ? <Loader2 size={12} className="otv-spin" aria-hidden="true" /> : <Upload size={12} aria-hidden="true" />}
+              <span>{isZh ? '上传 GLB' : 'Upload GLB'}</span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              onClick={handleCycleLighting}
+              title={isZh ? '切换 3D 视口布光风格' : 'Cycle 3D viewport lighting'}
+            >
+              <Sun size={12} aria-hidden="true" />
+              <span>{isZh ? STAGE3D_LIGHTING_LABELS[lighting].zh : STAGE3D_LIGHTING_LABELS[lighting].en}</span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              onClick={handleAddReferenceFigure}
+              title={isZh ? '按需添加 1.7m 比例人偶（用于空间尺度或过肩构图参考）' : 'Optionally add a 1.7m scale figure'}
+            >
+              <UserPlus size={12} aria-hidden="true" />
+              <span>
+                {actorCount > 0
+                  ? isZh
+                    ? `+ 人偶 (${actorCount})`
+                    : `+ Figure (${actorCount})`
+                  : isZh
+                    ? '+ 比例人偶'
+                    : '+ Scale Figure'}
+              </span>
+            </Button>
+
+            <span className="otv-dock-sep" aria-hidden="true" />
+
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-dock-inline-btn"
+              onClick={() => openModal('sculta-3d', stage.glbRelativePath)}
+              title={isZh ? '高级：查看或编辑 Sculta-Pipe 3D 源码' : 'Advanced: Edit Sculta-Pipe 3D source'}
+            >
+              <Code2 size={12} aria-hidden="true" />
+              <span>{isZh ? '源码' : 'Code'}</span>
+            </Button>
+          </div>
+
+          <div className="otv-dock-footer-right">
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              disabled={dispatching || !promptText.trim() || !activeProjectId}
+              icon={
+                dispatching ? (
+                  <Loader2 size={12} className="otv-spin" aria-hidden="true" />
+                ) : (
+                  <Box size={12} aria-hidden="true" />
+                )
+              }
+              onClick={() => void handleAskAgentBuild3D()}
+              data-testid="stage3d-ai-build-btn"
+            >
+              <span>{dispatching ? (isZh ? '发送中…' : 'Sending…') : isZh ? 'AI 建模' : 'AI Build 3D'}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const NodeParamDock: React.FC<NodeParamDockProps> = (props) => {
+  if (props.node.type === 'stage3d') {
+    return <Stage3DParamDock {...props} />;
+  }
+  return <StandardNodeParamDock {...props} />;
+};
+
+const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   node,
   anchorStyle,
   placement = 'bottom',
@@ -1164,13 +1497,16 @@ export const NodeParamDock: React.FC<NodeParamDockProps> = ({
     const durationSec = node.data.durationSec;
     if (effectiveModel) {
       if (effectiveModel.providerKind === 'opendesign-account' && nodeModelCheck.catalogState !== 'ready') return;
-      return quoteModelGenerationCostUsd(effectiveModel, { durationSec, charCount: promptLength });
+      if (modelId && isLiteModelId(modelId) && !isLiteModelId(effectiveModel.id)) return;
+      return quoteModelGenerationCostUsd(effectiveModel, { durationSec, resolution: node.data.resolution, charCount: promptLength });
     }
     return modelId ? computeEstimatedCostUsd(modelId, { durationSec }) : undefined;
   }, [isRunBlocked, node, isAudioNode, models, effectiveModel, nodeModelCheck.catalogState, promptLength, modelId]);
+  const showPendingPrice = isAudioNode || ((node.type === 'image' || node.type === 'video') &&
+    (effectiveModel?.providerKind === 'opendesign-account' || isLiteModelId(modelId ?? '')));
   const costLabel = estimatedCost
     ? ` ~$${estimatedCost < 0.001 ? Number(estimatedCost.toPrecision(3)) : estimatedCost.toFixed(3)}`
-    : isAudioNode ? (isZh ? ' · 估价待定' : ' · TBD') : '';
+    : showPendingPrice ? (isZh ? ' · 估价待定' : ' · TBD') : '';
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   return (

@@ -1,11 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import fs, { lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
+import { renameWithRetry } from '../../rename-with-retry.ts';
 import { SwitchError } from '../error.ts';
 
 export const stateDir = (home: string) => path.join(home, '.opentv', 'agent-models');
@@ -104,19 +104,8 @@ export async function atomicWrite(file: string, data: Buffer | string, beforeRen
     } finally {
       await handle.close();
     }
-    for (let attempt = 0; ; attempt++) {
-      await beforeRename?.();
-      assertLocked();
-      try {
-        await fs.rename(temp, file);
-        break;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (attempt >= 3 || !code || !['EPERM', 'EBUSY', 'EACCES'].includes(code)) throw error;
-        await delay(25 * 2 ** attempt);
-      }
-    }
+    await renameWithRetry(temp, file, { beforeRename, assertLocked });
   } finally {
-    await rm(temp, { force: true });
+    await rm(temp, { force: true }).catch(() => undefined);
   }
 }

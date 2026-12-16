@@ -26,7 +26,7 @@ import type {
   OpenDesignWorkspaceSummary,
   OpenDesignWorkspaceType,
 } from '../../shared/types.ts';
-import { audioPrice, audioPriceUnit, findPricingModel } from '../../shared/model-presets.ts';
+import { audioPrice, audioPriceUnit, findPricingModel, isLiteModelId } from '../../shared/model-presets.ts';
 import {
   canonicalizeVideoMode,
   findResolutionMatch,
@@ -59,6 +59,7 @@ export const OPENDESIGN_WORKSPACE_HEADER = 'x-vela-workspace-id';
 
 const ACCOUNT_CACHE_TTL_MS = 30_000;
 const MODELS_CACHE_TTL_MS = 15 * 60_000;
+const CREDITS_PER_USD = 10_000;
 const ACCOUNT_REMOTE_TIMEOUT_MS = 8_000;
 
 export interface GetAccountStatusOptions {
@@ -202,7 +203,7 @@ export function extractUpstreamCostUsd(payload: unknown): number | undefined {
     if (usageCost !== undefined && usageCost > 0) return usageCost;
     const creditsUsed = parseFiniteUsd(usage.credits_used) ?? parseFiniteUsd(usage.creditsUsed);
     const creditsPerUsd =
-      parseFiniteUsd(usage.credits_per_usd) ?? parseFiniteUsd(usage.creditsPerUsd) ?? 10_000;
+      parseFiniteUsd(usage.credits_per_usd) ?? parseFiniteUsd(usage.creditsPerUsd) ?? CREDITS_PER_USD;
     if (creditsUsed !== undefined && creditsUsed > 0 && creditsPerUsd > 0) {
       return Number((creditsUsed / creditsPerUsd).toFixed(6));
     }
@@ -1466,7 +1467,7 @@ function buildOpenDesignParamSpecs(
   return specs;
 }
 
-type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit'>;
+type CatalogPrice = Pick<ModelDescriptor, 'priceUsd' | 'priceUnit' | 'priceUsdByResolution'>;
 
 function audioDescriptionPrice(description: string, expectedUnit?: string): CatalogPrice {
   if (description.indexOf('$') !== description.lastIndexOf('$')) return {};
@@ -1514,6 +1515,54 @@ export function parseOpenDesignDescriptionPrice(
     }
   }
   return {};
+}
+
+function parseMediaPrice(pricing: unknown, modality: ModelModality, resolutions?: string[]): CatalogPrice {
+  if (!pricing || typeof pricing !== 'object') return {};
+  const { unit, display, tiers = [] } = pricing as Record<string, unknown>;
+  const priceUnit = modality === 'image' ? 'image' : 'second';
+  if (unit !== `per_${priceUnit}` || !Array.isArray(tiers)) return {};
+  if (Object.keys(pricing).some(key => !['unit', 'display', 'tiers'].includes(key))) return {};
+  if (!tiers.length) {
+    if (typeof display !== 'string' || !/^\s*\$\d+(?:\.\d+)?\s*\/\s*(?:image|img|s|sec|second)\s*$/i.test(display)) return {};
+    const parsed = parseOpenDesignDescriptionPrice(display, modality);
+    return parsed.priceUnit === priceUnit ? parsed : {};
+  }
+  const priceUsdByResolution: Record<string, number> = {};
+  for (const tier of tiers) {
+    const label = typeof tier?.label === 'string' ? tier.label.trim().toLowerCase() : '';
+    if (!/^\d+(?:\.\d+)?[kp]$/.test(label) || !Number.isFinite(tier.rate_usd) || tier.rate_usd <= 0) return {};
+    if (resolutions?.length && !findResolutionMatch(resolutions, label)) continue;
+    if (label in priceUsdByResolution) return {};
+    priceUsdByResolution[label] = tier.rate_usd;
+  }
+  const allowed = resolutions?.map(value => value.toLowerCase()) ?? Object.keys(priceUsdByResolution);
+  const rates = allowed.map(label => priceUsdByResolution[label]);
+  if (!rates.some(rate => rate !== undefined)) return {};
+  return {
+    priceUnit, priceUsdByResolution,
+    ...(rates.every(rate => rate === rates[0]) ? { priceUsd: rates[0] } : {}),
+  };
+}
+
+function hasCatalogPricing(pricing: unknown): boolean {
+  return pricing != null && (typeof pricing !== 'object' || Object.keys(pricing).length > 0);
+}
+
+function catalogPrice(
+  modelId: string, modality: ModelModality, pricing: unknown, description?: string, resolutions?: string[],
+): CatalogPrice {
+  if (modality === 'audio' && pricing !== undefined) return parseAudioPrice(pricing);
+  if (hasCatalogPricing(pricing)) return parseMediaPrice(pricing, modality, resolutions);
+  const parsed = parseOpenDesignDescriptionPrice(description, modality);
+  if (modality === 'audio') return parsed;
+  if (isLiteModelId(modelId)) {
+    if (description && (description.indexOf('$') !== description.lastIndexOf('$') || /\$\d+(?:\.\d+)?\s*[-–]/.test(description))) return {};
+    return parsed.priceUnit === (modality === 'image' ? 'image' : 'second') ? parsed : {};
+  }
+  if (parsed.priceUsd !== undefined) return parsed;
+  const curated = findPricingModel(modelId);
+  return curated ? { priceUsd: curated.priceUsd, priceUnit: curated.priceUnit } : {};
 }
 
 export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescriptor | null {
@@ -1587,12 +1636,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
   }
 
   const paramSpecs = buildOpenDesignParamSpecs(modelId, modality, kind, capabilities, defaultParams);
-  const parsedPrice = modality === 'audio' && row.pricing !== undefined
-    ? parseAudioPrice(row.pricing)
-    : parseOpenDesignDescriptionPrice(description, modality);
-  const curatedMatch = modality !== 'audio' && parsedPrice.priceUsd === undefined ? findPricingModel(modelId) : undefined;
-  const priceUsd = parsedPrice.priceUsd ?? curatedMatch?.priceUsd;
-  const priceUnit = parsedPrice.priceUnit ?? curatedMatch?.priceUnit;
+  const price = catalogPrice(modelId, modality, row.pricing, description, capabilities?.resolutions);
+  const summary = isLiteModelId(modelId) && modality !== 'audio' && description?.includes('$')
+    ? description.replace(/\s*\([^()]*\$[^()]*\)/g, '').split('$')[0].trim()
+    : description;
 
   return {
     id: `opendesign:${modelId}`,
@@ -1602,11 +1649,10 @@ export function normalizeOpenDesignRow(row: Record<string, unknown>): ModelDescr
     providerKind: 'opendesign-account',
     modality,
     categories: [...new Set([...categories, ...recommended.map((r) => r.toUpperCase())])],
-    ...(description ? { description: description.slice(0, 500) } : {}),
+    ...(summary ? { description: summary.slice(0, 500) } : {}),
     costTier: 'standard',
-    ...(priceUsd !== undefined ? { priceUsd } : {}),
-    ...(priceUnit ? { priceUnit } : {}),
-    priceLabel: 'OpenDesign Cloud',
+    ...price,
+    priceLabel: modality !== 'audio' && !price.priceUnit ? 'TBD' : 'OpenDesign Cloud',
     supportedModes,
     ...(capabilities ? { capabilities } : {}),
     ...(defaultParams ? { defaultParams } : {}),
@@ -1772,6 +1818,50 @@ export async function listOpenDesignModels(
   return models;
 }
 
+const FIXED_LITE_MODELS = new Map([
+  ['opendesign:happywan-lite', 'video'],
+  ['opendesign:nano-banana-3-lite', 'image'],
+  ['opendesign:nano-banana-2-lite', 'image'],
+]);
+
+function withoutPrice(model: ModelDescriptor): ModelDescriptor {
+  const { priceUsd, priceUnit, priceUsdByResolution, ...rest } = model;
+  return { ...rest, priceLabel: 'TBD' };
+}
+
+async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string; token: string; workspaceId?: string }) {
+  const { resolutions, durations } = model.capabilities ?? {};
+  if (!auth.workspaceId || resolutions?.length !== 1) return;
+  const resolution = resolutions[0];
+  const video = model.modality === 'video';
+  const duration = video ? durations?.[0] : 1;
+  if (!duration || (video && durations?.length !== 1)) return;
+  try {
+    const response = await fetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth.token}`,
+        'Content-Type': 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
+      },
+      body: JSON.stringify({
+        model: stripProviderPrefix(model.id), mode: 'exact', resolution,
+        ...(video ? { duration } : { size: resolution }),
+      }),
+      redirect: 'error', signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return;
+    const { exact, credits, range } = await response.json();
+    if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
+    model.priceUsd = credits / CREDITS_PER_USD / duration;
+    model.priceUnit = video ? 'second' : 'image';
+    model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
+    model.priceLabel = 'OpenDesign Cloud';
+  } catch {
+    return;
+  }
+}
+
 async function listOpenDesignMediaModelsDetailed(
   forceRefresh: boolean,
   options?: GetAccountStatusOptions,
@@ -1787,6 +1877,12 @@ async function listOpenDesignMediaModelsDetailed(
   if (!forceRefresh && matchingCache && Date.now() - matchingCache.fetchedAt < MODELS_CACHE_TTL_MS) {
     return { models: matchingCache.models };
   }
+  const staleModels = () => {
+    if (!matchingCache) return [];
+    const models = matchingCache.models.map(model => isLiteModelId(model.id) ? withoutPrice(model) : model);
+    if (cachedModels === matchingCache) cachedModels = { ...matchingCache, models };
+    return models;
+  };
 
   try {
     const res = await fetch(`${auth.apiUrl}${OPENDESIGN_MODELS_PATH}`, {
@@ -1800,7 +1896,7 @@ async function listOpenDesignMediaModelsDetailed(
     });
     if (!res.ok) {
       return {
-        models: matchingCache?.models ?? [],
+        models: staleModels(),
         status: res.status,
         warning: {
           providerId: 'opendesign-account',
@@ -1813,13 +1909,23 @@ async function listOpenDesignMediaModelsDetailed(
     const rows = Array.isArray(json?.models) ? json.models : [];
     const seen = new Set<string>();
     const models: ModelDescriptor[] = [];
+    const missingPrices: ModelDescriptor[] = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
-      const normalized = normalizeOpenDesignRow(row as Record<string, unknown>);
+      const entry = row as Record<string, unknown>;
+      const normalized = normalizeOpenDesignRow(entry);
       if (!normalized || seen.has(normalized.id)) continue;
       seen.add(normalized.id);
-      models.push(normalized);
+      if (normalized.available !== false && FIXED_LITE_MODELS.get(normalized.id) === normalized.modality &&
+          (!hasCatalogPricing(entry.pricing) || !normalized.priceUnit)) {
+        const pending = withoutPrice(normalized);
+        missingPrices.push(pending);
+        models.push(pending);
+      } else {
+        models.push(normalized);
+      }
     }
+    await Promise.all(missingPrices.map(model => fillFixedLitePrice(model, auth)));
 
     if (epoch === cacheEpoch) {
       cachedModels = { key, fetchedAt: Date.now(), models };
@@ -1827,7 +1933,7 @@ async function listOpenDesignMediaModelsDetailed(
     return { models };
   } catch {
     return {
-      models: matchingCache?.models ?? [],
+      models: staleModels(),
       warning: {
         providerId: 'opendesign-account',
         code: 'media_catalog_failed',
@@ -1996,7 +2102,7 @@ export function buildOpenDesignImagePayload(
     uploadedAssetIds?: string[];
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> {
+): Record<string, unknown> & { output?: { resolution: string }; size?: string } {
   const uploaded = opts.uploadedAssetIds ?? [];
   const modeHint = uploaded.length > 0 ? 'image-to-image' : 'text-to-image';
   const { profiles, defaultProfile } = getActiveImageProfiles(modelDesc, modeHint);
@@ -2070,7 +2176,7 @@ export async function generateOpenDesignImage(opts: {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number }> {
+}): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number; resolution?: string }> {
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }
@@ -2145,6 +2251,7 @@ export async function generateOpenDesignImage(opts: {
   return {
     urls,
     taskId: submitted.task_id,
+    resolution: payload.output?.resolution ?? payload.size,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
 }
@@ -2173,7 +2280,7 @@ export function buildOpenDesignVideoPayload(
     generateAudio?: boolean;
   },
   modelDesc?: ModelDescriptor,
-): Record<string, unknown> {
+): Record<string, unknown> & { resolution?: string; duration?: number } {
   const caps = modelDesc?.capabilities;
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
@@ -2279,7 +2386,7 @@ export async function generateOpenDesignVideo(opts: {
   workspaceId?: string;
   workspaceByUser?: Record<string, string>;
   signal?: AbortSignal;
-}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number }> {
+}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
   if (!opts.video && canonicalizeVideoMode(opts.mode) === 'video-extend') {
     throw new Error('OpenDesign video extension requires a source video.');
   }
@@ -2417,6 +2524,8 @@ export async function generateOpenDesignVideo(opts: {
   return {
     buffers: [buf],
     taskId: submitted.task_id,
+    resolution: payload.resolution,
+    duration: payload.duration,
     ...(actualCostUsd !== undefined ? { actualCostUsd } : {}),
   };
 }
