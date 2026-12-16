@@ -95,8 +95,12 @@ detect_arch() {
 ARCH="$(detect_arch)"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/opentv-install.XXXXXX")"
 BACKUP_APP=""
+MOUNT_DIR=""
 
 cleanup() {
+  if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
+    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  fi
   if [[ -n "$BACKUP_APP" && -d "$BACKUP_APP" && ! -d "$INSTALL_DIR/$APP_NAME" ]]; then
     mv "$BACKUP_APP" "$INSTALL_DIR/$APP_NAME" 2>/dev/null || true
   fi
@@ -117,12 +121,14 @@ function run(argv) {
   const data = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
   if (!data) throw new Error('Failed to read manifest');
   const manifest = JSON.parse(ObjC.unwrap(data));
-  const suffix = '-mac-' + arch + '.zip';
-  const entry = (manifest.files || []).find(f =>
-    typeof f.name === 'string' && f.name.startsWith('OpenTV-') && f.name.endsWith(suffix)
-  );
+  const files = manifest.files || [];
+  const zipSuffix = '-mac-' + arch + '.zip';
+  const dmgSuffix = '-mac-' + arch + '.dmg';
+  const entry =
+    files.find(f => typeof f.name === 'string' && f.name.startsWith('OpenTV-') && f.name.endsWith(zipSuffix)) ||
+    files.find(f => f.platform === 'mac-' + arch || (typeof f.name === 'string' && f.name.startsWith('OpenTV-') && f.name.endsWith(dmgSuffix)));
   if (!entry) {
-    throw new Error('No macOS ' + arch + ' ZIP found in latest.json (version ' + manifest.version + ')');
+    throw new Error('No macOS ' + arch + ' package found in latest.json (version ' + manifest.version + ')');
   }
   return [manifest.version, entry.name, entry.url, entry.sha256].join('\t');
 }
@@ -162,8 +168,26 @@ fi
 
 EXTRACT_DIR="$WORK_DIR/extract"
 mkdir -p "$EXTRACT_DIR"
-echo "==> Extracting $FILE_NAME..."
-ditto -xk "$ARCHIVE_PATH" "$EXTRACT_DIR"
+if [[ "$FILE_NAME" == *.zip ]]; then
+  echo "==> Extracting $FILE_NAME..."
+  ditto -xk "$ARCHIVE_PATH" "$EXTRACT_DIR"
+elif [[ "$FILE_NAME" == *.dmg ]]; then
+  MOUNT_DIR="$WORK_DIR/mount"
+  mkdir -p "$MOUNT_DIR"
+  echo "==> Mounting $FILE_NAME..."
+  hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT_DIR" "$ARCHIVE_PATH" >/dev/null
+  if [[ ! -d "$MOUNT_DIR/$APP_NAME" ]]; then
+    echo "Expected $APP_NAME inside $FILE_NAME" >&2
+    exit 1
+  fi
+  echo "==> Copying $APP_NAME from disk image..."
+  ditto "$MOUNT_DIR/$APP_NAME" "$EXTRACT_DIR/$APP_NAME"
+  hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  MOUNT_DIR=""
+else
+  echo "Unsupported archive format: $FILE_NAME" >&2
+  exit 1
+fi
 
 EXTRACTED_APP="$EXTRACT_DIR/$APP_NAME"
 if [[ ! -d "$EXTRACTED_APP" ]]; then
