@@ -9,6 +9,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { generateAtlasText } from '../server/providers/atlascloud.ts';
 import { generateCompatibleText } from '../server/providers/compatible.ts';
 import { ProviderService } from '../server/providers/store.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 test('text requests use the same normalized chat address as the recipient preview', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-address-'));
@@ -60,7 +61,7 @@ test('concurrent target lookups publish one complete key and recover a truncated
 
 test('native aliases and padded model IDs are checked before a PATCH changes the session', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-selection-'));
-  t.after(() => rm(dir, { force: true, recursive: true }));
+  manageOpenDesignFixture(t, dir).setEnvironment({ HOME: dir, USERPROFILE: dir, PATH: process.env.PATH });
   const config = path.join(dir, 'config.json');
   await writeFile(config, JSON.stringify({
     providers: [{ id: 'custom', kind: 'openai-compatible', enabled: true, baseUrl: 'http://localhost/v1', apiKey: 'test' }],
@@ -94,7 +95,7 @@ test('native aliases and padded model IDs are checked before a PATCH changes the
 
 test('a new recipient cannot inherit a native conversation, even at the same model and provider ID', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'otv-text-service-'));
-  t.after(() => rm(dir, { force: true, recursive: true }));
+  manageOpenDesignFixture(t, dir).setEnvironment({ HOME: dir, USERPROFILE: dir, PATH: process.env.PATH });
   const config = path.join(dir, 'config.json');
   const providers = new ProviderService(config);
   const store = new ProjectStore(path.join(dir, 'projects'));

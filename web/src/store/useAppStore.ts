@@ -5152,7 +5152,8 @@ function createAppStore(
       if (!incoming) return;
       const existingPre = state.sessions[incoming.projectId]?.find((item) => item.id === incoming.id);
       // Never insert an unknown account's SSE payload. Re-read the filtered list.
-      if (incoming.accountOwner && existingPre?.accountOwner !== incoming.accountOwner) {
+      const unboundNative = !incoming.accountOwner && normalizeAgentId(incoming.agentId) === 'opentv-native';
+      if (existingPre?.accountOwner !== incoming.accountOwner || (unboundNative && state.accountStatus?.signedIn)) {
         void state.loadSessions(incoming.projectId, incoming.canvasId);
         return;
       }

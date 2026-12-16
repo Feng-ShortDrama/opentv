@@ -729,6 +729,9 @@ test('OPEND-7254: late account results and old cards do not cross account or wor
   result.resolve({ ...old, title: 'late A' });
   assert.equal(await pending, null);
   store.getState().handleAppEvent({ type: 'agent:session', projectId: 'p', payload: { session: old } });
+  const legacy = { ...sessionFixture('local'), agentId: 'opentv-native', localDraft: { content: 'private local' } };
+  store.getState().handleAppEvent({ type: 'agent:session', projectId: 'p', payload: { session: legacy } });
+  assert.equal(store.getState().sessions.p?.length ?? 0, 0);
   await Promise.resolve();
   assert.deepEqual(store.getState().rejectedTurns, {});
   assert.equal(store.getState().sessions.p?.length ?? 0, 0);

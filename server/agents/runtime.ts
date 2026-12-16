@@ -130,6 +130,12 @@ function runKey(projectId: string, sessionId: string) {
 
 export const NATIVE_AGENT_ID = 'opentv-native';
 
+// Account owners are SHA-256 digests. Reserve a distinct, stable owner for offline work.
+const LOCAL_SESSION_OWNER = 'local';
+function nativeSessionOwner(identity?: { owner: string }) {
+  return identity?.owner ?? LOCAL_SESSION_OWNER;
+}
+
 // The composer persists explicit selections with PATCH. A turn must not
 // silently hand the saved conversation to another endpoint. Legacy bare IDs
 // carry no provider identity, so only an exact match is safe for those.
@@ -1416,6 +1422,9 @@ export class AgentRuntime {
       session.agentId = resolvedAgent;
       dirty = true;
     }
+    // Never let the first signed-in reader claim a legacy conversation. Keep it
+    // available locally and persist the binding on the next explicit edit.
+    if (resolvedAgent === NATIVE_AGENT_ID && !session.accountOwner) session.accountOwner = LOCAL_SESSION_OWNER;
     if (!session.state) {
       session.state = 'idle';
       dirty = true;
@@ -1508,10 +1517,10 @@ export class AgentRuntime {
         }
       }
       const list: AgentSession[] = [];
-      const identity = await this.providers.getAgentSessionIdentity();
+      const owner = await this.providers.getAgentSessionIdentity().then(nativeSessionOwner).catch(() => null);
       for (const id of ids) {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
-        if (!session || (session.accountOwner && session.accountOwner !== identity?.owner)) continue;
+        if (!session || (session.accountOwner && session.accountOwner !== owner)) continue;
         if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) {
           continue;
         }
@@ -1545,7 +1554,7 @@ export class AgentRuntime {
     const active = this.activeRuns.get(runKey(projectId, sessionId));
     try {
       const session = active?.session ?? await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
-      if (session?.accountOwner && session.accountOwner !== (await this.providers.getAgentSessionIdentity())?.owner) return null;
+      if (session?.accountOwner && session.accountOwner !== nativeSessionOwner(await this.providers.getAgentSessionIdentity())) return null;
       return session;
     } catch {
       return null;
@@ -1600,7 +1609,11 @@ export class AgentRuntime {
       if (typeof input.returnSessionId === 'string') session.returnSessionId = input.returnSessionId;
       session.mode = 'plan';
     }
-    if (agentId === NATIVE_AGENT_ID) session.accountOwner = (await this.providers.getAgentSessionIdentity())?.owner;
+    if (agentId === NATIVE_AGENT_ID) session.accountOwner = nativeSessionOwner(await this.providers.getAgentSessionIdentity());
+    if (input.id) {
+      const existing = await this.readSession(await this.resolveProjectDir(projectId), projectId, id);
+      if (existing?.accountOwner && existing.accountOwner !== session.accountOwner) throw new SessionProviderMismatchError();
+    }
     return this.saveSession(session);
   }
 
@@ -1658,6 +1671,9 @@ export class AgentRuntime {
     }
     session.modelId = nextModel;
     if (nextAgent !== session.agentId) {
+      if (nextAgent === NATIVE_AGENT_ID && !session.accountOwner) {
+        session.accountOwner = nativeSessionOwner(await this.providers.getAgentSessionIdentity());
+      }
       historyWithOrigin(session);
       if (session.messages.length > 0) {
         const digest = summarizeConversationDigest(session.messages);
@@ -1682,6 +1698,7 @@ export class AgentRuntime {
   }
 
   async deleteSession(projectId: string, sessionId: string): Promise<boolean> {
+    if (!await this.getSession(projectId, sessionId)) return false;
     this.clearPendingEmit(sessionId);
     const key = runKey(projectId, sessionId);
     this.deleting.add(key);
@@ -4526,10 +4543,9 @@ ${choiceHint}
     });
     const turn = buildTurn(canvas);
     const identity = native ? await this.currentIdentity() : undefined;
-    if (native && (generation !== this.accountGeneration || (session.accountOwner && session.accountOwner !== identity?.owner))) {
+    if (native && (generation !== this.accountGeneration || session.accountOwner !== nativeSessionOwner(identity))) {
       throw new SessionProviderMismatchError();
     }
-    if (identity) session.accountOwner = identity.owner;
     const guard = new TurnGuard({
       projectId, canvasId: canvas.id, revision: canvas.revision!, mode: session.mode,
       executionScope: input.explicitSettings?.executionScope, selectedNodeIds: selected, requiredProviderIds,
@@ -5223,7 +5239,7 @@ ${choiceHint}
           session.agentId === NATIVE_AGENT_ID && session.modelId ? session.modelId : DEFAULT_MODEL_BY_MODALITY.text;
         const summaryRes = await this.providers.generateText({
           beforeDispatch: session.accountOwner ? async () => {
-            if ((await this.providers.getAgentSessionIdentity())?.owner !== session.accountOwner) throw new SessionProviderMismatchError();
+            if (nativeSessionOwner(await this.providers.getAgentSessionIdentity()) !== session.accountOwner) throw new SessionProviderMismatchError();
           } : undefined,
           conversationKey: conversationKey(session),
           ...agentModelRequest(targetModel),

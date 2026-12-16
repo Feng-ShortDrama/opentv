@@ -48,7 +48,10 @@ function agentDestination(state: AppState, session?: AgentSession, implicitModel
 
 type SetupAction = Extract<ProviderSetupPendingAction, { kind: 'home-launch' | 'agent-message' }>;
 
-export type SetupLocation = { projectId: string; canvasId: string; sessionId?: string };
+export type SetupLocation = {
+  projectId: string; canvasId: string; sessionId?: string;
+  originScope?: string; originSessionId?: string;
+};
 
 function activeCanvasSession(state: AppState, projectId: string, canvasId: string) {
   const legacy = resolveLegacyCanvasId(state.projects.find(p => p.id === projectId)?.canvases);
@@ -62,6 +65,10 @@ export function setupSession(state: AppState, location?: SetupLocation) {
   const { projectId, canvasId, sessionId } = location;
   if (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId) return null;
   const live = activeCanvasSession(state, projectId, canvasId);
+  // The local session disappears on first sign-in. Only the explicit Continue
+  // action can start fresh, never an automatic replay or a retry after deletion.
+  if (!live && state.accountStatus?.signedIn && location.originScope === 'local' &&
+      sessionId === location.originSessionId) return;
   return live?.id === sessionId ? live : null;
 }
 

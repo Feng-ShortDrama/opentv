@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { buildLocalCliInvocation } from '../server/agents/runtime.ts';
+import { buildLocalCliInvocation, SessionProviderMismatchError } from '../server/agents/runtime.ts';
 import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
@@ -58,6 +58,49 @@ async function templateFixture(t: TestContext) {
     BUILTIN_WORKFLOW_TEMPLATES.find(template => template.id === id));
   return context;
 }
+
+test('OPEND-7254: signed-out native sessions and legacy drafts stay local across sign-in', async t => {
+  const { server, providers, projectId, canvasId, session, send } = await fixture(t);
+  const runtime = server.agentRuntime;
+  assert.equal(await providers.getAgentSessionIdentity(), undefined);
+  const draft = { content: 'private draft' };
+  session.messages.push({ id: 'local', role: 'user', content: 'private message', createdAt: session.createdAt });
+  await runtime.saveSession(session);
+  await runtime.updateSession(projectId, session.id, { localDraft: draft });
+  // An older installation wrote native conversations without an owner.
+  const legacy = { ...session, id: 'legacy', accountOwner: undefined, localDraft: draft };
+  await runtime.saveSession(legacy);
+  const cli = await runtime.createSession(projectId, { agentId: 'codex', canvasId });
+  const amr = path.join(process.env.HOME!, '.amr');
+  await mkdir(amr, { recursive: true });
+  const profile = { user: { id: 'A' }, controlKey: 'fixture', runtimeKey: 'fixture', apiUrl: 'https://mock.invalid' };
+  await writeFile(path.join(amr, 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
+  let unavailable = true;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [] }, { status: unavailable ? 503 : 200 }));
+  assert.equal(await runtime.getSession(projectId, session.id), null);
+  unavailable = false;
+  assert.ok(await providers.getAgentSessionIdentity());
+  assert.deepEqual((await runtime.listSessions(projectId, { canvasId })).map(s => s.id), [cli.id]);
+  for (const { id } of [session, legacy]) {
+    assert.equal(await runtime.getSession(projectId, id), null);
+    assert.equal((await server.app.request('/api/projects/' + projectId + '/agent/sessions/' + id)).status, 404);
+    assert.equal(await runtime.updateSession(projectId, id, { localDraft: null }), null);
+    assert.ok(!(await send({ content: 'private' }, id)).ok);
+    assert.equal(await runtime.deleteSession(projectId, id), false);
+    await assert.rejects(runtime.createSession(projectId, { id, canvasId }), SessionProviderMismatchError);
+  }
+  const signedIn = await runtime.createSession(projectId, { canvasId });
+  await rm(path.join(amr, 'config.json'));
+  assert.equal(await runtime.getSession(projectId, signedIn.id), null);
+  assert.ok(session.accountOwner);
+  for (const { id } of [session, legacy]) {
+    const local = await runtime.getSession(projectId, id);
+    assert.equal(local?.accountOwner, session.accountOwner);
+    assert.deepEqual(local?.localDraft, draft);
+    assert.deepEqual(local?.messages, session.messages);
+    assert.ok((await runtime.listSessions(projectId)).some(s => s.id === id));
+  }
+});
 
 test('OPEND-7254: signing out revokes a running turn and old cards stay with their original workspace', async t => {
   const { server, providers, projectId, canvasId, send } = await fixture(t);

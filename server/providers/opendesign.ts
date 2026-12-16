@@ -846,7 +846,8 @@ export async function getAgentSessionIdentity(options?: GetAccountStatusOptions)
   const control = nonEmptyString(profile?.controlKey);
   if (!profile || !control || profile.pendingLogin) return;
   const link = await withWorkflowAccount(options ?? {}, undefined, () => getAgentLinkProfile(options));
-  if (!link) return;
+  // A signed-in profile with an unverified workspace must not open offline history.
+  if (!link) throw new MissingProviderCredentialsError('OpenDesign workspace is unavailable.');
   const current = (await resolveActiveCredentials()).profile;
   if (current?.controlKey !== control || current.pendingLogin || current.runtimeKey !== profile?.runtimeKey) {
     throw new MissingProviderCredentialsError('OpenDesign sign-in changed.');
