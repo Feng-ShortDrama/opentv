@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { canonicalJson, canonicalJsonBytes } from '../server/signed-config/canonical.ts';
 import { desktopRuntimeConfig, RuntimeConfigStore } from '../server/signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
@@ -200,7 +200,9 @@ test('sidecar projects verified settings, blocks checkout, and switches a warm h
   assert.equal(result.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(await result.json(), { featureFlags: flags, notices: payload.notices, minAppVersion: '9.8.7' });
   for (const response of [
-    await studio.app.request('/api/billing/recharge', { method: 'POST' }),
+    await studio.app.request('/api/billing/recharge', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+    }),
     await studio.app.request('/api/billing/balance'),
   ]) {
     assert.equal(response.status, 503);
