@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { createServer } from '../server/index.ts';
+import { editorRenderSettings } from '../server/workflows/editor-render.ts';
 import type { AssetRef, CanvasNode, CanvasNodeData, ScriptShot } from '../shared/types.ts';
 
 const exec = promisify(execFile);
@@ -19,11 +21,30 @@ async function inspectMovie(file: string) {
   };
   const video = streams.find(s => s.codec_name === 'h264');
   assert.ok(video);
-  const subtitles = streams.some(s => s.codec_name === 'mov_text')
+  const hasTrack = streams.some(s => s.codec_name === 'mov_text');
+  const subtitles = hasTrack
     ? (await exec('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:s:0', '-f', 'srt', '-'])).stdout
     : '';
+  assert.equal(existsSync(file.replace(/\.mp4$/, '.srt')), hasTrack, 'SRT must match the MP4 subtitle track');
+  if (hasTrack) assert.ok(subtitles.trim(), 'Subtitle track must contain captions');
   return { width: video.width, height: video.height, fps: video.r_frame_rate, subtitles };
 }
+
+test('OPEND-7206: editor resolution scales square and non-widescreen formats unless dimensions are explicit', () => {
+  const editor = { nodeType: 'editor', label: 'Edit', status: 'idle' } as const;
+  for (const [aspectRatio, width, height] of [['1:1', 720, 720], ['4:3', 960, 720], ['3:4', 720, 960]] as const) {
+    const node = { ...editor, aspectRatio };
+    const size = (settings: Partial<CanvasNodeData>) => {
+      const output = editorRenderSettings({ ...node, ...settings }, '16:9');
+      return [output.width, output.height];
+    };
+    assert.deepEqual(size({ resolution: '720p' }), [width, height], aspectRatio);
+    for (const resolution of ['1080p', '2k', '4k']) {
+      assert.deepEqual(size({ resolution }), [width * 1.5, height * 1.5], aspectRatio);
+    }
+    assert.deepEqual(size({ resolution: '720p', width: 320, height: 240 }), [320, 240]);
+  }
+});
 
 test('OPEND-7206: card re-stitch preserves node output settings and timed captions', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-restitch-'));
@@ -100,6 +121,26 @@ test('OPEND-7206: card re-stitch preserves node output settings and timed captio
 
   await configure({});
   assert.deepEqual(await restitch({ subtitles: [] }), { width: 1920, height: 1080, fps: '24/1', subtitles: '' });
+
+  await configure({ aspectRatio: '4:3', resolution: '720p' });
+  assert.deepEqual(await restitch({ burnSubtitles: false }), {
+    width: 960, height: 720, fps: '24/1', subtitles: '',
+  });
+  const timeline = {
+    aspectRatio: '4:3', resolution: '720p', fps: 24,
+    clips: [{ track: 'video', assetPath: clipPaths[0], startSec: 0, durationSec: 2 }],
+    subtitles: [{ id: 'line', text: 'Timeline caption', startSec: 0, endSec: 1 }],
+  };
+  for (const [saved, request] of [[false, undefined], [false, false], [false, true], [true, false], [true, true]]) {
+    const output = await restitch({ timeline: { ...timeline, burnSubtitles: saved }, burnSubtitles: request });
+    assert.deepEqual([output.width, output.height], [960, 720]);
+    if (saved && request) assert.match(output.subtitles, /Timeline caption/);
+    else assert.equal(output.subtitles, '', `saved=${saved}, request=${request}`);
+  }
+
+  const manual = await restitch({ burnSubtitles: false, subtitles: [{ startSec: 0, endSec: 1, text: 'Manual' }] });
+  assert.match(manual.subtitles, /Manual/);
+  assert.doesNotMatch(manual.subtitles, /caption 1/);
 
   // With the script detached and all shot bindings cleared, an explicit request
   // for automatic captions must not fall back to scanning the whole canvas.

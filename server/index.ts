@@ -126,7 +126,7 @@ import {
 } from './tracking.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
-import { editorRenderSettings } from './workflows/editor-render.ts';
+import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -266,27 +266,6 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
     case 'auto':
     default:
       return { width: 1080, height: 1920 };
-  }
-}
-
-function dimensionsForTimeline(
-  aspectRatio: AspectRatio | undefined,
-  resolution: '720p' | '1080p' | undefined,
-): { width: number; height: number } {
-  const is1080 = resolution === '1080p';
-  switch (aspectRatio) {
-    case '16:9':
-      return is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
-    case '1:1':
-      return is1080 ? { width: 1080, height: 1080 } : { width: 720, height: 720 };
-    case '4:3':
-      return is1080 ? { width: 1440, height: 1080 } : { width: 960, height: 720 };
-    case '3:4':
-      return is1080 ? { width: 1080, height: 1440 } : { width: 720, height: 960 };
-    case '9:16':
-    case 'auto':
-    default:
-      return is1080 ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
   }
 }
 
@@ -1598,6 +1577,7 @@ export async function createServer(
       const absClips: StitchClipInput[] = [];
       let absAudios: StitchAudioInput[] = [];
       let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
+      const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
       let resolvedSrt = body.subtitlesSrt;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
 
@@ -1650,7 +1630,7 @@ export async function createServer(
           });
         }
 
-        if (timeline.subtitles?.length) {
+        if (useEditorCaptions && timeline.subtitles?.length) {
           subtitleCues = timeline.subtitles.map((s) => ({
             startSec: s.startSec,
             endSec: s.endSec,
@@ -1670,7 +1650,8 @@ export async function createServer(
         const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
         absAudios = explicitEmptyAudio ? [] : resolved.audioTracks;
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
-        if (resolvedSrt === undefined && subtitleCues === undefined && body.generateSrt !== false && resolved.shots.length) {
+        if (useEditorCaptions && body.generateSrt !== false
+          && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
           resolvedSrt = buildSrtFromShots(
             resolved.shots,
             absClips.map((c) => c.durationSec ?? 5),
@@ -1840,7 +1821,7 @@ export async function createServer(
       const effectiveAspectRatio = timeline?.aspectRatio ?? body.aspectRatio ?? editorSettings?.aspectRatio ?? project.aspectRatio;
       const effectiveResolution = timeline?.resolution ?? body.resolution;
       const dims = timeline || effectiveResolution
-        ? dimensionsForTimeline(effectiveAspectRatio, effectiveResolution ?? '720p')
+        ? editorDimensions(effectiveAspectRatio, effectiveResolution ?? '720p')
         : editorSettings && effectiveAspectRatio === editorSettings.aspectRatio
           ? editorSettings
           : dimensionsForAspectRatio(effectiveAspectRatio);
