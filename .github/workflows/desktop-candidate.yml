@@ -18,6 +18,11 @@ on:
         description: Build the Intel macOS x64 app and DMG (disable for faster QA builds)
         type: boolean
         default: true
+      enable_pricing:
+        description: Enable Pricing in the desktop candidate
+        type: boolean
+        required: false
+        default: false
       sign:
         description: Sign the macOS apps with Developer ID
         type: boolean
@@ -221,6 +226,8 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
       - name: Build application
+        env:
+          VITE_OPENTV_PRICING: ${{ inputs.enable_pricing }}
         run: npm --prefix desktop run build
       - name: Package AppImage
         if: runner.os == 'Linux'

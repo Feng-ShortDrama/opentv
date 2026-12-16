@@ -142,4 +142,58 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   await web.click('[data-testid="open-pricing-btn"]');
   await web.waitForSelector('[data-testid="settings-modal"]');
   assert.equal(new URL(web.url()).pathname, '/settings/account');
+
+  await page.bringToFront();
+  await page.reload();
+  await page.waitForSelector(pay);
+  const packs = [20, 40, 100, 200, 400];
+  assert.deepEqual(await page.$$eval('.tv-packs article h2', headings => headings.map(h => h.textContent)),
+    packs.map(amount => '$' + amount));
+  const submissions: unknown[] = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/billing/recharge') submissions.push(JSON.parse(req.postData()!));
+  });
+  async function checkSelection(selector: string, amount: number) {
+    const before = targets.length;
+    await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+    await page.click(selector);
+    await page.waitForFunction(() => document.documentElement.dataset.opened ===
+      'https://open-design.ai/cloud/login?intentId=test-intent');
+    assert.deepEqual(submissions.splice(0), [{ workspaceId: 'A', amountUsd: amount }]);
+    assert.deepEqual(targets.slice(before), ['/api-keys?workspaceId=A&billing=recharge&rechargeAmount=' + amount]);
+  }
+  async function enterAmount(value: string) {
+    await page.$eval('#tv-amount', input => (input as HTMLInputElement).select());
+    if (value) await page.type('#tv-amount', value);
+    else await page.keyboard.press('Backspace');
+  }
+  const beforeInvalid = targets.length;
+  for (const value of ['', '9', '-10', '10.5', '1e3', '1000x', '90071992547410']) {
+    await enterAmount(value);
+    assert.equal(await page.$eval('#tv-amount', input => input.getAttribute('aria-invalid')), String(!!value), value);
+    assert.ok(await page.$('.tv-custom .tv-pay:disabled'), value);
+    assert.ok(await page.$('.tv-sales[data-large="false"]'), value);
+    await page.keyboard.press('Enter');
+    await page.$eval('form.tv-custom', form => (form as HTMLFormElement).requestSubmit());
+  }
+  const salesBackground = () => page.$eval('.tv-sales', el => getComputedStyle(el).backgroundColor);
+  await enterAmount('999');
+  const normal = await salesBackground();
+  await enterAmount('1000');
+  assert.ok(await page.$('.tv-sales[data-large="true"]'));
+  assert.notEqual(await salesBackground(), normal);
+  await enterAmount('999');
+  assert.ok(await page.$('.tv-sales[data-large="false"]'));
+  assert.equal(await salesBackground(), normal);
+  assert.ok(await page.$('.tv-custom .tv-pay:not(:disabled)'));
+  assert.deepEqual(submissions, []);
+  assert.equal(targets.length, beforeInvalid);
+  for (const amount of [10, 123, 999, 1000, 3000]) {
+    await enterAmount(String(amount));
+    await checkSelection('.tv-custom .tv-pay', amount);
+  }
+  // Keep the custom amount populated to catch a preset accidentally submitting it.
+  for (const [index, amount] of packs.entries()) {
+    await checkSelection(`.tv-packs article:nth-child(${index + 1}) .tv-pay`, amount);
+  }
 });
