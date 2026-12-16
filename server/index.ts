@@ -1637,7 +1637,7 @@ export async function createServer(
           const error = hasExplicitClips
             ? '没有已连接的视频或画面片段，请先连接素材节点后再合成。'
             : '没有可合并的视频或画面片段，请先生成镜头。';
-          if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
+          if (submittedId) throw new Error(error);
           return Response.json({ error }, { status: 400 });
         }
 
