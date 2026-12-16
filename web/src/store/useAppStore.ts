@@ -3690,7 +3690,7 @@ function createAppStore(
       }
       void get().refreshProjectAssets(activeProjectId);
       if (!silentToast) {
-        get().pushToast(get().locale === 'zh-CN' ? 'FFmpeg 成片合成完成' : 'FFmpeg video stitch complete', 'success');
+        get().pushToast(get().locale === 'zh-CN' ? '成片合成完成' : 'Video export complete', 'success');
       }
       return res.asset;
     } catch (err) {
@@ -3702,7 +3702,10 @@ function createAppStore(
       if (detail?.code === 'node_validation_error' && detail.reason?.startsWith('media_input_')) {
         void get().refreshCanvasMediaHealth(activeProjectId, activeCanvasId);
       }
-      get().pushToast(err instanceof Error ? err.message : 'FFmpeg stitch failed', 'error');
+      get().pushToast(
+        err instanceof Error ? err.message : get().locale === 'zh-CN' ? '成片合成失败' : 'Video export failed',
+        'error',
+      );
       return undefined;
     }
   },

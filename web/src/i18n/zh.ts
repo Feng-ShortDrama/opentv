@@ -91,6 +91,7 @@ export const zh = {
     signedIn: '已登录',
     signOut: '退出登录',
     localKeys: '本地密钥',
+    connectModels: '连接模型',
     byokMode: '本地模式',
     copy: '复制',
     copied: '已复制',

@@ -544,12 +544,12 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 aria-label={jobsTitle}
               >
                 <Activity size={12} aria-hidden="true" />
-                <span className="otv-hide-label-md">
-                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
-                </span>
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
                 )}
+                <span className="otv-hide-label-md">
+                  {totalRunningCount > 0 ? t.workspace.runningJobs : jobsLabel}
+                </span>
               </Button>
             }
           />

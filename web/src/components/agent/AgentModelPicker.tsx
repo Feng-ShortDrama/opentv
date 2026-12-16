@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Info,
+  Loader2,
   Plug,
   RefreshCw,
   Search,
@@ -130,6 +131,9 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
   const localAgents = useAppStore((s) => s.localAgents);
   const { textModels: nativeTextModels } = useAgentTextModels('opentv-native', undefined, undefined, 'session');
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelsLoading = !modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle';
   const accountStatus = useAppStore((s) => s.accountStatus);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
@@ -494,18 +498,28 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     return saved;
   }, [isFavoritesTab, allAgents, favorites, query]);
 
-  const triggerPrimaryLabel =
-    selectedModelMeta?.label ??
-    (modelId && modelId !== 'default' ? modelId : activeAgent.label);
-  const triggerSecondaryLabel = activeReasoningMatched
-    ? formatReasoningLabel(activeReasoningMatched, isZh)
-    : modelId && modelId !== 'default'
-      ? compact && activeAgent.id === 'opentv-native'
-        ? ''
-        : agentShortBadge(activeAgent, isZh)
-      : isZh
-        ? '默认'
-        : 'Default';
+  const isNativeLoadingTrigger =
+    activeAgent.id === 'opentv-native' &&
+    modelsLoading &&
+    !selectedModelMeta &&
+    (!modelId || modelId === 'default');
+  const triggerPrimaryLabel = isNativeLoadingTrigger
+    ? isZh
+      ? '正在加载模型…'
+      : 'Loading models…'
+    : selectedModelMeta?.label ??
+      (modelId && modelId !== 'default' ? modelId : activeAgent.label);
+  const triggerSecondaryLabel = isNativeLoadingTrigger
+    ? ''
+    : activeReasoningMatched
+      ? formatReasoningLabel(activeReasoningMatched, isZh)
+      : modelId && modelId !== 'default'
+        ? compact && activeAgent.id === 'opentv-native'
+          ? ''
+          : agentShortBadge(activeAgent, isZh)
+        : isZh
+          ? '默认'
+          : 'Default';
   const triggerSecondaryTone = activeReasoningMatched ? 'reasoning' : activeAgent.id;
   const triggerTooltip = activeReasoningMatched
     ? `${activeAgent.label} · ${triggerPrimaryLabel} · ${formatReasoningLabel(activeReasoningMatched, isZh)}`
@@ -1035,6 +1049,39 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                 </div>
                               );
                             })}
+
+                            {!query && browsingAgent.id === 'opentv-native' && filteredItems.length === 0 && (
+                              <div className="otv-picker-unavailable">
+                                {modelsLoading ? (
+                                  <>
+                                    <Loader2 size={14} className="otv-spin" aria-hidden="true" />
+                                    <p className="otv-picker-muted">
+                                      {isZh ? '正在加载模型…' : 'Loading models…'}
+                                    </p>
+                                  </>
+                                ) : (
+                                  <>
+                                    <p className="otv-picker-muted">
+                                      {isZh
+                                        ? '暂无可用模型，请在设置中检查模型配置。'
+                                        : 'No models available. Check model settings.'}
+                                    </p>
+                                    <Button
+                                      variant="plain"
+                                      type="button"
+                                      className="otv-picker-empty-cta"
+                                      onClick={() => {
+                                        setOpen(false);
+                                        openModal('settings', 'models');
+                                      }}
+                                    >
+                                      <Plug size={12} />
+                                      <span>{isZh ? '前往设置配置' : 'Configure in Settings'}</span>
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            )}
 
                             {query && !showDefaultRow && filteredItems.length === 0 && (
                               <div className="otv-picker-unavailable">

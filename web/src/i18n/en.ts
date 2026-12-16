@@ -91,6 +91,7 @@ export const en = {
     signedIn: 'Signed in',
     signOut: 'Sign out',
     localKeys: 'BYOK',
+    connectModels: 'Connect models',
     byokMode: 'Local mode',
     copy: 'Copy',
     copied: 'Copied',

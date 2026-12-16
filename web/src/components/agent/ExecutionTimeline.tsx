@@ -53,6 +53,7 @@ import type {
 import {
   CANVAS_EDIT_DECLINED,
   describeAgentApproval,
+  formatAgentToolSummary,
   formatConsumerAgentError,
   hasStreamingChoiceCardFence,
   isReadOnlyAgentTool,
@@ -579,7 +580,7 @@ const ToolStepRow = React.memo<{
   const isOpen = hasDetail && expanded;
   const summary = msg.actionBlockReason
     ? actionBlockMessage(msg.actionBlockReason, isZh)
-    : ev.summary === CANVAS_EDIT_DECLINED ? localizeAgentToolLabel(ev.summary, isZh) : ev.summary;
+    : formatAgentToolSummary(ev, isZh);
   const localizedLabel = generationLabel(ev, msg.actionBlockReason, isZh) ?? localizeAgentToolLabel(ev.label || ev.tool, isZh);
   const fileOp = ev.fileOp ?? ev.files?.[0];
 
@@ -1311,11 +1312,6 @@ export const ApprovalCard = React.memo<ApprovalCardProps>(({
             ? copy.chargeWorkspace + approval.charge.workspace : copy.charge}</strong>}
           <p className="otv-approval-summary">
             {display.summary}
-            {!approval.charge && approval.target !== 'opentv_run_workflow' && approval.detail &&
-              approval.detail.length <= 160 &&
-              !display.summary.includes(approval.detail) && (
-                <> · <code>{approval.detail}</code></>
-              )}
           </p>
         </div>
       </div>

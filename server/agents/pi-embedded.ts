@@ -312,6 +312,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   const callbacks = turn.callbacks;
   const reasoningId = messageId + '-reasoning';
   let reasoning = '';
+  let needsSeparatorAfterTool = false;
   const report = (fn: () => void | Promise<void>) => {
     updates = updates.then(() => signal.aborted || updateError ? undefined : fn()).catch(error => {
       // Keep the event emitter synchronous, but do not lose persistence errors.
@@ -323,8 +324,15 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       const update = event.assistantMessageEvent;
       if (update.type !== 'text_delta' && update.type !== 'thinking_delta') return;
       if (update.type === 'text_delta') {
-        assistantMsg.content += update.delta;
-        report(() => callbacks.onMessageDelta(messageId, update.delta));
+        let delta = update.delta;
+        if (needsSeparatorAfterTool && delta) {
+          if (!/\s$/.test(assistantMsg.content) && !/^\s/.test(delta)) {
+            delta = `\n\n${delta}`;
+          }
+          needsSeparatorAfterTool = false;
+        }
+        assistantMsg.content += delta;
+        report(() => callbacks.onMessageDelta(messageId, delta));
       } else {
         reasoning += update.delta;
         report(() => callbacks.onReasoningDelta(reasoningId, update.delta));
@@ -363,6 +371,7 @@ async function executeTurn(turn: PiTurn): Promise<void> {
       const ev = { ...classified, callId: call.id, tool: call.name, startedAt: Date.now(),
         summary: call.error || call.resultSummary || classified.summary };
       if (event.type === 'tool_execution_start') {
+        if (assistantMsg.content.trim()) needsSeparatorAfterTool = true;
         report(() => callbacks.onStatus('tool', ev.label, call!.name));
         report(() => callbacks.onToolStarted({ ...ev, status: 'running' }));
       } else if (event.type === 'tool_execution_end') {

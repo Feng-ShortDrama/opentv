@@ -653,6 +653,10 @@ export const AgentPanel: React.FC = () => {
     }
   };
 
+  const modelsLoaded = useAppStore((s) => s.modelsLoaded);
+  const modelsStatus = useAppStore((s) => s.modelsStatus);
+  const modelsLoading = !modelsLoaded || modelsStatus === 'loading' || modelsStatus === 'idle';
+
   const latestCtxRef = useRef({
     activeProjectId,
     activeCanvasId,
@@ -679,6 +683,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    modelsLoading,
     isolated,
     isZh,
   });
@@ -708,6 +713,7 @@ export const AgentPanel: React.FC = () => {
     canUseModel: selection.canUseModel,
     signedIn,
     needsSelection,
+    modelsLoading,
     isolated,
     isZh,
   };
@@ -950,17 +956,21 @@ export const AgentPanel: React.FC = () => {
       if (!pending && ctx.activeSession && !ctx.currentModelId) {
         const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
         pushToast(
-          signIn
+          ctx.modelsLoading
             ? ctx.isZh
-              ? '请先登录 OpenDesign 账号。'
-              : 'Sign in to OpenDesign first.'
-            : ctx.needsSelection
+              ? '正在加载模型…'
+              : 'Loading models…'
+            : signIn
               ? ctx.isZh
-                ? '请先选择可用模型。'
-                : 'Select an available model first.'
-              : ctx.isZh
-                ? '暂无可用模型，请在设置中检查模型配置。'
-                : 'No models available. Check model settings.',
+                ? '请先登录 OpenDesign 账号。'
+                : 'Sign in to OpenDesign first.'
+              : ctx.needsSelection
+                ? ctx.isZh
+                  ? '请先选择可用模型。'
+                  : 'Select an available model first.'
+                : ctx.isZh
+                  ? '暂无可用模型，请在设置中检查模型配置。'
+                  : 'No models available. Check model settings.',
           'warning',
         );
         return false;
