@@ -2,6 +2,7 @@ node_modules
 dist/
 web/dist/
 desktop/dist/
+desktop/symbols/
 integrations/dsh/dist/
 desktop/.stage/
 desktop/release/

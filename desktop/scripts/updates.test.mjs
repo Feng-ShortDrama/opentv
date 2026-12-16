@@ -567,7 +567,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     const ipcRenderer = new EventEmitter();
     const sender = Object.assign(new EventEmitter(), {
-      mainFrame: {},
+      mainFrame: {}, getURL: () => 'http://localhost/',
       async executeJavaScript() { actions.push('save'); return true; },
       setWindowOpenHandler() {}, setVisualZoomLevelLimits() {},
       send(channel, value) { ipcRenderer.emit(channel, {}, value); },
@@ -593,6 +593,7 @@ describe('desktop update entry points', () => {
     const electron = {
       app: Object.assign(new EventEmitter(), {
         isPackaged: true,
+        getGPUInfo: async () => ({}), getGPUFeatureStatus: () => ({}),
         requestSingleInstanceLock() {
           assert.equal(paths.get('userData'), profile);
           assert.equal(paths.get('sessionData'), profile);
@@ -616,6 +617,7 @@ describe('desktop update entry points', () => {
         isDestroyed() { return false; }
         async loadURL() {}
       },
+      crashReporter: { start(options) { electron.crashOptions = options; } },
       autoUpdater: new EventEmitter(),
       Notification: class extends EventEmitter {
         static handleActivation(callback) { activate = callback; }
@@ -661,16 +663,19 @@ describe('desktop update entry points', () => {
         }),
       },
     };
-    for (const entry of ['preload', 'main']) {
+    const runtime = Object.assign(new EventEmitter(), { platform, versions: {}, env, argv: [] });
+    for (const entry of ['preload', 'observability', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
         loader: 'ts', format: 'cjs', platform: 'node',
         define: { 'import.meta.url': JSON.stringify(url.href), __OPENTV_TEST_BUILD__: 'false' },
       });
+      const module = {};
       runInNewContext(code, {
-        module: {}, require: id => mocks[id] ?? require(id), process: { platform, versions: {}, env, argv: [] }, URL,
+        module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout, setImmediate,
       });
+      mocks['./' + entry + '.ts'] = module.exports;
     }
     await new Promise(resolve => setImmediate(resolve));
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
@@ -678,12 +683,37 @@ describe('desktop update entry points', () => {
     t.after(() => electron.app.emit('will-quit'));
     return {
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      electron, logs: paths.get('logs'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
       native: electron.autoUpdater, get checks() { return checks; },
     };
   }
+
+  test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
+    const { electron, logs, handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    assert.equal(electron.crashOptions.productName, 'OpenDesign TV');
+    assert.equal(electron.crashOptions.uploadToServer, false);
+    const record = handlers.get('opentv:renderer-error');
+    const file = path.join(logs, 'renderer.log');
+    await record({ ...event, senderFrame: {} }, 'route_boundary', {});
+    const getURL = event.sender.getURL;
+    event.sender.getURL = () => 'https://example.invalid';
+    await record(event, 'window_error', {});
+    await bridge.exportDiagnostics();
+    event.sender.getURL = getURL;
+    await record(event, 'arbitrary', {});
+    await assert.rejects(readFile(file), { code: 'ENOENT' });
+    await bridge.rendererError('route_boundary', { name: 'TypeError', message: 'private' });
+    const log = await readFile(file, 'utf8');
+    assert.match(log, /route_boundary.*TypeError/);
+    assert.doesNotMatch(log, /private/);
+    electron.app.emit('child-process-gone', {}, { reason: 'crashed', type: 'GPU', exitCode: 9 });
+    const marker = JSON.parse(await readFile(path.join(logs, 'crash-marker.json'), 'utf8'));
+    assert.equal(marker.incidentId, electron.crashOptions.globalExtra['sentry[tags][incident_id]']);
+    assert.equal(marker.role, 'gpu');
+  });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
     for (const platform of ['darwin', 'win32', 'linux']) {
@@ -696,7 +726,8 @@ describe('desktop update entry points', () => {
       assert.equal(handler({ ...event, sender: {} }), undefined);
       assert.equal(handler({ ...event, senderFrame: {} }), undefined);
       if (platform === 'win32') {
-        assert.ok(!menu.some(item => item.label === 'Help'));
+        const help = menu.find(item => item.label === 'Help');
+        assert.deepEqual(Array.from(help.submenu, item => item.label), ['Export Diagnostics…', 'Open Logs Folder']);
       } else {
         const item = platform === 'darwin' ? menu[0].submenu[1] : menu.at(-1).submenu[0];
         if (platform === 'darwin') assert.equal(menu[0].submenu[0].role, 'about');

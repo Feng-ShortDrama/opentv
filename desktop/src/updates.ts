@@ -164,6 +164,7 @@ function restrictDownloads(updater: Updater, platform: NodeJS.Platform) {
 type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
 
 interface UpdateOptions {
+  logger?: Logger;
   notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
   candidate?: boolean;
@@ -183,7 +184,7 @@ interface UpdateOptions {
 
 export function createDesktopUpdates({
   packaged, candidate = false, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
-  showReady, nativeMacUpdater, report,
+  showReady, nativeMacUpdater, report, logger,
   platform = process.platform, env = process.env, signed = hasDeveloperId,
   load = async () => {
     const { autoUpdater } = (await import('electron-updater')).default;
@@ -248,6 +249,7 @@ export function createDesktopUpdates({
     try {
       if (!updater) {
         updater = await load();
+        if (logger) updater.logger = logger;
         updater.on('error', () => {});
         updater.autoInstallOnAppQuit = canInstall;
         if (canInstall) restrictDownloads(updater, platform);

@@ -11,7 +11,8 @@ import { isAllowedExternalUrl, isAllowedWebExternalUrl } from '../../shared/exte
 import { createDesktopUpdates, createShutdown } from './updates.ts';
 import { createUpdateTracking } from './updateTracking.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
-import { readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
+import { startDiagnostics } from './observability.ts';
+import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -33,11 +34,11 @@ const logs = platform === 'darwin'
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
 mkdirSync(crashDumps, { recursive: true });
-mkdirSync(logs, { recursive: true });
+try { mkdirSync(logs, { recursive: true }); } catch { /* Logging is best effort. */ }
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setPath('crashDumps', crashDumps);
-app.setPath('logs', logs);
+if (existsSync(logs)) app.setPath('logs', logs);
 
 // Electron 43 takes the macOS Keychain service and Linux password store name
 // from app.name during PostCreateMainMessageLoop, before ready.
@@ -65,7 +66,14 @@ if (!singleLock) {
 
 const appRoot = resolveAppRoot();
 const projectsDir = resolveProjectsDir();
-const sidecar = new DesktopSidecarManager({
+const diagnostics = startDiagnostics({
+  logs, crashDumps, dist: srcDir, channel: candidate ? 'candidate-' + API_ENV : 'stable',
+  config: resolveDesktopConfigPath({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env }),
+  zh: usesChinese, window: () => mainWindow, origin: () => sidecarAppUrl, stopping: () => shutdown.active,
+  archive: client => sidecar.archive(client),
+});
+const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
+  diagnostics: diagnostics.sidecar,
   appRoot,
   packaged: app.isPackaged,
   projectsDir,
@@ -504,7 +512,14 @@ function installMenu(): void {
       ],
     }] : []),
     // Windows uses a hidden title bar with an overlay. Settings exposes About & Updates.
-    ...(platform === 'linux' ? [{ label: zh ? '帮助' : 'Help', submenu: [checkItem] }] : []),
+    {
+      label: zh ? '帮助' : 'Help',
+      submenu: [
+        ...(platform === 'linux' ? [checkItem] : []),
+        { label: zh ? '导出诊断包…' : 'Export Diagnostics…', accelerator: 'CmdOrCtrl+Shift+D', click: () => void diagnostics.exportArchive() },
+        { label: zh ? '打开日志文件夹' : 'Open Logs Folder', click: () => void diagnostics.openLogs() },
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   menuUsesChinese = zh;
@@ -561,6 +576,7 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
   });
 
   await win.loadURL(started.appUrl);
+  diagnostics.logger.log('main', 'info', 'window_loaded');
   void drainPendingBundleImports();
 }
 
@@ -658,7 +674,14 @@ function createUpdates() {
 
   return createDesktopUpdates({
     // A release update would replace a candidate with a production-only app.
-    report: updateTracking?.report,
+    logger: diagnostics.logger.updater,
+    report(event) {
+      diagnostics.logger.log('updater', 'error_category' in event ? 'warn' : 'info', event.type, {
+        outcome: 'outcome' in event ? event.outcome : undefined,
+        category: 'error_category' in event ? event.error_category : undefined,
+      });
+      updateTracking?.report(event);
+    },
     packaged: app.isPackaged,
     candidate: Boolean(candidate),
     async notify(notice) {
@@ -760,14 +783,12 @@ function createUpdates() {
 void app.whenReady().then(async () => {
   app.setName('OpenDesign TV');
   updates = createUpdates();
+  diagnostics.ready();
   registerIpc();
   installMenu();
   await openMainWindow(startupPreferences);
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
-}).catch(error => {
-  dialog.showErrorBox('OpenDesign TV', usesChinese()
-    ? `无法启动 OpenDesign TV：${String(error)}`
-    : `Unable to start OpenDesign TV: ${String(error)}`);
-  app.quit();
+}).catch(async error => {
+  try { await diagnostics.startupFailed(error); } finally { app.quit(); }
 });

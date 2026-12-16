@@ -1,3 +1,5 @@
+import { sidecarArchive } from './diagnostics.ts';
+import type { DesktopLogger } from './logger.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -171,7 +173,19 @@ export async function waitForServerHealth(
   throw new Error(`OpenDesign TV backend did not become ready within ${Math.round(timeoutMs / 1000)}s.`);
 }
 
+interface SidecarDiagnostics {
+  logger: DesktopLogger;
+  message: (message: unknown) => void;
+  exited: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+
 export class DesktopSidecarManager {
+  private readonly diagnostics?: SidecarDiagnostics;
+
+  archive(client?: unknown) {
+    return sidecarArchive(this.child, client);
+  }
+
   readonly appRoot: string;
   readonly packaged: boolean;
   readonly projectsDir: string;
@@ -185,6 +199,7 @@ export class DesktopSidecarManager {
   private _appUrl = '';
 
   constructor(options: {
+    diagnostics?: SidecarDiagnostics;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -192,6 +207,7 @@ export class DesktopSidecarManager {
     appVersion?: string;
     isPackaged?: boolean;
   }) {
+    this.diagnostics = options.diagnostics;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -292,20 +308,22 @@ export class DesktopSidecarManager {
     });
     this.child = child;
 
-    child.stdout?.on('data', chunk => {
-      process.stderr.write(`[opentv-sidecar] ${chunk.toString('utf8')}`);
-    });
-    child.stderr?.on('data', chunk => {
-      process.stderr.write(`[opentv-sidecar:err] ${chunk.toString('utf8')}`);
-    });
+    const log = this.diagnostics?.logger;
+    log?.previous('sidecar');
+    log?.log('sidecar', 'info', 'spawn');
+    child.on('message', message => this.diagnostics?.message(message));
+    child.stdout?.on('data', chunk => log?.output('sidecar', 'info', chunk.toString('utf8')));
+    child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
 
     let spawnError: Error | undefined;
     child.on('error', error => {
       spawnError = error;
       if (this.child === child && !child.pid) this.child = null;
     });
-    child.on('exit', () => {
-      if (!this.stopping) {
+    child.on('exit', (code, signal) => {
+      log?.log('sidecar', 'info', 'exit', { code, signal, stopping: this.stopping });
+      if (this.child === child && !this.stopping) {
+        this.diagnostics?.exited(code, signal);
         this.exitedUnexpectedly = true;
       }
       if (this.child === child) {

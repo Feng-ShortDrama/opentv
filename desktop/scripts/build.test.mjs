@@ -193,3 +193,28 @@ test('signed app smoke prefers the Helper and calls runPiSmoke from a relocated 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /server imported.*mcp imported.*probe called/s);
   });
+
+test('external source maps and deterministic Debug IDs stay separate from installer inputs', async t => {
+  const { collectSymbols, debugId } = await import('./symbols.mjs');
+  const { parse } = await import('yaml');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-symbols-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dist = path.join(root, 'dist');
+  const symbols = path.join(root, 'symbols');
+  await mkdir(dist);
+  const bundle = path.join(dist, 'main.mjs');
+  await writeFile(bundle, 'const n=1;');
+  await writeFile(bundle + '.map', '{}');
+  const ids = await collectSymbols([dist], symbols);
+  const id = ids['main.mjs'];
+  assert.equal(id, debugId('main.mjs\0const n=1;'));
+  assert.match(id, /^[a-f0-9-]{14}4[a-f0-9-]{3}-[89ab]/);
+  assert.equal(JSON.parse(await readFile(path.join(symbols, 'main.mjs.map'))).debug_id, id);
+  assert.ok((await readFile(bundle, 'utf8')).endsWith('//# debugId=' + id + '\n'));
+  assert.equal(existsSync(bundle + '.map'), false);
+  const config = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
+  assert.ok(config.files.includes('!**/*.map'));
+  for (const from of ['.stage', '../web/dist']) {
+    assert.ok(config.extraResources.find(entry => entry.from === from).filter.includes('!**/*.map'));
+  }
+});

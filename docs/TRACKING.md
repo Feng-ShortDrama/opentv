@@ -362,3 +362,16 @@ OPENTV_TRACERT_ENV=test npm run dev
 ```
 
 打开 DevTools Network 过滤 `/t/events`（确认发往 `spmA: 9`、`environment: "test"`），确认返回 HTTP `200` 且 `results[].status === "accepted"`，再从数仓回读 `context.environment = 'test'`、`properties.product = 'opentv'` 与 `properties.utm_source` / `properties.od_utm_source` 的入库记录。
+
+## Electron 崩溃报告与本地诊断
+
+主进程在取得单实例锁后、创建窗口前启动 Crashpad。主进程、渲染器和 GPU 可生成本地转储，独立 Node sidecar 通过父子 IPC 发送异常摘要或退出状态。无法根据退出状态推断 sidecar 生成了原生转储。
+
+- 仅构建时读取公开的 `OPENTV_SENTRY_DSN`。无有效 HTTPS DSN、未打包、Test API、CI、自动化测试、环境强制禁用、损坏的配置、用户关闭遥测时均不发送。开关共用 OpenTvTracker 的授权判断。关闭时取消发送，清除该渠道的重试队列和匿名会话标识。
+- Sentry Envelope 使用 `opendesign-tv-desktop@版本号`，按 stable、candidate-test、candidate-prod 区分。异常仅含进程角色、固定原因、异常类型、已知构建文件名与行列、Debug ID、系统与壳版本、架构、诊断编号和最近 50 条结构化异常摘要。每次启动产生随机诊断编号。Release Health 使用随机安装标识和会话 UUID，下次启动确认上次正常退出、崩溃或异常中断。发送上限为每个进程每分钟 20 次，离线保留最近 20 条，最多 7 天。它们独立于 Tracert 事件。
+- 仅配置 DSN 时，Crashpad 保持本地模式。原始内存可能包含项目、账号和密钥。启用原生上传前须完成隐私审批、用户告知和 Sentry 服务端内存清除与符号化保留设置，启用 Electron Symbol Server。只有单独设置构建变量 `OPENTV_SENTRY_NATIVE_REPORTS=1` 并在启动时读取到明确保存的 telemetryEnabled=true 且满足授权条件才会直传。撤回授权后本次运行不再开启原生上传。
+- 桌面候选构建使用隐藏的 Web source map 和外置的壳与服务端 source map。构建后移出打包目录，按平台归档为 `desktop-symbols-*`，保留 14 天。正式版组装期间，只有 main 上非演练、非预发布且配置了 DSN、`SENTRY_ORG`、`SENTRY_PROJECT` 及机密 `SENTRY_AUTH_TOKEN` 时才上传。符号归档不得加入发布资产。
+
+通过「帮助 → 导出诊断包」或 Ctrl/Cmd+Shift+D 收集诊断。启动失败提示也提供入口。默认 ZIP 仅含脱敏日志、转储清单、GPU 和运行环境摘要，以及可用时由本地服务提供的白名单 JSON。仅在手动选择包含转储后附带最多 32 MiB 原始内存，含转储的压缩包只能私下交给支持人员。用 manifest.json 的 incidentId 搜索 Sentry 的 incident_id，再核对 crash-marker.json、logs/sidecar.previous.log 和 recent-events.json。服务不可用时 manifest.json 记录缺失原因。
+
+「帮助 → 打开日志文件夹」可查看 main、renderer、updater 和 sidecar 四路日志。每个文件最多 2 MiB，保留上次启动日志及两份 sidecar 滚动归档。日志级别由 `OPENTV_LOG_LEVEL` 控制，可选 debug、info（默认）、warn、error。原始进程输出只提取已知状态和错误分类，调试级别同样不保存自由文本。

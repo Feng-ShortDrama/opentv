@@ -3282,3 +3282,48 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     }
   });
 });
+
+it('desktop crash reports honor opt-out, retry offline, correlate symbols, and close the prior session', async t => {
+  const { createReporter, endpoints } = await import('../desktop/src/sentry.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-reporter-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let consent = true;
+  let online = false;
+  const bodies: string[] = [];
+  const dsn = 'https://public@example.invalid/prefix/12';
+  const transport: typeof fetch = async (url, init) => {
+    assert.equal(url, 'https://example.invalid/prefix/api/12/envelope/');
+    bodies.push(String(init?.body));
+    return new Response(null, { status: online ? 200 : 503 });
+  };
+  const opts = { dir, dsn, channel: 'stable', version: '1.2.3', allowed: () => consent,
+    ids: { 'main.mjs': 'debug-id' }, hasDump: () => false, transport };
+  assert.equal(endpoints('https://public:secret@example.invalid/1'), undefined);
+  const disabled = createReporter({ ...opts, dsn: '' });
+  disabled.sync();
+  disabled.capture('main', 'startup_failed', { name: 'Error', locations: [] }, 'ABCD-EFGH', true);
+  assert.equal(bodies.length, 0);
+  assert.equal(existsSync(path.join(dir, 'stable')), false);
+  const reporter = createReporter(opts);
+  reporter.sync();
+  reporter.capture('main', 'startup_failed', {
+    name: 'Error', locations: [{ file: 'main.mjs', line: 1, column: 2 }],
+  }, 'ABCD-EFGH', true);
+  await reporter.flush();
+  online = true;
+  const next = createReporter({ ...opts, version: '1.2.4' });
+  next.sync();
+  await next.flush();
+  const payloads = bodies.map(body => JSON.parse(body.split('\n')[2]));
+  const event = payloads.find(payload => payload.event_id);
+  assert.equal(event.release, 'opendesign-tv-desktop@1.2.3');
+  assert.equal(event.tags.incident_id, 'ABCD-EFGH');
+  assert.equal(event.debug_meta.images[0].debug_id, 'debug-id');
+  assert.equal(payloads.find(payload => payload.status === 'crashed').attrs.release, event.release);
+  consent = false;
+  next.sync();
+  const count = bodies.length;
+  next.capture('sidecar', 'startup_failed', { name: 'Error', locations: [] }, 'ABCD-EFGH', true);
+  assert.equal(bodies.length, count);
+  for (const name of ['outbox.json', 'session.json']) assert.equal(existsSync(path.join(dir, 'stable', name)), false);
+});

@@ -68,7 +68,7 @@ export default defineConfig({
   build: {
     outDir: path.resolve(rootDir, 'dist'),
     emptyOutDir: true,
-    sourcemap: false,
+    sourcemap: process.env.OPENTV_DESKTOP_SOURCEMAPS === '1' ? 'hidden' : false,
     rollupOptions: {
       output: {
         manualChunks(id) {

@@ -16,6 +16,7 @@ directories:
 
 files:
   - dist/**/*
+  - "!**/*.map"
   - package.json
 
 beforePack: scripts/check-media.cjs
@@ -31,6 +32,7 @@ extraResources:
     filter:
       - "**/*"
       - "!THIRD_PARTY_LICENSES"
+      - "!**/*.map"
     to: app-server
   - from: ../skills
     to: app-server/skills
@@ -38,6 +40,7 @@ extraResources:
     to: app-server/scripts/local-h3
   - from: ../web/dist
     to: app-server/web/dist
+    filter: ["**/*", "!**/*.map"]
   - from: ../examples
     to: app-server/examples
     filter:

@@ -30,6 +30,9 @@ export interface OpenTVDesktopBridge {
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
   checkForUpdates: () => Promise<void>;
+  exportDiagnostics: (client?: unknown) => Promise<void>;
+  openLogsDir: () => Promise<void>;
+  rendererError: (reason: unknown, fault: unknown) => Promise<void>;
   subscribeUpdateChecking: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'prod' | 'test') => Promise<void>;
   setLocale: (locale: UiLocale) => Promise<void>;
@@ -63,6 +66,9 @@ const bridge: OpenTVDesktopBridge = {
   insetLeft: platform === 'darwin' ? 76 : 0,
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
+  exportDiagnostics: client => ipcRenderer.invoke('opentv:export-diagnostics', client),
+  openLogsDir: () => ipcRenderer.invoke('opentv:open-logs-dir'),
+  rendererError: (reason, fault) => ipcRenderer.invoke('opentv:renderer-error', reason, fault),
   checkForUpdates: () => ipcRenderer.invoke('opentv:check-for-updates'),
   subscribeUpdateChecking(callback) {
     updateListeners.add(callback);

@@ -1,6 +1,6 @@
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
@@ -145,6 +145,11 @@ export function SettingsCenter() {
     setExportingDiagnostics(true);
     try {
       const snapshot = getClientDiagnosticsSnapshot({ locale, theme });
+      if (host.surface === 'desktop' && host.available(diagnostics)) {
+        const result = await host.invoke(diagnostics, 'export', { client: snapshot });
+        if (!result.ok) throw new Error('Export failed');
+        return;
+      }
       const { blob, filename } = await api.exportDiagnosticsZip(snapshot);
       const url = URL.createObjectURL(blob);
       try {
@@ -1371,8 +1376,8 @@ export function SettingsCenter() {
                           ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
                           : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
                         : isZh
-                          ? '分享匿名功能使用统计以帮助改进体验。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous feature usage to help improve OpenDesign TV. Your projects, prompts, keys, and media are never sent.'}
+                          ? '分享匿名功能使用统计及脱敏的桌面错误报告。你的项目、提示词、密钥和素材绝不会被发送。'
+                          : 'Share anonymous usage statistics and redacted desktop error reports. Your projects, prompts, keys, and media are never sent.'}
                   </div>
                 </div>
                 <Button

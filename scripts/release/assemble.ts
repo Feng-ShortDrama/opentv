@@ -44,7 +44,7 @@ export async function assemble(source: string, output: string, { tag, prerelease
   for (const artifact of readdirSync(source)) {
     if (artifact.startsWith('test-')) throw new Error('Cannot publish a test profile artifact');
     // Candidate runs also upload UI screenshots for layout review.
-    if (artifact.startsWith('ui-smoke-screenshots-')) continue;
+    if (artifact.startsWith('ui-smoke-screenshots-') || artifact.startsWith('desktop-symbols-')) continue;
     const dir = join(source, artifact);
     const files = new Set(readdirSync(dir));
     for (const name of files) {

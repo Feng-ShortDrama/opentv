@@ -797,6 +797,7 @@ async function handleJsonRpcMessage(
 export async function handleMcpHttp(
   req: Request,
   serverDeps: {
+    onFailure?: McpDeps['onFailure'];
     eventsShutdown?: AbortSignal;
     store: ProjectStore;
     canAccessProject?: McpDeps['canAccessProject'];
@@ -981,6 +982,7 @@ export async function handleMcpHttp(
   }
 
   const mcpDeps: McpDeps = {
+    onFailure: serverDeps.onFailure,
     projectStore: serverDeps.store,
     canAccessProject: serverDeps.canAccessProject,
     executor: serverDeps.executor,

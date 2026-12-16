@@ -594,6 +594,7 @@ export class WorkflowExecutor {
   private store: ProjectStore;
   private providers: ProviderGatewayLike;
   private tracker?: OpenTvTracker;
+  private readonly onFailure?: (error: unknown) => void;
   private jobs: Map<string, WorkflowJob> = new Map();
   private cancelledJobs: Set<string> = new Set();
   private abortControllers: Map<string, AbortController> = new Map();
@@ -608,7 +609,9 @@ export class WorkflowExecutor {
     providers: ProviderGatewayLike,
     retention: JobRetention = {},
     tracker?: OpenTvTracker,
+    onFailure?: (error: unknown) => void,
   ) {
+    this.onFailure = onFailure;
     this.retention = retention;
     this.store = store;
     this.providers = providers;
@@ -861,6 +864,7 @@ export class WorkflowExecutor {
     const stamped: WorkflowJob = { ...job, seq: ++this.jobSeq };
     if (stamped.finishedAt) this.retain(stamped.id);
     this.jobs.set(stamped.id, stamped);
+    if (stamped.status === 'error' && current?.status !== 'error') this.onFailure?.(stamped.error);
     emitEvent({
       type: 'job:progress',
       projectId: stamped.projectId,

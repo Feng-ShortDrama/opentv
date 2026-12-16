@@ -1,0 +1,229 @@
+import { app, crashReporter, dialog, ipcMain, shell, type BrowserWindow } from 'electron';
+import { writeFile } from 'node:fs/promises';
+import { mkdirSync, watchFile, unwatchFile } from 'node:fs';
+import path from 'node:path';
+import { OpenTvTracker } from '../../server/tracking.ts';
+import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../../shared/desktop-fault.ts';
+import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
+import { DesktopLogger } from './logger.ts';
+import { createReporter, endpoints, type Role } from './sentry.ts';
+import { readRecord } from './session-health.ts';
+
+declare const __OPENTV_SENTRY_DSN__: string;
+declare const __OPENTV_NATIVE_REPORTS__: boolean;
+
+type Marker = { incidentId: string; reason: string; role: Role; timestamp: string };
+function previousMarker(value: Marker | null): Marker | undefined {
+  if (!value || !/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(value.incidentId) ||
+      !/^[a-z_-]{1,40}$/.test(value.reason) || !Number.isFinite(Date.parse(value.timestamp)) ||
+      !['main', 'sidecar', 'renderer', 'gpu', 'child'].includes(value.role)) return;
+  return { incidentId: value.incidentId, reason: value.reason, role: value.role, timestamp: new Date(value.timestamp).toISOString() };
+}
+
+export function startDiagnostics(options: {
+  logs: string; crashDumps: string; config: string; dist: string; channel: string;
+  zh: () => boolean; window: () => BrowserWindow | null; origin: () => string | null;
+  archive: (client?: unknown) => Promise<Buffer | undefined>; stopping: () => boolean;
+}) {
+  const { logs, crashDumps, config, channel, zh } = options;
+  const logger = new DesktopLogger(logs);
+  const version = app.getVersion();
+  const id = incidentId();
+  const dsn = typeof __OPENTV_SENTRY_DSN__ === 'string' ? __OPENTV_SENTRY_DSN__ : '';
+  const ids = readRecord(path.join(options.dist, 'debug-ids.json')) ?? {};
+  const target = endpoints(dsn);
+  const gate = target && app.isPackaged && channel !== 'candidate-test'
+    ? new OpenTvTracker({ configFilePath: config }) : undefined;
+  // Raw memory needs a separately approved build and consent at launch.
+  // Enabling sharing later must never upload an earlier local-only dump.
+  let native = typeof __OPENTV_NATIVE_REPORTS__ !== 'undefined' && __OPENTV_NATIVE_REPORTS__
+    && gate?.isActive() && readRecord(config)?.settings?.telemetryEnabled === true ? target : undefined;
+  if (native) {
+    // Never point an uploading handler at the local-only or another channel's database.
+    const dir = path.join(crashDumps, 'upload-' + channel);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      app.setPath('crashDumps', dir);
+    } catch { native = undefined; }
+  }
+  let uploading = Boolean(native);
+  try {
+    crashReporter.start({
+      productName: 'OpenDesign TV', uploadToServer: uploading, compress: uploading, rateLimit: true,
+      ...(native && { submitURL: native.minidump }),
+      globalExtra: {
+        'sentry[release]': 'opendesign-tv-desktop@' + version, 'sentry[environment]': channel,
+        'sentry[tags][release_channel]': channel, 'sentry[tags][incident_id]': id,
+        'sentry[tags][host_platform]': process.platform, 'sentry[tags][host_arch]': process.arch,
+        'sentry[tags][shell_version]': version,
+      },
+    });
+  } catch { logger.log('main', 'warn', 'crashpad_unavailable'); }
+  const reporter = createReporter({
+    dsn, version, channel, dir: path.join(logs, 'sentry'), ids,
+    allowed: () => gate?.isActive() === true, hasDump: time => dumps(crashDumps).some(d => d.time >= time),
+  });
+  function refreshConsent() {
+    if (uploading && (!gate?.isActive() || readRecord(config)?.settings?.telemetryEnabled !== true)) {
+      try { crashReporter.setUploadToServer(false); uploading = false; }
+      catch { logger.log('main', 'error', 'crashpad_opt_out_failed'); }
+    }
+    reporter.sync();
+  }
+  refreshConsent();
+  if (gate) watchFile(config, { persistent: false, interval: 500 }, refreshConsent);
+  let marker = previousMarker(readRecord(path.join(logs, 'crash-marker.json')));
+  const last = readRecord(path.join(logs, 'session-state.json'));
+  if (!last?.active && marker?.incidentId !== last?.incidentId) marker = undefined;
+  if (last?.active && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(last.incidentId) && marker?.incidentId !== last.incidentId) {
+    marker = { incidentId: last.incidentId, role: 'main', reason: 'unclean_exit', timestamp: new Date().toISOString() };
+    logger.state('crash-marker.json', marker);
+  }
+  logger.state('session-state.json', { active: true, incidentId: id });
+  logger.log('main', 'info', 'launch', { version, channel, incidentId: id, previousUnclean: last?.active === true });
+  let gpu: ReturnType<typeof gpuSnapshot> | undefined;
+  let exporting = false;
+
+  function capture(role: Role, reason: string, error: unknown, fatal = true, code?: number | null) {
+    const fault = validatedFault(error, ids);
+    logger.log(role === 'renderer' || role === 'sidecar' ? role : 'main', 'error', reason, { role, code, ...fault, incidentId: id });
+    if (fatal || !marker || marker.incidentId !== id) {
+      marker = { incidentId: id, role, reason, timestamp: new Date().toISOString() };
+      logger.state('crash-marker.json', marker);
+    }
+    reporter.capture(role, reason, fault, id, fatal);
+  }
+
+  async function exportArchive(client?: unknown) {
+    if (exporting) return;
+    exporting = true;
+    const cn = zh();
+    try {
+      const incident = marker?.incidentId ?? id;
+      let includeMemory = false;
+      if (dumps(crashDumps).length) {
+        const choice = await dialog.showMessageBox({
+          type: 'info', message: cn ? '是否包含原始崩溃转储？' : 'Include raw crash dumps?',
+          detail: cn ? '转储可能含账号凭据和项目内容。仅通过私密渠道发送给支持人员。'
+            : 'Memory may contain credentials and project content. Share dumps only with support in private.',
+          buttons: cn ? ['仅脱敏信息', '包含转储', '取消'] : ['Redacted only', 'Include dumps', 'Cancel'],
+          defaultId: 0, cancelId: 2,
+        });
+        if (choice.response === 2) return;
+        includeMemory = choice.response === 1;
+      }
+      const result = await dialog.showSaveDialog({
+        defaultPath: 'OpenDesign-TV-' + incident + (includeMemory ? '-private' : '') + '.zip',
+        filters: [{ name: 'ZIP', extensions: ['zip'] }],
+      });
+      if (result.canceled || !result.filePath) return;
+      const sidecar = await options.archive(client).catch(() => undefined);
+      const data = await createDesktopArchive({ logs, crashDumps, includeMemory, incidentId: incident, version, channel, gpu, marker, sidecar });
+      await writeFile(result.filePath, data, { mode: 0o600 });
+    } catch {
+      dialog.showErrorBox('OpenDesign TV', cn ? '无法保存诊断包。' : 'Unable to save diagnostics.');
+    } finally { exporting = false; }
+  }
+
+  async function openLogs() {
+    if (await shell.openPath(logs).catch(() => 'failed')) {
+      dialog.showErrorBox('OpenDesign TV', zh() ? '无法打开日志文件夹。' : 'Unable to open the logs folder.');
+    }
+  }
+
+  async function recovery(startup: boolean) {
+    const cn = zh();
+    const result = await dialog.showMessageBox({
+      type: 'info', title: 'OpenDesign TV',
+      message: startup ? (cn ? '无法启动 OpenDesign TV' : 'Unable to start OpenDesign TV')
+        : (cn ? '应用进程意外退出' : 'An application process stopped unexpectedly'),
+      detail: (cn ? '诊断编号 ' : 'Incident ID ') + id,
+      buttons: cn ? ['关闭', '导出诊断包…', '打开日志文件夹'] : ['Close', 'Export Diagnostics…', 'Open Logs Folder'],
+      defaultId: 0, cancelId: 0,
+    });
+    if (result.response === 1) await exportArchive();
+    if (result.response === 2) await openLogs();
+  }
+
+  function uncaught(error: Error) {
+    if ((typeof error?.message === 'string' && error.message.includes('setTypeOfService EINVAL')) || (options.stopping() && error?.name === 'AbortError')) return;
+    process.removeListener('uncaughtException', uncaught);
+    setImmediate(() => { throw error; });
+    capture('main', 'uncaught_exception', faultSummary(error));
+  }
+  function rejection(error: unknown) {
+    if (options.stopping() && error instanceof Error && error.name === 'AbortError') return;
+    capture('main', 'unhandled_rejection', faultSummary(error), false);
+  }
+  process.on('uncaughtException', uncaught);
+  process.on('unhandledRejection', rejection);
+  app.on('render-process-gone', (_event, contents, details) => {
+    if (options.stopping() || details.reason === 'clean-exit') return;
+    capture('renderer', details.reason, null, true, details.exitCode);
+    if (contents === options.window()?.webContents) void recovery(false);
+  });
+  app.on('child-process-gone', (_event, details) => {
+    if (options.stopping() || details.reason === 'clean-exit') return;
+    capture(details.type === 'GPU' ? 'gpu' : 'child', details.reason, null, true, details.exitCode);
+  });
+  app.on('will-quit', () => {
+    process.removeListener('uncaughtException', uncaught);
+    process.removeListener('unhandledRejection', rejection);
+    if (gate) unwatchFile(config, refreshConsent);
+    reporter.end();
+    logger.state('session-state.json', { active: false, incidentId: id });
+    logger.log('main', 'info', 'quit');
+  });
+
+  function trusted(event: { sender: BrowserWindow['webContents']; senderFrame: unknown }) {
+    const win = options.window();
+    const url = options.origin();
+    if (!win || win.isDestroyed() || !url || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return false;
+    try { return new URL(event.sender.getURL()).origin === new URL(url).origin; } catch { return false; }
+  }
+
+  let lastError = 0;
+  let sidecarFault = false;
+  return {
+    logger, exportArchive, openLogs,
+    sidecar: {
+      logger,
+      message(message: unknown) {
+        const entry = message as { type: string; reason: string; fault: unknown; scope: string; category: string; status: number };
+        if (message === 'opentv:consent-changed') refreshConsent();
+        if (entry?.type === 'fault' && sidecarFaults.some(reason => reason === entry.reason)) {
+          sidecarFault = true;
+          capture('sidecar', entry.reason, entry.fault);
+        }
+        if (entry?.type === 'diagnostic' && /^[a-z_]{1,24}$/.test(entry.scope) && /^[a-z_]{1,32}$/.test(entry.category)) {
+          logger.log('sidecar', 'warn', entry.scope, { category: entry.category, status: Number(entry.status) });
+        }
+      },
+      exited(code: number | null, signal: NodeJS.Signals | null) {
+        if (!sidecarFault) capture('sidecar', signal ?? 'unexpected_exit', null, true, code);
+        sidecarFault = false;
+        if (options.window() && !options.stopping()) void recovery(false);
+      },
+    },
+    ready() {
+      ipcMain.handle('opentv:export-diagnostics', (event, client) => {
+        if (trusted(event)) return exportArchive(client);
+      });
+      ipcMain.handle('opentv:open-logs-dir', event => { if (trusted(event)) return openLogs(); });
+      ipcMain.handle('opentv:renderer-error', (event, reason, fault) => {
+        if (!trusted(event) || !rendererFaults.includes(reason) || Date.now() - lastError < 250) return;
+        lastError = Date.now();
+        capture('renderer', reason, fault, false);
+      });
+      void app.getGPUInfo('basic').catch(() => undefined).then(info => {
+        gpu = gpuSnapshot(app.getGPUFeatureStatus(), info);
+        logger.state('gpu-info.json', gpu);
+      }).catch(() => logger.log('main', 'warn', 'gpu_info_unavailable'));
+    },
+    async startupFailed(error: unknown) {
+      capture('main', 'startup_failed', faultSummary(error));
+      await Promise.race([reporter.flush(), new Promise(resolve => setTimeout(resolve, 3500).unref())]);
+      await recovery(true);
+    },
+  };
+}

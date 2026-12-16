@@ -353,7 +353,10 @@ export class RemakeService {
   private readonly runs = new Map<string, Run>();
   private readonly locks = new Map<string, Promise<unknown>>();
 
-  constructor(store: ProjectStore, providers: ProviderService, tracker?: OpenTvTracker) {
+  private readonly onFailure?: (error: unknown) => void;
+
+  constructor(store: ProjectStore, providers: ProviderService, tracker?: OpenTvTracker, onFailure?: (error: unknown) => void) {
+    this.onFailure = onFailure;
     this.store = store;
     this.providers = providers;
     this.tracker = tracker;
@@ -1163,7 +1166,10 @@ export class RemakeService {
         job.status = 'error';
         job.error = 'Could not save the project canvas. Retry after checking the project.';
         await this.save(r);
-      } finally { this.runs.delete(r.projectId); }
+      } finally {
+        this.runs.delete(r.projectId);
+        if (job.status === 'error') this.onFailure?.(job.error);
+      }
     }
   }
 

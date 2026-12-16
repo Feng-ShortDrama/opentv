@@ -1,3 +1,4 @@
+import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
 import { build } from 'esbuild';
 import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 await access('../web/dist/index.html');
-for (const dir of ['dist', '.stage']) {
+for (const dir of ['dist', '.stage', 'symbols']) {
   await rm(dir, { recursive: true, force: true });
 }
 
@@ -17,12 +18,20 @@ const candidate = apiEnv === 'test';
 const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod' }) } };
-const common = { platform: 'node', target: 'node22', bundle: true };
+const common = { sourcemap: 'external', platform: 'node', target: 'node22', bundle: true };
 for (const [name, format, ext] of [['main', 'esm', 'mjs'], ['preload', 'cjs', 'cjs']]) {
   await build({
     ...common,
-    ...(name === 'main' ? environment : {}),
-    define: { ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate) },
+    ...(name === 'main' ? {
+      ...environment,
+      // JSZip's CommonJS stream adapter imports Node builtins.
+      banner: { js: "import { createRequire as createMainRequire } from 'node:module'; const require = createMainRequire(import.meta.url);" },
+    } : {}),
+    define: {
+      ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+      __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
+      __OPENTV_SENTRY_DSN__: JSON.stringify(name === 'main' ? process.env.OPENTV_SENTRY_DSN?.trim() || '' : ''),
+    },
     entryPoints: [`src/${name}.ts`],
     outfile: `dist/${name}.${ext}`,
     format,
@@ -83,3 +92,6 @@ await copyFile(vela, target);
 await chmod(target, 0o755);
 
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
+
+const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');
+await writeFile('dist/debug-ids.json', JSON.stringify(ids));

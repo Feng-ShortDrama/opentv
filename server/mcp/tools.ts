@@ -147,6 +147,7 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  onFailure?: (error: unknown) => void;
   canAccessProject?: (id: string) => boolean;
   /** Host-owned scope for calls originating in an embedded agent turn. */
   conversationKey?: string;
@@ -3723,6 +3724,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
   const transport = deps.transport ?? 'stdio';
   const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
   if (!tool) {
+    deps.onFailure?.('Invalid tool');
     if (!deps.skipToolCallTracking) {
       deps.tracker?.trackToolCallFinished({
         toolName: name,
@@ -3783,6 +3785,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     const message = needsLogin(error)
       ? accountHint(deps)
       : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
+    deps.onFailure?.(error);
     deps.turn?.progress.recordToolFailure(name, message);
     if (!deps.skipToolCallTracking) {
       deps.tracker?.trackToolCallFinished({
