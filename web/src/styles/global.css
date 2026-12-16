@@ -1095,9 +1095,14 @@ select optgroup {
   grid-row: 1 / -1;
 }
 
-:root:not([data-theme='dark']) [data-slot='avatar'][data-variant='accent'] {
+[data-slot='avatar'][data-variant='accent'] {
   background: var(--od-brand-border);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--od-accent) 20%, transparent);
+}
+
+:root[data-theme='dark'] [data-slot='avatar'][data-variant='accent'] {
+  background: var(--od-brand-soft);
+  box-shadow: none;
 }
 
 /* Bring the two text lines together without shrinking either click target. */
