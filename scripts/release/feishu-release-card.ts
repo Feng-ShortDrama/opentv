@@ -113,8 +113,10 @@ export function buildCard(manifest: Manifest, synced: boolean, body: string | nu
   const title = `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
   const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
   const releaseUrl = `${releases}/tag/${tag}`;
-  const mirror = mirrorBase && /^https:\/\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(mirrorBase)
-    ? `${mirrorBase.replace(/\/$/, '')}/${test ? 'prerelease' : 'stable'}/${version}` : undefined;
+  const base = mirrorBase?.trim();
+  const mirror = base && /^https:\/\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(base)
+    ? `${base.replace(/\/$/, '')}/${test ? 'prerelease' : 'stable'}/${version}` : undefined;
+  if (base && !mirror) console.warn('Invalid OPENTV_MIRROR_URL. Omitting mirror links.');
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
   const buttons = platforms.flatMap(({ id, label }) => {

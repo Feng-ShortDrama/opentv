@@ -97,7 +97,9 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
 
 test('only the hosted, signed main production matrix can mint attestations', () => {
   const gate = validate.outputs.attest.slice(3, -2);
-  const allow = (override = {}, ref = 'refs/heads/main', signer = 'ssign', repo = 'nexu-io/opendesign-tv') =>
+  const allow = (override = {}, {
+    ref = 'refs/heads/main', signer = 'ssign', repo = 'nexu-io/opendesign-tv', ready = 'true',
+  } = {}) =>
     runInNewContext(gate, {
       github: { repository: repo, ref },
       inputs: {
@@ -105,12 +107,14 @@ test('only the hosted, signed main production matrix can mint attestations', () 
         mac_arm64_runner: 'macos-15', ...override,
       },
       vars: { WINDOWS_SIGNER: signer },
+      steps: { signing: { outputs: { ready } } },
     });
   assert.equal(allow(), 'true');
+  assert.equal(allow({}, { ready: '' }), 'false');
   assert.equal(allow({ mac_arm64_runner: 'macos-26' }), 'true');
-  assert.equal(allow({}, 'refs/heads/topic'), 'false');
-  assert.equal(allow({}, undefined, 'none'), 'false');
-  assert.equal(allow({}, undefined, undefined, 'fork/opendesign-tv'), 'false');
+  assert.equal(allow({}, { ref: 'refs/heads/topic' }), 'false');
+  assert.equal(allow({}, { signer: 'none' }), 'false');
+  assert.equal(allow({}, { repo: 'fork/opendesign-tv' }), 'false');
   for (const override of [
     { profile: 'test' }, { api_env: 'test' }, { sign: false }, { notarize: false }, { include_mac_x64: false },
     { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'blacksmith-6vcpu-macos-15' },
@@ -118,4 +122,12 @@ test('only the hosted, signed main production matrix can mint attestations', () 
   const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
   assert.match(verify.run, /certificate leaf\[subject\.OU\].*APPLE_TEAM_ID/);
   assert.match(verify.run, /identifier "io\.opentv\.desktop" and .*developer_id/);
+});
+
+test('candidate guide matches the default Apple silicon runner and signing requirements', () => {
+  const guide = readFileSync(new URL('../desktop/README.md', import.meta.url), 'utf8');
+  const runner = workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default;
+  assert.ok(guide.includes("Apple silicon builds default to GitHub's `" + runner + "`"));
+  const signed = guide.split('\n').find(line => line.startsWith('| true | false |'));
+  assert.ok(signed?.includes('`APPLE_TEAM_ID`'));
 });

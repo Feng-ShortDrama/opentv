@@ -310,6 +310,18 @@ test('overlong or missing updates point to the full release without empty bullet
   assert.equal(highlights(long), '**本次更新**\n- ' + '🎬'.repeat(59) + '…\n' + link);
 });
 
+test('notification mirrors accept surrounding whitespace and warn without revealing invalid values', t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const card = (base?: string) => buildCard(stableManifest, true, null, base);
+  assert.deepEqual(card('  ' + mirror + '/\n'), card(mirror));
+  assert.deepEqual(card('  '), card());
+  assert.equal(warn.mock.callCount(), 0);
+  assert.deepEqual(card('http://private.example.invalid'), card());
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(JSON.stringify(warn.mock.calls[0].arguments), /OPENTV_MIRROR_URL/);
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls[0].arguments), /private.example.invalid/);
+});
+
 test('Card 2.0 uses GitHub until synced and maps mirror channels independently', () => {
   const { release } = fixture();
   for (const prerelease of [true, false]) {

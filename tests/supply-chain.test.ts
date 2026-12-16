@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderTestInstaller } from '../scripts/release/r2.ts';
@@ -24,6 +24,15 @@ test('workflows use ephemeral checkout credentials and skip dependency lifecycle
         }
       }
     }
+  }
+});
+
+test('template staging and publication use the same Node 24 runtime', () => {
+  for (const file of ['deploy-templates-dev.yml', 'publish-template-catalog.yml']) {
+    const { jobs } = parse(read(workflows + file));
+    const job = jobs.stage ?? jobs['publish-bundles'];
+    const setup = job.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/setup-node@'));
+    assert.equal(String(setup.with['node-version']), '24', file);
   }
 });
 
@@ -90,6 +99,20 @@ test('CycloneDX inventory includes both npm locks and all verified media source 
   assert.throws(() => desktopSbom('.', lines.concat(lines).join('\n'), 'linux-x64'), /Unexpected media/);
 });
 
+test('SBOM generation rejects a stale desktop lockfile before attestation', async t => {
+  const { desktopSbom } = await import('../scripts/release/sbom.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-sbom-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'desktop'));
+  writeFileSync(join(dir, 'desktop/package.json'), JSON.stringify({ version: '1.2.3' }));
+  for (const [top, root] of [['1.2.2', '1.2.3'], ['1.2.3', '1.2.2']]) {
+    writeFileSync(join(dir, 'desktop/package-lock.json'), JSON.stringify({
+      version: top, packages: { '': { version: root } },
+    }));
+    assert.throws(() => desktopSbom(dir, '', 'darwin-arm64'), /Desktop version mismatch/);
+  }
+});
+
 test('a mismatched signature aborts installation without touching quarantine, even with URL overrides', {
   skip: process.platform === 'win32',
 }, t => {
@@ -99,7 +122,7 @@ test('a mismatched signature aborts installation without touching quarantine, ev
   const script = renderTestInstaller('ABCD123456');
   const mocks = `
     uname() { echo Darwin; }
-    curl() { :; }
+    curl() { echo "$*"; }
     osascript() { printf '0.1.3\\tOpenDesign-TV-0.1.3-mac-arm64.zip\\thttps://qa.example.invalid/test.zip\\t%064d\\n' 0; }
     shasum() { printf '%064d  archive\\n' 0; }
     ditto() { mkdir -p "$3/OpenDesign TV.app"; }
@@ -107,11 +130,15 @@ test('a mismatched signature aborts installation without touching quarantine, ev
     xattr() { echo 'unexpected quarantine removal'; }
   `;
   const result = spawnSync('bash', ['-s', '--', '--latest-url', 'https://qa.example.invalid/latest.json',
-    '--arch', 'arm64', '--install-dir', dir, '--no-launch'], {
+    '--mirror', '--arch', 'arm64', '--install-dir', dir, '--no-launch'], {
     input: mocks + script, encoding: 'utf8',
-    env: { PATH: process.env.PATH, TMPDIR: dir, APPLE_TEAM_ID: 'ZZZZ999999' },
+    env: {
+      PATH: process.env.PATH, TMPDIR: dir, APPLE_TEAM_ID: 'ZZZZ999999',
+      OPENTV_TEST_MIRROR_URL: 'https://mirror.example.invalid/test/',
+    },
   });
   assert.equal(result.status, 42, result.stderr);
+  assert.ok(result.stdout.includes('https://mirror.example.invalid/test/0.1.3/OpenDesign-TV-0.1.3-mac-arm64.zip'));
   assert.match(result.stdout, /identifier "io\.opentv\.desktop".*certificate leaf\[subject\.OU\] = "ABCD123456"/);
   assert.doesNotMatch(result.stdout, /ZZZZ999999|unexpected quarantine removal/);
   assert.deepEqual(readdirSync(dir), []);

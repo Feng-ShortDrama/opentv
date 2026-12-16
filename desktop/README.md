@@ -256,17 +256,18 @@ artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
-Select `macos-15` or `macos-26` in `mac_arm64_runner` to use GitHub-hosted
-runners. Both macOS 15 hosts share the same R2 keys and artifact names.
+Apple silicon builds default to GitHub's `macos-15`. For stable releases,
+keep this default or select `macos-26` in `mac_arm64_runner`. Only these
+GitHub-hosted runners qualify for public release attestations.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 
 For a single internal download, choose `profile=test` and `test_platform`
 (`windows`, `mac-arm64` or `linux`). Windows skips signing and approval.
-Mac requires signing and skips notarization. Intel is excluded. This choice
-is independent of `api_env`. A newer dispatch replaces the previous candidate
-on the same non-main branch, even when the platforms differ.
+Mac requires signing, including the `APPLE_TEAM_ID` secret, and skips
+notarization. Intel is excluded. This choice is independent of `api_env`.
+A newer dispatch replaces the previous candidate on the same non-main
+branch, even when the platforms differ.
 
 The following settings apply to the default `profile=release`. Stable releases
 require `include_mac_x64`, `sign` and `notarize` enabled. Both signing options
@@ -279,8 +280,12 @@ for internal testers.
 | `sign` | `notarize` | macOS package | Required Apple secrets |
 | --- | --- | --- | --- |
 | false | false | Unsigned | None |
-| true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD` |
-| true | true | Signed and notarized | Both signing secrets plus `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` |
+| true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID` |
+| true | true | Signed and notarized | All three signing secrets plus `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` |
+
+Set `APPLE_TEAM_ID` as a repository secret so signed test builds and
+test-channel sync can also read it outside a GitHub environment. The
+Team ID must contain exactly ten uppercase letters or digits.
 
 Requesting notarization without signing fails before any platform builds.
 Both signed modes use the hardened runtime and verify the Developer ID

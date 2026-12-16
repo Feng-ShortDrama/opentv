@@ -158,7 +158,7 @@ ARCHIVE_PATH="$WORK_DIR/$FILE_NAME"
 DOWNLOAD_URL="$PRIMARY_URL"
 
 if [[ "$USE_MIRROR" == "1" && "$MIRROR_ORIGIN" == https://* ]]; then
-  MIRROR_URL="$MIRROR_ORIGIN/$VERSION/$FILE_NAME"
+  MIRROR_URL="${MIRROR_ORIGIN%/}/$VERSION/$FILE_NAME"
   echo "==> Downloading OpenDesign TV v$VERSION ($ARCH) from internal mirror..."
   if ! curl --proto =https -fL --progress-bar "$MIRROR_URL" -o "$ARCHIVE_PATH"; then
     echo "Mirror download failed, falling back to $PRIMARY_URL..." >&2

@@ -9,14 +9,17 @@ interface LockedPackage {
 }
 
 function lock(path: string) {
-  return JSON.parse(readFileSync(path, 'utf8')) as { packages: Record<string, LockedPackage> };
+  return JSON.parse(readFileSync(path, 'utf8')) as { version: string; packages: Record<string, LockedPackage> };
 }
 
 // Build inputs, including dev tools and optional packages for other platforms.
 // Keep private registry URLs and local filesystem paths out of the document.
 export function desktopSbom(root: string, sources: string, platform: string) {
   const desktop = lock(join(root, 'desktop/package-lock.json'));
-  const version = desktop.packages[''].version;
+  const version: unknown = JSON.parse(readFileSync(join(root, 'desktop/package.json'), 'utf8')).version;
+  if (typeof version !== 'string' || !version || version !== desktop.version || version !== desktop.packages['']?.version) {
+    throw new Error('Desktop version mismatch between package.json and package-lock.json');
+  }
   const npm = new Map<string, LockedPackage>();
   for (const { packages } of [lock(join(root, 'package-lock.json')), desktop]) {
     for (const [path, pkg] of Object.entries(packages)) {

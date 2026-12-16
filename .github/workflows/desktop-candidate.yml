@@ -66,7 +66,8 @@ jobs:
       attest: >-
         ${{ github.repository == 'nexu-io/opendesign-tv' && github.ref == 'refs/heads/main' &&
             inputs.profile == 'release' && inputs.api_env == 'prod' &&
-            inputs.sign && inputs.notarize && inputs.include_mac_x64 && vars.WINDOWS_SIGNER == 'ssign' &&
+            inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
+            vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true' &&
             (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') && 'true' || 'false' }}
       matrix: ${{ steps.plan.outputs.matrix }}
       signing_ready: ${{ steps.signing.outputs.ready }}
