@@ -19,6 +19,7 @@ import type { LinkBilling } from './link-billing.ts';
 import type { NodeStylePresets } from './node-presets.ts';
 
 export * from './agent-types.ts';
+export * from './local-h3-types.ts';
 export type { NodeStylePresets };
 
 export type NodeType =
@@ -1115,47 +1116,6 @@ export interface ScultaBuildResult {
   durationMs: number;
   lintSummary?: string;
   stdout?: string;
-}
-
-export type LocalH3EngineKind = 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'cloud-fallback';
-
-export interface LocalH3HardwareInfo {
-  platform: 'darwin' | 'win32' | 'linux';
-  arch: string;
-  cpuModel?: string;
-  totalRamGb: number;
-  freeDiskGb: number;
-  gpuVendor: 'nvidia' | 'apple' | 'amd' | 'intel' | 'unknown';
-  gpuName?: string;
-  vramGb?: number;
-  appleSilicon: boolean;
-  computeCapability?: string;
-}
-
-export interface LocalH3ServiceInfo {
-  engine: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
-  running: boolean;
-  installed: boolean;
-  weightsReady?: boolean;
-  cachedGb?: number;
-  lowDisk?: boolean;
-  endpoint?: string;
-  binaryPath?: string;
-  detail?: string;
-}
-
-export interface LocalH3DoctorReport {
-  checkedAt: string;
-  hardware: LocalH3HardwareInfo;
-  services: LocalH3ServiceInfo[];
-  recommendedEngine: LocalH3EngineKind;
-  canRunLocally: boolean;
-  summary: string;
-  setupCommand: string;
-  startCommand: string;
-  cnSetupCommand: string;
-  activeEndpoint?: string;
-  activeEngine?: Exclude<LocalH3EngineKind, 'cloud-fallback'>;
 }
 
 export type ProjectArchiveMode = 'full' | 'lightweight';

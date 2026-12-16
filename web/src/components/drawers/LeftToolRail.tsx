@@ -12,6 +12,8 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useAppStore, type DrawerKind } from '@/store/useAppStore';
+import { trackUiClick } from '@/tracking/tracert';
+import { useElementViewed } from '@/tracking/useElementViewed';
 import { AddNodeDrawer } from './AddNodeDrawer';
 import { AllToolsDrawer } from './AllToolsDrawer';
 import { AssetLibraryDrawer } from './AssetLibraryDrawer';
@@ -32,12 +34,29 @@ export const LeftToolRail: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
 
+  useElementViewed(
+    Boolean(activeDrawer),
+    activeDrawer ? `canvas_left_rail:drawer:${activeDrawer}` : null,
+    'canvas_left_rail',
+    'drawer',
+    activeDrawer ? { option_value: activeDrawer } : undefined,
+  );
+
   const handleAddStage3D = () => {
+    const pid = useAppStore.getState().activeProjectId;
     const created = addNode('stage3d');
     if (created) {
+      trackUiClick('stage3d', 'add_stage3d', {
+        trigger: 'left_rail',
+        ...(pid ? { work_id: pid } : {}),
+      });
       requestFocusNode(created.id);
       pushToast(isZh ? '已添加 3D 场景' : '3D stage added', 'success');
     } else {
+      trackUiClick('stage3d', 'open_sculta', {
+        trigger: 'left_rail',
+        ...(pid ? { work_id: pid } : {}),
+      });
       openModal('sculta-3d');
     }
   };
@@ -66,7 +85,13 @@ export const LeftToolRail: React.FC = () => {
                   type="button"
                   variant="plain"
                   className={cn('otv-rail-btn', active && 'active')}
-                  onClick={() => toggleDrawer(item.id)}
+                  onClick={() => {
+                    trackUiClick('canvas_left_rail', 'toggle_drawer', {
+                      option_value: item.id,
+                      trigger: active ? 'close' : 'open',
+                    });
+                    toggleDrawer(item.id);
+                  }}
                   title={item.label}
                   aria-label={item.label}
                   aria-pressed={active}
@@ -103,7 +128,10 @@ export const LeftToolRail: React.FC = () => {
             title={isZh ? '设置' : 'Settings'}
             aria-label={isZh ? '设置' : 'Settings'}
             icon={<RiSettings3Line size={15} aria-hidden="true" />}
-            onClick={() => openModal('settings', 'general')}
+            onClick={() => {
+              trackUiClick('canvas_left_rail', 'open_settings');
+              openModal('settings', 'general');
+            }}
             data-testid="rail-settings-btn"
           />
           <IconButton
@@ -113,7 +141,10 @@ export const LeftToolRail: React.FC = () => {
             title={isZh ? '快捷键' : 'Shortcuts'}
             aria-label={isZh ? '快捷键' : 'Shortcuts'}
             icon={<RiKeyboardBoxLine size={15} aria-hidden="true" />}
-            onClick={() => openModal('shortcuts')}
+            onClick={() => {
+              trackUiClick('canvas_left_rail', 'open_shortcuts');
+              openModal('shortcuts');
+            }}
           />
           <IconButton
             type="button"
@@ -122,7 +153,10 @@ export const LeftToolRail: React.FC = () => {
             title={isZh ? '帮助' : 'Help'}
             aria-label={isZh ? '帮助' : 'Help'}
             icon={<RiQuestionLine size={15} aria-hidden="true" />}
-            onClick={() => openModal('help')}
+            onClick={() => {
+              trackUiClick('canvas_left_rail', 'open_help');
+              openModal('help');
+            }}
           />
         </div>
       </nav>
