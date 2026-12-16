@@ -193,13 +193,13 @@ const REFERRING_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const OPENTV_HOOK_ID_SET = /* @__PURE__ */ new Set<string>(OPENTV_HOOK_IDS);
-const OPENTV_TRACKING_PAGE_SET = new Set<string>(OPENTV_TRACKING_PAGES);
-const OPENTV_FEEDBACK_REASON_SET = new Set<string>(OPENTV_FEEDBACK_REASONS);
+const OPENTV_TRACKING_PAGE_SET = /* @__PURE__ */ new Set<string>(OPENTV_TRACKING_PAGES);
+const OPENTV_FEEDBACK_REASON_SET = /* @__PURE__ */ new Set<string>(OPENTV_FEEDBACK_REASONS);
 const STANDARD_WORK_ID_RE = /^(?:proj|linked)-[0-9a-f]{8}$/i;
 const HASHED_WORK_ID_RE = /^work_[0-9a-f]{16}$/i;
 const SAFE_MODEL_ID_RE = /^[a-z0-9][a-z0-9_.:/@-]{0,95}$/i;
 const SAFE_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_.:-]{0,95}$/i;
-const KNOWN_PROVIDER_IDS = new Set([
+const KNOWN_PROVIDER_IDS = /* @__PURE__ */ new Set([
   'opendesign-account',
   'opendesign',
   'atlascloud',
@@ -217,7 +217,7 @@ const KNOWN_PROVIDER_IDS = new Set([
   'volcengine-ark',
   'ark',
 ]);
-const KNOWN_MCP_HOST_IDS = new Set([
+const KNOWN_MCP_HOST_IDS = /* @__PURE__ */ new Set([
   'claude-code',
   'claude-desktop',
   'claude',
@@ -233,7 +233,7 @@ const KNOWN_MCP_HOST_IDS = new Set([
   'dsh',
   'hermes',
 ]);
-const KNOWN_AGENT_IDS = new Set([
+const KNOWN_AGENT_IDS = /* @__PURE__ */ new Set([
   'opentv-native',
   'builtin',
   'native',
@@ -305,7 +305,7 @@ const LEGACY_FEEDBACK_REASON_MAP: Readonly<Record<string, OpenTvFeedbackReason>>
   '其他': 'other',
   other: 'other',
 };
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const LOOPBACK_HOSTS = /* @__PURE__ */ new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_SPM_A_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
 const MAX_KEY_LENGTH = 128;
@@ -314,7 +314,7 @@ const MAX_OBJECT_KEYS = 128;
 const MAX_ARRAY_ITEMS = 50;
 const MAX_DEPTH = 4;
 
-const FORBIDDEN_PROPERTY_KEYS = new Set([
+const FORBIDDEN_PROPERTY_KEYS = /* @__PURE__ */ new Set([
   'prompt',
   'prompts',
   'systemprompt',

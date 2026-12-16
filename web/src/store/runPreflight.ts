@@ -8,6 +8,7 @@ import type { api } from '../api/client';
 
 // Load the checks together on the first run, before validating the active canvas.
 export { applyNodeOverrides, validateCanvasNodeInputs, workflowInputIssues } from '@shared/node-validation';
+export { classifyNodeError } from '../utils/monetization';
 export { reviewRow } from '@shared/run-review';
 export { needsProviderSetupForNode, needsProviderSetupForWorkflow, setupProvider } from '../utils/providerReadiness';
 
