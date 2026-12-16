@@ -301,7 +301,15 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
-                    <SidebarUsage balance={showWallet ? (wallet ? wallet.balanceCents / 100 : undefined) : accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
+                    <SidebarUsage
+                      balance={
+                        accountStatus?.signedIn
+                          ? showWallet && wallet
+                            ? wallet.balanceCents / 100
+                            : accountStatus.billing?.balanceUsd
+                          : undefined
+                      }
+                    />
                   </Button>
                 }
               />

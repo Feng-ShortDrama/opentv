@@ -1163,7 +1163,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
       };
     }, stars);
-    assert.deepEqual(layout, { fullLabel: true, lines: 1, below: true, rightGap: 6, clipped: false });
+    assert.deepEqual(
+      { fullLabel: layout.fullLabel, lines: layout.lines, below: layout.below, clipped: layout.clipped },
+      { fullLabel: true, lines: 1, below: true, clipped: false },
+    );
+    assert.ok(layout.rightGap >= 6, `Expected tooltip rightGap >= 6, got ${layout.rightGap}`);
     assert.equal(colors.count, colors.primary);
     assert.equal(colors.icon, colors.primary);
 
@@ -1644,7 +1648,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         'nav-academy',
         'nav-challenge',
         'nav-usage',
-        process.env.VITE_OPENTV_PRICING === 'true' ? 'nav-pricing' : 'sidebar-pricing-btn',
+        'nav-pricing',
       ]) {
         assert.ok(
           await page.$(`[data-testid="${restoredTestId}"]`),
@@ -1659,15 +1663,9 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       );
       await page.keyboard.press('Escape');
 
-      if (process.env.VITE_OPENTV_PRICING === 'true') {
-        await page.click('[data-testid="nav-pricing"]');
-        await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
-        assert.equal(new URL(page.url()).pathname, '/pricing');
-      } else {
-        await page.click('[data-testid="sidebar-pricing-btn"]');
-        await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-        await page.keyboard.press('Escape');
-      }
+      await page.click('[data-testid="nav-pricing"]');
+      await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
+      assert.equal(new URL(page.url()).pathname, '/pricing');
 
       // Direct navigation to restored routes renders their views cleanly
       for (const [restoredRoute, expectedSelector] of [

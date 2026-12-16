@@ -23,7 +23,7 @@ export const preview = import.meta.env.DEV && import.meta.env.MODE === 'pricing'
 declare const __OPENTV_MOUNTED__: boolean;
 const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 export function canOpenPricingPage(standalone: boolean, hostChrome = false) {
-  return !mounted && standalone && !hostChrome && (preview || import.meta.env.VITE_OPENTV_PRICING === 'true') && !isHostChromeMode();
+  return !mounted && standalone && !hostChrome && !isHostChromeMode();
 }
 export const usd = (value: number) => '$' + value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 type Wallet = {
