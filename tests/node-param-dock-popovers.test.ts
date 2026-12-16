@@ -542,7 +542,10 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
       await inspect('selected');
       if (type === 'image') {
         const before = await page.$eval('.otv-node-error-strip', strip => strip.clientHeight);
-        await page.$eval('.otv-node-error-strip span', span => { span.textContent = span.textContent!.repeat(3); });
+        await page.$eval('.otv-node-error-summary', span => { span.textContent = span.textContent!.repeat(3); });
+        assert.ok(await page.$eval('.otv-node-error-summary', span => span.scrollWidth > span.clientWidth));
+        assert.equal(await page.$eval('.otv-node-error-strip', strip => strip.clientHeight), before);
+        await page.$eval('.otv-node-error-strip', strip => { (strip as HTMLElement).style.minHeight = '72px'; });
         await page.waitForFunction(height => document.querySelector('.otv-node-error-strip')!.clientHeight > height, {}, before);
         await inspect('expanded error');
         await page.locator('.otv-bar-zoom-btn').click();
