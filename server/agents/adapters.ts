@@ -237,6 +237,8 @@ function buildToolEventFromClassified(
 // 1. CODEX ADAPTER (App-Server JSON-RPC + Exec JSON fallback)
 // ---------------------------------------------------------------------------
 
+const codexGraphTools = new Set(['opentv_batch_build_workflow', 'opentv_add_node', 'opentv_connect_nodes']);
+
 // Avoid merging an HTTP turn URL into a user's persistent stdio configuration.
 function codexMcpArgs(url: string | undefined, isPlan: boolean): string[] {
   if (!url || isPlan) return [];
@@ -399,6 +401,23 @@ async function runCodexAppServerTurn(
 
     const handleNotification = async (msg: any) => {
       const { method, params: p = {}, id } = msg;
+
+      // Codex asks for MCP consent via an empty form, separate from command/file approvals.
+      const meta = p?._meta;
+      if (
+        id !== undefined && method === 'mcpServer/elicitation/request' &&
+        opts.mcpUrl && !isPlan && opts.permissionMode === 'on-request' &&
+        p.serverName === 'opentv_session' && p.mode === 'form' &&
+        p.requestedSchema?.type === 'object' && !Object.keys(p.requestedSchema.properties ?? {}).length &&
+        meta?.codex_approval_kind === 'mcp_tool_call' &&
+        codexGraphTools.has(meta.tool_name)
+      ) {
+        const accepted = await opts.callbacks.onApprovalRequest(
+          'tool', '确认修改当前画布', previewText(meta.tool_params) ?? meta.tool_name, { tool: meta.tool_name },
+        );
+        sendRaw({ jsonrpc: '2.0', id, result: accepted ? { action: 'accept', content: {} } : { action: 'decline' } });
+        return;
+      }
 
       if (id !== undefined && (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval')) {
         const kind: AgentApproval['kind'] = method.includes('commandExecution') ? 'command' : 'file';
@@ -607,7 +626,10 @@ async function runCodexAppServerTurn(
           const ev: AgentToolEvent = {
             ...baseEv,
             status: ok ? 'completed' : 'failed',
-            summary: summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
+            summary: item.server === 'opentv_session' && codexGraphTools.has(item.tool) &&
+              item.error?.message === 'user rejected MCP tool call'
+              ? '画布修改未获批准。请重试并点击「确认执行」。'
+              : summarizeToolResult(baseEv.tool, rawResult, ok) ?? baseEv.summary,
             outputPreview: previewText(rawResult, 2400),
             finishedAt,
             durationMs: typeof item.durationMs === 'number' ? item.durationMs : Math.max(0, finishedAt - startedAt),

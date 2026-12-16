@@ -213,6 +213,56 @@ test('Studio sends the selected shot, local graph and prior user request to nati
     assert.doesNotMatch(actual, /Private native turn|First CLI turn|user_focus|workspace_context/);
     assert.match(actual, /Other canvas/);
   });
+
+  await t.test('Codex asks before canvas writes and reports how to retry a declined call', async () => {
+    // Replay the app-server approval form, including request id 0, before the MCP call completes.
+    await writeFile(path.join(project.rootDir, 'app-server'), `
+      const reply = data => console.log(JSON.stringify(data));
+      const tool = 'opentv_batch_build_workflow';
+      const params = {
+        serverName: 'opentv_session', mode: 'form', requestedSchema: { type: 'object', properties: {} },
+        _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: tool, tool_params: { nodes: [{ type: 'image' }] } },
+      };
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method, result, error } = JSON.parse(line);
+        if (method === 'turn/start') {
+          reply({ id, result: { turn: { id: 'turn' } } });
+          reply({ id: 1, method: 'mcpServer/elicitation/request', params: { ...params, serverName: 'other' } });
+        } else if (!method && id === 1 && error?.code === -32601) {
+          reply({ id: 0, method: 'mcpServer/elicitation/request', params });
+        } else if (!method) {
+          const accepted = result?.action === 'accept' && result.content != null;
+          const declined = result?.action === 'decline';
+          reply({ method: 'item/completed', params: { item: {
+            id: 'write', type: 'mcpToolCall', server: 'opentv_session', tool,
+            status: accepted ? 'completed' : 'failed',
+            error: accepted ? null : { message: declined ? 'user rejected MCP tool call' : 'invalid response' },
+          } } });
+          reply({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+        } else if (id != null) {
+          reply({ id, result: { thread: { id: 'thread' } } });
+        }
+      });
+    `);
+    for (const decision of ['approve', 'deny'] as const) {
+      const session = await agentRuntime.createSession(project.id, {
+        agentId: 'codex', mode: 'canvas-only', permissionMode: 'on-request',
+      });
+      const tools: string[] = [];
+      const unsubscribe = agentRuntime.subscribeSession(project.id, session.id, snapshot => {
+        const approval = snapshot.approvals?.[0];
+        if (!approval) return;
+        tools.push(approval.tool ?? '');
+        void agentRuntime.approveAction(project.id, session.id, approval.id, decision);
+      });
+      await agentRuntime.sendMessage(project.id, session.id, { content: 'Build a canvas' }).finally(unsubscribe);
+      assert.deepEqual(tools, ['opentv_batch_build_workflow']);
+      const saved = await agentRuntime.getSession(project.id, session.id);
+      const event = saved?.messages.find(m => m.role === 'tool')?.toolEvent;
+      assert.equal(event?.status, decision === 'approve' ? 'completed' : 'failed');
+      if (decision === 'deny') assert.match(event?.summary ?? '', /未获批准.*重试.*确认执行/);
+    }
+  });
 });
 
 test('a large short-drama selection keeps exact focus and marks the graph as partial', async () => {
