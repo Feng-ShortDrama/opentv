@@ -75,6 +75,7 @@ export function mediaType(req: Request) {
 
 // Match Hono's registered patterns, never user-supplied project IDs.
 const optionalBodies = new Set([
+  '/projects/:id/canvases/:cid/media-health', '/providers/:id/test',
   '/projects/:id/export', '/jobs/:jid/cancel', '/templates/refresh', '/account/logout',
   '/agents/:id/inspect', '/projects/:id/video-orders/:orderId/recover',
   '/projects/:id/canvases/:cid/nodes/:nid/takes/:index',
@@ -88,7 +89,18 @@ const multipartRoutes = new Set([
   'POST /remake/adapt/:analysisId/upload-cast',
 ]);
 
-function acceptsBody(req: Request, route: string) {
+export function hasEmptyBody(c: Context) {
+  const req = c.req.raw;
+  if (req.headers.has('transfer-encoding')) return false;
+  const length = req.headers.get('content-length');
+  if (length !== null) return length === '0';
+  // The Node adapter supplies a stream even for unframed HTTP/1 requests.
+  const incoming = (c.env as { incoming?: IncomingMessage } | undefined)?.incoming;
+  return incoming?.httpVersionMajor === 1 || req.body === null;
+}
+
+function acceptsBody(c: Context, route: string) {
+  const req = c.req.raw;
   const type = mediaType(req);
   if (type === 'multipart/form-data' && multipartRoutes.has(req.method + ' ' + route)) return true;
   if (req.method === 'POST' && route === '/projects/import') {
@@ -100,10 +112,7 @@ function acceptsBody(req: Request, route: string) {
       /^(?:image|audio|video|model)\/[\w.+-]+$/.test(type ?? '') || type === 'application/json';
   }
   if (type === undefined && (req.method === 'DELETE' || (req.method === 'POST' && optionalBodies.has(route)))) {
-    // Node can represent an empty DELETE as a stream without Content-Length.
-    const length = req.headers.get('content-length');
-    return !req.headers.has('transfer-encoding') &&
-      (length === '0' || (length === null && (req.body === null || req.method === 'DELETE')));
+    return hasEmptyBody(c);
   }
   return type === 'application/json';
 }
@@ -125,7 +134,7 @@ export function guardApiRequests(hosted: boolean, trustedOrigins?: readonly stri
     if (hosted && route.startsWith('/skills/')) {
       return c.json({ error: 'Forbidden in hosted mode' }, 403);
     }
-    if (!acceptsBody(c.req.raw, route)) return c.json({ error: 'Unsupported Content-Type' }, 415);
+    if (!acceptsBody(c, route)) return c.json({ error: 'Unsupported Content-Type' }, 415);
     return next();
   };
 }

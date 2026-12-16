@@ -1,4 +1,4 @@
-import { guardApiRequests, mediaType, peerSocket } from './request-guard.ts';
+import { guardApiRequests, hasEmptyBody, mediaType, peerSocket } from './request-guard.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -2516,7 +2516,7 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
       (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||

@@ -230,3 +230,20 @@ test('untyped DELETE bodies fail before dispatch for both fixed and chunked fram
     assert.equal(response.status, 415);
   }
 });
+
+test('media health and provider probes accept empty POSTs while sync routes still require JSON', async t => {
+  const { store, providers, url } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Empty requests' });
+  const probe = t.mock.method(providers, 'testProvider', async () => ({ ok: true, message: 'OK' }));
+  for (const prefix of ['/api', '/api/opentv']) {
+    const post = (route: string, init: RequestInit = {}) => fetch(url + prefix + route, { method: 'POST', ...init });
+    for (const route of ['/providers/test-provider/test', `/projects/${project.id}/canvases/${canvas.id}/media-health`]) {
+      assert.equal((await post(route)).status, 200, route);
+      assert.equal((await post(route, { body: '{}' })).status, 415, route);
+      assert.equal((await post(route, { headers: { origin: foreign } })).status, 403, route);
+    }
+    for (const route of ['/skills/sync', '/mcp/sync']) assert.equal((await post(route)).status, 415, route);
+  }
+  assert.equal(probe.mock.callCount(), 2);
+  for (const call of probe.mock.calls) assert.deepEqual(call.arguments, ['test-provider', {}]);
+});
