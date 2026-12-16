@@ -529,6 +529,32 @@ describe('OPEND-7239: media input preflight blocks empty and corrupt files befor
     assert.equal((await validateMediaFile(file, 'audio')).ok, true);
   });
 
+  it('counts rear-channel FLAC samples without requiring a mono downmix', async (t) => {
+    const { dir, ffmpeg, ffprobe } = await setupMediaTest(t);
+    assert.ok(ffprobe);
+    const file = path.join(dir, 'rear.flac');
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'anullsrc=cl=BL+BR:r=48000:d=0.5', file]);
+    assert.equal((await validateMediaFile(file, 'audio')).ok, true);
+    const { stdout } = await execFileAsync(ffprobe, ['-v', 'error', '-show_entries', 'packet=pos', '-of', 'json', file]);
+    const { packets } = JSON.parse(stdout) as { packets: Array<{ pos: string }> };
+    const startOfLastFrame = Number(packets.at(-1)?.pos);
+    const bytes = await readFile(file);
+    assert.ok(startOfLastFrame > 0 && startOfLastFrame < bytes.length);
+    await writeFile(file, bytes.subarray(0, startOfLastFrame));
+    assert.equal((await validateMediaFile(file, 'audio')).reason, 'corrupt');
+  });
+
+  it('recognizes JPEG-LS stuffed bits while still requiring the outer EOI', async (t) => {
+    const { dir, ffmpeg } = await setupMediaTest(t);
+    const file = path.join(dir, 'lossless.jpg');
+    await execFileAsync(ffmpeg, ['-f', 'lavfi', '-i', 'testsrc2=s=160x90', '-c:v', 'jpegls', '-frames:v', '1', file]);
+    assert.equal((await validateMediaFile(file, 'image')).ok, true);
+    const bytes = await readFile(file);
+    assert.equal(bytes.readUInt16BE(bytes.length - 2), 0xffd9);
+    await writeFile(file, bytes.subarray(0, -2));
+    assert.equal((await validateMediaFile(file, 'image')).reason, 'corrupt');
+  });
+
   it('reads the MP3 length after ID3 metadata larger than the header window', async (t) => {
     const { dir, ffmpeg } = await setupMediaTest(t);
     const file = path.join(dir, 'cover.mp3');

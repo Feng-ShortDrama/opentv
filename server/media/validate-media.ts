@@ -245,7 +245,7 @@ async function decodeWithFfmpeg(
     ? [
         '-v', 'level+warning', '-nostats', '-xerror', '-abort_on', 'empty_output_stream',
         '-err_detect', 'explode', '-threads', '2', '-filter_threads', '1', '-i', filePath,
-        '-map', '0:a:0', '-ac', '1', '-f', 's16le', 'pipe:1',
+        '-map', '0:a:0', '-af', 'pan=mono|c0=c0', '-f', 's16le', 'pipe:1',
       ]
     : [
         '-v', 'level+warning', '-nostats', '-progress', 'pipe:1', '-xerror', '-abort_on', 'empty_output_stream',
@@ -261,10 +261,7 @@ async function decodeWithFfmpeg(
       if (flacAudio) {
         const streamInfo = header.readBigUInt64BE(18);
         const samples = Number(streamInfo & 0xfffffffffn);
-        const decodedSamples = Math.floor(res.stdoutBytes / 2);
-        if (samples > 0 && (res.stdoutBytes % 2 !== 0 || decodedSamples !== samples)) {
-          return { ok: false };
-        }
+        if (samples > 0 && res.stdoutBytes !== samples * 2) return { ok: false };
       }
       return { ok: true };
     }
@@ -407,6 +404,7 @@ async function hasCompleteJpeg(
     const slice = await load(position);
     return slice.length > 0 ? slice[0] : undefined;
   };
+  let jpegLs = false;
   const scanEntropy = async (start: number): Promise<number | undefined> => {
     let position = start;
     while (position < size) {
@@ -423,7 +421,8 @@ async function hasCompleteJpeg(
         const next = await byteAt(after);
         if (next === undefined) return undefined;
         if (next !== 0xff) {
-          if (next === 0x00 || next === 0x01 || (next >= 0xd0 && next <= 0xd7)) {
+          const stuffed = jpegLs ? next < 0x80 : next === 0x00;
+          if (stuffed || next === 0x01 || (next >= 0xd0 && next <= 0xd7)) {
             position = after + 1;
             break;
           }
@@ -454,6 +453,7 @@ async function hasCompleteJpeg(
     if (hi === undefined || lo === undefined) return false;
     const segmentLength = (hi << 8) | lo;
     if (segmentLength < 2 || position + segmentLength > size) return false;
+    if (code === 0xf7) jpegLs = true;
     if (code === 0xda) {
       sawSos = true;
       position += segmentLength;
