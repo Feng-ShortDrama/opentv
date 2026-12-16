@@ -8,7 +8,7 @@
 
 ```sh
 gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref "$(git branch --show-current)" \
-  -f profile=test -f test_platform=windows -f api_env=test
+  -f profile=test -f test_platform=windows -f api_env=test -f enable_pricing=true
 ```
 
 在 Actions 运行页下载以 `test-` 开头的产物。Windows 测试包不签名、无需审批。Mac 测试包要求 `sign=true`，使用 Developer ID 签名，跳过公证。测试档忽略 `include_mac_x64`、`include_linux` 和 `notarize`。首次启动可能出现系统拦截提示，请参阅运行摘要。
@@ -34,7 +34,7 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
-桌面候选包默认开启 Pricing。正式发版前确认运行标题显示 `prod · Pricing on`。仅在需要关闭充值入口的候选包上使用 `-f enable_pricing=false`。这个开关在构建时生效，选错后需要重新打包。安装包冒烟测试会核对侧边栏入口，开启时还会打开 `/pricing`，不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
+桌面候选包默认开启 Pricing。正式发版前确认运行标题显示 `release · prod · Pricing on`。仅在需要关闭充值入口的候选包上使用 `-f enable_pricing=false`。这个开关在构建时生效，选错后需要重新打包。安装包冒烟测试会核对侧边栏入口，开启时还会打开 `/pricing`，不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
 
 用下面的命令找到刚触发的构建。核对 `headSha` 和运行链接，等 `conclusion` 为 `success`，复制该行的 `databaseId` 作为候选构建的 run ID。
 

@@ -1,5 +1,5 @@
 name: Desktop candidates
-run-name: Desktop candidates · ${{ inputs.api_env }} · Pricing ${{ inputs.enable_pricing && 'on' || 'off' }}
+run-name: Desktop candidates · ${{ inputs.profile }} · ${{ inputs.api_env }} · Pricing ${{ inputs.enable_pricing && 'on' || 'off' }}
 
 on:
   workflow_dispatch:
