@@ -259,15 +259,16 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
         : 368;
     const width = Math.min(baseWidth, vw - edgeMargin * 2);
 
-    const spaceAbove = rect.top - 12;
-    const spaceBelow = vh - rect.bottom - 12;
+    const gap = 8;
+    const spaceAbove = rect.top - gap - edgeMargin;
+    const spaceBelow = vh - rect.bottom - gap - edgeMargin;
+    const desiredHeight = 360;
     const openBelow =
       side === 'bottom'
-        ? spaceBelow >= 230 || spaceBelow >= spaceAbove
-        : spaceAbove < 230 && spaceBelow > spaceAbove;
+        ? spaceBelow >= desiredHeight || spaceBelow >= spaceAbove
+        : spaceAbove < desiredHeight && spaceBelow > spaceAbove;
     const availableHeight = openBelow ? spaceBelow : spaceAbove;
-    const desiredHeight = vh < 680 ? 316 : 360;
-    const height = Math.max(200, Math.min(desiredHeight, Math.floor(availableHeight)));
+    const height = Math.max(0, Math.min(desiredHeight, Math.floor(availableHeight)));
 
     let left: number;
     if (panelRect && width <= panelRect.width - 12) {
@@ -280,23 +281,14 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     if (left + width > vw - edgeMargin) left = vw - edgeMargin - width;
     if (left < edgeMargin) left = edgeMargin;
 
-    if (openBelow) {
-      setPopoverStyle({
-        position: 'fixed',
-        top: Math.round(rect.bottom + 6),
-        left: Math.round(left),
-        width: Math.round(width),
-        maxHeight: Math.round(height),
-      });
-    } else {
-      setPopoverStyle({
-        position: 'fixed',
-        bottom: Math.round(vh - rect.top + 8),
-        left: Math.round(left),
-        width: Math.round(width),
-        maxHeight: Math.round(height),
-      });
-    }
+    setPopoverStyle({
+      position: 'fixed',
+      ...(openBelow ? { top: Math.round(rect.bottom + gap) } : { bottom: Math.round(vh - rect.top + gap) }),
+      left: Math.round(left),
+      width: Math.round(width),
+      height: panelRect ? height : undefined,
+      maxHeight: height,
+    });
   }, [align, side, hasThinkingColumn]);
 
   const onOpenRef = useRef(onOpen);
@@ -307,17 +299,15 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
       setActiveTab(canonicalAgentId);
       setSearch('');
       onOpenRef.current?.();
-      if (discoveredCliAgents.length === 0) {
-        void refreshAgents();
-      }
-      requestAnimationFrame(() => {
+      const frame = requestAnimationFrame(() => {
         searchInputRef.current?.focus();
         popoverRef.current
           ?.querySelector('.otv-picker-model-row[data-active="true"]')
           ?.scrollIntoView({ block: 'nearest' });
       });
+      return () => cancelAnimationFrame(frame);
     }
-  }, [open, canonicalAgentId, discoveredCliAgents.length, refreshAgents]);
+  }, [open, canonicalAgentId]);
 
   useEffect(() => {
     if (!open) {

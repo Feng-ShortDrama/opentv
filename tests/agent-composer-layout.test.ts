@@ -23,6 +23,10 @@ function resolveChromePath(): string | null {
 }
 
 const MOCK_AGENTS = [
+  {
+    id: 'codex', label: 'Codex', bin: 'codex', installed: true, models: ['gpt-6.2-sol'],
+    modelItems: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol Developer Extended Preview', reasoning: ['medium'] }],
+  },
   { id: 'agy', label: 'Antigravity', bin: 'agy', installed: true, models: ['gemini-3.1-pro-preview'] },
   { id: 'claude', label: 'Claude Code', bin: 'claude', installed: true, models: ['claude-sonnet-4-6'] },
   { id: 'dsh', label: 'DeepSeek Harness', bin: 'dsh', installed: true, models: ['deepseek-r1'] },
@@ -177,6 +181,51 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
           Math.abs(narrowSnap.sendBtn.width - wideSnap.sendBtn.width) <= 0.5,
           `[${locale}] Send width shifted across viewports`,
         );
+
+        if (locale === 'zh-CN') {
+          await page.setViewport({ width: 1280, height: 800 });
+          const trigger = '[data-testid="agent-composer-model-picker"]';
+          await page.click(trigger);
+          await page.locator('[data-picker-agent="codex"]').click();
+          await page.locator('[data-picker-model="gpt-6.2-sol"]').click();
+          await page.locator('[data-picker-thinking="medium"]').click();
+          await page.waitForSelector(`${trigger}[data-reasoning="medium"]:enabled`);
+          const longModel = await measure();
+          assertClean(longModel, 'OPEND-7280 long model');
+          assert.equal(longModel.pickerBtn.top, longModel.settingsBtn.top);
+          assert.ok(await page.$eval(trigger, button => {
+            const label = button.querySelector('.otv-picker-model-name')!;
+            const arrow = button.querySelector('.otv-picker-chevron')!.getBoundingClientRect();
+            return label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis' &&
+              arrow.right <= button.getBoundingClientRect().right && button.scrollWidth <= button.clientWidth;
+          }), 'Only the name should truncate, keeping the badge and chevron inside the model button');
+
+          const menu = '.otv-composer-settings-popover';
+          await page.click('.otv-composer-settings-btn');
+          await page.locator(`${menu} [data-composer-mode="plan"]`).click();
+          await page.waitForSelector('.otv-agent-composer-box[data-composer-mode="plan"]');
+          for (const [width, height] of [[1280, 800], [1024, 400]]) {
+            await page.setViewport({ width, height });
+            await page.waitForFunction(selector => {
+              const popup = document.querySelector(selector)?.getBoundingClientRect();
+              const button = document.querySelector('.otv-composer-settings-btn')!.getBoundingClientRect();
+              return popup && popup.top >= 0 && popup.bottom < button.top && popup.right <= innerWidth &&
+                popup.left >= 0 && popup.height > 0 && document.elementFromPoint(popup.left + 15, popup.top + 15)?.closest(selector);
+            }, { timeout: 3000 }, menu);
+          }
+          await page.click(trigger);
+          await page.waitForSelector('.otv-picker-popover input:focus');
+          await page.waitForSelector(menu, { hidden: true });
+          await page.keyboard.press('Escape');
+          await page.locator('.otv-mode-status-chip').click();
+          await page.locator(`${menu} [data-composer-mode="auto"]`).click();
+          await page.waitForSelector('.otv-agent-composer-box[data-composer-mode="auto"]');
+          await page.waitForFunction(selector => {
+            const popup = document.querySelector(selector)?.getBoundingClientRect();
+            const composer = document.querySelector('.otv-agent-composer')!.getBoundingClientRect();
+            return popup && popup.left >= composer.left && popup.top >= 0 && popup.bottom <= composer.top;
+          }, { timeout: 3000 }, menu);
+        }
 
         assert.deepEqual(pageErrors, [], `[${locale}] Expected zero page errors`);
         await page.close();
