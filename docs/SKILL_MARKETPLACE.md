@@ -41,7 +41,7 @@ The [Publish skill catalog workflow](../.github/workflows/publish-skill-catalog.
 
 ### Preview and approve
 
-1. Check the catalog locally. The validator checks every `mcpTools` entry against the server registry, curated models, package files and hashes. The publisher constructs the manifest in memory and lists every key and SHA-256 in `objectSha256`.
+1. Check the catalog locally. The validator checks every `mcpTools` entry against the server registry, curated models, package files, MIME types and hashes. The publisher builds the manifest in memory and lists every key and SHA-256 in `objectSha256`. The digest `objectListSha256` covers that map as compact UTF-8 JSON in publication order, without a trailing newline.
 
    ```bash
    npm run skills:check
@@ -54,23 +54,26 @@ The [Publish skill catalog workflow](../.github/workflows/publish-skill-catalog.
    gh workflow run publish-skill-catalog.yml --ref main -f dry_run=true
    ```
 
-3. Review the commit, catalog version, skill count and object hashes in the run summary. Obtain explicit owner approval and any required company approvals for that commit. If `main` changes, preview and approve the new commit before publishing.
+3. Review the catalog version, skill count and object hashes in the run summary. Record both the full `approved_sha` and the object list SHA-256 in the approval request. Obtain explicit owner approval and any required company approvals. If `main` changes, preview and approve the new commit before publishing.
 
 ### Publish and verify
 
-Only after approval, run the same workflow with `dry_run=false`.
+Only after approval, use the exact 40-character lowercase SHA from that preview. Before checkout or credential selection, the workflow rejects a missing or malformed `approved_sha` or one that differs from the dispatch commit. The SHA check binds the run to the supplied commit. The operator remains responsible for obtaining approval.
 
 ```bash
-gh workflow run publish-skill-catalog.yml --ref main -f dry_run=false
+gh workflow run publish-skill-catalog.yml --ref main -f dry_run=false \
+  -f approved_sha='<full SHA from the approved preview>'
 ```
 
-Only the publish step receives secrets `CLOUDFLARE_R2_RELEASES_AK` and `CLOUDFLARE_R2_RELEASES_SK`. It uses repository variables `CLOUDFLARE_R2_RELEASES_URL` (R2 S3 endpoint), `CLOUDFLARE_R2_RELEASES_BUCKET` (must equal `open-design-releases`) and `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN` (must equal `https://releases.open-design.ai`).
+The publish step prefers `CLOUDFLARE_R2_SKILLS_AK` and `CLOUDFLARE_R2_SKILLS_SK`. Restrict this pair to writes under `open-tv/skills/`. A partial pair stops the job. If both are absent, the workflow warns in the job summary and falls back to the broader desktop release credentials `CLOUDFLARE_R2_RELEASES_AK` and `CLOUDFLARE_R2_RELEASES_SK`. A failed request with dedicated credentials never retries with shared credentials.
 
-The [publisher](../scripts/publish-skills-r2.ts) checks remote `main` before uploading and again before updating the pointer. It writes in this order and requires HTTP 200 and a matching SHA-256 on each public readback.
+The destination uses repository variables `CLOUDFLARE_R2_RELEASES_URL` (R2 S3 endpoint), `CLOUDFLARE_R2_RELEASES_BUCKET` (must equal `open-design-releases`) and `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN` (must equal `https://releases.open-design.ai`).
+
+The [publisher](../scripts/publish-skills-r2.ts) checks remote `main` before uploading and again before updating the pointer. It writes in this order and requires HTTP 200, the expected MIME type and a matching SHA-256 on each public readback.
 
 1. `open-tv/skills/objects/<sha256>` stores each distinct file once.
 2. `open-tv/skills/snapshots/<full-commit-sha>/catalog.json` stores the immutable manifest. Existing files and snapshots are reused only after verification.
-3. `open-tv/skills/main/catalog.json` serves the same manifest with cache revalidation. Compare its hash in the successful run summary with the approved preview.
+3. `open-tv/skills/main/catalog.json` serves the same manifest with cache revalidation. Compare the commit and object list SHA-256 in the successful run summary with the approved preview.
 
 ### Roll back
 

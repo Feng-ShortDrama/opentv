@@ -7,6 +7,10 @@ on:
         description: Preview keys and SHA-256 only. Disable only after publication approval.
         type: boolean
         default: true
+      approved_sha:
+        description: Full 40-character commit SHA from the approved dry run. Required for live publication.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -27,6 +31,17 @@ jobs:
       - name: Require the exact main branch
         run: test "$GITHUB_REF" = refs/heads/main
 
+      - name: Require the approved preview commit before checkout
+        if: github.event.inputs.dry_run == 'false'
+        env:
+          APPROVED_SHA: ${{ inputs.approved_sha }}
+        shell: bash
+        run: |
+          if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ || "$APPROVED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::approved_sha must match this main commit. Preview and approve the current head first."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -43,14 +58,30 @@ jobs:
         if: github.event.inputs.dry_run != 'false'
         run: npm run --silent skills:publish:r2 -- --channel main --dry-run > "$RUNNER_TEMP/skills.json"
 
+      - name: Check the dedicated R2 credential pair
+        if: github.event.inputs.dry_run == 'false'
+        env:
+          HAS_SKILLS_AK: ${{ secrets.CLOUDFLARE_R2_SKILLS_AK != '' }}
+          HAS_SKILLS_SK: ${{ secrets.CLOUDFLARE_R2_SKILLS_SK != '' }}
+        run: |
+          if [ "$HAS_SKILLS_AK" != "$HAS_SKILLS_SK" ]; then
+            echo "::error::Incomplete skill catalog credentials. Configure both dedicated secrets."
+            exit 1
+          fi
+          if [ "$HAS_SKILLS_AK" = false ]; then
+            warning='Dedicated skill credentials are absent. Falling back to shared desktop release credentials with broader R2 access.'
+            echo "::warning::$warning"
+            echo "**Warning** $warning" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Publish and verify public readback
         if: github.event.inputs.dry_run == 'false'
         env:
           OPENTV_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           OPENTV_R2_ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
           RELEASES_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_SKILLS_AK || secrets.CLOUDFLARE_R2_RELEASES_AK }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SKILLS_SK || secrets.CLOUDFLARE_R2_RELEASES_SK }}
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
         run: |
           test "$OPENTV_R2_BUCKET" = open-design-releases
@@ -63,8 +94,10 @@ jobs:
         shell: bash
         run: |
           jq -er '
-            "## Skill catalog — " + (if .dryRun then "dry run" else "verified HTTP 200 and SHA-256" end),
-            "Commit `\(.commit)` · version `\(.catalogVersion)` · \(.skillCount) skills · \(.objectSha256 | length) objects",
+            "## Skill catalog — " + (if .dryRun then "dry run" else "verified HTTP 200, MIME and SHA-256" end),
+            "Version `\(.catalogVersion)` · \(.skillCount) skills · \(.objectSha256 | length) objects",
+            "", "Commit for `approved_sha` · `\(.commit)`",
+            "", "Object list SHA-256 · `\(.objectListSha256)`",
             "", .pointerUrl, "",
             "| Object key | SHA-256 |", "| --- | --- |",
             (.objectSha256 | to_entries[] | "| `\(.key)` | `\(.value)` |")

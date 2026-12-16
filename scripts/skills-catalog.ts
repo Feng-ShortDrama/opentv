@@ -289,6 +289,9 @@ export async function validateRepositorySkillCatalog(
         if (expected.sha256 !== actual.sha256) {
           errors.push(`Skill "${skill.id}" file "${rel}" sha256 mismatch (run npm run skills:sync)`);
         }
+        if (expected.mediaType !== undefined && expected.mediaType !== actual.mediaType) {
+          errors.push(`Skill "${skill.id}" file "${rel}" mediaType mismatch (run npm run skills:sync)`);
+        }
         if (expected.objectKey && expected.objectKey !== `objects/${actual.sha256}`) {
           errors.push(`Skill "${skill.id}" file "${rel}" objectKey mismatch`);
         }

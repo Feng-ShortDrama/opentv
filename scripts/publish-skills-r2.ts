@@ -45,6 +45,8 @@ export interface PublishSkillCatalogResult {
   uploadedObjects: string[];
   /** All planned keys, including catalog manifests, in publication order. */
   objectSha256: Record<string, string>;
+  /** SHA-256 of the compact UTF-8 JSON encoding of objectSha256, without a trailing newline. */
+  objectListSha256: string;
   snapshotUrl: string;
   pointerUrl?: string;
 }
@@ -145,6 +147,12 @@ export async function publishSkillCatalogToR2(
   const uploadedObjects = [...objectMap.keys()].sort();
 
   const catalogSha256 = sha256Hex(manifestBytes);
+  const catalogContentType = 'application/json; charset=utf-8';
+  const objectSha256 = {
+    ...Object.fromEntries(uploadedObjects.map((key) => [key, objectMap.get(key)!.sha256])),
+    [snapshotKey]: catalogSha256,
+    ...(promote ? { [pointerKey]: catalogSha256 } : {}),
+  };
   const result: PublishSkillCatalogResult = {
     ok: true,
     dryRun,
@@ -153,11 +161,8 @@ export async function publishSkillCatalogToR2(
     catalogVersion: publishedManifest.catalogVersion,
     skillCount: publishedManifest.skills.length,
     uploadedObjects,
-    objectSha256: {
-      ...Object.fromEntries(uploadedObjects.map((key) => [key, objectMap.get(key)!.sha256])),
-      [snapshotKey]: catalogSha256,
-      ...(promote ? { [pointerKey]: catalogSha256 } : {}),
-    },
+    objectSha256,
+    objectListSha256: sha256Hex(Buffer.from(JSON.stringify(objectSha256))),
     snapshotUrl,
     ...(promote ? { pointerUrl } : {}),
   };
@@ -194,13 +199,19 @@ export async function publishSkillCatalogToR2(
       ...(immutable ? ['--if-none-match', '*'] : []),
     ]);
 
-  const verifyPublicReadback = async (url: string, expectedSha256: string) => {
+  const mimeType = (value: string) => value.split(';', 1)[0].trim().toLowerCase();
+  const verifyPublicReadback = async (url: string, expectedSha256: string, contentType: string) => {
     const res = await fetcher(url, {
       redirect: 'error',
       headers: { 'cache-control': 'no-cache' },
       signal: AbortSignal.timeout(60_000),
     });
     assert.equal(res.status, 200, `Public R2 readback returned HTTP ${res.status} for ${url}`);
+    assert.equal(
+      mimeType(res.headers.get('content-type') ?? ''),
+      mimeType(contentType),
+      `Public R2 readback Content-Type mismatch for ${url}`,
+    );
     const actual = Buffer.from(await res.arrayBuffer());
     assert.equal(sha256Hex(actual), expectedSha256, `Public R2 readback SHA-256 mismatch for ${url}`);
   };
@@ -217,7 +228,7 @@ export async function publishSkillCatalogToR2(
           throw err;
         }
       }
-      await verifyPublicReadback(`${publicOrigin}/${obj.key}`, obj.sha256);
+      await verifyPublicReadback(`${publicOrigin}/${obj.key}`, obj.sha256, obj.contentType);
     }
 
     // 2. Upload immutable commit snapshot catalog.json and verify public readback.
@@ -227,7 +238,7 @@ export async function publishSkillCatalogToR2(
       await putObject(
         snapshotKey,
         snapshotFile,
-        'application/json; charset=utf-8',
+        catalogContentType,
         'public, max-age=31536000, immutable',
         true,
       );
@@ -236,7 +247,7 @@ export async function publishSkillCatalogToR2(
         throw err;
       }
     }
-    await verifyPublicReadback(snapshotUrl, catalogSha256);
+    await verifyPublicReadback(snapshotUrl, catalogSha256, catalogContentType);
 
     if (!promote) return result;
 
@@ -255,11 +266,11 @@ export async function publishSkillCatalogToR2(
     await putObject(
       pointerKey,
       pointerFile,
-      'application/json; charset=utf-8',
+      catalogContentType,
       'no-cache, max-age=0, must-revalidate',
       false,
     );
-    await verifyPublicReadback(pointerUrl, catalogSha256);
+    await verifyPublicReadback(pointerUrl, catalogSha256, catalogContentType);
 
     return result;
   } finally {
