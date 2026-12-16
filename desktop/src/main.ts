@@ -547,7 +547,7 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     }
   });
 
-  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win));
+  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win), recovery.canFlush);
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;

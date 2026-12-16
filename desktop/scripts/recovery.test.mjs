@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { guardCanvasLeave } from '../src/canvasLeave.ts';
+import { localDiagnostics, showRecoveryPage } from '../src/recoveryPage.ts';
 import { desktopRecovery } from '../src/desktopRecovery.ts';
 import { guardRenderer, RendererCrashLoopBreaker } from '../src/rendererGuard.ts';
 import { superviseSidecar } from '../src/sidecarSupervisor.ts';
@@ -258,4 +261,256 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
   }
   assert.equal(blocked, 1);
   await recovery.stop();
+});
+
+async function recoveryFixture(t) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'opentv-recovery-'));
+  const app = Object.assign(new EventEmitter(), { getVersion: () => '1.0.0', getPath: () => directory });
+  const windows = [];
+  const trace = [];
+  const appUrl = 'http://127.0.0.1:41730';
+  let stopping = false;
+  class Window extends EventEmitter {
+    destroyed = false;
+    constructor(options) { super(); this.options = options; windows.push(this); }
+    webContents = Object.assign(new EventEmitter(), {
+      getURL: () => this.url,
+      send: channel => trace.push(channel),
+      setWindowOpenHandler: handler => { this.openWindow = handler; },
+      async executeJavaScript() { trace.push('save'); return false; },
+    });
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return true; }
+    show() {}
+    async loadURL(url) { this.url = url; }
+    close() {
+      let blocked = false;
+      this.emit('close', { preventDefault() { blocked = true; } });
+      if (!blocked) this.destroy();
+    }
+    destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
+    click(action) {
+      let blocked = false;
+      this.webContents.emit('will-navigate', {
+        url: 'https://recovery.invalid/' + action, preventDefault() { blocked = true; },
+      });
+      assert.ok(blocked);
+    }
+  }
+  const win = new Window();
+  const dialogs = {
+    async showMessageBox() { return { response: 0 }; },
+    showErrorBox() { trace.push('error'); },
+  };
+  const started = { appUrl, managed: true };
+  const manager = { async start() { return started; }, async stop() {}, isRunning: () => true };
+  const recovery = desktopRecovery({
+    app, Window, dialogs, manager, chinese: () => false,
+    shuttingDown: () => stopping, publish() {}, ready() {},
+  });
+  t.after(async () => {
+    await recovery.stop();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const save = guardCanvasLeave(win, () => stopping, async () => { trace.push('discard'); return false; }, recovery.canFlush);
+  await recovery.open(win, save);
+  async function fail(service = false) {
+    if (service) {
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+      manager.start = async () => { throw new Error('offline'); };
+      manager.onUnexpectedExit();
+      for (const ms of [1000, 2000, 4000]) {
+        await settle();
+        t.mock.timers.tick(ms);
+      }
+    } else {
+      for (let i = 0; i < 3; i++) {
+        win.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 7 });
+        await settle();
+      }
+    }
+    await settle();
+    assert.equal(windows.length, 2);
+    return windows[1];
+  }
+  return { Window, win, app, fail, save, trace, dialogs, manager, started, recovery, directory, stop() { stopping = true; } };
+}
+
+for (const fallback of [false, true]) {
+  const action = fallback ? 'cancelling native fallback' : 'closing the recovery page';
+  test(action + ' never uncovers a dead renderer or asks it to save', async t => {
+    const f = await recoveryFixture(t);
+    const page = await f.fail();
+    assert.deepEqual(page.options.webPreferences, { sandbox: true, contextIsolation: true, nodeIntegration: false });
+    assert.deepEqual(page.openWindow(), { action: 'deny' });
+    assert.match(decodeURIComponent(page.url), /Memory ran low/);
+    if (fallback) page.webContents.emit('render-process-gone');
+    else page.close();
+    await settle();
+    assert.equal(f.win.isDestroyed(), true);
+    assert.deepEqual(f.trace, []);
+  });
+
+  test(action + ' keeps live edits guarded and offers an offline retry', async t => {
+    const f = await recoveryFixture(t);
+    const page = await f.fail(true);
+    if (fallback) page.webContents.emit('render-process-gone');
+    else page.close();
+    await settle();
+    assert.deepEqual(f.trace, ['opentv:service-offline']);
+    f.win.close();
+    await settle();
+    assert.equal(f.win.isDestroyed(), false);
+    assert.deepEqual(f.trace.slice(1), ['save', 'discard']);
+    f.manager.start = async () => f.started;
+    f.recovery.reload();
+    await settle();
+    assert.equal(f.trace.at(-1), 'opentv:service-recovered');
+  });
+}
+
+test('quit skips a dead renderer without waiting for a save timeout', async t => {
+  const f = await recoveryFixture(t);
+  await f.fail();
+  await f.save('quit', () => f.trace.push('quit'));
+  assert.deepEqual(f.trace, ['quit']);
+});
+
+test('the restart button and menu share one attempt and keep the page until ready', async t => {
+  const f = await recoveryFixture(t);
+  const page = await f.fail(true);
+  const start = Promise.withResolvers();
+  let launches = 0;
+  f.manager.start = () => { launches++; return start.promise; };
+  page.click('retry');
+  f.recovery.reload();
+  await settle();
+  assert.equal(launches, 1);
+  assert.ok(!page.isDestroyed());
+  start.resolve(f.started);
+  await settle();
+  assert.ok(page.isDestroyed());
+  assert.deepEqual(f.trace, ['opentv:service-recovered']);
+});
+
+test('a cancelled export after the page closes cannot display a late error', async t => {
+  const f = await recoveryFixture(t);
+  const page = await f.fail(true);
+  const save = Promise.withResolvers();
+  f.dialogs.showSaveDialog = () => save.promise;
+  page.click('export');
+  page.close();
+  save.reject(new Error('window closed'));
+  await settle();
+  assert.ok(!f.trace.includes('error'));
+});
+
+test('child exits record only abnormal process metadata outside shutdown', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const f = await recoveryFixture(t);
+  const emit = reason => f.app.emit('child-process-gone', {}, { reason, type: 'GPU', exitCode: 9, name: 'private' });
+  for (const reason of ['clean-exit', 'killed', 'crashed']) emit(reason);
+  f.stop();
+  emit('oom');
+  const entries = warn.mock.calls.map(call => call.arguments[1]);
+  assert.equal(entries.length, 1);
+  const { id, time, ...metadata } = entries[0];
+  assert.deepEqual(metadata, { type: 'Child', processType: 'GPU', reason: 'crashed', exitCode: 9 });
+});
+
+test('only renderer failures update the marker and exports contain the latest 30 bounded entries', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-marker-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const diagnostics = localDiagnostics(root, '1.0.0');
+  const marker = path.join(root, 'crash-marker.json');
+  diagnostics.record({ type: 'Renderer', reason: 'unresponsive' });
+  diagnostics.record({ type: 'Sidecar', reason: 'exit' });
+  await diagnostics.flush();
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  diagnostics.record({ type: 'Renderer', reason: 'crashed' });
+  const last = diagnostics.record({ type: 'Renderer', reason: 'oom', prompt: 'private' });
+  for (let i = 0; i < 31; i++) {
+    diagnostics.record({ type: 'Child', reason: 'crashed', processType: 'GPU', exitCode: i, path: 'private' });
+  }
+  await diagnostics.flush();
+  const contents = await readFile(marker, 'utf8');
+  assert.equal(contents, JSON.stringify(last));
+  const archive = gunzipSync(diagnostics.archive()).toString();
+  assert.doesNotMatch(contents + archive, /private/);
+  const { recent } = JSON.parse(archive);
+  assert.equal(recent.length, 30);
+  assert.deepEqual([recent[0].exitCode, recent.at(-1).exitCode], [1, 30]);
+});
+
+test('the offline page escapes details and exports a readable archive without a sidecar', async t => {
+  const f = await recoveryFixture(t);
+  const diagnostics = localDiagnostics(f.directory, '1.0.0');
+  const entry = diagnostics.record({ type: 'Sidecar', reason: 'bad <tag> & example' });
+  const filePath = path.join(f.directory, 'export.json.gz');
+  const done = Promise.withResolvers();
+  f.dialogs.showSaveDialog = async (_parent, { defaultPath }) => {
+    done.resolve(defaultPath);
+    return { filePath };
+  };
+  const page = showRecoveryPage(f.Window, f.dialogs, f.win, diagnostics, entry, false, assert.fail, assert.fail);
+  assert.match(decodeURIComponent(page.url), /bad &lt;tag&gt; &amp; example/);
+  page.click('other');
+  page.click('export');
+  assert.equal(await done.promise, 'opentv-' + entry.id + '.json.gz');
+  for (let i = 0; i < 100; i++) {
+    const archive = await readFile(filePath).catch(() => undefined);
+    if (archive?.length) {
+      assert.equal(JSON.parse(gunzipSync(archive)).recent[0].id, entry.id);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.fail('no diagnostics written');
+});
+
+test('a fresh hang while the old prompt is open gets another prompt', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const win = Object.assign(new EventEmitter(), { webContents: new EventEmitter() });
+  const answer = Promise.withResolvers();
+  let requests = 0;
+  guardRenderer(win, {
+    active: () => true, chinese: () => false, hung() {}, reload: assert.fail, crashed: assert.fail,
+    dialogs: { showMessageBox() { requests++; return answer.promise; } }, afterCanvasSave: assert.fail,
+  });
+  win.emit('unresponsive');
+  t.mock.timers.tick(10_000);
+  win.emit('responsive');
+  win.emit('unresponsive');
+  t.mock.timers.tick(10_000);
+  assert.equal(requests, 1);
+  answer.resolve({ response: 0 });
+  await settle();
+  t.mock.timers.tick(10_000);
+  assert.equal(requests, 2);
+  win.emit('closed');
+});
+
+test('shutdown recognizes signal exits and allows a delayed exit after SIGKILL', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const manager = new DesktopSidecarManager({ appRoot: '/', projectsDir: '/' });
+  const kills = [];
+  const child = Object.assign(new EventEmitter(), {
+    exitCode: null, signalCode: 'SIGTERM', kill(signal) { kills.push(signal); },
+  });
+  manager.child = child;
+  const stopped = manager.stop();
+  await settle();
+  assert.equal(manager.child, null);
+  await stopped;
+  assert.deepEqual(kills, []);
+  child.signalCode = null;
+  manager.child = child;
+  const delayed = manager.stop(100);
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(1_000);
+  child.emit('exit');
+  await delayed;
+  assert.deepEqual(kills, ['SIGTERM', 'SIGKILL']);
+  assert.equal(manager.child, null);
 });

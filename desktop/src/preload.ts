@@ -46,6 +46,9 @@ const rawPlatform = typeof process !== 'undefined' ? process.platform : 'linux';
 const platform: DesktopPlatform =
   rawPlatform === 'darwin' || rawPlatform === 'win32' ? rawPlatform : 'linux';
 
+ipcRenderer.on('opentv:service-offline', () => {
+  window.dispatchEvent(new Event('opentv:service-offline'));
+});
 ipcRenderer.on('opentv:service-recovered', () => {
   window.dispatchEvent(new Event('opentv:service-recovered'));
 });

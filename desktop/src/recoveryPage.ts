@@ -12,19 +12,23 @@ type Incident = {
 };
 
 export function localDiagnostics(directory: string, version: string) {
+  let markerWrite = Promise.resolve();
   const recent: Array<Incident & { id: string; time: string }> = [];
   return {
     record(incident: Incident) {
-      const entry = { ...incident, id: randomUUID(), time: new Date().toISOString() };
+      const { type, reason, processType, exitCode } = incident;
+      const entry = { type, reason, processType, exitCode, id: randomUUID(), time: new Date().toISOString() };
       console.warn('[opentv-recovery]', entry);
       recent.push(entry);
       if (recent.length > 30) recent.shift();
       if (incident.type === 'Renderer' && incident.reason !== 'unresponsive') {
-        void writeFile(path.join(directory, 'crash-marker.json'), JSON.stringify(entry), { mode: 0o600 })
+        markerWrite = markerWrite
+          .then(() => writeFile(path.join(directory, 'crash-marker.json'), JSON.stringify(entry), { mode: 0o600 }))
           .catch(() => console.warn('[opentv-recovery] could not write crash marker'));
       }
       return entry;
     },
+    flush: () => markerWrite,
     archive() {
       return gzipSync(JSON.stringify({ version, platform: process.platform, arch: process.arch, recent }));
     },
@@ -40,7 +44,7 @@ const exportUrl = 'https://recovery.invalid/export';
 export function showRecoveryPage(
   Window: typeof BrowserWindow, dialogs: typeof dialog, parent: BrowserWindow,
   diagnostics: Diagnostics, incident: ReturnType<Diagnostics['record']>, zh: boolean,
-  retry: () => Promise<void>,
+  retry: () => Promise<void>, onDismiss: () => void,
 ) {
   const service = incident.type === 'Sidecar';
   const title = service
@@ -71,11 +75,15 @@ export function showRecoveryPage(
         }
       }
     } catch {
-      dialogs.showErrorBox('OpenDesign TV', zh ? '操作失败，请重试。' : 'Action failed. Please try again.');
+      if (!parent.isDestroyed() && !page.isDestroyed()) {
+        dialogs.showErrorBox('OpenDesign TV', zh ? '操作失败，请重试。' : 'Action failed. Please try again.');
+      }
     } finally {
       busy = false;
     }
   }
+  // Programmatic destroy() on successful recovery does not emit close.
+  page.once('close', () => page.once('closed', onDismiss));
   page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   page.webContents.on('will-navigate', event => {
     event.preventDefault();
@@ -87,10 +95,13 @@ export function showRecoveryPage(
     page.destroy();
     const result = await dialogs.showMessageBox(parent, {
       type: 'info', message: title, detail, buttons: [zh ? '取消' : 'Cancel', button], defaultId: 1, cancelId: 0,
-    });
-    if (result.response === 1 && !parent.isDestroyed()) await retry();
+    }).catch(() => ({ response: 0 }));
+    if (parent.isDestroyed()) return;
+    if (result.response === 1) await retry();
+    else onDismiss();
   };
   page.webContents.on('render-process-gone', () => void fallback());
+  const reason = incident.reason.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const html = `<!doctype html><html lang="${zh ? 'zh-CN' : 'en'}"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <title>OpenDesign TV</title><style>
@@ -98,7 +109,7 @@ export function showRecoveryPage(
     h1{font-size:23px}code{display:block;font-size:12px;opacity:.75;margin:20px 0 30px}
     a{display:inline-block;padding:9px 15px;text-decoration:none;border-radius:8px;color:inherit;border:1px solid GrayText}
     a:first-of-type{background:CanvasText;color:Canvas;border-color:CanvasText;margin-right:8px}
-    </style><h1>${title}</h1><p>${detail}</p><code>${incident.reason} · ${incident.id}</code>
+    </style><h1>${title}</h1><p>${detail}</p><code>${reason} · ${incident.id}</code>
     <a href="${retryUrl}">${button}</a><a href="${exportUrl}">${exportLabel}</a></html>`;
   if (!parent.isVisible()) parent.show();
   void page.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))

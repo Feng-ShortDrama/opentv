@@ -6,6 +6,7 @@ export function guardCanvasLeave(
   win: BrowserWindow,
   shuttingDown: () => boolean,
   confirmDiscard: () => Promise<boolean>,
+  canFlush: () => boolean = () => true,
 ) {
   let checking = false;
   let closing = false;
@@ -16,10 +17,12 @@ export function guardCanvasLeave(
     checking = true;
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let saved = false;
+      // There is nothing to flush before the first load or after a renderer crash.
+      // A live editor still needs this guard even when its service is offline.
+      let saved = !canFlush();
       let unresponsive = false;
       try {
-        saved = await Promise.race([
+        if (!saved) saved = await Promise.race([
           win.webContents.executeJavaScript('window.flushCanvasSaves?.() ?? true'),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error('Canvas flush timed out')), 7500);
@@ -31,7 +34,7 @@ export function guardCanvasLeave(
         clearTimeout(timer);
       }
       if (win.isDestroyed()) return;
-      if (!saved && (!await confirmDiscard() || win.isDestroyed())) return;
+      if (!saved && canFlush() && (!await confirmDiscard() || win.isDestroyed())) return;
       if (action === 'reload') reloading = true;
       else closing = true;
       // A hung renderer may never dispatch beforeunload. Start shutdown first

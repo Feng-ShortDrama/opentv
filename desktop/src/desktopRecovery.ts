@@ -22,7 +22,7 @@ export function desktopRecovery(options: {
     diagnostics.record({ type: 'Child', processType: type, reason, exitCode });
   });
 
-  let view: { resume(): void; unavailable(): void; reload(): void } | undefined;
+  let view: { canFlush(): boolean; resume(): void; unavailable(): void; reload(): void } | undefined;
   const service = superviseSidecar(options.manager, {
     offline(reason) {
       options.publish(null);
@@ -38,6 +38,7 @@ export function desktopRecovery(options: {
     let loadedUrl: string | undefined;
     let needsLoad = true;
     let paused = false;
+    let retrying: Promise<void> | undefined;
     let navigation = 0;
     function dismiss() {
       if (page && !page.isDestroyed()) page.destroy();
@@ -48,11 +49,12 @@ export function desktopRecovery(options: {
       dismiss();
       options.publish(null);
       paused = true;
-      page = showRecoveryPage(Window, dialogs, win, diagnostics, incident, chinese(), retry);
-      // Closing the modal over an already-dead renderer must not uncover a blank window.
-      page.on('close', () => {
-        if (needsLoad && live()) win.close();
+      const modal = showRecoveryPage(Window, dialogs, win, diagnostics, incident, chinese(), retry, () => {
+        if (!live() || page !== modal) return;
+        if (needsLoad) win.destroy();
+        else win.webContents.send('opentv:service-offline');
       });
+      page = modal;
     }
 
     function unavailable() {
@@ -107,13 +109,16 @@ export function desktopRecovery(options: {
       }
     }
 
-    async function retry() {
+    function retry() {
+      // Menu accelerators bypass the modal's busy flag.
+      return retrying ??= restart().finally(() => { retrying = undefined; });
+    }
+
+    async function restart() {
       if (!live()) return;
-      const restarting = service.paused;
-      if (restarting) {
-        const started = await service.retry();
-        if (!started || !live()) return;
-      }
+      const restarting = !service.url;
+      if (restarting) await service.retry();
+      if (!live() || !service.url) return;
       dismiss();
       paused = false;
       resetBreaker();
@@ -155,10 +160,15 @@ export function desktopRecovery(options: {
 
     const started = await service.start();
     if (!live()) return;
-    view = { resume, unavailable, reload };
+    view = { canFlush: () => !needsLoad, resume, unavailable, reload };
     if (!started) return unavailable();
     await navigate(started.appUrl, false);
   }
 
-  return { open, stop: service.stop, reload: () => view?.reload() };
+  return {
+    open,
+    async stop() { await Promise.all([service.stop(), diagnostics.flush()]); },
+    reload: () => view?.reload(),
+    canFlush: () => view?.canFlush() ?? false,
+  };
 }

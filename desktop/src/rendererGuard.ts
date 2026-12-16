@@ -44,7 +44,9 @@ export function guardRenderer(win: BrowserWindow, options: {
     const attempt = generation;
     timeout = setTimeout(async () => {
       timeout = undefined;
-      if (!options.active() || prompting) return;
+      if (!options.active()) return;
+      // A previous dialog may outlive a responsive → unresponsive transition.
+      if (prompting) return promptIfHung();
       prompting = true;
       options.hung();
       const zh = options.chinese();

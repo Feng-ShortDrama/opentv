@@ -341,7 +341,7 @@ export class DesktopSidecarManager {
 
   private async stopChild(timeoutMs: number) {
     const child = this.child;
-    if (!child || child.exitCode !== null) {
+    if (!child || child.exitCode !== null || child.signalCode != null) {
       this.child = null;
       return;
     }
@@ -385,7 +385,7 @@ export class DesktopSidecarManager {
           if (child.exitCode !== null || child.signalCode != null) return done();
           child.removeListener('exit', done);
           reject(new Error('Sidecar did not exit after SIGKILL'));
-        }, 400);
+        }, 1_500);
       }, timeoutMs);
     });
   }
