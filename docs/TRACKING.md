@@ -1,4 +1,4 @@
-# OpenTV Tracert 埋点上报文档
+# OpenDesign TV Tracert 埋点上报文档
 
 本文档为 `nexu-io/opendesign-tv` 仓库内 `@powerformer/lens`（底层托管 `@powerformer/tracert`）埋点集成的单一事实源，覆盖接入配置、环境与隐私门禁、跨端会话串联、全量事件总览、公参/私参字典及本地验收方式。事件结构借鉴《OpenDesign 埋点上报规范 v2》并与当前代码实现保持 1:1 一致。
 
@@ -13,7 +13,7 @@
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
 
-桌面候选包或源码选择 Test API 环境时，OpenTV 强制关闭 Node、MCP 和渲染进程的 Tracert 上报，锁定遥测开关，出站链接不附带归因参数。切换环境会重启。Prod 继续使用下表的配置和用户授权。挂载版只使用宿主的埋点机制。
+桌面候选包或源码选择 Test API 环境时，OpenDesign TV 强制关闭 Node、MCP 和渲染进程的 Tracert 上报，锁定遥测开关，出站链接不附带归因参数。切换环境会重启。Prod 继续使用下表的配置和用户授权。挂载版只使用宿主的埋点机制。
 
 ### 环境变量与启动参数说明
 
@@ -31,7 +31,7 @@
 
 ### 站点配置
 
-OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.json`](../shared/tracking-config.json)。
+OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.json`](../shared/tracking-config.json)。
 
 ---
 
@@ -51,7 +51,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 ### 隐私开关、防污染门禁与标识符脱敏
 
-1. **用户开关**：设置中心 `隐私与数据 → 帮助改进 OpenTV`（`userSettings.telemetryEnabled`，新安装默认 `true`，已有配置原值保留）。
+1. **用户开关**：设置中心 `隐私与数据 → 帮助改进 OpenDesign TV`（`userSettings.telemetryEnabled`，新安装默认 `true`，已有配置原值保留）。
    - 关闭后：浏览器立即调用 `lensClient.setConsent('denied')` 清空内存队列与 outbox，并**立即清除 `localStorage['opentv.tracking.first_touch']` 与 `sessionStorage['opentv.tracking.session_utm']`**，同时站内出站转化链接退化为不带 `od_entry_id` / `utm_*` 的干净 URL；服务端同步销毁 `TracertNode`；长驻 Stdio MCP 检测到 `config.json` 中的授权撤回后自动停报。
    - 服务端用文件标识、大小、修改时间和状态变更时间共同判断配置是否变化。连续写入的修改时间相同时，也要识别文件替换和配置损坏。
    - 若启动期拉取 `/api/settings` 失败或本地 `config.json` 损坏，均 **fail-closed（不采集、不写 `localStorage`/`sessionStorage`/`tracking-identity.json`、不覆写已有 `denied` 决定）**。
@@ -171,7 +171,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | `canvas_left_rail` | `toggle_drawer` / `open_settings` / `open_shortcuts` / `open_help` | `navigation` / `utility` | `option_value`（`nodes \| materials \| assets \| add \| tools`）、`trigger`（`open \| close`）、`work_id` | 画布左侧 5 个抽屉开关与左下角设置/快捷键/帮助 |
 | `canvas_bottom_bar` | `open_tool_menu` / `switch_tool_mode` / `switch_input_mode` / `open_view_menu` / `auto_layout` / `open_zoom_menu` / `set_zoom` / `fit_view` / `toggle_minimap` | `utility` / `navigation` | `option_value`（`select \| pan`、`auto \| trackpad \| mouse`、缩放档位、`on \| off`）、`work_id` | 画布底部控制条全量工具、布局、缩放、适应视口与小地图 |
 | `canvas_create` | `add_node` / `add_preset_chain` | `core` | `node_type` / `option_value`、`trigger`（`empty_guide \| add_drawer \| quick_connect \| context_menu \| all_tools`）、`work_id` | 空画布卡片、抽屉、连线快建与右键菜单添加节点或预设链 |
-| `canvas_run` | `run_node` / `run_selected` / `run_stale` / `run_all` / `cancel_job` / `run_blocked` | `core` | `node_type`、`option_value`、`work_id` | 节点停靠栏、多选条、右键菜单、底栏运行、取消或校验阻断。底栏「运行当前分镜」记为 `run_selected`，附带 `option_value=current_shots`。「运行全部」无论从主按钮还是分支菜单触发，都只记一次 `run_all`。停靠栏提前拦截空提示词时记录一次 `run_blocked`，工作流有多项错误时只记录首个原因 |
+| `canvas_run` | `run_node` / `run_selected` / `run_stale` / `run_all` / `cancel_job` / `run_blocked` | `core` | `node_type`、`option_value`、`work_id` | 节点停靠栏、多选条、右键菜单、底栏运行、取消或校验阻断。节点顶部的重新生成按钮和画布右键菜单的批量重新生成操作各记录一次 `run_stale`。底栏「运行当前分镜」记为 `run_selected`，附带 `option_value=current_shots`。「运行全部」无论从主按钮还是分支菜单触发，都只记一次 `run_all`。停靠栏提前拦截空提示词时记录一次 `run_blocked`，工作流有多项错误时只记录首个原因 |
 | `node_dock` | `select_model` / `select_take` | `core` | `node_type`、`option_value`、`work_id` | 节点停靠栏切换模型或历史 Take |
 | `canvas_node_error` | `node_402_topup` / `node_403_upgrade` / `open_byok` | `core` | `hook_id`、`entry_id`、`node_type`、`work_id` | 节点计费报错点击充值/升级或切换 BYOK |
 | `template_quick_edit` | `select_step` / `dismiss` | `core` / `utility` | `work_id` | 模板快速编辑切步或关闭 |
@@ -274,7 +274,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 
 | URL 参数 | 值规范 | 用途 |
 | --- | --- | --- |
-| `workspaceId` | OpenTV 已确认的当前工作区 | 仅用于控制台升级和充值路由，关闭归因时保留，不写入点击事件 |
+| `workspaceId` | OpenDesign TV 已确认的当前工作区 | 仅用于控制台升级和充值路由，关闭归因时保留，不写入点击事件 |
 | `od_origin` | 固定 `opentv` | 对齐 AMR `openDesignAmrSourceProductSchema` |
 | `od_entry_source` | `opentv_<hook_id>` | 对齐 AMR `openDesignAmrEntrySourceSchema` |
 | `od_entry_id` | 每次点击独立生成的 UUID v4 | 与 `element_viewed.properties.entry_id`、`element_clicked.properties.entry_id` **精确一致**，点击后通过 `onEntryIdRotated` 自动轮换新 UUID |

@@ -476,7 +476,7 @@ async function main() {
     );
     await page.screenshot({ path: path.join(PUBLIC_DIR, 'og-image-en.png') });
 
-    console.log('Generated OpenTV icons & OG cards in web/public/ and desktop/build/.');
+    console.log('Generated OpenDesign TV icons & OG cards in web/public/ and desktop/build/.');
   } finally {
     await browser.close();
   }

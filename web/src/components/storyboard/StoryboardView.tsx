@@ -111,8 +111,10 @@ export const StoryboardView: React.FC = () => {
   const [uploading, setUploading] = useState(false);
 
   const [titleDraft, setTitleDraft] = useState('');
+  const [takesOverflow, setTakesOverflow] = useState({ left: false, right: false });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const takesRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (activeProjectId) {
@@ -441,7 +443,7 @@ export const StoryboardView: React.FC = () => {
               const isSelected = selectedItem?.id === item.id;
               const isBusy = item.status === 'running' || item.status === 'queued';
               return (
-                <div key={item.id} className={cn('otv-sb-audio-row', isSelected && 'active')}>
+                <div key={item.id} className={cn('otv-sb-audio-row', !compact && 'has-chat-action', isSelected && 'active')}>
                   <Button
                     type="button"
                     variant="plain"
@@ -454,7 +456,7 @@ export const StoryboardView: React.FC = () => {
                       ) : (
                         renderAudioIcon(item.audioRole)
                       )}
-                      <span className="otv-sb-audio-row-title">{item.title}</span>
+                      <span className="otv-sb-audio-row-title" title={item.title}>{item.title}</span>
                     </span>
                     <span className="otv-sb-audio-row-dur">{formatAudioClock(item.durationSec)}</span>
                   </Button>
@@ -558,7 +560,7 @@ export const StoryboardView: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <span className="otv-sb-tile-title">{item.title}</span>
+                    <span className="otv-sb-tile-title" title={item.title}>{item.title}</span>
                   </Button>
                   <Button
                     type="button"
@@ -662,7 +664,7 @@ export const StoryboardView: React.FC = () => {
                       {durLabel && <span className="otv-sb-media-pill-tr">{durLabel}</span>}
                       {resLabel && !compact && <span className="otv-sb-media-pill-bl">{resLabel}</span>}
                     </div>
-                    <span className="otv-sb-tile-title">{item.title}</span>
+                    <span className="otv-sb-tile-title" title={item.title}>{item.title}</span>
                   </Button>
                   <Button
                     type="button"
@@ -692,6 +694,44 @@ export const StoryboardView: React.FC = () => {
     formatShortModelName(selectedTake?.modelId, models),
     measuredSpecs(selectedItem.kind, isZh, selectedItem.width, selectedItem.height, selectedItem.durationSec),
   ].filter(Boolean).join(' · ') : '';
+
+  const updateTakesOverflow = () => {
+    const el = takesRowRef.current;
+    if (!el) {
+      setTakesOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setTakesOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  };
+
+  useEffect(() => {
+    const el = takesRowRef.current;
+    if (!el) {
+      setTakesOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const activePill = el.querySelector<HTMLElement>('.otv-sb-take-pill.active');
+    activePill?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    updateTakesOverflow();
+    const frame = window.requestAnimationFrame(updateTakesOverflow);
+    const ro = new ResizeObserver(updateTakesOverflow);
+    ro.observe(el);
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        el.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      ro.disconnect();
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [selectedItem?.id, selectedTakes.length, selectedTakeIndex]);
 
   const backToCanvasButton = (
     <Button
@@ -986,23 +1026,35 @@ export const StoryboardView: React.FC = () => {
                     aria-label={isZh ? '节点名称' : 'Node title'}
                   />
                 ) : (
-                  <span className="otv-sb-detail-title-text">{selectedItem.title}</span>
+                  <span className="otv-sb-detail-title-text" title={selectedItem.title}>{selectedItem.title}</span>
                 )}
 
                 {selectedItem.node && selectedTakes.length > 1 && (
-                  <div className="otv-sb-takes-row" role="group" aria-label={isZh ? '生成版本' : 'Takes'}>
-                    {selectedTakes.map((tk, idx) => (
-                      <Button
-                        key={tk.id}
-                        type="button"
-                        variant="plain"
-                        className={cn('otv-sb-take-pill', selectedTakeIndex === idx && 'active')}
-                        disabled={selectedIsBusy}
-                        onClick={() => void selectNodeTake(selectedItem.node!.id, idx)}
-                      >
-                        v{idx + 1}
-                      </Button>
-                    ))}
+                  <div
+                    className="otv-sb-takes-scroll-wrap"
+                    data-overflow-left={takesOverflow.left ? 'true' : undefined}
+                    data-overflow-right={takesOverflow.right ? 'true' : undefined}
+                  >
+                    <div
+                      ref={takesRowRef}
+                      className="otv-sb-takes-row"
+                      role="group"
+                      aria-label={isZh ? '生成版本' : 'Takes'}
+                      onScroll={updateTakesOverflow}
+                    >
+                      {selectedTakes.map((tk, idx) => (
+                        <Button
+                          key={tk.id}
+                          type="button"
+                          variant="plain"
+                          className={cn('otv-sb-take-pill', selectedTakeIndex === idx && 'active')}
+                          disabled={selectedIsBusy}
+                          onClick={() => void selectNodeTake(selectedItem.node!.id, idx)}
+                        >
+                          v{idx + 1}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

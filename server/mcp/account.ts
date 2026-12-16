@@ -7,8 +7,8 @@ function chinese(deps: McpDeps): boolean {
 
 export function accountHint(deps: McpDeps): string {
   return chinese(deps)
-    ? '调用 opentv_account_login 登录 OpenDesign，或在 OpenTV 设置 → 模型供应商（/settings/providers）配置自带 API Key。'
-    : 'Call opentv_account_login to sign in to OpenDesign, or add your own API key in OpenTV Settings → Model Providers (/settings/providers).';
+    ? '调用 opentv_account_login 登录 OpenDesign，或在 OpenDesign TV 设置 → 模型供应商（/settings/providers）配置自带 API Key。'
+    : 'Call opentv_account_login to sign in to OpenDesign, or add your own API key in OpenDesign TV Settings → Model Providers (/settings/providers).';
 }
 
 export function needsLogin(error: unknown): boolean {
@@ -46,8 +46,8 @@ export async function accountResult(deps: McpDeps, login: boolean) {
     providers.listProviderDiagnostics(),
   ]).catch(() => {
     throw new Error(zh
-      ? '本地 OpenDesign 账号服务不可用，请检查 vela 和 OpenTV 配置后重试。'
-      : 'Local OpenDesign account service unavailable. Check vela and your OpenTV configuration, then retry.');
+      ? '本地 OpenDesign 账号服务不可用，请检查 vela 和 OpenDesign TV 配置后重试。'
+      : 'Local OpenDesign account service unavailable. Check vela and your OpenDesign TV configuration, then retry.');
   });
 
   const summary = accountSummary(account.signedIn, configured);

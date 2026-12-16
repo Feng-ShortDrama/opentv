@@ -11,6 +11,7 @@ import { modelDefaults, modelKey, rememberProvider, selectTextModels } from '../
 import { useSyncExternalStore } from 'react';
 import type { Preferences } from './preferences';
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { hasConnectionContent, markConnectionChanges, unchangedOutput } from './canvasRegeneration';
 import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -205,6 +206,15 @@ export type ModalState =
   | { kind: 'director-3d'; nodeId: string }
   | { kind: 'video-editor'; nodeId: string }
   | { kind: 'provider-setup'; pendingAction?: ProviderSetupPendingAction };
+
+export interface RefreshTemplatesResult {
+  ok: boolean;
+  count: number;
+  syncError?: string;
+  error?: string;
+  stale?: boolean;
+  aborted?: boolean;
+}
 
 export interface ToastItem {
   id: string;
@@ -941,7 +951,7 @@ export interface AppState {
     silentToast?: boolean;
   }) => Promise<AssetItem | undefined>;
 
-  refreshTemplates: () => Promise<void>;
+  refreshTemplates: () => Promise<RefreshTemplatesResult>;
   saveTemplate: (input: {
     name: string;
     description?: string;
@@ -1156,7 +1166,7 @@ function productLocale(locale: string): Locale {
 let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
-  if (!activeStore) throw new Error('OpenTV is not mounted');
+  if (!activeStore) throw new Error('OpenDesign TV is not mounted');
   return activeStore;
 }
 
@@ -1424,6 +1434,7 @@ function createAppStore(
 
   let bootstrapPromise: Promise<void> | null = null;
   let workspaceNavSeq = 0;
+  let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
   const mediaHealthSeq = new Map<string, number>();
   const hasCanvasMediaRef = (doc?: CanvasDocument) =>
@@ -1492,7 +1503,7 @@ function createAppStore(
       );
 
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error('Mounted OpenTV requires host capabilities');
+  if (!provided) throw new Error('Mounted OpenDesign TV requires host capabilities');
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
@@ -1635,6 +1646,7 @@ function createAppStore(
     accountRequest++;
     billingVersion++;
     modelRequest++;
+    templatesRequest++;
     for (const off of unsubscribe.splice(0)) off();
     cancelCloudBalanceRefresh();
     cancelCheckout();
@@ -1806,6 +1818,7 @@ function createAppStore(
       });
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
+      const bootTemplatesSeq = templatesRequest === 0 ? ++templatesRequest : -1;
       void Promise.allSettled([
         get().refreshModels(),
         get().refreshAgents(),
@@ -1813,9 +1826,13 @@ function createAppStore(
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
         }).catch(() => undefined),
-        api.listTemplates({ locale: get().locale }).then((templates) => {
-          set({ templates });
-        }).catch(() => undefined),
+        bootTemplatesSeq > 0
+          ? api.listTemplates({ locale: get().locale }).then((templates) => {
+              if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
+                set({ templates });
+              }
+            }).catch(() => undefined)
+          : Promise.resolve(),
       ]);
 
       await Promise.allSettled([projectsPromise, fastPromise]);
@@ -2624,21 +2641,7 @@ function createAppStore(
       });
       const reason = locale === 'zh-CN' ? '新增上游参考输入' : 'Upstream input connected';
       const nowIso = new Date().toISOString();
-      nextNodes = nextNodes.map((n) =>
-        n.id === opts.connectToId && n.data.status === 'completed'
-          ? {
-              ...n,
-              data: {
-                ...n.data,
-                stale: true,
-                staleReason: reason,
-                staleSince: n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-              },
-            }
-          : n,
-      );
-      const marked = markDownstreamStale(nextNodes, nextEdges, [opts.connectToId], reason, nowIso);
-      nextNodes = marked.nodes;
+      nextNodes = markConnectionChanges(current, nextNodes, nextEdges, reason, nowIso);
     }
 
     const nextCanvasDoc: CanvasDocument = {
@@ -2703,7 +2706,7 @@ function createAppStore(
       existingNode.data.mode !== dataPatch.mode;
 
     const nowIso = new Date().toISOString();
-    const selfReason = locale === 'zh-CN' ? '参数已修改，需重新生成' : 'Parameters updated, refresh needed';
+    const selfReason = locale === 'zh-CN' ? '参数已修改' : 'Parameters changed';
     const shouldMarkSelfStale =
       persist &&
       isInputEdit &&
@@ -2738,7 +2741,8 @@ function createAppStore(
       removedIncompatible = reconciled.removedCount;
     }
 
-    if (persist && staleChanged) {
+    if (persist && staleChanged && (hasConnectionContent(existingNode.data) ||
+        hasConnectionContent({ ...existingNode.data, ...dataPatch }))) {
       const sourceLabel = existingNode.data.label || nodeId;
       const marked = markDownstreamStale(
         nextNodes,
@@ -2804,13 +2808,6 @@ function createAppStore(
     const survivingEdges = current.edges.filter(
       (e) => !removeEdgeSet.has(e.id) && !removeNodeSet.has(e.source) && !removeNodeSet.has(e.target),
     );
-    const affectedTargets = Array.from(
-      new Set(
-        removedEdges
-          .map((e) => e.target)
-          .filter((tid) => !removeNodeSet.has(tid)),
-      ),
-    );
     const reason =
       hasNodeHit && removedEdges.length > 0
         ? locale === 'zh-CN'
@@ -2820,26 +2817,9 @@ function createAppStore(
           ? '上游连线已断开'
           : 'Upstream connection removed';
 
-    let nextNodes = current.nodes
-      .filter((n) => !removeNodeSet.has(n.id))
-      .map((n) => {
-        if (affectedTargets.includes(n.id) && n.data.status === 'completed') {
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          };
-        }
-        return n;
-      });
-    if (affectedTargets.length > 0) {
-      nextNodes = markDownstreamStale(nextNodes, survivingEdges, affectedTargets, reason, nowIso).nodes;
-    }
+    const nextNodes = markConnectionChanges(
+      current, current.nodes.filter(n => !removeNodeSet.has(n.id)), survivingEdges, reason, nowIso,
+    );
 
     const validEdgeIds = new Set(survivingEdges.map((e) => e.id));
     set((state) => {
@@ -3211,21 +3191,7 @@ function createAppStore(
       ? `已接入上游「${srcNode.data.label}」`
       : `Connected upstream "${srcNode.data.label}"`;
     const nowIso = new Date().toISOString();
-    let nextNodes = nodesWorking.map((n) =>
-      n.id === target && n.data.status === 'completed'
-        ? {
-            ...n,
-            data: {
-              ...n.data,
-              stale: true,
-              staleReason: reason,
-              staleSince:
-                n.data.stale && n.data.staleReason === reason ? n.data.staleSince : nowIso,
-            },
-          }
-        : n,
-    );
-    nextNodes = markDownstreamStale(nextNodes, nextEdges, [target], reason, nowIso).nodes;
+    const nextNodes = markConnectionChanges(current, nodesWorking, nextEdges, reason, nowIso);
 
     const validEdgeIds = new Set(nextEdges.map((e) => e.id));
     set((state) => ({
@@ -3518,6 +3484,11 @@ function createAppStore(
       const res = await api.runNode(activeProjectId, activeCanvasId, nodeId, overrides, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        const result = res.canvas.nodes.find(node => node.id === nodeId);
+        if (onTarget() && targetNode && result && res.job?.status === 'completed' &&
+            unchangedOutput(targetNode.data, result.data)) {
+          get().pushToast(locale === 'zh-CN' ? '已重新生成，内容无变化' : 'Regenerated. The content is unchanged.', 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       void get().refreshProjectAssets(activeProjectId);
@@ -3712,6 +3683,17 @@ function createAppStore(
       const res = await api.runWorkflow(activeProjectId, activeCanvasId, scope, revision, accountStatus?.accountScope, expectedVideoSpecs, ...(confirmation ? [confirmation] : []));
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
+        if (res.job?.status === 'completed' && get().activeProjectId === activeProjectId &&
+            get().activeCanvasId === activeCanvasId) {
+          const results = new Map(res.canvas.nodes.map(node => [node.id, node.data]));
+          const count = targetNodes.filter(node => {
+            const result = results.get(node.id);
+            return result && result.lastJobId !== node.data.lastJobId && unchangedOutput(node.data, result);
+          }).length;
+          if (count) get().pushToast(locale === 'zh-CN'
+            ? `重新生成后，${count} 个节点的内容无变化`
+            : `Regenerated. Content unchanged for ${count} ${count === 1 ? 'node' : 'nodes'}.`, 'info');
+        }
       }
       if (res.job) updateJob(res.job);
       if (res.job?.status === 'error' && res.job.error) get().pushToast(res.job.error, 'error');
@@ -3778,7 +3760,7 @@ function createAppStore(
     const staleIds = getStaleNodeIds(canvas.nodes);
     if (staleIds.length === 0) {
       get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要刷新的过期节点' : 'No stale nodes to refresh',
+        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
         'info',
       );
       return;
@@ -3991,11 +3973,35 @@ function createAppStore(
   },
 
   refreshTemplates: async () => {
+    const seq = ++templatesRequest;
     try {
-      const templates = await api.listTemplates({ locale: get().locale, refresh: true });
+      const { templates, syncError } = await api.listTemplatesWithStatus({
+        locale: get().locale,
+        refresh: true,
+      });
+      if (signal.aborted) {
+        return { ok: false, count: get().templates.length, aborted: true };
+      }
+      if (seq !== templatesRequest) {
+        return { ok: false, count: get().templates.length, stale: true };
+      }
       set({ templates });
-    } catch {
-      // ignore if backend initializing
+      if (syncError) {
+        return { ok: false, count: templates.length, syncError };
+      }
+      return { ok: true, count: templates.length };
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        return { ok: false, count: get().templates.length, aborted: true };
+      }
+      if (seq !== templatesRequest) {
+        return { ok: false, count: get().templates.length, stale: true };
+      }
+      return {
+        ok: false,
+        count: get().templates.length,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   },
 

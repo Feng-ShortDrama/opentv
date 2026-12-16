@@ -1,4 +1,4 @@
-import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprint } from './run-review.ts';
+import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -2053,7 +2053,7 @@ export class WorkflowExecutor {
             providerId: effectiveNode.data.providerId,
             prompt: combinedPrompt,
             systemPrompt:
-              '你是 OpenTV 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。',
+              '你是 OpenDesign TV 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。',
             signal: controller.signal,
           });
           updatePatch.outputText = res.text;
@@ -2134,7 +2134,7 @@ export class WorkflowExecutor {
           providerId: effectiveNode.data.providerId,
           prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
-            '你是 OpenTV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
+            '你是 OpenDesign TV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
           responseFormatJson: true,
           signal: controller.signal,
         });
@@ -2759,12 +2759,21 @@ export class WorkflowExecutor {
           ? { outputAssets: updatePatch.outputAssets }
           : {}),
       };
-      if (reviewInputs && updatePatch.outputAssets?.length) {
-        const inputFingerprint = reviewFingerprint(reviewInputs, submittedVideoSpec);
-        take.inputFingerprint = await takeFingerprint(this.store, project.id, inputFingerprint, updatePatch.outputAssets)
-          .catch(() => undefined);
-      }
       const nextTakes = [...(latestNode.data.takeHistory ?? []), ...extraTakes, take];
+      if (updatePatch.outputAssets?.length) {
+        const inputs = reviewInputs ? reviewFingerprint(reviewInputs, submittedVideoSpec) : undefined;
+        const fingerprints = await takeFingerprints(this.store, project.id, inputs, updatePatch.outputAssets)
+          .catch(() => undefined);
+        if (fingerprints) Object.assign(take, fingerprints);
+        // Older takes have no digest. Backfill only the active comparison, never the full history.
+        const index = latestNode.data.activeTakeIndex ?? (latestNode.data.takeHistory?.length ?? 0) - 1;
+        const prior = latestNode.data.takeHistory?.[index];
+        if (take.outputDigest && prior?.outputAssets?.length && !prior.outputDigest) {
+          const previous = await takeFingerprints(this.store, project.id, undefined, prior.outputAssets)
+            .catch(() => undefined);
+          if (previous) nextTakes[index] = { ...prior, outputDigest: previous.outputDigest };
+        }
+      }
       updatePatch.takeHistory = nextTakes;
       updatePatch.activeTakeIndex = nextTakes.length - 1;
       if (!latestNode.data.model && !options.overrides?.model && usedModel) {

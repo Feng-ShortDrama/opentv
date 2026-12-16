@@ -142,7 +142,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
     for (const synced of [true, false]) {
       const { card } = buildCard(manifest, synced);
       assert.equal(card.schema, '2.0');
-      assert.equal(card.header.title.content, prerelease ? 'OpenTV 客户端测试版发布' : 'OpenTV 客户端正式版发布');
+      assert.equal(card.header.title.content, prerelease ? 'OpenDesign TV 客户端测试版发布' : 'OpenDesign TV 客户端正式版发布');
       const buttons = card.body.elements.filter(b => 'behaviors' in b);
       const text = JSON.stringify(card);
       assert.ok(text.includes('Linux 运行 `chmod +x OpenTV-*.AppImage`'));

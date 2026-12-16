@@ -2286,8 +2286,14 @@ export async function createServer(
       undefined;
     const locale = c.req.query('locale') || undefined;
     const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
-    const templates = await templateStore.listTemplates(category, { locale, refresh });
-    return c.json({ templates });
+    const { templates, syncError } = await templateStore.captureListTemplatesSync(() =>
+      templateStore.listTemplates(category, { locale, refresh }),
+    );
+    return c.json(
+      refresh && syncError ? { templates, syncError } : { templates },
+      200,
+      refresh ? { 'Cache-Control': 'no-store' } : undefined,
+    );
   });
 
   api.get('/templates/status', async (c) => {
@@ -3644,7 +3650,7 @@ export async function createServer(
     const missingDistDetail = hasPublicOrigin
       ? 'Web UI build not found.'
       : `Web UI build not found at <code>${escapedDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.`;
-    const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenTV Server Running</h2><p>${missingDistDetail}</p></body></html>`;
+    const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>OpenDesign TV Server Running</h2><p>${missingDistDetail}</p></body></html>`;
 
     if (!hasDist || !existsSync(indexPath)) {
       return new Response(missingDistHtml, {

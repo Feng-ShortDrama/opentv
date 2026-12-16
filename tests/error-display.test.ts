@@ -167,10 +167,12 @@ describe('formatUserError', () => {
   });
 
   it('formats Tier 4 archives and blocks unknown raw JSON/HTTP leakage while keeping clean Chinese messages', () => {
-    assert.equal(
-      formatUserError('Invalid OpenTV archive: missing project.json', 'zh-CN'),
-      '项目压缩包格式无效或超出大小限制，请重新导出后再导入',
-    );
+    for (const brand of ['OpenDesign TV', 'OpenTV']) {
+      assert.equal(
+        formatUserError('Invalid ' + brand + ' archive: missing project.json', 'zh-CN'),
+        '项目压缩包格式无效或超出大小限制，请重新导出后再导入',
+      );
+    }
     const sanitized = formatUserError('OpenDesign task failed: {"code":"internal_oops","trace":"xyz"}', 'zh-CN', {
       context: 'node',
     });
