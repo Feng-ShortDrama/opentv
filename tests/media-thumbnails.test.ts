@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { thumbnailServer } from './fixtures/thumbnail-server.ts';
 
@@ -29,8 +29,7 @@ test('a large gallery and canvas allocate players only on demand and cull offscr
     })),
   });
   const { url } = await listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(12_000);
   await page.setViewport({ width: 1400, height: 900 });
