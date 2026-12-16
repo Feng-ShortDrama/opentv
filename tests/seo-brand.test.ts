@@ -46,15 +46,18 @@ test('MCP copy in both locales avoids fixed tool totals and numeric fallbacks', 
   }
 });
 
-test('OpenTV SEO TDK, OG tags, Structured Data, and Icon Assets', async () => {
+test('OpenDesign TV SEO TDK, OG tags, Structured Data, and Icon Assets', async () => {
   const indexPath = path.join(WEB_DIST_DIR, 'index.html');
   assert.ok(existsSync(indexPath), 'web/dist/index.html must exist (run npm run build)');
   const html = await readFile(indexPath, 'utf8');
+  const manifest = JSON.parse(await readFile(path.join(WEB_DIST_DIR, 'site.webmanifest'), 'utf8'));
+  assert.match(manifest.name, /^OpenDesign TV\b/);
+  assert.equal(manifest.short_name, 'OpenDesign TV');
 
   // Core TDK & canonical/alternates
   assert.match(html, /<title>[^<]*OpenDesign TV[^<]*<\/title>/i);
   assert.match(html, /<meta\s+name="description"\s+content="[^"]{40,}"/i);
-  assert.match(html, /<meta\s+name="keywords"\s+content="[^"]*OpenTV[^"]*"/i);
+  assert.match(html, /<meta\s+name="keywords"\s+content="[^"]*OpenDesign TV, OpenTV[^"]*"/i);
   assert.match(html, /<link\s+rel="canonical"\s+href="https:\/\/opendesign\.tv\/"/i);
   assert.match(html, /hreflang="zh-CN"/i);
   assert.match(html, /hreflang="en"/i);
@@ -69,7 +72,12 @@ test('OpenTV SEO TDK, OG tags, Structured Data, and Icon Assets', async () => {
   assert.match(html, /name="twitter:image"\s+content="https:\/\/opendesign\.tv\/og-image-en\.png"/i);
 
   // JSON-LD SoftwareApplication
-  assert.match(html, /<script\s+type="application\/ld\+json">[\s\S]*"SoftwareApplication"[\s\S]*<\/script>/i);
+  const jsonLd = html.match(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/i);
+  assert.ok(jsonLd, 'Expected application/ld+json in the built HTML');
+  const application = JSON.parse(jsonLd[1]);
+  assert.equal(application['@type'], 'SoftwareApplication');
+  assert.equal(application.name, 'OpenDesign TV');
+  assert.deepEqual(application.alternateName, ['OpenTV', 'opendesign.tv']);
 
   // Favicons & Manifest links
   for (const href of [
@@ -146,7 +154,7 @@ test('OpenTV SEO TDK, OG tags, Structured Data, and Icon Assets', async () => {
   }
 });
 
-test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title in headless Chrome', async (t) => {
+test('OpenDesign TV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title in headless Chrome', async (t) => {
   const chromePath = resolveChromeBinary();
   if (!chromePath) {
     t.skip('No Chrome/Chromium binary found on host');
@@ -217,6 +225,7 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
         title: document.title,
         lang: document.documentElement.getAttribute('lang'),
         description: getMeta('name', 'description'),
+        keywords: getMeta('name', 'keywords'),
         ogImage: getMeta('property', 'og:image'),
         twitterCard: getMeta('name', 'twitter:card'),
         themeColor: getMeta('name', 'theme-color'),
@@ -232,6 +241,7 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
     );
     assert.ok(!zhMeta.description.includes('开源版'), `zh description should say 开源替代, got: ${zhMeta.description}`);
     assert.equal(zhMeta.lang, 'zh-CN');
+    assert.match(zhMeta.keywords, /^OpenDesign TV, OpenTV,/);
     assert.ok(zhMeta.description.length >= 40);
     assert.ok(zhMeta.ogImage.endsWith('/og-image.png'), `Unexpected og:image: ${zhMeta.ogImage}`);
     assert.equal(zhMeta.twitterCard, 'summary_large_image');
@@ -272,10 +282,12 @@ test('OpenTV runtime SEO TDK, ?lang=en switch, theme-color, and Settings title i
         title: document.title,
         lang: document.documentElement.getAttribute('lang'),
         ogLocale: getMeta('property', 'og:locale'),
+        keywords: getMeta('name', 'keywords'),
         ogImage: getMeta('property', 'og:image'),
       };
     });
     assert.equal(enMeta.lang, 'en');
+    assert.match(enMeta.keywords, /^OpenDesign TV, OpenTV,/);
     assert.ok(
       enMeta.title.includes('Open-Source Alternative to Higgsfield & LibTV'),
       `Unexpected en title: ${enMeta.title}`,

@@ -169,9 +169,12 @@ export function GlobalAccountMenu() {
               {accountStatus?.signedIn && hostBalance ? (
                 <span className="otv-row1-cost-amount">{hostBalance}</span>
               ) : accountStatus?.signedIn && cloudBilling ? (
-                <span className="otv-row1-cost-amount">
-                  {formatCompactUsd(cloudBilling.balanceUsd)}
-                </span>
+                <>
+                  {scope.isTeam && <span className="otv-row1-team-name">{scope.shortBadge}</span>}
+                  <span className="otv-row1-cost-amount">
+                    {formatCompactUsd(cloudBilling.balanceUsd)}
+                  </span>
+                </>
               ) : (
                 <span className="otv-row1-cost-amount otv-row1-btn-label">
                   {formatUsd(projectSpendUsd)}
@@ -237,7 +240,7 @@ export function GlobalAccountMenu() {
                   data-testid="canvas-popover-workspace-badge"
                 >
                   <RiBuilding2Line size={11} aria-hidden="true" />
-                  <span>
+                  <span className="otv-tab-label" title={scope.displayName}>
                     {scope.isTeam
                       ? `${t.workspace.teamPrefix} · ${scope.displayName}`
                       : scope.kindLabel}

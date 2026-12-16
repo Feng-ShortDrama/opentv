@@ -17,9 +17,12 @@ import { api } from '@/api/client';
 import {
   clampNum,
   computeActualContentEndSec,
+  computeClipTargetTime,
   findActiveClipsAtTime,
   formatTimecode,
   getPreviewCssFilter,
+  parseAspectNumeric,
+  resolveTimelineClipMediaCandidates,
   type SubtitleStyleKind,
 } from './timelineUtils';
 
@@ -38,12 +41,17 @@ export interface EditorPreviewMonitorProps {
   onResolveClipSourceDuration?: (clipId: string, durationSec: number) => void;
 }
 
+function resolveMediaCandidates(
+  projectId: string | null,
+  clip: Pick<EditorTimelineClip, 'assetPath' | 'thumbnailUrl' | 'sourceProjectId'>,
+): string[] {
+  return resolveTimelineClipMediaCandidates(projectId, clip, (pid, ref) =>
+    api.getAssetFileUrl(pid, ref),
+  );
+}
+
 function resolveMediaSrc(projectId: string | null, clip: EditorTimelineClip): string {
-  if (clip.assetPath) {
-    const built = api.getAssetFileUrl(projectId, clip.assetPath);
-    if (built) return built;
-  }
-  return clip.thumbnailUrl ?? '';
+  return resolveMediaCandidates(projectId, clip)[0] ?? '';
 }
 
 function getTransitionLayerStyle(
@@ -97,11 +105,18 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   const outgoingVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioRefsMap = useRef<Map<string, HTMLAudioElement>>(new Map());
   const playheadRef = useRef(playheadSec);
+  const playingRef = useRef(playing);
+  const autoplayMutedRef = useRef(false);
   const onPlayheadRef = useRef(onPlayheadChange);
   const onPlayingRef = useRef(onPlayingChange);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mediaFailState, setMediaFailState] = useState<{ key: string; count: number }>({
+    key: '',
+    count: 0,
+  });
 
   playheadRef.current = playheadSec;
+  playingRef.current = playing;
   onPlayheadRef.current = onPlayheadChange;
   onPlayingRef.current = onPlayingChange;
 
@@ -154,32 +169,70 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   const activeClip = snapshot.video.activeClip;
   const outgoingClip = snapshot.video.outgoingClip;
 
+  const activeCandidates = useMemo(
+    () => (activeClip ? resolveMediaCandidates(projectId, activeClip) : []),
+    [projectId, activeClip],
+  );
+  const activeMediaKey = activeClip ? `${activeClip.id}:${activeCandidates.join('|')}` : '';
+  const activeFailCount = mediaFailState.key === activeMediaKey ? mediaFailState.count : 0;
+  const activeUrl = activeCandidates[activeFailCount] ?? '';
+  const activeMediaExhausted = Boolean(
+    activeClip && activeCandidates.length > 0 && activeFailCount >= activeCandidates.length,
+  );
+  const outgoingUrl = outgoingClip ? resolveMediaSrc(projectId, outgoingClip) : '';
+
+  useEffect(() => {
+    autoplayMutedRef.current = false;
+  }, [activeUrl, muted]);
+
+  const playVideoSafely = (el: HTMLVideoElement) => {
+    const promise = el.play();
+    if (promise && typeof promise.catch === 'function') {
+      void promise.catch(() => {
+        if (!el.muted) {
+          autoplayMutedRef.current = true;
+          el.muted = true;
+          void el.play().catch(() => {});
+        }
+      });
+    }
+  };
+
   useEffect(() => {
     const el = activeVideoRef.current;
     if (!el || !activeClip || activeClip.kind !== 'video') return;
     const speed = clampNum(activeClip.speed ?? 1, 0.5, 2.0);
-    const targetTime = Math.max(
-      0,
-      (activeClip.trimStartSec ?? 0) + (playheadSec - activeClip.startSec) * speed,
-    );
+    const targetTime = computeClipTargetTime(activeClip, playheadSec, el.duration);
     el.playbackRate = speed;
-    el.muted = muted || Boolean(activeClip.muted) || timeline.keepClipAudio === false;
+    el.muted =
+      muted ||
+      autoplayMutedRef.current ||
+      Boolean(activeClip.muted) ||
+      timeline.keepClipAudio === false;
     el.volume = clampNum(activeClip.volume ?? 1, 0, 1);
 
     if (playing) {
-      if (Math.abs(el.currentTime - targetTime) > 0.28) {
+      if (
+        el.readyState >= 2 &&
+        !el.seeking &&
+        Math.abs(el.currentTime - targetTime) > 0.35
+      ) {
         try {
           el.currentTime = targetTime;
         } catch {
           // Ignore seek errors before metadata loads
         }
       }
-      if (el.paused) {
-        void el.play().catch(() => {});
+      if (el.paused && el.readyState >= 1) {
+        playVideoSafely(el);
       }
     } else {
       if (!el.paused) el.pause();
-      if (Math.abs(el.currentTime - targetTime) > 0.04) {
+      if (
+        el.readyState >= 1 &&
+        !el.seeking &&
+        Math.abs(el.currentTime - targetTime) > 0.04
+      ) {
         try {
           el.currentTime = targetTime;
         } catch {
@@ -187,7 +240,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
         }
       }
     }
-  }, [activeClip, playheadSec, playing, muted, timeline.keepClipAudio]);
+  }, [activeClip, activeUrl, playheadSec, playing, muted, timeline.keepClipAudio]);
 
   // Sync outgoing transition video element
   useEffect(() => {
@@ -270,9 +323,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
     }
   };
 
-  const aspectCss = timeline.aspectRatio.replace(':', ' / ');
-  const activeUrl = activeClip ? resolveMediaSrc(projectId, activeClip) : '';
-  const outgoingUrl = outgoingClip ? resolveMediaSrc(projectId, outgoingClip) : '';
+  const aspectNumeric = parseAspectNumeric(timeline.aspectRatio);
 
   const incomingTransStyle =
     outgoingClip && snapshot.video.transitionType !== 'none'
@@ -295,112 +346,165 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   return (
     <div className="otv-ve-monitor" ref={stageShellRef}>
       <div className="otv-ve-stage-viewport">
-        <div
-          className="otv-ve-stage-frame"
-          style={{ aspectRatio: aspectCss }}
-          data-aspect={timeline.aspectRatio}
-        >
-          {outgoingClip && outgoingUrl && (
-            <div className="otv-ve-stage-layer" style={outgoingTransStyle}>
-              {outgoingClip.kind === 'video' ? (
-                <video
-                  ref={outgoingVideoRef}
-                  src={outgoingUrl}
-                  playsInline
-                  muted
-                  preload="auto"
-                  style={{ filter: getPreviewCssFilter(outgoingClip) }}
-                />
-              ) : (
-                <img
-                  src={outgoingUrl}
-                  alt={outgoingClip.label}
-                  draggable={false}
-                  style={{ filter: getPreviewCssFilter(outgoingClip) }}
-                />
-              )}
-            </div>
-          )}
+        <div className="otv-ve-stage-bounds">
+          <div
+            className="otv-ve-stage-frame"
+            style={{ '--ve-aspect': String(aspectNumeric) } as React.CSSProperties}
+            data-aspect={timeline.aspectRatio}
+          >
+            {outgoingClip && outgoingUrl && (
+              <div className="otv-ve-stage-layer" style={outgoingTransStyle}>
+                {outgoingClip.kind === 'video' ? (
+                  <video
+                    ref={outgoingVideoRef}
+                    src={outgoingUrl}
+                    playsInline
+                    muted
+                    preload="auto"
+                    style={{ filter: getPreviewCssFilter(outgoingClip) }}
+                  />
+                ) : (
+                  <img
+                    src={outgoingUrl}
+                    alt={outgoingClip.label}
+                    draggable={false}
+                    style={{ filter: getPreviewCssFilter(outgoingClip) }}
+                  />
+                )}
+              </div>
+            )}
 
-          {activeClip && activeUrl ? (
-            <div className="otv-ve-stage-layer" style={incomingTransStyle}>
-              {activeClip.kind === 'video' ? (
-                <video
-                  key={activeClip.assetPath || activeClip.id}
-                  ref={activeVideoRef}
-                  src={activeUrl}
-                  playsInline
-                  preload="auto"
-                  style={{ filter: getPreviewCssFilter(activeClip) }}
-                  onLoadedMetadata={(e) => {
-                    const el = e.currentTarget;
-                    const speed = clampNum(activeClip.speed ?? 1, 0.5, 2.0);
-                    const targetTime = Math.max(
-                      0,
-                      (activeClip.trimStartSec ?? 0) +
-                        (playheadRef.current - activeClip.startSec) * speed,
-                    );
-                    if (Math.abs(el.currentTime - targetTime) > 0.04) {
-                      try {
-                        el.currentTime = targetTime;
-                      } catch {
-                        // Ignore seek errors
+            {activeClip && activeUrl ? (
+              <div className="otv-ve-stage-layer" style={incomingTransStyle}>
+                {activeClip.kind === 'video' ? (
+                  <video
+                    key={`${activeClip.id}:${activeUrl}`}
+                    ref={activeVideoRef}
+                    src={activeUrl}
+                    playsInline
+                    preload="auto"
+                    style={{ filter: getPreviewCssFilter(activeClip) }}
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget;
+                      const targetTime = computeClipTargetTime(
+                        activeClip,
+                        playheadRef.current,
+                        el.duration,
+                      );
+                      if (Math.abs(el.currentTime - targetTime) > 0.04) {
+                        try {
+                          el.currentTime = targetTime;
+                        } catch {
+                          // Ignore seek errors
+                        }
+                      } else if (!playingRef.current && el.readyState < 2 && targetTime === 0) {
+                        // Nudge Chromium/Electron to paint frame 0 when paused at start
+                        try {
+                          el.currentTime = Math.min(0.001, Number.isFinite(el.duration) ? el.duration : 0.001);
+                        } catch {
+                          // Ignore seek errors
+                        }
                       }
-                    }
-                    if (Number.isFinite(el.duration) && el.duration > 0) {
-                      onResolveClipSourceDuration?.(activeClip.id, el.duration);
-                    }
-                  }}
-                  onClick={() => onPlayingChange(!playing)}
-                />
-              ) : (
-                <img
-                  key={activeClip.id}
-                  src={activeUrl}
-                  alt={activeClip.label}
-                  draggable={false}
-                  style={{ filter: getPreviewCssFilter(activeClip) }}
-                  onClick={() => onPlayingChange(!playing)}
-                />
-              )}
-            </div>
-          ) : (
-            <div className="otv-ve-stage-empty">
-              <RiFilmLine size={28} aria-hidden="true" />
-              <span>
-                {timeline.clips.some((c) => c.track === 'video')
-                  ? isZh
-                    ? '当前播放头位置无画面片段'
-                    : 'No visual clip at current playhead'
-                  : isZh
-                    ? '从左侧画布素材或资产库添加视频/图片到时间线'
-                    : 'Add video or image clips from the media bin'}
-              </span>
-            </div>
-          )}
-
-          {snapshot.subtitles.length > 0 && (
-            <div className="otv-ve-subtitle-overlay" aria-live="polite">
-              {snapshot.subtitles.map((sub) => {
-                const styleKind = subtitleStyles?.[sub.id] ?? defaultSubtitleStyle;
-                return (
-                  <div
-                    key={sub.id}
-                    className={`otv-ve-subtitle-cue style-${styleKind}`}
+                      if (Number.isFinite(el.duration) && el.duration > 0) {
+                        onResolveClipSourceDuration?.(activeClip.id, el.duration);
+                      }
+                      if (playingRef.current && el.paused) {
+                        playVideoSafely(el);
+                      }
+                    }}
+                    onSeeked={(e) => {
+                      if (playingRef.current) return;
+                      const el = e.currentTarget;
+                      const latestTarget = computeClipTargetTime(
+                        activeClip,
+                        playheadRef.current,
+                        el.duration,
+                      );
+                      if (Math.abs(el.currentTime - latestTarget) > 0.08) {
+                        try {
+                          el.currentTime = latestTarget;
+                        } catch {
+                          // Ignore seek errors
+                        }
+                      }
+                    }}
+                    onError={() => {
+                      setMediaFailState((prev) => ({
+                        key: activeMediaKey,
+                        count: prev.key === activeMediaKey ? prev.count + 1 : 1,
+                      }));
+                    }}
+                    onClick={() => onPlayingChange(!playing)}
+                  />
+                ) : (
+                  <img
+                    key={`${activeClip.id}:${activeUrl}`}
+                    src={activeUrl}
+                    alt={activeClip.label}
+                    draggable={false}
+                    style={{ filter: getPreviewCssFilter(activeClip) }}
+                    onError={() => {
+                      setMediaFailState((prev) => ({
+                        key: activeMediaKey,
+                        count: prev.key === activeMediaKey ? prev.count + 1 : 1,
+                      }));
+                    }}
+                    onClick={() => onPlayingChange(!playing)}
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="otv-ve-stage-empty">
+                <RiFilmLine size={28} aria-hidden="true" />
+                <span>
+                  {activeMediaExhausted
+                    ? isZh
+                      ? '当前片段预览加载失败，请检查素材文件是否存在或重试'
+                      : 'Failed to load clip preview. Verify the asset file or retry.'
+                    : timeline.clips.some((c) => c.track === 'video')
+                      ? isZh
+                        ? '当前播放头位置无画面片段'
+                        : 'No visual clip at current playhead'
+                      : isZh
+                        ? '从左侧画布素材或资产库添加视频/图片到时间线'
+                        : 'Add video or image clips from the media bin'}
+                </span>
+                {activeMediaExhausted && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => setMediaFailState({ key: activeMediaKey, count: 0 })}
                   >
-                    {sub.text}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                    <span>{isZh ? '重新加载预览' : 'Retry preview'}</span>
+                  </Button>
+                )}
+              </div>
+            )}
 
-          <div className="otv-ve-stage-badge">
-            <span>{timeline.aspectRatio}</span>
-            <span>·</span>
-            <span>{timeline.resolution}</span>
-            <span>·</span>
-            <span>{timeline.fps}fps</span>
+            {snapshot.subtitles.length > 0 && (
+              <div className="otv-ve-subtitle-overlay" aria-live="polite">
+                {snapshot.subtitles.map((sub) => {
+                  const styleKind = subtitleStyles?.[sub.id] ?? defaultSubtitleStyle;
+                  return (
+                    <div
+                      key={sub.id}
+                      className={`otv-ve-subtitle-cue style-${styleKind}`}
+                    >
+                      {sub.text}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="otv-ve-stage-badge">
+              <span>{timeline.aspectRatio}</span>
+              <span>·</span>
+              <span>{timeline.resolution}</span>
+              <span>·</span>
+              <span>{timeline.fps}fps</span>
+            </div>
           </div>
         </div>
       </div>

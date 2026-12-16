@@ -47,7 +47,7 @@ function buildUpstreamOptionsForPort(port: PortSpec): QuickSpawnOption[] {
             ? 'Generate First Frame'
             : isLast
               ? 'Generate Last Frame'
-              : 'Generate Ref Image',
+              : 'Generate Reference Image',
           descZh: isFirst
             ? '生成首帧画面并连入此端口'
             : isLast

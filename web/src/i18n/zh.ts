@@ -251,6 +251,10 @@ export const zh = {
     autoLayoutTooltip: '自动整理节点布局 (Shift+L)',
     autoLayoutDesc: '自动整理节点布局',
     runAll: '运行工作流',
+    regenerate: '重新生成',
+    regenerateNodes: (count: number) => `重新生成 ${count} 个节点`,
+    regenerateNodeHint: (reason?: string) =>
+      `${reason || '输入已变更'}。仅重新生成此节点。`,
     presetsSelectedSingle: '已选 1 项预设',
     presetsSelectedPlural: '已选 {count} 项预设',
     clearPresetCategory: '清除本类',
@@ -305,6 +309,10 @@ export const zh = {
     allTemplates: '全部模板',
     categories: '模板分类',
     oneClickUse: '使用模板',
+    refreshing: '刷新中...',
+    refreshSuccess: '模板列表已刷新',
+    refreshFailed: '刷新模板失败，请检查网络连接后重试',
+    refreshSyncFailed: '云端模板同步失败，当前展示本地缓存模板，请稍后重试',
     challengeTitle: '创作者挑战赛',
     academyTitle: 'OpenDesign TV 创作学院',
     comingSoon: {

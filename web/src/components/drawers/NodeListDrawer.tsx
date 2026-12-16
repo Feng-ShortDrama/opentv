@@ -13,7 +13,7 @@ import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -57,7 +57,7 @@ export function getNodeTypeIcon(nodeType: NodeType) {
     case 'video':
       return <RiFilmLine size={13} aria-hidden="true" />;
     case 'director':
-      return <RiSparkling2Line size={13} aria-hidden="true" />;
+      return <RiMegaphoneLine size={13} aria-hidden="true" />;
     case 'editor':
       return <RiScissorsCutLine size={13} aria-hidden="true" />;
     case 'audio':

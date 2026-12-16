@@ -423,7 +423,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     function: {
       name: 'get_project_snapshot',
       description:
-        'Read the current OpenTV project metadata, story entities (characters/scenes/props), active canvas nodes, edges, and workspace files.',
+        'Read the current OpenDesign TV project metadata, story entities (characters/scenes/props), active canvas nodes, edges, and workspace files.',
       parameters: {
         type: 'object',
         properties: {
@@ -746,7 +746,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
     type: 'function',
     function: {
       name: 'list_project_files',
-      description: 'List files inside the OpenTV project folder.',
+      description: 'List files inside the OpenDesign TV project folder.',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -1094,7 +1094,7 @@ async function writeDshModelPatch(
 
 function cliFailureSummary(agentId: string, diagnostic: string): string {
   if (agentId === 'dsh' && /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(diagnostic)) {
-    return 'DeepSeek Harness 缺少凭据。请在启动 OpenTV 的环境中设置 DEEPSEEK_API_KEY，重启 OpenTV 后重试。';
+    return 'DeepSeek Harness 缺少凭据。请在启动 OpenDesign TV 的环境中设置 DEEPSEEK_API_KEY，重启 OpenDesign TV 后重试。';
   }
   if (agentId === 'hermes' && /--toolsets/i.test(diagnostic)) {
     return '请在 Hermes 的 config.yaml 中配置并启用 mcp_servers.opentv 后重试。';
@@ -2121,7 +2121,7 @@ export class AgentRuntime {
 }
 \`\`\``;
 
-    const systemPrompt = `你是 OpenTV Super Agent（AI 短片、漫剧与创意视频导演系统）。
+    const systemPrompt = `你是 OpenDesign TV Super Agent（AI 短片、漫剧与创意视频导演系统）。
 ${TURN_GUIDANCE}
 ${modeHint}
 按需读取项目或具体节点详情。
@@ -2132,7 +2132,7 @@ ${channelModelGuidance}
 执行与排版规范:
 - 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
 - 配音只能使用指定渠道可用的 TEXT-TO-SPEECH 模型。若没有，保留 providerId 和台词，留空 model 并告诉用户缺少 TTS 能力，不要自行改用其他渠道。
-- 修改画布或读取项目信息优先调用对应的 OpenTV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
+- 修改画布或读取项目信息优先调用对应的 OpenDesign TV 工具（\`get_project_snapshot\` / \`update_plan\` / \`create_canvas_node\` / \`update_canvas_node\` / \`connect_nodes\` / \`batch_build_workflow\` / \`create_story_entity\` / \`run_node\` / \`run_workflow\` / \`stitch_video_clips\`）。
 - 搭建多节点工作流时，请在同一轮直接调用 \`batch_build_workflow\`（节点超过 6 个或单条提示词较长时，优先按阶段拆成 2 次精简调用）或 \`create_canvas_node\` + \`connect_nodes\`，不要仅输出“现在开始搭建工作流”之类的过渡文字就结束回复。
 - 执行多步任务时，先调用 \`update_plan\` 拆解清晰步骤并在推进时更新状态（\`pending\` → \`in_progress\` → \`completed\`），让用户实时看到每一步进展；关键阶段之间可用 1–2 句简短进度说明衔接。
 - 回复请使用规范 Markdown（清晰的标题层级、简洁列表、标准 GFM 表格与代码块），避免长段堆砌或裸露内部实现细节。
@@ -3605,7 +3605,7 @@ ${choiceHint}
     if (!includeExamples) {
       const active = accountStatus?.signedIn && accountStatus.mode === 'opendesign'
         ? '默认渠道为 OpenDesign 订阅。' : '';
-      return active + '指定模型前用 ' + listTool + ' 核对 available: true 和价格。未指定时可省略 model，由 OpenTV 按可用渠道和节点模式绑定。用户指定的模型或渠道不可用时先询问，禁止自行替换。';
+      return active + '指定模型前用 ' + listTool + ' 核对 available: true 和价格。未指定时可省略 model，由 OpenDesign TV 按可用渠道和节点模式绑定。用户指定的模型或渠道不可用时先询问，禁止自行替换。';
     }
 
     const usable = models.filter(isModelAvailable);
@@ -3617,19 +3617,19 @@ ${choiceHint}
     if (accountStatus?.signedIn && accountStatus.mode === 'opendesign') {
       return [
         `Active model channel: OpenDesign account (no AtlasCloud BYOK API key configured).`,
-        `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so OpenTV auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
+        `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so OpenDesign TV auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
         `Currently available OpenDesign models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
       ].join(' ');
     }
 
     if (usable.length > 0) {
       return [
-        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so OpenTV auto-selects from the active configured provider).`,
+        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so OpenDesign TV auto-selects from the active configured provider).`,
         `Currently available models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
       ].join(' ');
     }
 
-    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so OpenTV selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
+    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so OpenDesign TV selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
   }
 
   private async runNativeTurn(
@@ -4042,7 +4042,7 @@ ${choiceHint}
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
     const bin = await resolveDiscoveredAgentBinary(canonicalAgentId);
     if (!bin) {
-      throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 OpenTV 原生智能体。`);
+      throw new Error(`未检测到本地 CLI "${canonicalAgentId}"，请确认已安装并在 PATH 中，或切换为 OpenDesign TV 原生智能体。`);
     }
     const agentDef = getBuiltinAgentDef(canonicalAgentId);
     const modelId = session.modelId && session.modelId !== 'default' ? session.modelId : undefined;
@@ -4917,7 +4917,7 @@ ${choiceHint}
       startedAt: turnStartedAt,
       updatedAt: turnStartedAt,
       phase: 'connecting',
-      label: session.agentId === NATIVE_AGENT_ID ? 'OpenTV 智能体思考中' : `${session.agentId} 准备中`,
+      label: session.agentId === NATIVE_AGENT_ID ? 'OpenDesign TV 智能体思考中' : `${session.agentId} 准备中`,
       plan: [],
     };
     session.updatedAt = new Date().toISOString();
@@ -5345,9 +5345,9 @@ ${choiceHint}
         url.searchParams.set('turn', key);
         const instructions = [
           await this.buildCanvasSystemPrompt(turn.mode, 'mcp', false, context.adaptation),
-          'Use only the OpenTV MCP server for this turn. Do not edit project files directly or bypass a rejected tool.',
+          'Use only the OpenDesign TV MCP server for this turn. Do not edit project files directly or bypass a rejected tool.',
           turn.mode === 'plan' ? 'Plan only. Do not modify files or call mutating tools.'
-            : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenTV MCP tools.',
+            : turn.agentId === 'codex' ? 'Use opentv_session for this turn.' : 'Use the configured OpenDesign TV MCP tools.',
         ].join('\n');
         abortController.signal.throwIfAborted();
         this.activeTurns.set(key, context.guard);

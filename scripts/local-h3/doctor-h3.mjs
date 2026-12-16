@@ -525,7 +525,7 @@ function evaluateRecommendation(hardware, services) {
     canRunLocally = true;
     recommendedEngine = activeService.engine;
     recommendationCode = 'running_service_detected';
-    summary = `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenTV.`;
+    summary = `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenDesign TV.`;
   } else {
     canRunLocally = false;
     recommendedEngine = 'cloud-fallback';
@@ -536,7 +536,7 @@ function evaluateRecommendation(hardware, services) {
         : hardware.appleSilicon
           ? `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB RAM)`
           : `${hardware.cpuModel || hardware.arch} (${hardware.totalRamGb} GB RAM, no CUDA GPU)`;
-    summary = `${hwDesc} is below the recommended local threshold (NVIDIA >= 8GB VRAM Compute 8.0+ or Apple Silicon >= 24GB unified RAM). Use OpenTV cloud MiniMax H3 (minimax/h3-developer at $0.015/s) instead.`;
+    summary = `${hwDesc} is below the recommended local threshold (NVIDIA >= 8GB VRAM Compute 8.0+ or Apple Silicon >= 24GB unified RAM). Use OpenDesign TV cloud MiniMax H3 (minimax/h3-developer at $0.015/s) instead.`;
   }
 
   return {
@@ -563,7 +563,7 @@ function printPretty(report) {
     : { reset: '', bold: '', dim: '', green: '', yellow: '', cyan: '', red: '' };
 
   const hw = report.hardware;
-  console.log(`\n${c.bold}${c.cyan}OpenTV Local MiniMax H3 Doctor${c.reset}`);
+  console.log(`\n${c.bold}${c.cyan}OpenDesign TV Local MiniMax H3 Doctor${c.reset}`);
   console.log(`${c.dim}Checked at ${report.checkedAt}${c.reset}\n`);
 
   console.log(`${c.bold}Hardware${c.reset}`);

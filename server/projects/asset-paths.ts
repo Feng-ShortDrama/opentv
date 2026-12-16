@@ -41,13 +41,18 @@ export function storedNodes(nodes: CanvasNode[], projectId?: string): CanvasNode
     }
     if (Array.isArray(data.editorTimeline?.clips)) {
       const clips = data.editorTimeline.clips.map((clip) => {
-        if (!clip.thumbnailUrl || isExternalAssetUrl(clip.thumbnailUrl)) return clip;
-        const { thumbnailUrl, ...rest } = clip;
-        const { relativePath } = localAssetLocation({ relativePath: '', url: thumbnailUrl });
-        if (!rest.assetPath && relativePath) {
-          return { ...rest, assetPath: relativePath };
-        }
-        return rest;
+        const hasLocalThumb = Boolean(clip.thumbnailUrl && !isExternalAssetUrl(clip.thumbnailUrl));
+        const { relativePath, sourceProjectId } = localAssetLocation({
+          relativePath: clip.assetPath ?? '',
+          url: hasLocalThumb ? clip.thumbnailUrl : undefined,
+          sourceProjectId: clip.sourceProjectId,
+        });
+        const next = { ...clip };
+        if (hasLocalThumb) delete next.thumbnailUrl;
+        if (!next.assetPath && relativePath) next.assetPath = relativePath;
+        if (sourceProjectId && sourceProjectId !== projectId) next.sourceProjectId = sourceProjectId;
+        else delete next.sourceProjectId;
+        return next;
       });
       data.editorTimeline = { ...data.editorTimeline, clips };
     }

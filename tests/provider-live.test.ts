@@ -11,7 +11,7 @@ import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts'
 
 loadLocalEnvOnce(process.cwd());
 
-describe('OpenTV Stage B Live Provider Gate', () => {
+describe('OpenDesign TV Stage B Live Provider Gate', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(prefix: string): Promise<string> {

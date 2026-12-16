@@ -410,7 +410,7 @@ export function OpenTvDashboard({
         setProjects(Array.isArray(body.projects) ? body.projects : []);
       } else {
         setProjects([]);
-        setProjectsError('本地 OpenTV Studio 暂未返回项目列表，请确认本地服务已就绪。');
+        setProjectsError('本地 OpenDesign TV Studio 暂未返回项目列表，请确认本地服务已就绪。');
       }
 
       if (tplRes && tplRes.ok) {
@@ -454,10 +454,10 @@ export function OpenTvDashboard({
             </div>
             <div>
               <div className="opentv-dsh-dash-title-row">
-                <h1 className="opentv-dsh-dash-title">OpenTV Studio</h1>
+                <h1 className="opentv-dsh-dash-title">OpenDesign TV Studio</h1>
                 <span className="opentv-dsh-conn-pill" data-status={state.status}>
                   <span className="opentv-dsh-status-dot" data-status={state.status} />
-                  <span>Local OpenTV Studio</span>
+                  <span>Local OpenDesign TV Studio</span>
                 </span>
                 {state.toolCount > 0 ? (
                   <span className="opentv-dsh-badge">{state.toolCount} MCP Tools</span>
@@ -502,7 +502,7 @@ export function OpenTvDashboard({
           <div className="opentv-dsh-director-head">
             <span className="opentv-dsh-director-label">🎬 一句话开拍短漫剧</span>
             <span className="opentv-dsh-director-hint">
-              启动 DSH 1214 会话并自动在右屏打开 OpenTV 无限画布
+              启动 DSH 1214 会话并自动在右屏打开 OpenDesign TV 无限画布
             </span>
           </div>
           <form
@@ -611,7 +611,7 @@ export function OpenTvDashboard({
         <section className="opentv-dsh-section">
           <div className="opentv-dsh-section-head">
             <div>
-              <h2 className="opentv-dsh-section-title">本地 OpenTV 项目</h2>
+              <h2 className="opentv-dsh-section-title">本地 OpenDesign TV 项目</h2>
               <p className="opentv-dsh-section-sub">
                 点击任意项目即刻进入对话并在右屏打开对应无限画布（实时同步本地 `{state.studioOrigin}`）
               </p>
@@ -620,7 +620,7 @@ export function OpenTvDashboard({
           </div>
 
           {projectsLoading ? (
-            <div className="opentv-dsh-empty">正在读取本地 OpenTV 项目列表...</div>
+            <div className="opentv-dsh-empty">正在读取本地 OpenDesign TV 项目列表...</div>
           ) : projectsError ? (
             <div className="opentv-dsh-empty">
               <span>{projectsError}</span>
@@ -666,9 +666,9 @@ export function OpenTvDashboard({
 
         <footer className="opentv-dsh-combo-banner">
           <div>
-            <strong>OpenGame + OpenTV 双分屏联动</strong>
+            <strong>OpenGame + OpenDesign TV 双分屏联动</strong>
             <span>
-              在同一 DSH 对话右侧栏同时开启 OpenGame 实机预览 Tab 与 OpenTV 无限画布 Tab，直接把游戏立绘与实机录屏做成买量短视频。
+              在同一 DSH 对话右侧栏同时开启 OpenGame 实机预览 Tab 与 OpenDesign TV 无限画布 Tab，直接把游戏立绘与实机录屏做成买量短视频。
             </span>
           </div>
           <button
@@ -875,7 +875,7 @@ export function OpenTvWorkspacePanel({
       <header className="opentv-dsh-workspace-header">
         <div className="opentv-dsh-workspace-title">
           <OpenTvMark />
-          <span>OpenTV</span>
+          <span>OpenDesign TV</span>
           <span className="opentv-dsh-workspace-sep">/</span>
           <span className="opentv-dsh-workspace-view">{currentViewLabel}</span>
           <span className="opentv-dsh-status-dot" data-status={state.status} />
@@ -912,7 +912,7 @@ export function OpenTvWorkspacePanel({
             type="button"
             className="opentv-dsh-strip-btn"
             onClick={() => store.closeFallback()}
-            aria-label="Close OpenTV Studio"
+            aria-label="Close OpenDesign TV Studio"
           >
             收起
           </button>
@@ -923,7 +923,7 @@ export function OpenTvWorkspacePanel({
         ref={iframeRef}
         className="opentv-dsh-iframe"
         src={iframeSrc}
-        title="OpenTV Studio Workspace"
+        title="OpenDesign TV Studio Workspace"
         allow="clipboard-read; clipboard-write"
         style={dragging ? { pointerEvents: 'none' } : undefined}
         onLoad={() => {
@@ -1248,7 +1248,7 @@ export function apply(ctx: DshClientContextLike): void {
   // 1. Left navigation rail entry (`sidebar.panellist`)
   registerNativeSlot(
     ctx,
-    { name: 'sidebar.panellist', id: 'opentv', order: -90, label: 'OpenTV' },
+    { name: 'sidebar.panellist', id: 'opentv', order: -90, label: 'OpenDesign TV' },
     () => <OpenTvMark />,
     disposers,
   );
@@ -1309,10 +1309,10 @@ export function apply(ctx: DshClientContextLike): void {
             void openRightStudioTab(undefined, sessionId);
           }
         }}
-        title="在右侧分屏切换 OpenTV 无限画布"
+        title="在右侧分屏切换 OpenDesign TV 无限画布"
       >
         <OpenTvMark />
-        <span>OpenTV 画布</span>
+        <span>OpenDesign TV 画布</span>
         <span className="opentv-dsh-status-dot" data-status={state.status} />
       </button>
     );
@@ -1358,8 +1358,8 @@ export function apply(ctx: DshClientContextLike): void {
           className="opentv-dsh-rail-btn"
           data-active={state.fallbackOpen ? 'true' : 'false'}
           onClick={() => navigateOrToggle('canvas')}
-          title="OpenTV Studio"
-          aria-label="OpenTV Studio"
+          title="OpenDesign TV Studio"
+          aria-label="OpenDesign TV Studio"
         >
           <span className="opentv-dsh-rail-mark">
             <OpenTvMark />
@@ -1398,7 +1398,7 @@ export function apply(ctx: DshClientContextLike): void {
     ];
 
     return (
-      <section className="opentv-dsh-sidebar-group" aria-label="OpenTV Studio">
+      <section className="opentv-dsh-sidebar-group" aria-label="OpenDesign TV Studio">
         <div className="opentv-dsh-sidebar-head">
           <button
             type="button"
@@ -1409,7 +1409,7 @@ export function apply(ctx: DshClientContextLike): void {
             <span className="opentv-dsh-sidebar-logo">
               <OpenTvMark />
             </span>
-            <span className="opentv-dsh-sidebar-brand">OpenTV</span>
+            <span className="opentv-dsh-sidebar-brand">OpenDesign TV</span>
             <span className="opentv-dsh-status-dot" data-status={state.status} />
             <svg
               className="opentv-dsh-sidebar-chevron"
@@ -1432,8 +1432,8 @@ export function apply(ctx: DshClientContextLike): void {
               type="button"
               className="opentv-dsh-sidebar-quick-add"
               data-active={state.fallbackOpen && state.activeView === 'settings' ? 'true' : 'false'}
-              title="OpenTV 设置（模型、本地 H3、Agent）"
-              aria-label="OpenTV 设置"
+              title="OpenDesign TV 设置（模型、本地 H3、Agent）"
+              aria-label="OpenDesign TV 设置"
               onClick={() => navigateOrToggle('settings')}
             >
               <svg

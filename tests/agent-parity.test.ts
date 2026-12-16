@@ -25,7 +25,7 @@ import {
 import { generateCompatibleText } from '../server/providers/compatible.ts';
 import { ProviderService } from '../server/providers/store.ts';
 
-describe('OpenTV Super Agent parity utilities', () => {
+describe('OpenDesign TV Super Agent parity utilities', () => {
   it('uses success labels only for completed workflow and node calls', () => {
     for (const tool of ['opentv_run_workflow', 'run_node']) {
       for (const summary of ['Node is outside the authorized scope: one',
@@ -202,7 +202,7 @@ describe('OpenTV Super Agent parity utilities', () => {
     assert.equal(parsed.choiceCard?.groups[0]?.defaultOptionIds[0], 'cyber');
   });
 
-  it('formats consumer-friendly errors and localizes OpenTV tool labels', () => {
+  it('formats consumer-friendly errors and localizes OpenDesign TV tool labels', () => {
     const connErr = formatConsumerAgentError('Error: connect ECONNREFUSED 127.0.0.1:41730', true);
     assert.match(connErr.summary, /连接已中断/);
     assert.ok(connErr.detail?.includes('ECONNREFUSED'));
@@ -363,7 +363,7 @@ describe('AgentRuntime streaming, step-by-step approval & alwaysAllow', () => {
   });
 });
 
-describe('OpenTV Super Agent performance regressions', () => {
+describe('OpenDesign TV Super Agent performance regressions', () => {
   it('fast-paths resolveMentions and keeps startTurn instant even when listModels is slow', async t => {
     const previousPi = process.env.OPENTV_PI_AGENT;
     process.env.OPENTV_PI_AGENT = '1';

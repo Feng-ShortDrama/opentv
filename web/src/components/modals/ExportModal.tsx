@@ -510,8 +510,8 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   <RiBox2Line size={14} aria-hidden="true" />
                   <span>
                     {zh
-                      ? '接收方也可直接将 .opentv.zip 文件拖入 OpenTV 窗口完成导入。'
-                      : 'Recipients can also drag and drop a .opentv.zip file anywhere into OpenTV to import.'}
+                      ? '接收方也可直接将 .opentv.zip 文件拖入 OpenDesign TV 窗口完成导入。'
+                      : 'Recipients can also drag and drop a .opentv.zip file anywhere into OpenDesign TV to import.'}
                   </span>
                 </p>
               </div>

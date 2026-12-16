@@ -21,7 +21,7 @@ Repository guidance for coding agents working in `nexu-io/opendesign-tv`.
 
 ## Tracert Tracking & Analytics
 
-When adding, modifying, or reviewing any analytics / telemetry event in OpenTV, **always read [`docs/TRACKING.md`](docs/TRACKING.md) first** — it is the single source of truth for event names, properties, privacy boundaries, and verification.
+When adding, modifying, or reviewing any analytics / telemetry event in OpenDesign TV, **always read [`docs/TRACKING.md`](docs/TRACKING.md) first** — it is the single source of truth for event names, properties, privacy boundaries, and verification.
 
 ### Entry Points
 

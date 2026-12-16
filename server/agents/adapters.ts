@@ -720,7 +720,7 @@ async function runCodexAppServerTurn(
     void (async () => {
       await emitPhase('connecting', '正在启动 Codex 服务…');
       await request('initialize', {
-        clientInfo: { name: 'opentv_studio', title: 'OpenTV Studio', version: '1.0.0' },
+        clientInfo: { name: 'opentv_studio', title: 'OpenDesign TV Studio', version: '1.0.0' },
         capabilities: { experimentalApi: true },
       });
 

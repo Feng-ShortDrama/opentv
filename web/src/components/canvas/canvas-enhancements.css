@@ -445,6 +445,8 @@
 }
 
 .otv-node-stale-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 18px;
   padding: 0 var(--od-space-6);
   font-size: var(--od-text-xs);
@@ -1318,12 +1320,6 @@
   min-width: 0;
 }
 
-.otv-ctx-stale-pill {
-  height: 18px;
-  padding: 0 var(--od-space-6);
-  font-size: var(--od-text-xs);
-}
-
 .otv-ctx-divider {
   margin: var(--od-space-2) var(--od-space-2);
 }
@@ -1406,30 +1402,32 @@
 
 /* ==================== MiniMap Theme Overrides ==================== */
 .otv-minimap.react-flow__minimap {
-  background: var(--otv-elevated);
+  background: var(--otv-surface-2);
   border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-md);
   box-shadow: var(--otv-shadow-sm);
   overflow: hidden;
+  cursor: grab;
   right: 16px;
   bottom: max(var(--otv-bar-bottom) + var(--otv-bar-height) + var(--od-space-16), 18px + var(--agent-launcher-space, 0px));
   margin: 0;
   z-index: 22;
 }
 
+.otv-minimap.react-flow__minimap:active {
+  cursor: grabbing;
+}
+
 .otv-minimap .react-flow__minimap-mask {
-  fill: var(--otv-overlay);
+  fill: color-mix(in srgb, var(--otv-text-1) 10%, transparent);
 }
 
 .otv-minimap .react-flow__minimap-node {
-  fill: var(--otv-surface-2);
-  stroke: var(--otv-border);
-  stroke-width: 1.5;
+  fill: var(--otv-text-2);
 }
 
 .otv-minimap .react-flow__minimap-node.selected {
   fill: var(--otv-accent);
-  stroke: var(--otv-accent);
 }
 
 /* ==================== Canvas Drag-Drop Overlay, Upload Badge & Node Inputs ==================== */
