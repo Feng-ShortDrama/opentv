@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
+import { formatMediaInputDiagnostics, NodeValidationError } from '../../shared/node-validation.ts';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import {
   audioPrice,
   CURATED_MODELS,
@@ -526,15 +528,38 @@ export function mimeTypeFromPath(filePath: string): string {
 }
 
 export async function toAtlasMediaInput(input: string | Buffer, mimeHint?: string): Promise<string> {
+  const kind = mimeHint?.startsWith('video/')
+    ? 'video'
+    : mimeHint?.startsWith('audio/')
+      ? 'audio'
+      : 'image';
   if (Buffer.isBuffer(input)) {
+    if (input.length === 0) {
+      const { code, message } = formatMediaInputDiagnostics([{ relativePath: kind, name: kind, kind, reason: 'empty', sizeBytes: 0 }]);
+      throw new NodeValidationError(message, code);
+    }
     const mime = mimeHint || 'image/png';
     return `data:${mime};base64,${input.toString('base64')}`;
   }
   const trimmed = input.trim();
-  if (/^(?:https?:|data:)/i.test(trimmed)) {
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^data:/i.test(trimmed)) {
+    const comma = trimmed.indexOf(',');
+    const payload = comma >= 0 ? trimmed.slice(comma + 1).trim() : '';
+    if (!payload) {
+      const { code, message } = formatMediaInputDiagnostics([{ relativePath: kind, name: kind, kind, reason: 'empty', sizeBytes: 0 }]);
+      throw new NodeValidationError(message, code);
+    }
     return trimmed;
   }
   const bytes = await readFile(trimmed);
+  if (bytes.length === 0) {
+    const label = path.basename(trimmed);
+    const { code, message } = formatMediaInputDiagnostics([{ relativePath: label, name: label, kind, reason: 'empty', sizeBytes: 0 }]);
+    throw new NodeValidationError(message, code);
+  }
   const mime = mimeHint || mimeTypeFromPath(trimmed);
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
@@ -940,9 +965,14 @@ export async function generateAtlasImage(opts: {
 }): Promise<AtlasMediaOutput> {
   const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const model = resolveModelAlias(opts.model);
+
+  if (opts.referenceImages?.length) {
+    for (const ref of opts.referenceImages) {
+      await validateProviderMediaInput(ref, 'image', { signal: opts.signal });
+    }
+  }
   const schema = await fetchAtlasModelSchemaProperties(model, baseUrl);
   const curated = findCuratedModel(model);
-
   const refs = opts.referenceImages?.length
     ? await Promise.all(opts.referenceImages.map((r) => toAtlasMediaInput(r)))
     : [];
@@ -1067,6 +1097,16 @@ export async function generateAtlasVideo(opts: {
 }): Promise<AtlasMediaOutput> {
   const baseUrl = (opts.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL).replace(/\/$/, '');
   const model = resolveModelAlias(opts.model);
+  if (opts.image) await validateProviderMediaInput(opts.image, 'image', { signal: opts.signal });
+  if (opts.lastImage) await validateProviderMediaInput(opts.lastImage, 'image', { signal: opts.signal });
+  if (opts.referenceImages?.length) {
+    for (const ref of opts.referenceImages) {
+      await validateProviderMediaInput(ref, 'image', { signal: opts.signal });
+    }
+  }
+  if (opts.video) await validateProviderMediaInput(opts.video, 'video', { signal: opts.signal });
+  if (opts.audio) await validateProviderMediaInput(opts.audio, 'audio', { signal: opts.signal });
+
   const schema = await fetchAtlasModelSchemaProperties(model, baseUrl);
   const curated = findCuratedModel(model);
 

@@ -8,6 +8,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { getAllowedResolutions, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
+import { makeValidJpeg } from './fixtures/media.ts';
 
 const providerId = 'volcengine-ark';
 const model = 'doubao-seedream-5-0-flash-260915';
@@ -39,7 +40,7 @@ async function setup(context: TestContext) {
 test('OPEND-7193 edits and upscales send the actual source, including ordered multi-reference edits', async context => {
   const { service, root, calls } = await setup(context);
   const file = path.join(root, 'source.jpg');
-  const sources = [Buffer.from([255, 216, 255, 1]), Buffer.from([255, 216, 255, 2])];
+  const sources = [makeValidJpeg(1), makeValidJpeg(2)];
   const images = sources.map(bytes => `data:image/jpeg;base64,${bytes.toString('base64')}`);
   for (const mode of ['image-to-image', 'upscale']) {
     for (const bytes of sources) {
@@ -106,7 +107,7 @@ test('OPEND-7193/7194 workflow checks explicit and default routes and files befo
     const run = () => executor.runWorkflow(project.id, canvas.id, { all: true, concurrency: 1 });
     await assert.rejects(run(), /4K/);
     await store.updateNode(project.id, canvas.id, node.id, { data: { resolution: '2K', inputAssets: [svg] } });
-    await assert.rejects(run(), /Invalid/);
+    await assert.rejects(run(), /Invalid|已损坏|无法解码/);
   }
   assert.deepEqual(calls, []);
 });
@@ -148,7 +149,7 @@ test('OPEND-7193 missing references and upstream edits without results cannot se
   const { store, executor, calls } = await setup(context);
   const { project, canvas } = await store.createProject({ name: 'Missing images' });
   const ref = await store.saveAssetBuffer(project.id, {
-    filename: 'input.jpg', role: 'reference', buffer: Buffer.from([255, 216, 255, 1]),
+    filename: 'input.jpg', role: 'reference', buffer: makeValidJpeg(1),
   });
   const missing = { ...ref, relativePath: 'assets/images/gone.jpg' };
   for (const inputAssets of [[missing], [ref, missing]]) {
@@ -169,7 +170,7 @@ test('OPEND-7193 missing references and upstream edits without results cannot se
 test('OPEND-7193 camera and image follow canvas slots before locked references', async context => {
   const { store, executor, calls } = await setup(context);
   const { project, canvas } = await store.createProject({ name: 'Camera' });
-  const bytes = [1, 2, 3].map(value => Buffer.from([255, 216, 255, value]));
+  const bytes = [1, 2, 3].map(value => makeValidJpeg(value));
   const assets = await Promise.all(bytes.map(buffer => store.saveAssetBuffer(project.id, { buffer, filename: 'ref.jpg' })));
   const { node } = await store.addNode(project.id, canvas.id, { type: 'image', data: { ...request, mode: 'image-to-image' } });
   for (const [index, type] of (['stage3d', 'image'] as const).entries()) {

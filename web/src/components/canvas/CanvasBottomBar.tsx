@@ -18,6 +18,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { getStaleNodeIds } from '@shared/canvas-graph';
+import { validateCanvasWorkflowInputs } from '@shared/node-validation';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Divider } from 'open-design-ui/divider';
@@ -54,6 +55,12 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const canvasMediaHealth = useAppStore((s) =>
+    activeProjectId && activeCanvasId
+      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+      : undefined,
+  );
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
@@ -80,10 +87,15 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   );
   const staleIds = canvas ? getStaleNodeIds(canvas.nodes) : [];
   const staleCount = staleIds.length;
+  const hasMediaHealthIssues = Boolean(canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0);
   const workflowDisabledReason = (() => {
     for (const node of canvas?.nodes ?? []) {
       const availability = evaluateAvailability(node);
       if (!availability.ready) return availability.reason;
+    }
+    if (canvas && hasMediaHealthIssues) {
+      const wfIssue = validateCanvasWorkflowInputs(canvas, undefined, locale, activeEntities, undefined, canvasMediaHealth);
+      if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
     }
     return undefined;
   })();
@@ -93,6 +105,10 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       if (!node) continue;
       const availability = evaluateAvailability(node);
       if (!availability.ready) return availability.reason;
+    }
+    if (canvas && hasMediaHealthIssues && staleIds.length > 0) {
+      const wfIssue = validateCanvasWorkflowInputs(canvas, staleIds, locale, activeEntities, undefined, canvasMediaHealth);
+      if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
     }
     return undefined;
   })();

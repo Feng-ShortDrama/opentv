@@ -27,6 +27,7 @@ import type {
   UsageAnalyticsSummary,
 } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
+import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { computeUsageAnalytics } from '../server/projects/analytics.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -601,27 +602,27 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
     const { project, canvas } = await store.createProject({ name: 'TV-60 Executor Matrix' });
 
     const imgAssetA = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-png-a'),
+      buffer: makeValidPng(10, 20, 30),
       filename: 'frame-a.png',
       kind: 'image',
       category: 'image',
       role: 'first_frame',
     });
     const imgAssetB = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-png-b'),
+      buffer: makeValidPng(40, 50, 60),
       filename: 'frame-b.png',
       kind: 'image',
       category: 'image',
       role: 'end_frame',
     });
     const vidAsset = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-mp4'),
+      buffer: VALID_MP4_BUFFER,
       filename: 'clip-a.mp4',
       kind: 'video',
       category: 'video',
     });
     const audAsset = await store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('fake-mp3'),
+      buffer: VALID_MP3_BUFFER,
       filename: 'voice-a.mp3',
       kind: 'audio',
       category: 'audio',
@@ -663,7 +664,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'image', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-img'), mimeType: 'image/png', filename: 'out.png' }],
+          outputs: [{ buffer: makeValidPng(70, 80, 90), mimeType: 'image/png', filename: 'out.png' }],
           model: input.model || 'mock/image',
           costUsd: 0.017,
         };
@@ -672,7 +673,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'video', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-vid'), mimeType: 'video/mp4', filename: 'out.mp4' }],
+          outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4', filename: 'out.mp4' }],
           model: input.model || 'mock/video',
           costUsd: 0.075,
         };
@@ -681,7 +682,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
         providerCalls += 1;
         calls.push({ modality: 'audio', payload: { ...input } });
         return {
-          outputs: [{ buffer: Buffer.from('gen-aud'), mimeType: 'audio/mpeg', filename: 'out.mp3' }],
+          outputs: [{ buffer: VALID_MP3_BUFFER, mimeType: 'audio/mpeg', filename: 'out.mp3' }],
           model: input.model || 'mock/audio',
           costUsd: 0.004,
         };
@@ -768,7 +769,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
       {
         name: 'image image-to-image referencing deleted file on disk',
         node: makeNode('case-img-deleted', 'image', { mode: 'image-to-image', inputAssets: [deletedRef] }),
-        expectedCode: 'image_i2i_missing_source',
+        expectedCode: 'media_input_missing',
       },
       {
         name: 'image upscale missing source',
@@ -1404,7 +1405,7 @@ describe('OPEND-7110 (Kase TV-60): Multimodal Pre-Execution Validation', () => {
 
     const { project, canvas } = await handle.store.createProject({ name: 'TV-60 HTTP & MCP Probe' });
     const imgAssetA = await handle.store.saveAssetBuffer(project.id, {
-      buffer: Buffer.from('img-a'),
+      buffer: makeValidPng(12, 34, 56),
       filename: 'only-first.png',
       kind: 'image',
       role: 'first_frame',

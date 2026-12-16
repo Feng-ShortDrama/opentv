@@ -20,6 +20,11 @@ const readTools = new Set([
   'get_project_snapshot', 'read_canvas_file', 'list_project_files', 'update_plan',
   'inspect_media', 'doctor', 'account_status', 'list_projects', 'list_canvases', 'read_tool_result',
 ]);
+const canvasWrites = new Set([
+  'create_canvas_node', 'add_node', 'update_canvas_node', 'update_node', 'delete_node',
+  'connect_nodes', 'disconnect_nodes', 'batch_build_workflow', 'run_node', 'run_workflow',
+  'stage_update', 'import_asset', 'extract_entities',
+]);
 const executeTools = new Set([
   'run_node', 'run_workflow', 'stitch_video_clips', 'stitch_video', 'cancel_job', 'extract_entities', 'build_3d_sculta',
   'render_3d_views', 'local_h3_status',
@@ -32,6 +37,7 @@ export class TurnGuard {
   readonly taskId = randomUUID();
   readonly progress: TurnProgress;
   private writing?: { kind: 'stage' | 'tool'; done: PromiseWithResolvers<void> };
+  private canvasGuidance?: string;
   private executed = new Set<string>();
   private readonly committedFrom = new Set<string>();
   private readonly workflowIds = new Set<string>();
@@ -112,7 +118,7 @@ export class TurnGuard {
     const b = this.binding;
     if ((args.projectId !== undefined && args.projectId !== b.projectId)
       || (args.canvasId !== undefined && args.canvasId !== b.canvasId)) {
-      throw new Error('Tool target differs from the project or canvas bound to this turn.');
+      throw new Error(this.canvasGuidance ?? 'Tool target differs from the project or canvas bound to this turn.');
     }
     if (name === 'cancel_job' || name === 'get_job') {
       const job = getJob?.(String(args.jobId));
@@ -139,6 +145,9 @@ export class TurnGuard {
     }
     if (name === 'cancel_job') return run();
     while (this.writing?.kind === 'stage') await this.writing.done.promise;
+    if (this.canvasGuidance && args.canvasId === undefined && canvasWrites.has(name)) {
+      throw new Error(this.canvasGuidance);
+    }
     if (this.writing) throw new Error('A write is in progress. Check its result before continuing.');
     this.writing = { kind: 'tool', done: Promise.withResolvers<void>() };
     try {
@@ -159,10 +168,16 @@ export class TurnGuard {
         throw new CanvasRevisionConflictError(String(args.expectedRevision), b.revision);
       }
       const result = await run();
-      const output = result as { canvasRevision?: string; canvas?: { revision?: string } };
+      const output = result as { canvasId?: string; canvasRevision?: string; canvas?: { id?: string; revision?: string } };
+      if (name === 'instantiate_template') {
+        const created = output.canvasId ?? output.canvas?.id;
+        if (!created) return result;
+        this.canvasGuidance = `Switch to ${created} in Studio and start a new chat to edit it. This turn is bound to ${b.canvasId}.`;
+        return { ...result, canvasGuidance: this.canvasGuidance };
+      }
       // Advance only from the version actually returned by our own committed write.
       if (name === 'run_node' || name === 'run_workflow') this.executed = next;
-      if (['create_canvas', 'instantiate_template', 'open_project'].includes(name)) return result;
+      if (['create_canvas', 'open_project'].includes(name)) return result;
       this.recordCommit(output?.canvasRevision ?? output?.canvas?.revision);
       return result;
     } finally {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { OFFICIAL_MATERIAL_PRESETS } from '../shared/material-presets.ts';
 import { createServer } from '../server/index.ts';
 import { computeDockPopoverLayout } from '../web/src/components/canvas/dockPopoverPosition.ts';
 
@@ -109,6 +110,59 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     });
     assert.equal(stickyBottom.placement, 'bottom');
     assert.equal(stickyBottom.top, 236);
+  });
+
+  it('undoes and redoes a style independently of adding a video node (OPEND-7135)', async (t) => {
+    const chromePath = resolveChromePath();
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+
+    const root = await makeTempDir('opentv-style-history-');
+    const handle = await createServer({
+      port: 0, host: '127.0.0.1', webDistDir: WEB_DIST_DIR, enableWatcher: false,
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+    });
+    const { url } = await handle.listen(0, '127.0.0.1');
+    t.after(() => handle.close());
+    const browser = await puppeteer.launch({ executablePath: chromePath, args: ['--no-sandbox'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const { project, canvas } = await handle.store.createProject({ name: 'Style history' });
+    await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.locator('.otv-empty-card:nth-child(3)').click();
+    const input = '.otv-dock-prompt-input';
+    await page.waitForSelector(input);
+    const prompt = '蓝色小球在白色桌面滚动。';
+    await page.type(input, prompt);
+    const readNode = () => page.evaluate(() => ({
+      id: document.querySelector('.react-flow__node')?.getAttribute('data-id'),
+      prompt: document.querySelector<HTMLElement>('.otv-dock-prompt-input')?.dataset.promptValue,
+      styled: document.querySelector('.otv-dock-visual-card')?.getAttribute('data-active'),
+    }));
+    const original = await readNode();
+    assert.ok(original.id);
+    assert.equal(original.prompt, prompt);
+    assert.equal(original.styled, 'false');
+
+    const style = OFFICIAL_MATERIAL_PRESETS.find(p => p.id === 'style-guofeng-cyber-comic')!;
+    await page.locator('.otv-dock-visual-card').click();
+    await page.waitForSelector('[data-testid="dock-presets-popover"] .otv-mention-item');
+    await page.$$eval('[data-testid="dock-presets-popover"] .otv-mention-item', (items, names) => {
+      const item = items.find(el => names.some(name => el.textContent?.includes(name)));
+      if (!(item instanceof HTMLElement)) throw new Error('Style preset missing');
+      item.click();
+    }, [style.name, style.nameEn]);
+    const styled = { ...original, prompt: `${prompt}, ${style.promptSnippet}`, styled: 'true' };
+    assert.deepEqual(await readNode(), styled);
+    await page.locator('[data-testid="undo-btn"]').click();
+    assert.deepEqual(await readNode(), original);
+    await page.locator('[data-testid="redo-btn"]').click();
+    assert.deepEqual(await readNode(), styled);
   });
 
   it('keeps a newly selected card and its controls clear of the dock on laptop screens', async (t) => {

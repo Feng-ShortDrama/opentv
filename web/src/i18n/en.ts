@@ -193,6 +193,8 @@ export const en = {
     undo: 'Undo',
     redo: 'Redo',
     cancelJob: 'Cancel',
+    recheckMedia: 'Recheck media',
+    replaceMedia: 'Replace media',
     nodeList: 'Nodes',
     materialSquare: 'Materials',
     assetLibrary: 'Assets',

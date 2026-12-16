@@ -62,6 +62,7 @@ import {
   normalizeImageMode,
   normalizeVideoMode,
   resolveCanvasVideoMode,
+  validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
 import {
   canonicalizeVideoMode,
@@ -675,6 +676,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const openSettings = useAppStore((s) => s.openSettings);
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const activeProjectEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const canvasMediaHealth = useAppStore((s) =>
+    activeProjectId && activeCanvasId
+      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+      : undefined,
+  );
+  const refreshCanvasMediaHealth = useAppStore((s) => s.refreshCanvasMediaHealth);
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
   const takes = node.data.takeHistory ?? [];
   const currentTake = node.data.activeTakeIndex ?? takes.length - 1;
@@ -694,6 +703,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const [modelTab, setModelTab] = useState<ModelModality>(() => getModalityForNode(node.type));
   const [modelSearch, setModelSearch] = useState('');
   const [atQuery, setAtQuery] = useState('');
+  const [recheckingMedia, setRecheckingMedia] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [preOptimizePrompt, setPreOptimizePrompt] = useState<string | null>(null);
 
@@ -904,7 +914,16 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
     ? (isZh ? '请选择模型' : 'Choose model')
     : (isZh ? '请选择输入' : 'Choose inputs');
-  const isRunBlocked = !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale);
+  const mediaIssue = useMemo(
+    () =>
+      validateCanvasNodeMediaHealth(canvas, node, {
+        locale,
+        entities: activeProjectEntities,
+        mediaHealth: canvasMediaHealth,
+      }),
+    [canvas, node, locale, activeProjectEntities, canvasMediaHealth],
+  );
+  const isRunBlocked = !nodeModelCheck.ready || Boolean(conflict) || Boolean(invalidUpscale) || Boolean(mediaIssue);
   const showCatalogErrorNotice = shouldShowCatalogErrorNotice({
     node,
     availability: nodeModelCheck,
@@ -1088,7 +1107,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       presets: nextPresets,
       prompt: nextPrompt,
       ...(preset.aspectHint ? { aspectRatio: preset.aspectHint } : {}),
-    });
+    }, true, true);
     setOpenPop(null);
   };
 
@@ -2543,6 +2562,40 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             {conflict.message}
           </div>
         )}
+        {mediaIssue && (
+          <div role="alert" className="otv-dock-status-banner" data-testid="dock-invalid-media-banner">
+            <div className="otv-muted">{mediaIssue.message}</div>
+            {activeProjectId && activeCanvasId && (
+              <div className="otv-dock-status-banner-actions">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid="dock-recheck-media-btn"
+                  loading={recheckingMedia}
+                  onClick={() => {
+                    if (recheckingMedia) return;
+                    setRecheckingMedia(true);
+                    void refreshCanvasMediaHealth(activeProjectId, activeCanvasId)
+                      .then((nextHealth) => {
+                        const stillInvalid = validateCanvasNodeMediaHealth(canvas, node, {
+                          locale,
+                          entities: activeProjectEntities,
+                          mediaHealth: nextHealth,
+                        });
+                        if (stillInvalid) {
+                          pushToast(stillInvalid.message, 'warning');
+                        }
+                      })
+                      .finally(() => setRecheckingMedia(false));
+                  }}
+                >
+                  {translations.workspace.recheckMedia}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
         {invalidUpscale && (
           <div role="alert" className="otv-muted">{upscaleWarning}</div>
         )}
@@ -3234,7 +3287,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               isRunning && 'is-running',
               isRunBlocked && 'is-disabled',
             )}
-            title={conflict?.message ?? (invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined)}
+            title={
+              conflict?.message ??
+              mediaIssue?.message ??
+              (invalidUpscale ? upscaleWarning : !nodeModelCheck.ready ? nodeModelCheck.reason : undefined)
+            }
           >
             <Button
               type="button"
@@ -3257,7 +3314,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               <span>
                 {conflict
                   ? conflictAction
-                  : isRunBlocked
+                  : mediaIssue
+                    ? translations.workspace.replaceMedia
+                    : isRunBlocked
                   ? !nodeModelCheck.ready && nodeModelCheck.requiresSignIn
                     ? isZh
                       ? '请先登录'

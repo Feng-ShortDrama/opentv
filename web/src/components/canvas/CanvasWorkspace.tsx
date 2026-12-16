@@ -70,6 +70,10 @@ import {
   detectClientPlatform,
   normalizeWheelDeltas,
 } from '@/utils/canvasInput';
+import {
+  validateCanvasNodeMediaHealth,
+  validateCanvasWorkflowInputs,
+} from '@shared/node-validation';
 import { CanvasBottomBar } from './CanvasBottomBar';
 import { CanvasContextMenu, type CanvasContextMenuTarget } from './CanvasContextMenu';
 import {
@@ -156,7 +160,15 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 
 const CanvasInner: React.FC = () => {
   const locale = useAppStore((s) => s.locale);
+  const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const activeEntities = useAppStore((s) => s.getActiveProject()?.entities);
+  const canvasMediaHealth = useAppStore((s) =>
+    activeProjectId && activeCanvasId
+      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
+      : undefined,
+  );
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const selectedEdgeIds = useAppStore((s) => s.selectedEdgeIds);
@@ -165,8 +177,6 @@ const CanvasInner: React.FC = () => {
   const canvasToolMode = useAppStore((s) => s.canvasToolMode);
   const canvasInputMode = useAppStore((s) => s.canvasInputMode);
   const canvasScrollbarMode = useAppStore((s) => s.canvasScrollbarMode);
-  const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const setNodes = useAppStore((s) => s.setNodes);
   const setEdges = useAppStore((s) => s.setEdges);
   const addNode = useAppStore((s) => s.addNode);
@@ -415,16 +425,28 @@ const CanvasInner: React.FC = () => {
 
   const workflowDisabledReasonFor = useCallback(
     (targetIds?: string[]): string | undefined => {
+      const nodes = canvas?.nodes ?? [];
       const targets = targetIds?.length
-        ? canvasNodes.filter((n) => targetIds.includes(n.id))
-        : canvasNodes;
+        ? nodes.filter((n) => targetIds.includes(n.id))
+        : nodes;
       for (const target of targets) {
         const availability = evaluateNodeAvailability(target);
         if (!availability.ready) return availability.reason;
       }
+      if (canvas && canvasMediaHealth && Object.keys(canvasMediaHealth).length > 0 && targets.length > 0) {
+        const wfIssue = validateCanvasWorkflowInputs(
+          canvas,
+          targetIds,
+          locale,
+          activeEntities,
+          undefined,
+          canvasMediaHealth,
+        );
+        if (wfIssue?.code.startsWith('media_input_')) return wfIssue.message;
+      }
       return undefined;
     },
-    [canvasNodes, evaluateNodeAvailability],
+    [evaluateNodeAvailability, canvas, canvasMediaHealth, locale, activeEntities],
   );
   const staleRunDisabledReason = useMemo(
     () => workflowDisabledReasonFor(getStaleNodeIds(canvasNodes)),
@@ -1769,6 +1791,13 @@ const CanvasInner: React.FC = () => {
             setSpawnPicker(null);
             setQuickConnect(null);
             const availability = canvasNode ? evaluateNodeAvailability(canvasNode) : undefined;
+            const mediaIssue = canvasNode
+              ? validateCanvasNodeMediaHealth(canvas, canvasNode, {
+                  locale,
+                  entities: activeEntities,
+                  mediaHealth: canvasMediaHealth,
+                })
+              : null;
             const downstreamIds = findDownstreamNodeIds(canvasEdges, [node.id]);
             setContextMenu({
               kind: 'node',
@@ -1777,7 +1806,10 @@ const CanvasInner: React.FC = () => {
               nodeId: node.id,
               nodeLabel: canvasNode?.data.label ?? node.id,
               isStale: canvasNode?.data.status === 'completed' && canvasNode?.data.stale === true,
-              runDisabledReason: availability && !availability.ready ? availability.reason : undefined,
+              runDisabledReason:
+                availability && !availability.ready
+                  ? availability.reason
+                  : mediaIssue?.message,
               runFromNodeDisabledReason: workflowDisabledReasonFor([node.id, ...downstreamIds]),
             });
           }}
