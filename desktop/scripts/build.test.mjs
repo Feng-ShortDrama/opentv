@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,6 +51,37 @@ test('candidate keeps separate OS handlers and leaves stable project association
   assert.equal(packager.config.nsis.shortcutName, 'OpenDesign TV Candidate');
   assert.deepEqual(packager.config.fileAssociations, []);
   assert.deepEqual(packager.config.protocols[0].schemes, ['opendesign-tv-candidate']);
+});
+
+test('desktop keeps the supported locales and excludes site metadata from the web bundle', async () => {
+  const packager = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await packager.validateConfig();
+  const { electronLanguages, extraResources, mac, linux, win } = packager.config;
+  assert.deepEqual(electronLanguages, ['en', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(mac.extendInfo.CFBundleLocalizations, electronLanguages);
+  assert.deepEqual(win.electronLanguages, ['en-US', 'zh_CN', 'ja', 'ko']);
+  assert.deepEqual(linux.electronLanguages, win.electronLanguages);
+  const web = extraResources.find(entry => entry.to === 'app-server/web/dist');
+  assert.ok(web.filter.includes('!og-image*.png'));
+});
+
+test('Electron keeps en.lproj and drops en_GB.lproj from both macOS resource directories', async t => {
+  const { removeUnusedLanguagesIfNeeded } = require('app-builder-lib/out/electron/ElectronFramework.js');
+  const appOutDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-locales-'));
+  t.after(() => rm(appOutDir, { recursive: true, force: true }));
+  const builder = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await builder.validateConfig();
+  Object.defineProperty(builder, 'framework', { value: { distMacOsAppName: 'Electron.app' } });
+  const packager = new MacPackager(builder);
+  const dirs = [packager.getResourcesDir(appOutDir), packager.getMacOsElectronFrameworkResourcesDir(appOutDir)];
+  const keep = ['en.lproj', 'ja.lproj', 'ko.lproj', 'zh_CN.lproj'];
+  for (const dir of dirs) {
+    for (const file of [...keep, 'en_GB.lproj', 'zh_TW.lproj', 'fr.lproj']) {
+      await mkdir(path.join(dir, file), { recursive: true });
+    }
+  }
+  await removeUnusedLanguagesIfNeeded({ packager, appOutDir });
+  for (const dir of dirs) assert.deepEqual((await readdir(dir)).sort(), keep);
 });
 
 test('Mac DMG and updater preserve both installed paths and the pre-launch MCP command', async t => {
