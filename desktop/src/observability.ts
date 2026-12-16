@@ -99,11 +99,11 @@ export function startDiagnostics(options: {
   }
 
   function showMessage(message: MessageBoxOptions, win = options.window()) {
-    return win && !win.isDestroyed() ? dialog.showMessageBox(win, message) : dialog.showMessageBox(message);
+    return win && !win.isDestroyed() && win.isVisible() ? dialog.showMessageBox(win, message) : dialog.showMessageBox(message);
   }
 
   function showSaveDialog(save: SaveDialogOptions, win = options.window()) {
-    return win && !win.isDestroyed() ? dialog.showSaveDialog(win, save) : dialog.showSaveDialog(save);
+    return win && !win.isDestroyed() && win.isVisible() ? dialog.showSaveDialog(win, save) : dialog.showSaveDialog(save);
   }
 
   async function exportArchive(client?: unknown, parent?: BrowserWindow) {

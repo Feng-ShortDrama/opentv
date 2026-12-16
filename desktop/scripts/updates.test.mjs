@@ -656,16 +656,17 @@ describe('desktop update entry points', () => {
         webContents = sender;
         constructor(options) {
           super();
+          this.visible = options.show !== false;
           if (options.modal) {
             this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
             pages.push(this);
-          }
+          } else window = this;
         }
         destroy() { this.destroyed = true; this.emit('closed'); }
-        hide() { actions.push('hide'); }
+        hide() { this.visible = false; actions.push('hide'); }
         setEnabled(enabled) { this.enabled = enabled; }
-        show() {}
-        isVisible() { return true; }
+        show() { this.visible = true; }
+        isVisible() { return this.visible; }
         isDestroyed() { return this.destroyed === true; }
         close() {
           let cancelled = false;
@@ -679,7 +680,6 @@ describe('desktop update entry points', () => {
         }
         async loadURL(url) {
           if (pages.includes(this)) { this.url = url; return; }
-          window = this;
           navigations.push(url);
           await startup.load?.promise;
         }
@@ -706,7 +706,7 @@ describe('desktop update entry points', () => {
         showErrorBox(_title, message) { actions.push('error'); errors.push(message); },
         async showMessageBox(win, options = win) {
           dialogs.push(options);
-          if (options.detail?.includes('Incident ID')) return { response: 0 };
+          if (options.detail?.includes('Incident ID')) return { response: startup.incidentResponse ?? 0 };
           const response = responses.shift() ?? startup.response;
           if (response !== undefined) return { response: response === 'escape' ? options.cancelId : response };
           return { response: options.type === 'warning' && options.message.startsWith('Update to ') ? 0 : 1 };
@@ -1073,9 +1073,13 @@ describe('desktop update entry points', () => {
     assert.equal(existsSync(f.marker), false);
   });
 
-  test('a failed sidecar launch preserves the IPC fault and offers one recovery dialog without a window', async t => {
+  test('a failed sidecar launch preserves the IPC fault and opens both dialogs without a hidden parent', async t => {
     const sidecar = Promise.withResolvers();
-    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { sidecar });
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { sidecar, incidentResponse: 1 });
+    const message = t.mock.method(f.electron.dialog, 'showMessageBox');
+    const save = t.mock.fn(async () => ({ canceled: true }));
+    f.electron.dialog.showSaveDialog = save;
+    assert.equal(f.window.isVisible(), false);
     f.sidecarDiagnostics.message({ type: 'fault', reason: 'startup_failed', fault: { name: 'TypeError' } });
     f.sidecarDiagnostics.exited(1, null);
     sidecar.reject(new Error('Server failed'));
@@ -1085,8 +1089,11 @@ describe('desktop update entry points', () => {
       ['desktop_launch_finished', 'failure', 'sidecar'],
     ]);
     assert.equal(f.dialogs.length, 1);
+    assert.equal(save.mock.callCount(), 1);
+    assert.deepEqual([message, save].map(fn => fn.mock.calls[0].arguments.length), [1, 1]);
     const marker = JSON.parse(await readFile(path.join(f.logs, 'crash-marker.json'), 'utf8'));
     assert.equal(marker.role, 'sidecar');
+    assert.equal(save.mock.calls[0].arguments[0].defaultPath, 'OpenDesign-TV-' + marker.incidentId + '.zip');
     assert.equal(marker.reason, 'startup_failed');
     assert.ok(f.dialogs[0].detail.includes(marker.incidentId));
     assert.doesNotMatch(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /startup_failed/);
@@ -1186,7 +1193,9 @@ describe('desktop update entry points', () => {
   test('an error page revealed before load rejection cannot count as a launch or trigger a second recovery', async t => {
     const load = Promise.withResolvers();
     const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { load });
+    const message = t.mock.method(f.electron.dialog, 'showMessageBox');
     f.window.emit('ready-to-show');
+    assert.equal(f.window.isVisible(), true);
     assert.deepEqual(f.healthEvents, []);
     load.reject(new Error('ERR_FAILED'));
     await new Promise(resolve => setImmediate(resolve));
@@ -1195,6 +1204,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(f.healthEvents.map(e => [e.outcome, e.failure_stage]), [['failure', 'window']]);
     assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
     assert.equal(f.dialogs.length, 1);
+    assert.equal(message.mock.calls[0].arguments[0], f.window);
     assert.equal(f.dialogs[0].message, 'Unable to start OpenDesign TV');
   });
 
