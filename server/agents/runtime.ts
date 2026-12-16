@@ -4128,14 +4128,10 @@ ${choiceHint}
 
   private async consumeStagePrompt(canvas: CanvasDocument, input: SendAgentMessageInput, guard: TurnGuard) {
     const nodeId = input.selectedNodeIds?.[0];
-    if (!nodeId || input.selectedNodeIds?.length !== 1 || !input.expectedRevision) return;
-    const node = canvas.nodes.find(n => n.id === nodeId);
-    if (node?.type !== 'stage3d' || node.data.prompt !== input.stagePrompt) return;
+    if (!nodeId || input.selectedNodeIds?.length !== 1 || !input.stagePrompt || input.expectedRevision !== canvas.revision) return;
     try {
-      const saved = await this.projectStore.updateNode(canvas.projectId, canvas.id, nodeId,
-        { data: { prompt: '' } }, { expectedRevision: input.expectedRevision });
-      guard.recordStageConsumption(canvas.id, input.expectedRevision, saved.canvas.revision!);
-      emitEvent({ type: 'canvas:updated', projectId: canvas.projectId, canvasId: canvas.id, payload: { canvas: saved.canvas } });
+      const saved = await guard.consumeStagePrompt(this.projectStore, canvas, nodeId, input.stagePrompt);
+      if (saved) emitEvent({ type: 'canvas:updated', projectId: canvas.projectId, canvasId: canvas.id, payload: { canvas: saved } });
     } catch {
       // A concurrent edit must not turn an already persisted message into a
       // rejection. The dock can retry cleanup on completion.

@@ -373,6 +373,32 @@ test('native carries forward only its own write revision and refuses a concurren
   assert.deepEqual((await store.getCanvas(projectId, canvasId)).nodes.map(n => n.data.prompt), ['one', 'outside']);
 });
 
+test('a queued stage brief waits for an in-flight tool and preserves its canvas write', async t => {
+  const { bind, store, projectId, canvasId } = await fixture(t);
+  const { canvas } = await store.addNode(projectId, canvasId, { id: 'stage', type: 'stage3d', data: { prompt: 'legacy' } });
+  const guard = new TurnGuard({ ...bind('auto').binding, revision: canvas.revision! }, 'stage');
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const tool = guard.invoke(store, 'stage_update', { nodeId: 'stage' }, async () => {
+    const expectedRevision = guard.binding.revision;
+    started.resolve();
+    await release.promise;
+    return store.updateNode(projectId, canvasId, 'stage', { data: { label: 'built' } }, { expectedRevision });
+  });
+  await started.promise;
+  const consume = guard.consumeStagePrompt(store, canvas, 'stage', 'legacy');
+  release.resolve();
+  const [built, saved] = await Promise.all([tool, consume]);
+  assert.equal(built.node.data.prompt, 'legacy');
+  const stage = saved?.nodes.find(n => n.id === 'stage');
+  assert.equal(stage?.data.label, 'built');
+  assert.equal(stage?.data.prompt, '');
+  assert.equal(guard.binding.revision, saved?.revision);
+  const item = { id: 'q', requestId: 'r', createdAt: 0, updatedAt: 0, content: 'next', canvasId, expectedRevision: canvas.revision };
+  guard.advanceQueue({ projectId, queuedMessages: [item] });
+  assert.equal(item.expectedRevision, saved?.revision);
+});
+
 test('MCP advances only queued baselines from its own canvas and chain of committed revisions', async t => {
   const { bind, mcp, store, projectId, canvasId, canvas } = await fixture(t);
   const guard = bind('auto');
