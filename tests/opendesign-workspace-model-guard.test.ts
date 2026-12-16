@@ -90,11 +90,7 @@ const PLUS_MEDIA_MODELS = [
       max_input_images: 2,
     },
   },
-  {
-    model: 'gpt-image-2',
-    kind: 'image',
-    capabilities: { sizes: { values: ['1K', '2K'] } },
-  },
+  { model: 'gpt-image-2', kind: 'image', capabilities: { sizes: { values: ['1K', '2K'] } } },
   {
     model: 'nano-banana-3',
     kind: 'image',
@@ -516,9 +512,10 @@ test('OPEND-7222: quote the active workspace and submitted spec without generati
     assert.equal(response.status, 200);
     return (await response.json()).costUsd;
   };
-  assert.equal(await quote(4), 0.32);
+  assert.equal(await quote(4, ' 1080P '), 0.32);
   assert.equal(await quote(5), 0.4);
   assert.equal(await quote(4, '720p'), 0.2);
+  assert.equal(await quote(4, '2160p'), null);
   assert.deepEqual(state.estimates[0], {
     mode: 'exact', model: 'magi-2', operation: 'generations', input_images: 0, has_video_input: false,
     resolution: '1080p', duration: 4, ratio: '9:16',
@@ -532,9 +529,10 @@ test('OPEND-7222: quote the active workspace and submitted spec without generati
   }
   state.estimateStatus = 200;
   assert.equal(await studio.providers.estimateMediaCostUsd({
-    model: 'opendesign:gpt-image-2', resolution: '1K', aspectRatio: '1:1',
+    model: 'opendesign:gpt-image-2', resolution: ' 2k ', aspectRatio: '1:1',
   }, accountScope), undefined);
-  assert.equal(state.estimates.at(-1)?.model, 'gpt-image-2');
+  const image = state.estimates.at(-1)!;
+  assert.deepEqual([image.model, image.resolution, image.size], ['gpt-image-2', '2K', '2K']);
   assert.equal(await quote(4, '1080p', 'stale'), null);
   await studio.providers.setActiveOpenDesignWorkspace('ws_free');
   assert.equal(await quote(5), null);
