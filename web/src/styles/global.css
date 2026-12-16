@@ -2113,6 +2113,7 @@ select optgroup {
 }
 
 .otv-canvas-stage {
+  anchor-name: --otv-toast-stage;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -2290,15 +2291,69 @@ select optgroup {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--od-space-6);
   z-index: 200;
   pointer-events: none;
-  max-width: min(520px, calc(100vw - 32px));
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+  max-height: 36vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: var(--od-space-8);
+  margin-top: calc(-1 * var(--od-space-8));
 }
 
-.otv-toast-stack > * {
-  pointer-events: auto;
+/* Reserve the drawer header even when closed so notifications stay put. */
+.otv-app:has(.otv-canvas-stage) > .otv-toast-stack {
+  top: 180px;
+  position-anchor: --otv-toast-stage;
+  top: max(calc(anchor(top) + var(--od-space-64)), calc(anchor(--otv-quick-edit bottom, 0px) + var(--od-space-8)));
+}
+
+/* On narrow screens the center of the window can fall inside the drawer. */
+@media (min-width: 600px) and (max-width: 960px) {
+  .otv-app:has(.otv-drawer:not(.otv-drawer-expanded)) > .otv-toast-stack {
+    left: calc((100% + anchor(--otv-toast-drawer right, 0px)) / 2);
+    max-width: min(360px, calc(100vw - anchor(--otv-toast-drawer right, 0px) - var(--od-space-24)));
+  }
+}
+
+.otv-toast-stack .otv-toast {
+  --toast-icon: var(--otv-text-2);
+  flex: none;
+  padding: var(--od-space-8) var(--od-space-8) var(--od-space-8) var(--od-space-12);
+  border: 1px solid var(--otv-border);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-elevated);
+  color: var(--otv-text-1);
   box-shadow: var(--otv-shadow-md);
+}
+
+.otv-toast[data-variant='success'] { --toast-icon: var(--otv-success); }
+.otv-toast[data-variant='warning'] { --toast-icon: var(--otv-warning); }
+.otv-toast[data-variant='error'] { --toast-icon: var(--otv-danger); }
+
+.otv-toast [data-slot='alert-icon'] {
+  color: var(--toast-icon);
+  margin-inline-end: var(--od-space-6);
+}
+
+.otv-toast [data-slot='alert-description'] {
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.otv-toast [data-slot='alert-close'] {
+  color: var(--otv-text-2);
+  margin-block: calc(-1 * var(--od-space-5));
+  margin-inline-start: var(--od-space-6);
+}
+
+/* Passive feedback should not capture canvas clicks. */
+.otv-toast[data-variant='error'],
+.otv-toast :is(button, a) {
+  pointer-events: auto;
 }
 
 .otv-muted,

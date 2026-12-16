@@ -356,7 +356,24 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
     await page.setViewport({ width: 900, height: 734 });
     const { project, canvas } = await handle.store.createProject({ name: 'Manual pan' });
     await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+    await page.locator('.otv-rail-btn[aria-label="全部功能"], .otv-rail-btn[aria-label="Tools"]').click();
+    await page.waitForSelector('.otv-drawer-header');
     await page.locator('[data-testid="rail-sculta-3d-btn"]').click();
+    await page.waitForSelector('.otv-toast');
+    const notification = await page.$eval('.otv-toast', el => {
+      const rect = el.getBoundingClientRect();
+      const header = document.querySelector('.otv-drawer-header')!.getBoundingClientRect();
+      const close = document.querySelector('.otv-drawer-header-actions button:last-child')!;
+      const button = close.getBoundingClientRect();
+      return {
+        clear: rect.top >= header.bottom && rect.top < innerHeight / 2,
+        drawerClickable: close.contains(document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2)),
+        compact: rect.height <= 40 && rect.right <= innerWidth,
+      };
+    });
+    assert.deepEqual(notification, { clear: true, drawerClickable: true, compact: true });
+    await page.click('.otv-toast [data-slot="alert-close"]');
+    await page.waitForSelector('.otv-toast', { hidden: true });
     await page.waitForSelector('[data-testid="open-director-3d-btn"]');
     await page.waitForFunction(() => {
       const card = document.querySelector('.react-flow__node.selected')!.getBoundingClientRect();

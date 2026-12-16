@@ -1596,7 +1596,7 @@ function createAppStore(
 
   observeJobs(updateJob);
 
-  const toastTimers = new Set<number>();
+  const toastTimers = new Map<string, number>();
   signal.addEventListener('abort', () => {
     accountLifetime.abort();
     setupLifetime.abort();
@@ -1612,7 +1612,7 @@ function createAppStore(
     cancelCheckout();
     stopRefresh();
     observeJobs(undefined);
-    for (const timer of toastTimers) window.clearTimeout(timer);
+    for (const timer of toastTimers.values()) window.clearTimeout(timer);
   }, { once: true });
 
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
@@ -5035,17 +5035,19 @@ function createAppStore(
   pushToast: (message, kind = 'info', billing) => {
     if (signal.aborted) return;
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const previous = get().toasts.find(t => !billing && !t.billing && t.kind === kind && t.message === message);
+    if (previous) get().dismissToast(previous.id);
     set((state) => ({ toasts: [...state.toasts, { id, kind, message, billing }] }));
-    if (billing) return;
-    const timer = window.setTimeout(() => {
-      toastTimers.delete(timer);
-      get().dismissToast(id);
-    }, 4200);
-    toastTimers.add(timer);
+    if (billing || kind === 'error') return;
+    const duration = kind === 'success' ? 2600 : 4200;
+    toastTimers.set(id, window.setTimeout(() => get().dismissToast(id), duration));
   },
 
-  dismissToast: (id) =>
-    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) => {
+    window.clearTimeout(toastTimers.get(id));
+    toastTimers.delete(id);
+    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+  },
 
   handleAppEvent: (event) => {
     const state = get();

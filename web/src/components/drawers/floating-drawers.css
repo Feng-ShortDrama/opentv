@@ -20,6 +20,7 @@
 
 /* ==================== Floating / Pinned Drawer Shell ==================== */
 .otv-drawer {
+  anchor-name: --otv-toast-drawer;
   transition: width 160ms ease, box-shadow 160ms ease;
 }
 
