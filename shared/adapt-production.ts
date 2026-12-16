@@ -54,11 +54,15 @@ export function recommendProductionVideo(models: ModelDescriptor[], constraints:
     const times = shootingDurations(m);
     return supportsTimedTakes(m) && constraints.durations.every(t => times.includes(t));
   });
+  // Preserve an eligible previous choice before applying the anchored preference.
+  const preferred = constraints.preferredId
+    ? candidates.find(m => m.id === constraints.preferredId)
+    : undefined;
+  if (preferred) return preferred;
   // Prefer models that can reuse the same cast across separate takes.
   const anchored = adaptationModels(candidates).videoModel;
   const pool = !constraints.direct && anchored.length ? anchored : candidates;
-  return pool.find(m => m.id === constraints.preferredId) ?? preferredSceneModel(pool) ??
-    pool.find(m => supportsTimedTakes(m)) ?? pool[0];
+  return preferredSceneModel(pool) ?? pool.find(m => supportsTimedTakes(m)) ?? pool[0];
 }
 
 export function readProduction(nodes: CanvasNode[]): AdaptProductionSettings {

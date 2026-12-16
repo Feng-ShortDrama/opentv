@@ -103,8 +103,15 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
     durations: sceneDurations, direct, requireFrames: sourceLocked && !direct, requireAudio: locked && native,
     preferredId: value.videoModelMode === 'auto' ? video?.id : undefined, excluded,
   });
+  const isExcluded = (id: string) => Boolean(excluded?.includes(id));
+  const isModelIneligible = (m: ModelDescriptor) =>
+    isExcluded(m.id) || (locked && native && !m.supportsAudioOutput) || (direct && !supportsDirectVideo(m)) ||
+    (sourceLocked && !direct && requiresDirect(m)) || (!!sceneDurations && !supportsTimedTakes(m)) ||
+    (needsReplan(m) && stage === 'prod');
+  const currentExcluded = Boolean(video && isExcluded(video.id));
+  const currentIneligible = Boolean(video && isModelIneligible(video));
   const defaults = productionDefaults(list);
-  const showAuto = value.videoModelMode === 'auto' && video && recommended?.id === video.id;
+  const showAuto = value.videoModelMode === 'auto' && video && !currentIneligible && recommended?.id === video.id;
   const field = (key: keyof Catalog, title: string) => (
     <div className="adp-setting-line">
       <span>{title}</span>
@@ -116,12 +123,11 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
           const option = modelOption(m);
           if (key !== 'videoModel') return option;
           const replan = needsReplan(m);
+          const excludedModel = isExcluded(m.id);
           return {
             ...option,
-            label: replan ? '需重排 · ' + option.label : option.label,
-            disabled: (locked && native && !m.supportsAudioOutput) || (direct && !supportsDirectVideo(m)) ||
-              (sourceLocked && !direct && requiresDirect(m)) || (!!sceneDurations && !supportsTimedTakes(m)) ||
-              (replan && stage === 'prod'),
+            label: excludedModel ? '套餐不含 · ' + option.label : replan ? '需重排 · ' + option.label : option.label,
+            disabled: isModelIneligible(m),
           };
         })]}
         onValueChange={id => {
@@ -144,7 +150,7 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
       <PopoverTrigger render={
         <Button type="button" size="md" variant="ghost" disabled={busy} icon={<SlidersHorizontal size={14} />}
           data-testid={`adapt-${stage}-settings-btn`} aria-label="模型与声音设置">
-          {value.videoModelMode === 'auto' && '智能推荐 · '}{video?.displayName || '模型设置'}{direct && ' · 文生视频'} · {native ? '原声' : '配音'}{value.burnSubtitles ? ' · 硬字幕' : ''}
+          {showAuto && '智能推荐 · '}{video?.displayName || '模型设置'}{currentIneligible && '（需更换）'}{direct && ' · 文生视频'} · {native ? '原声' : '配音'}{value.burnSubtitles ? ' · 硬字幕' : ''}
         </Button>
       } />
       <PopoverContent container={portal} placement={stage === 'draft' ? 'top-start' : 'bottom-end'} arrow={false}
@@ -164,7 +170,10 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
         {!direct && field('imageModel', '生图模型')}
         {field('videoModel', '视频模型')}
         <p className="adp-note">{!video ? '原模型不可用，请重新选择。' :
-          (value.videoModelMode === 'auto' ? '智能推荐 · ' : '指定模型 · ') + video.displayName + '。已完成镜头保留，后续拍摄不自动换模型。'}</p>
+          currentIneligible
+            ? (currentExcluded ? `当前套餐不含 ${video.displayName}` : `${video.displayName} 不适用于当前拍摄设置`) +
+              (recommended ? `，可切换至「智能推荐 · ${recommended.displayName}」或其他可用模型。已完成镜头保留。` : '，请重新选择可用模型。已完成镜头保留。')
+            : (showAuto ? '智能推荐 · ' : '指定模型 · ') + video.displayName + '。已完成镜头保留，后续拍摄不自动换模型。'}</p>
         <div className="adp-setting-line">
           <span>声音</span>
           <Tabs variant="pill" size="sm" value={value.audioSyncMode}

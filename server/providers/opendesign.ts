@@ -2418,6 +2418,13 @@ export function parseUnknownRequestState(errText: string): { isUnknownState: boo
   return { isUnknownState, taskId };
 }
 
+export class VideoSubmissionUnknownError extends Error {
+  constructor() {
+    super('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+    this.name = 'VideoSubmissionUnknownError';
+  }
+}
+
 export class OpenDesignMediaError extends Error {
   readonly limitCode?: MediaLimit;
   readonly status: number;
@@ -3143,7 +3150,7 @@ export async function generateOpenDesignVideo(opts: {
   // receipt pending and never replace this POST with a fresh order.
   const unknownSubmission = (): never => {
     opts.signal?.throwIfAborted();
-    throw new Error('Video submission and charge unknown. Check workspace orders before retrying. 视频提交和扣费状态未知，请先核对工作区订单。');
+    throw new VideoSubmissionUnknownError();
   };
   const spec = { durationSec: payload.duration, resolution: payload.resolution };
   await opts.beforeDispatch?.({ workspaceId: auth.workspaceId }, spec);

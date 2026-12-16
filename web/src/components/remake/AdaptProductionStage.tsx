@@ -52,6 +52,9 @@ function humanizeNodeError(raw?: string): string {
   const sanitized = sanitizeUserErrorMessage(raw, true);
   if (sanitized && sanitized !== raw) return sanitized;
   const lower = raw.toLowerCase();
+  if (lower.includes('video submission and charge unknown') || raw.includes('视频提交和扣费状态未知')) {
+    return '视频提交和扣费状态未知，已暂停后续拍摄。请先核对工作区订单，避免重复下单。';
+  }
   if (lower.includes('still pending confirmation') || raw.includes('视频订单待确认')) {
     return '视频订单待确认。请先查询原订单，避免重复下单。';
   }
@@ -287,6 +290,7 @@ export function AdaptProductionStage({
   const direct = Boolean(settings.directVideo);
   const denied = canvas?.nodes.filter(n => n.type === 'video' && n.data.status === 'error' &&
     n.data.errorCode === 'tier_limit_exceeded').map(n => n.data.model).filter((id): id is string => !!id);
+  const activeModelDenied = Boolean(settings.videoModel && denied?.includes(settings.videoModel));
   const canSwitchSource = Boolean(canvas && !directVideoLocked(canvas.nodes));
   const directAvailable = supportsDirectVideo(catalog.videoModel.find(m => m.id === settings.videoModel));
   const prepNodes = useMemo(
@@ -522,6 +526,10 @@ export function AdaptProductionStage({
     if (!latest) return;
     if (blockedShot) return showBlockedShot();
     const ids = collectPendingNodeIds();
+    if (activeModelDenied && ids.some(id => nodeMap.get(id)?.type === 'video')) {
+      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
+      return;
+    }
     if (ids.length === 0 && editorNode) {
       await handleStitchOnly();
       return;
@@ -535,6 +543,10 @@ export function AdaptProductionStage({
     if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
     if (blockedShot && blockedShot.num <= 2) return showBlockedShot();
     const ids = collectPendingNodeIds(Math.min(2, shotCards.length));
+    if (activeModelDenied && ids.some(id => nodeMap.get(id)?.type === 'video')) {
+      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
+      return;
+    }
     if (ids.length === 0) return;
     await runBatch('preview', ids);
   };
@@ -543,6 +555,10 @@ export function AdaptProductionStage({
     if (busy) return;
     if (blockedShot) return showBlockedShot();
     const failedIds = stats.failedNodes.map((n) => n.id);
+    if (activeModelDenied && failedIds.some(id => nodeMap.get(id)?.type === 'video')) {
+      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
+      return;
+    }
     if (failedIds.length === 0) return;
     await runBatch('retry', failedIds);
   };

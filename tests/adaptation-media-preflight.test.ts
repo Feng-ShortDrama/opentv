@@ -1,4 +1,4 @@
-import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { OpenDesignMediaError, VideoSubmissionUnknownError } from '../server/providers/opendesign.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -196,4 +196,35 @@ test('an unresolved cloud order pauses later shots until the original order is c
   assert.equal(attempts, 1);
   assert.equal(after.nodes[1].data.status, 'idle');
   assert.equal((await store.getProject(project.id)).videoOrders?.[0].id, after.nodes[0].data.lastJobId);
+});
+
+test('an unknown video submission without a persisted order pauses later shots', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'otv-unknown-stop-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new ProjectStore(root);
+  const shots = [1, 2].map(i => {
+    const node = media('adapt-shot-' + i + '-vid', 'opendesign:happywan', 'video');
+    Object.assign(node.data, { mode: 'text-to-video', durationSec: 5 });
+    return node;
+  });
+  const { project, canvas } = await store.createProject({
+    name: 'unknown', tags: ['adaptation'], initialNodes: shots,
+  });
+  let attempts = 0;
+  const executor = new WorkflowExecutor(store, {
+    async generateText() { throw new Error('unexpected text request'); },
+    async generateImage() { throw new Error('unexpected image request'); },
+    async generateAudio() { throw new Error('unexpected audio request'); },
+    async generateVideo() {
+      attempts++;
+      throw new VideoSubmissionUnknownError();
+    },
+  });
+  await assert.rejects(executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 1, stopOnError: false,
+  }), /视频提交和扣费状态未知/);
+  const after = await store.getCanvas(project.id, canvas.id);
+  assert.equal(attempts, 1);
+  assert.equal(after.nodes[1].data.status, 'idle');
+  assert.equal((await store.getProject(project.id)).videoOrders?.length ?? 0, 0);
 });

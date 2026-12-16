@@ -1273,12 +1273,24 @@ export function AdaptStudio() {
     autoFilmReview: workflow ? workflow.autoFilmReview === true : Boolean(draft?.videoModelMode),
     autoRetake: workflow?.autoFilmReview === true && workflow.autoRetake === true,
   };
+  const effectiveDirect = !lockedCastCount && (chosen.directVideo ?? preferDirectScene(
+    draft?.shots ?? [], catalog.videoModel.find(v => v.id === chosen.videoModel), !!chosen.imageModel,
+  ));
+  const effectiveAudioSyncMode = sceneDurations ? 'native' : chosen.audioSyncMode;
+  const resolvedAutoVideo = chosen.videoModelMode === 'auto'
+    ? recommendProductionVideo(catalog.videoModel, {
+        durations: sceneDurations,
+        direct: effectiveDirect,
+        requireFrames: lockedCastCount > 0,
+        requireAudio: effectiveAudioSyncMode === 'native',
+        preferredId: chosen.videoModel,
+      })
+    : undefined;
   const production: AdaptProductionSettings = {
     ...chosen,
-    audioSyncMode: sceneDurations ? 'native' : chosen.audioSyncMode,
-    directVideo: !lockedCastCount && (chosen.directVideo ?? preferDirectScene(
-      draft?.shots ?? [], catalog.videoModel.find(v => v.id === chosen.videoModel), !!chosen.imageModel,
-    )),
+    videoModel: resolvedAutoVideo?.id ?? chosen.videoModel,
+    audioSyncMode: effectiveAudioSyncMode,
+    directVideo: effectiveDirect,
   };
 
   const reuseMatch = !analyzing && lookup && lookup.key === lookupKey ? lookup.match : null;

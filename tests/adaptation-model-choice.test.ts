@@ -25,6 +25,8 @@ test('recommendations protect locked portraits, sound, and the whole duration li
   assert.equal(recommendProductionVideo([direct], { requireFrames: true }), undefined);
   assert.equal(recommendProductionVideo([direct, short], { durations: [15], direct: true })?.id, direct.id);
   assert.equal(recommendProductionVideo([direct, short], { durations: [5] })?.id, short.id);
+  assert.equal(recommendProductionVideo([direct, short], { preferredId: direct.id })?.id, direct.id);
+  assert.equal(recommendProductionVideo([direct, short], { preferredId: direct.id, requireFrames: true })?.id, short.id);
   assert.equal(recommendProductionVideo([{ ...long, supportsAudioOutput: false }], { requireAudio: true }), undefined);
   assert.equal(recommendProductionVideo([direct, other], { durations: [14, 15] }), undefined);
 });
