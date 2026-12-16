@@ -313,6 +313,34 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(events.length, 3);
   });
 
+  it('resolves desktop attribution from the selected profile, environment and packaged markers in order', async () => {
+    const dir = await makeTempDir('opentv-desktop-config-');
+    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      import path from 'node:path';
+      import { createDesktopTracker } from './desktop/src/desktopTracking.ts';
+      const root = path.join(process.argv[1], 'app-server');
+      const candidate = path.join(process.argv[1], 'candidate');
+      mkdirSync(path.join(root, 'shared'), { recursive: true });
+      mkdirSync(candidate);
+      const source = home => createDesktopTracker(root, '0.1.0', home).getInstallUtmReadOnly()?.utm_source;
+      writeFileSync(path.join(process.argv[1], 'install-attribution.json'), '{"utm_source":"resources"}');
+      assert.equal(source(), 'resources');
+      writeFileSync(path.join(root, 'shared', 'install-attribution.json'), '{"utm_source":"shared"}');
+      assert.equal(source(), 'shared');
+      writeFileSync(path.join(root, '.env'), 'OPENTV_UTM_SOURCE=env');
+      writeFileSync(path.join(root, '.env.local'), 'OPENTV_UTM_SOURCE=local');
+      assert.equal(source(), 'local');
+      process.env.OPENTV_UTM_SOURCE = 'process';
+      assert.equal(source(), 'process');
+      writeFileSync(path.join(candidate, 'tracking-identity.json'), JSON.stringify({
+        installation_id: crypto.randomUUID(), utm_source: 'candidate',
+      }));
+      assert.equal(source(candidate), 'candidate');
+    `, dir], { cwd: REPO_ROOT, env: { OPENTV_CONFIG_PATH: 'data/config.json', OPENTV_TELEMETRY: '0' } });
+  });
+
   it('reports a single launch and attributes the previous session to its original release', async t => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv-health-');

@@ -175,7 +175,12 @@ const updateTracking = tracker && !candidate
   ? createUpdateTracking(appRoot, profile, app.getVersion(), tracker)
   : undefined;
 const shutdown = createShutdown(
-  () => sidecar.stop(),
+  () => {
+    // Shutdown has been approved. Stopping the sidecar can reject startup
+    // before Electron emits quit, while the final telemetry flush is pending.
+    health?.cancelLaunch();
+    return sidecar.stop();
+  },
   () => app.quit(),
   () => dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? '更新安装失败。OpenDesign TV 将退出，请重新打开应用后重试。'
@@ -518,6 +523,7 @@ function installMenu(): void {
 async function openMainWindow(preferences = readDesktopPreferences()): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
   const started = await sidecar.start();
+  if (shutdown.active) return;
   health?.sidecarReady();
   sidecarAppUrl = started.appUrl;
 
@@ -556,10 +562,19 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     }
   });
 
-  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win));
+  // On macOS closing a window can abort navigation before 'closed' without
+  // quitting the app. A cancelled save prompt must leave startup untouched.
+  let closing = false;
+  afterCanvasSave = guardCanvasLeave(win, () => shutdown.active, () => confirmDiscard(win), () => {
+    closing = true;
+    health?.cancelLaunch();
+  });
 
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      health?.cancelLaunch();
+    }
   });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -569,7 +584,12 @@ async function openMainWindow(preferences = readDesktopPreferences()): Promise<v
     return { action: 'deny' };
   });
 
-  await win.loadURL(started.appUrl);
+  try {
+    await win.loadURL(started.appUrl);
+  } catch (error) {
+    if (closing || win.isDestroyed()) return;
+    throw error;
+  }
   void drainPendingBundleImports();
 }
 
@@ -774,10 +794,12 @@ void app.whenReady().then(async () => {
   registerIpc();
   installMenu();
   await openMainWindow(startupPreferences);
+  if (shutdown.active) return;
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
   health?.loaded();
 }).catch(async error => {
+  if (shutdown.active) return;
   await health?.failed(error);
   dialog.showErrorBox('OpenDesign TV', usesChinese()
     ? `无法启动 OpenDesign TV：${String(error)}`

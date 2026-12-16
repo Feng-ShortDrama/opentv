@@ -121,6 +121,13 @@ export function createSessionHealth(
     capture(current, 'desktop_launch_finished', { outcome: 'success', duration_ms: elapsed(), ...timing });
   }
 
+  // Closing the last window on macOS can leave a running app alive.
+  function cancelLaunch() {
+    if (finished) return;
+    finished = true;
+    forget();
+  }
+
   function fail(error: unknown) {
     if (finished) return;
     finished = true;
@@ -153,11 +160,10 @@ export function createSessionHealth(
       if (!finished) fail(new Error('Renderer crashed'));
       else if (current.state === 'running') persist('crashed');
     },
+    cancelLaunch,
     end() {
-      if (!finished) {
-        finished = true;
-        forget();
-      } else if (current.state === 'running' || current.state === 'crashed') {
+      if (!finished) return cancelLaunch();
+      if (current.state === 'running' || current.state === 'crashed') {
         persist(current.state === 'crashed' ? 'crashed' : 'exited');
       }
     },
