@@ -7,6 +7,8 @@ const LAYOUT_START_X = 80;
 const LAYOUT_START_Y = 80;
 const LAYOUT_COLUMN_GAP = 96;
 const LAYOUT_ROW_GAP = 48;
+const OVERLAP_MIN_GAP_X = 16;
+const OVERLAP_MIN_GAP_Y = 32;
 const QUICK_SPAWN_X_GAP = 110;
 const QUICK_SPAWN_X_PAD = 24;
 
@@ -418,4 +420,55 @@ export function computeCompactAutoLayout(
       position: pos,
     };
   });
+}
+
+export function hasOverlappingNodes(
+  nodes: CanvasNode[],
+  measured: Record<string, { width?: number; height?: number }> = {},
+  opts: { gapX?: number; gapY?: number } = {},
+): boolean {
+  if (nodes.length < 2) {
+    return false;
+  }
+
+  const gapX = opts.gapX ?? OVERLAP_MIN_GAP_X;
+  const gapY = opts.gapY ?? OVERLAP_MIN_GAP_Y;
+  const boxes = nodes.map((node) => {
+    const dim = getNodeDimensions(node, measured);
+    return {
+      x: node.position.x,
+      y: node.position.y,
+      width: dim.width,
+      height: dim.height,
+    };
+  });
+
+  for (let i = 0; i < boxes.length; i += 1) {
+    const a = boxes[i];
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const b = boxes[j];
+      const overlapX = a.x < b.x + b.width + gapX && b.x < a.x + a.width + gapX;
+      const overlapY = a.y < b.y + b.height + gapY && b.y < a.y + a.height + gapY;
+      if (overlapX && overlapY) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function ensureNonOverlappingLayout(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  measured: Record<string, { width?: number; height?: number }> = {},
+  opts: { gapX?: number; gapY?: number } = {},
+): { nodes: CanvasNode[]; relaidOut: boolean } {
+  if (nodes.length < 2 || !hasOverlappingNodes(nodes, measured, opts)) {
+    return { nodes, relaidOut: false };
+  }
+  return {
+    nodes: computeCompactAutoLayout(nodes, edges, measured),
+    relaidOut: true,
+  };
 }

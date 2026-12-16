@@ -26,7 +26,7 @@
     {
       "id": "ab-prompt",
       "type": "text",
-      "position": { "x": 80, "y": 200 },
+      "position": { "x": 80, "y": 420 },
       "data": {
         "label": "镜头创意描述",
         "nodeType": "text",
@@ -37,7 +37,7 @@
     {
       "id": "ab-keyframe",
       "type": "image",
-      "position": { "x": 400, "y": 200 },
+      "position": { "x": 560, "y": 260 },
       "data": {
         "label": "基准关键帧",
         "nodeType": "image",
@@ -50,7 +50,7 @@
     {
       "id": "ab-h3",
       "type": "video",
-      "position": { "x": 760, "y": 90 },
+      "position": { "x": 970, "y": 80 },
       "data": {
         "label": "方案 A · MiniMax H3 Dev",
         "nodeType": "video",
@@ -64,7 +64,7 @@
     {
       "id": "ab-happywan",
       "type": "video",
-      "position": { "x": 760, "y": 310 },
+      "position": { "x": 970, "y": 700 },
       "data": {
         "label": "方案 B · HappyWan",
         "nodeType": "video",
