@@ -1,4 +1,5 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
+import { formatUserError } from '../../utils/errorDisplay';
 import { external, getHost } from '../../host';
 import { DEFAULT_MCP_URL, DEFAULT_OPENTV_PORT } from '@shared/ports';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -346,7 +347,9 @@ export function McpView() {
       const result = await api.checkMcpConnection('both');
       setMcpCheck(result);
     } catch (error) {
-      setMcpCheckError(error instanceof Error ? error.message : String(error));
+      setMcpCheckError(
+        formatUserError(error instanceof Error ? error.message : String(error), isZh ? 'zh-CN' : 'en-US'),
+      );
     } finally {
       setCheckingMcp(false);
     }

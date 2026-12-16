@@ -76,6 +76,10 @@ describe('formatUserError', () => {
     );
     assert.equal(
       formatUserError('OpenDesign account is not signed in', 'zh-CN'),
+      '尚未登录 OpenDesign，请先点击登录',
+    );
+    assert.equal(
+      formatUserError('OpenDesign image submit HTTP 401: session expired', 'zh-CN'),
       'OpenDesign 登录已过期，当前画布与提示词已保留',
     );
     assert.equal(
@@ -91,7 +95,7 @@ describe('formatUserError', () => {
   it('formats Tier 2 workflow and generation errors cleanly', () => {
     assert.equal(
       formatUserError('Director LLM output did not contain valid JSON', 'zh-CN'),
-      '分镜脚本格式解析失败，请点击重试或切换文本模型',
+      '分镜或角色脚本格式解析失败，请点击重试或切换文本模型',
     );
     assert.equal(
       formatUserError('OpenDesign media generation timed out', 'zh-CN'),
@@ -155,5 +159,64 @@ describe('formatUserError', () => {
 
     const cleanZh = 'Kling 4.5 最多支持 2 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。';
     assert.equal(formatUserError(cleanZh, 'zh-CN', { context: 'node' }), cleanZh);
+  });
+
+  it('formats provider setup, connection tests, local 503, fal queue, archive, canvas, and WebGL errors', () => {
+    assert.equal(
+      formatUserError('fal API key is required.', 'zh-CN'),
+      '请先填写 fal.ai API Key 并保存配置',
+    );
+    assert.equal(
+      formatUserError('WaveSpeed API key is required.', 'zh-CN'),
+      '请先填写 WaveSpeed API Key 并保存配置',
+    );
+    assert.equal(
+      formatUserError('AtlasCloud API key is not configured.', 'zh-CN'),
+      '请先填写 AtlasCloud API Key 并保存配置',
+    );
+    assert.equal(
+      formatUserError('Base URL is required.', 'zh-CN'),
+      '请先填写 Base URL 并保存配置',
+    );
+    assert.equal(
+      formatUserError('WaveSpeedAI returned 0 models or rejected API key.', 'zh-CN'),
+      'WaveSpeed 连接失败：API Key 无效或暂未获取到可用模型',
+    );
+    assert.equal(
+      formatUserError('Vela CLI connector is not installed.', 'zh-CN'),
+      '未检测到本地登录组件，请先重新安装或使用 API Key 接入',
+    );
+    assert.equal(
+      formatUserError('SGLang endpoint returned HTTP 503 (http://127.0.0.1:30000/v1/models)', 'zh-CN'),
+      '无法连接本地模型服务，请确认服务已启动后重试',
+    );
+    assert.equal(
+      formatUserError('fal did not return queue status/response URLs', 'zh-CN'),
+      'fal.ai 请求失败，请稍后重试或检查模型参数',
+    );
+    assert.equal(
+      formatUserError('Endpoint returned HTTP 401', 'zh-CN'),
+      '接口鉴权失败，请检查 API Key 或 Base URL 是否正确',
+    );
+    assert.equal(
+      formatUserError('Export failed (500)', 'zh-CN'),
+      '导出失败，请稍后重试',
+    );
+    assert.equal(
+      formatUserError('Archive too large', 'zh-CN'),
+      '项目压缩包格式无效或超出大小限制，请重新导出后再导入',
+    );
+    assert.equal(
+      formatUserError('Cannot delete the only remaining canvas in a project', 'zh-CN'),
+      '项目至少需要保留一个画布，无法删除最后一个画布',
+    );
+    assert.equal(
+      formatUserError('WebGL is not available in this browser.', 'zh-CN'),
+      '当前浏览器暂不支持 WebGL，无法渲染 3D 预览',
+    );
+    assert.equal(
+      formatUserError('OpenDesign account changed. Check the account before running again.', 'zh-CN'),
+      '登录状态已变更，请刷新账号状态后重试',
+    );
   });
 });

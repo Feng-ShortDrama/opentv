@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatUserError } from '@/utils/errorDisplay';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -1264,7 +1265,10 @@ export const StoryboardView: React.FC = () => {
 
               {selectedItem.node?.data.status === 'error' && selectedItem.node.data.errorMessage && (
                 <div className="otv-sb-status-banner" role="alert">
-                  {selectedItem.node.data.errorMessage}
+                  {formatUserError(selectedItem.node.data.errorMessage, isZh ? 'zh-CN' : 'en-US', {
+                    errorCode: selectedItem.node.data.errorCode,
+                    context: 'node',
+                  })}
                 </div>
               )}
 

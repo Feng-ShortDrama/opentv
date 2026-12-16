@@ -5,6 +5,7 @@ import { api } from '@/api/client';
 import { FileKindIcon } from '@/components/common/ComposerAttachmentTray';
 import { useAppStore } from '@/store/useAppStore';
 import { getFileVisualKind } from '@/utils/composerFiles';
+import { formatUserError } from '@/utils/errorDisplay';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 
@@ -47,7 +48,14 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
         if (!cancelled) setContent(res.content);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : isZh ? '读取文件失败' : 'Failed to load file');
+        if (!cancelled) {
+          setError(
+            formatUserError(
+              err instanceof Error ? err.message : isZh ? '读取文件失败' : 'Failed to load file',
+              isZh ? 'zh-CN' : 'en-US',
+            ),
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

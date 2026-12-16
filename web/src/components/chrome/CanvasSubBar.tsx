@@ -1,4 +1,5 @@
 import { PortalContainer } from '../../productRoot';
+import { formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -190,7 +191,11 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         return;
       }
       if (!result.ok) {
-        setDeleteError(result.error || cd.deleteErrorFallback);
+        setDeleteError(
+          result.error
+            ? formatUserError(result.error, useAppStore.getState().locale)
+            : cd.deleteErrorFallback,
+        );
         return;
       }
       setPendingDelete(null);

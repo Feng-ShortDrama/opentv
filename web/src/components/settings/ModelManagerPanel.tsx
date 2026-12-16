@@ -19,6 +19,7 @@ import { getCostSavingsBadge } from '@shared/model-presets';
 import type { ProviderConfig, ProviderKind } from '@shared/types';
 import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { formatUserError } from '../../utils/errorDisplay';
 import { LocalH3Card } from './LocalH3Card';
 import { ProviderAvatar } from '../common/BrandIcons';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -79,23 +80,30 @@ export function ModelManagerPanel() {
 
   const handleTest = async (id: string) => {
     setTestingId(id);
+    const currentLocale = useAppStore.getState().locale;
     try {
       const res = await testProvider(id);
       setTestResults((prev) => ({
         ...prev,
         [id]: {
           ok: res.ok,
-          message:
-            res.message ??
-            (res.ok
-              ? `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`
-              : 'Failed'),
+          message: res.ok
+            ? res.message ??
+              (currentLocale === 'zh-CN'
+                ? `连接成功${res.modelCount ? `（${res.modelCount} 个模型）` : ''}`
+                : `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`)
+            : formatUserError(res.message || 'Failed', currentLocale, { context: 'toast' }),
         },
       }));
     } catch (err) {
       setTestResults((prev) => ({
         ...prev,
-        [id]: { ok: false, message: err instanceof Error ? err.message : 'Test error' },
+        [id]: {
+          ok: false,
+          message: formatUserError(err instanceof Error ? err.message : 'Test error', currentLocale, {
+            context: 'toast',
+          }),
+        },
       }));
     } finally {
       setTestingId(null);

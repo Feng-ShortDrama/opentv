@@ -20,6 +20,7 @@ import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { api } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
+import { formatUserError } from '../../utils/errorDisplay';
 
 interface LocalH3LaunchLogState {
   running: boolean;
@@ -64,7 +65,7 @@ export function LocalH3Card() {
       const next = await api.getLocalH3Status(refresh);
       setReport(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatUserError(err instanceof Error ? err.message : String(err), useAppStore.getState().locale));
     } finally {
       setLoading(false);
     }

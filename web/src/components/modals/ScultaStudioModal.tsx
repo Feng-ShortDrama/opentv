@@ -1,4 +1,5 @@
 import { animateSpinner } from '@/utils/animateSpinner';
+import { formatUserError } from '@/utils/errorDisplay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
@@ -215,7 +216,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
     } catch (err) {
       if (err instanceof JobCancelledError) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setBuildError(msg);
+      setBuildError(formatUserError(msg, isZh ? 'zh-CN' : 'en-US'));
       pushToast(msg, 'error');
     } finally {
       setBuilding(false);

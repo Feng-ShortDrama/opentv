@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Stage3DActor } from '@shared/types';
+import { useAppStore } from '@/store/useAppStore';
+import { formatUserError } from '@/utils/errorDisplay';
 
 export type GlbLightingPreset = 'studio' | 'cyber' | 'golden';
 export type GlbCameraPreset =
@@ -363,9 +365,10 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       });
     } catch (err) {
       setError(
-        err instanceof Error
-          ? `WebGL initialization failed: ${err.message}`
-          : 'WebGL is not available in this browser.',
+        formatUserError(
+          err instanceof Error ? `WebGL initialization failed: ${err.message}` : 'WebGL is not available in this browser.',
+          useAppStore.getState().locale,
+        ),
       );
       return;
     }
@@ -900,9 +903,10 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
         if (cancelled) return;
         setLoading(false);
         setError(
-          loadErr instanceof Error
-            ? `Failed to load GLB: ${loadErr.message}`
-            : 'Failed to load 3D model.',
+          formatUserError(
+            loadErr instanceof Error ? `Failed to load GLB: ${loadErr.message}` : 'Failed to load 3D model.',
+            useAppStore.getState().locale,
+          ),
         );
       },
     );

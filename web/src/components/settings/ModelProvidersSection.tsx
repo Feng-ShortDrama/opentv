@@ -183,9 +183,29 @@ export function ModelProvidersSection() {
     }
   };
 
+  const persistDraftIfNeeded = async (p: ProviderConfig) => {
+    const nextKey = draftKeys[p.id]?.trim();
+    const nextUrl = draftUrls[p.id];
+    const urlChanged = nextUrl !== undefined && nextUrl.trim() !== (p.baseUrl ?? '').trim();
+    if (!nextKey && !urlChanged) return;
+    await saveProvider({
+      ...p,
+      enabled: true,
+      ...(nextKey ? { apiKey: nextKey } : {}),
+      ...(nextUrl !== undefined ? { baseUrl: nextUrl.trim() } : {}),
+    });
+    setDraftKeys((prev) => {
+      if (!(p.id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[p.id];
+      return copy;
+    });
+  };
+
   const handleTestProvider = async (p: ProviderConfig) => {
     setTestingId(p.id);
     try {
+      await persistDraftIfNeeded(p);
       const res = await testProvider(p.id);
       pushToast(
         res.ok
@@ -195,6 +215,8 @@ export function ModelProvidersSection() {
           : res.message || (isZh ? '连接失败' : 'Connection failed'),
         res.ok ? 'success' : 'error',
       );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : isZh ? '连接测试失败' : 'Connection test failed', 'error');
     } finally {
       setTestingId(null);
     }
@@ -203,6 +225,9 @@ export function ModelProvidersSection() {
   const handleSyncModels = async () => {
     setSyncingModels(true);
     try {
+      if (activeProvider) {
+        await persistDraftIfNeeded(activeProvider);
+      }
       const ok = await refreshModels({ refresh: true });
       if (!ok) {
         pushToast(

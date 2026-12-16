@@ -4708,10 +4708,11 @@ function createAppStore(
 
   pushToast: (message, kind = 'info', billing) => {
     if (signal.aborted) return;
-    const displayMessage = kind === 'error' && !billing
+    const shouldFormat = (kind === 'error' || kind === 'warning') && !billing;
+    const displayMessage = shouldFormat
       ? formatUserError(message, get().locale, { context: 'toast' })
       : message;
-    if (kind === 'error' && !billing && displayMessage !== message) {
+    if (shouldFormat && displayMessage !== message) {
       console.warn('[OpenTV error]', message);
     }
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;

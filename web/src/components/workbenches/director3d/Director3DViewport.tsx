@@ -6,6 +6,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { RotateCcw } from 'lucide-react';
 import { Button } from 'open-design-ui/button';
+import { useAppStore } from '@/store/useAppStore';
+import { formatUserError } from '@/utils/errorDisplay';
 import type {
   Stage3DActor,
   Stage3DCameraPin,
@@ -362,9 +364,12 @@ export const Director3DViewport = React.forwardRef<
         });
       } catch (err) {
         setWebglError(
-          err instanceof Error
-            ? `WebGL initialization failed: ${err.message}`
-            : 'WebGL is unavailable in this browser.',
+          formatUserError(
+            err instanceof Error
+              ? `WebGL initialization failed: ${err.message}`
+              : 'WebGL is unavailable in this browser.',
+            useAppStore.getState().locale,
+          ),
         );
         return;
       }
