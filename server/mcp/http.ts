@@ -28,6 +28,7 @@ import {
   listMcpResourceCatalogAsync,
   listMcpToolCatalog,
   listMcpToolSchemas,
+  mcpServerInfo,
   OPENTV_MCP_INSTRUCTIONS,
   readMcpResourceByUri,
   type McpDeps,
@@ -718,10 +719,7 @@ async function handleJsonRpcMessage(
           tools: {},
           resources: {},
         },
-        serverInfo: {
-          name: 'opentv',
-          version: '0.1.0',
-        },
+        serverInfo: mcpServerInfo(),
         instructions: OPENTV_MCP_INSTRUCTIONS,
       });
     }
