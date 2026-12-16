@@ -11,7 +11,7 @@ import { handoff, workItem } from '../scripts/ci/preview-plane.ts';
 
 const sha = 'a'.repeat(40);
 const pr = {
-  number: 32, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
+  number: 32, user: { login: 'author' }, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
   base: { ref: 'main' }, head: { repo: { full_name: repo }, ref: 'feature/preview', sha },
 };
 const env = {
@@ -22,7 +22,13 @@ const request = {
   issue: { number: 32, pull_request: {} },
   comment: { body: '/pack win test', created_at: pr.updated_at, user: { login: 'developer' } },
 };
-const grant = (path: string) => path === 'pulls/32' ? pr : { permission: 'write' };
+const approval = { user: { login: 'maintainer', type: 'User' }, state: 'APPROVED', commit_id: sha };
+function grant(path: string) {
+  if (path === 'pulls/32') return pr;
+  if (path.includes('/reviews?')) return [[approval]];
+  if (path.includes('/maintainer/')) return { permission: 'write', role_name: 'maintain' };
+  return { permission: 'write' };
+}
 const digest = 'sha256:' + 'c'.repeat(64);
 const artifacts = [
   { id: 10, name: `test-pr-32-${sha}-OpenDesign-TV-windows-2025-x64`, digest, expired: false },
@@ -223,4 +229,26 @@ test('resolve the official Windows Plane shim and pass JSON to the native execut
   assert.equal(execFileSync(executable, ['-p', 'process.argv[1]', payload], { encoding: 'utf8' }).trim(), payload);
   writeFileSync(shim, '@echo off\r\n"' + bin + '" %* & echo unexpected\r\n');
   assert.throws(() => planeCli.windowsPlaneExecutable(shimDir), /plane.exe/);
+});
+
+test('Mac signing requires independent, current maintainer approval for the exact head', () => {
+  const lookup = (reviews: typeof approval[]) => (path: string) =>
+    path.includes('/reviews?') ? [reviews] : grant(path);
+  const label = { pull_request: pr, label: { name: 'preview:mac' } };
+  const target = { ...env, GITHUB_EVENT_NAME: 'pull_request_target' };
+  const all = { ...request, comment: { ...request.comment, body: '/pack all' } };
+  assert.equal(plan(request, env, lookup([]))?.sha, sha);
+  for (const reviews of [
+    [], [{ ...approval, commit_id: 'b'.repeat(40) }],
+    [{ ...approval, user: { ...pr.user, type: 'User' } }],
+    [{ ...approval, user: { login: 'developer', type: 'User' } }],
+    [{ ...approval, user: { login: 'maintainer', type: 'Bot' } }],
+    [approval, { ...approval, state: 'CHANGES_REQUESTED' }],
+    [{ ...approval, state: 'DISMISSED' }],
+  ]) {
+    assert.equal(plan(label, target, lookup(reviews)), undefined);
+    assert.equal(plan(all, env, lookup(reviews)), undefined);
+  }
+  assert.equal(plan(all, env, lookup([approval, { ...approval, state: 'COMMENTED' }]))?.sha, sha);
+  assert.equal(plan(label, target, path => path.includes('/maintainer/') ? { permission: 'admin' } : grant(path))?.sha, sha);
 });

@@ -10,7 +10,7 @@ export function api(path: string, ...args: string[]) {
 }
 
 type Pull = {
-  number: number; state: string; updated_at: string;
+  number: number; state: string; updated_at: string; user: { login: string };
   base: { ref: string }; head: { sha: string; ref: string; repo: { full_name: string } | null };
 };
 type Event = {
@@ -34,14 +34,32 @@ function skip(reason: string) {
   return undefined;
 }
 
-function canBuild(actor: string, get: typeof api) {
+function hasPermission(actor: string, roles: string[], get: typeof api) {
   try {
     const access = get(`collaborators/${encodeURIComponent(actor)}/permission`);
-    return ['write', 'maintain', 'admin'].includes(access.permission);
+    // GitHub reports the maintain role as permission=write, role_name=maintain.
+    return roles.includes(access.permission) || (access.role_name === 'maintain' && roles.includes('maintain'));
   } catch (error) {
     if (error instanceof Error && 'stderr' in error && /\(HTTP 404\)/.test(String(error.stderr))) return false;
     throw error;
   }
+}
+
+function approvedForSigning(pr: Pull, get: typeof api) {
+  type Review = { user: { login: string; type: string } | null; state: string; commit_id: string };
+  const reviews: Review[] = get(`pulls/${pr.number}/reviews?per_page=100`, '--paginate', '--slurp').flat();
+  // GitHub lists reviews chronologically. A later change request or dismissal
+  // supersedes that reviewer's approval, while a plain comment does not.
+  const latest = new Map<string, Review>();
+  for (const review of reviews) {
+    if (review.user?.type !== 'User' || review.user.login === pr.user.login) continue;
+    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.user.login, review);
+  }
+  for (const [login, review] of latest) {
+    if (review.state === 'APPROVED' && review.commit_id === pr.head.sha &&
+        hasPermission(login, ['maintain', 'admin'], get)) return true;
+  }
+  return false;
 }
 
 function matchesComment(pr: Pull, created: string, prefix: string | undefined, get: typeof api) {
@@ -76,10 +94,15 @@ export function plan(event: Event, env: NodeJS.ProcessEnv, get = api) {
   if (!trusted(pr, pr.head.sha)) return skip('Only open, same-repository PRs targeting main are eligible.');
   if (label && event.pull_request!.head.sha !== pr.head.sha) return skip('PR head changed. Reapply the preview label.');
   for (const actor of new Set([env.GITHUB_ACTOR, env.GITHUB_TRIGGERING_ACTOR])) {
-    if (!actor || !canBuild(actor, get)) return skip('Requester and rerun actor both need write permission.');
+    if (!actor || !hasPermission(actor, ['write', 'maintain', 'admin'], get)) {
+      return skip('Requester and rerun actor both need write permission.');
+    }
   }
   if (!label && !matchesComment(pr, event.comment!.created_at, prefix, get)) {
     return skip('Cannot confirm this comment targets the current head. Review it and retry with its SHA or a preview label.');
+  }
+  if (target !== 'win' && !approvedForSigning(pr, get)) {
+    return skip('Mac signing requires approval of the current SHA by a maintainer or admin other than the PR author.');
   }
   return {
     id: `pr-${number}`, sha: pr.head.sha,
