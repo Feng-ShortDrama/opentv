@@ -1,7 +1,8 @@
 param(
-  [ValidateSet('Preflight','VerifyProtocol','Install','Overwrite','Verify','VerifyUpdate','Uninstall','Window','Close')]
+  [ValidateSet('Preflight','VerifyProtocol','Rollback','Migrate','Install','Overwrite','Verify','VerifyUpdate','Uninstall','Window','Close')]
   [string]$Action, [string]$Root, [string]$Installer, [string]$Report, [int]$Sidecar,
-  [ValidateSet('HKCU','HKLM')][string]$Scope = 'HKCU'
+  [ValidateSet('HKCU','HKLM')][string]$Scope = 'HKCU',
+  [ValidateSet('Clean','DeepLink','Update','MissingOwner')][string]$Fixture = 'Clean'
 )
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $Root 'OpenTV.exe'
@@ -29,24 +30,31 @@ function Get-Links([string]$Folder) {
   Get-ChildItem -LiteralPath ([Environment]::GetFolderPath($Folder)) -Filter '*.lnk' -Recurse |
     Where-Object { $_.BaseName -match $names }
 }
-if ($Action -eq 'VerifyProtocol') {
-  $expected = '"' + $exe + '" -- "%1"'
-  $other = if ($Scope -eq 'HKCU') { 'HKLM' } else { 'HKCU' }
+function Assert-Protocols($Executable, $Hive, $Preserved = @{}) {
+  $expected = '"' + $Executable + '" -- "%1"'
+  $other = if ($Hive -eq 'HKCU') { 'HKLM' } else { 'HKCU' }
   foreach ($scheme in $schemes) {
-    if (Test-Path -LiteralPath "${other}:\Software\Classes\$scheme") {
+    $shadow = "${other}:\Software\Classes\$scheme"
+    $effective = $expected
+    if ($Preserved.ContainsKey($scheme)) {
+      $effective = $Preserved[$scheme]
+      if ((Get-Item -LiteralPath "$shadow\shell\open\command").GetValue('') -cne $effective) {
+        throw "Changed $scheme protocol in $other"
+      }
+    } elseif (Test-Path -LiteralPath $shadow) {
       throw "Stale $scheme protocol in $other"
     }
-    $base = "${Scope}:\Software\Classes\$scheme"
+    $base = "${Hive}:\Software\Classes\$scheme"
     if ((Get-ItemPropertyValue -LiteralPath $base -Name 'URL Protocol') -ne '' -or
         (Get-Item -LiteralPath "$base\shell\open\command").GetValue('') -ne $expected) {
-      throw "Wrong $scheme protocol command in $Scope"
+      throw "Wrong $scheme protocol command in $Hive"
     }
-    if ((Get-Item -LiteralPath "Registry::HKEY_CLASSES_ROOT\$scheme\shell\open\command").GetValue('') -ne $expected) {
+    if ((Get-Item -LiteralPath "Registry::HKEY_CLASSES_ROOT\$scheme\shell\open\command").GetValue('') -ne $effective) {
       throw "Wrong $scheme protocol command in HKCR"
     }
   }
-  return
 }
+if ($Action -eq 'VerifyProtocol') { Assert-Protocols $exe $Scope; return }
 function Assert-Clean {
   foreach ($scheme in $schemes) {
     if ((Test-Path "HKCU:\Software\Classes\$scheme") -or (Test-Path "HKLM:\Software\Classes\$scheme")) {
@@ -82,6 +90,43 @@ function Assert-Installed {
   }
 }
 if ($Action -eq 'Preflight') { Assert-Clean; return }
+# Opt-in only. Run each case on a fresh VM snapshot with the same elevated user.
+if ($Action -eq 'Migrate') {
+  if ($env:OPENTV_DISPOSABLE_USER -ne '1' -or !$IsWindows -or
+      !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Migration requires an elevated disposable Windows user'
+  }
+  if (!(Test-Path -LiteralPath $Installer -PathType Leaf)) { throw 'Missing test installer' }
+  Assert-Clean
+  $machine = Join-Path $env:ProgramFiles ("OpenTV migration " + [guid]::NewGuid())
+  $preserved = @{}
+  if ($Fixture -eq 'MissingOwner') {
+    # Orphaned commands without InstallLocation or an uninstaller to infer it from.
+    foreach ($scheme in $schemes) {
+      $base = "HKCU:\Software\Classes\$scheme"
+      New-Item -Path "$base\shell\open\command" -Force | Out-Null
+      Set-ItemProperty -LiteralPath $base -Name 'URL Protocol' -Value ''
+      $preserved[$scheme] = '"' + $exe + '" -- "%1"'
+    }
+  } else {
+    $userInstall = Start-Process -FilePath $Installer -ArgumentList "/S /currentuser /D=$Root" -Wait -PassThru
+    if ($userInstall.ExitCode -ne 0) { throw 'Per-user install failed' }
+    Assert-Installed
+    Assert-Protocols $exe HKCU
+    if ($Fixture -eq 'DeepLink') { $preserved[$schemes[0]] = '"' + $exe + '" -- "%1" --extra' }
+    if ($Fixture -eq 'Update') { $preserved[$schemes[1]] = '"' + (Join-Path $Root 'Other.exe') + '" -- "%1"' }
+  }
+  foreach ($scheme in $preserved.Keys) {
+    Set-Item -LiteralPath "HKCU:\Software\Classes\$scheme\shell\open\command" -Value $preserved[$scheme]
+  }
+  $install = Start-Process -FilePath $Installer -ArgumentList "/S /allusers /D=$machine" -Wait -PassThru
+  $newExe = Join-Path $machine 'OpenTV.exe'
+  if ($install.ExitCode -ne 0 -or !(Test-Path $newExe) -or (Test-Path $exe) -or
+      (Get-ItemPropertyValue "HKLM:\$key" InstallLocation) -ne $machine) { throw 'Scope switch failed' }
+  Assert-Protocols $newExe HKLM $preserved
+  Write-Output "Verified $Fixture migration to $machine. Restore the VM snapshot after inspection."
+  return
+}
 if ($Action -eq 'VerifyUpdate') {
   # ProductVersion can change before NSIS finishes extracting and registering.
   if (!$Installer) { throw 'Missing staged update path' }
@@ -101,6 +146,9 @@ if ($Action -in 'Window','Close') {
   return
 }
 
+if ($Action -eq 'Rollback' -and $env:OPENTV_DISPOSABLE_USER -ne '1') {
+  throw 'Rollback requires a disposable Windows user'
+}
 $dir = Join-Path (Split-Path $Root) ('临时 files ' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $log = Join-Path $Report 'nsis.jsonl'
 $drive = (Get-Item -LiteralPath (Split-Path $Root)).PSDrive.Name
@@ -114,15 +162,33 @@ try {
   $record.writable = $true
   $argsLine = '/S /currentuser'
   if ($Action -eq 'Install') { $argsLine += " /D=$Root" } # /D must be last and unquoted.
-  if ($Action -eq 'Uninstall') {
+  if ($Action -in 'Uninstall','Rollback') {
     # Run the copy directly so we wait for the real exit status, not the self-copy stub.
     $Installer = Join-Path $dir 'Uninstall OpenTV.exe'
     Copy-Item -LiteralPath $uninstaller -Destination $Installer
+    if ($Action -eq 'Rollback') {
+      Assert-Installed
+      Assert-Protocols $exe HKCU
+      $argsLine = '/S /KEEP_APP_DATA /currentuser --updated'
+    }
     $argsLine += " _?=$Root" # NSIS consumes the entire unquoted remainder.
   }
-  $process = Start-Process -FilePath $Installer -ArgumentList $argsLine -Wait -PassThru
-  $record.exit = $process.ExitCode
-  if ($record.exit -ne 0) { throw "NSIS $Action failed with exit $($record.exit)" }
+  # Hold an installed file without delete sharing through one real uninstaller
+  # attempt. Do not retry, just as when cancelling the outer installer's prompt.
+  $lock = $null
+  try {
+    if ($Action -eq 'Rollback') {
+      $lock = [IO.File]::Open((Join-Path $Root 'resources/app.asar'), 'Open', 'Read', 'Read')
+    }
+    $process = Start-Process -FilePath $Installer -ArgumentList $argsLine -Wait -PassThru
+    $record.exit = $process.ExitCode
+  } finally {
+    if ($lock) { $lock.Dispose() }
+  }
+  if ($Action -eq 'Rollback') {
+    if ($record.exit -ne 2) { throw "Expected NSIS Abort (2), got $($record.exit)" }
+    Assert-Protocols $exe HKCU
+  } elseif ($record.exit -ne 0) { throw "NSIS $Action failed with exit $($record.exit)" }
   if ($Action -eq 'Uninstall') {
     $record.updaterCache = Test-Path (Join-Path $env:LOCALAPPDATA '@opentvdesktop-updater\installer.exe')
     $record.pending = Test-Path (Join-Path $env:LOCALAPPDATA '@opentvdesktop-updater\pending')
@@ -138,7 +204,11 @@ try {
   $record | ConvertTo-Json -Compress | Add-Content -LiteralPath $log
   if ($created) { Remove-Item -LiteralPath $dir -Recurse -Force }
 }
-if ($env:OPENTV_REQUIRE_NSIS_LOG -eq '1') {
+if ($Action -eq 'Rollback') {
+  if ('uninstall-init' -notin $record.stages -or 'uninstalled' -in $record.stages) {
+    throw 'Expected an aborted upgrade uninstall'
+  }
+} elseif ($env:OPENTV_REQUIRE_NSIS_LOG -eq '1') {
   $expected = if ($Action -eq 'Uninstall') { 'uninstalled' } else { 'installed' }
   if ($expected -notin $record.stages) { throw "NSIS did not log $expected" }
 }

@@ -62,7 +62,7 @@ function Get-ItemPropertyValue($LiteralPath, $Name) {
 function Get-Item($LiteralPath) {
   if ($LiteralPath -notin @($protocolKeys | ForEach-Object { "$_\shell\open\command" })) { throw "Unknown command key $LiteralPath" }
   $key = [pscustomobject]@{ Command = $installedCommand }
-  if ($LiteralPath -eq "$modified\shell\open\command") { $key.Command += ' --extra' }
+  if ($LiteralPath -in @($modified | ForEach-Object { "$_\shell\open\command" })) { $key.Command += ' --extra' }
   $key | Add-Member ScriptMethod GetValue { param($name) if ($name -eq '') { return $this.Command } }
   return $key
 }
@@ -86,6 +86,19 @@ foreach ($suffix in '', '-candidate') {
     $modified = $merged[$i]
     Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Wrong $($names[$i]) protocol command in HKCR"
     $modified = $null
+    # Exercise the migration verifier with one modified command. Keep the
+    # clean-scope check above strict even for an otherwise valid override.
+    & {
+      . $driver VerifyProtocol -Root $target -Scope HKLM
+      $protocolKeys = $machine + $merged + $user[$i]
+      $modified = $user[$i], $merged[$i]
+      $keep = @{ $schemes[$i] = $installedCommand + ' --extra' }
+      Assert-Protocols $exe HKLM $keep
+      $modified = $user[$i]
+      Assert-Failure { Assert-Protocols $exe HKLM $keep } 'protocol command in HKCR'
+      $modified = $null
+      Assert-Failure { Assert-Protocols $exe HKLM $keep } 'Changed .* protocol in HKCU'
+    }
     $protocolKeys = @($machine[$i])
     Assert-Failure { & $driver Preflight -Root $target } 'Expected a clean disposable Windows user'
   }

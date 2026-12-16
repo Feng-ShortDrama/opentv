@@ -277,10 +277,13 @@ test('NSIS removes only the previous owner’s full command on a scope switch or
   const install = hook.split('!macro customInstall')[1].split('!macroend')[0];
   const migration = install.split('${If} $installMode == "all"')[1].split('${EndIf}')[0];
   assert.match(migration, /^\s*\$\{AndIf\} \$previousUserInstall != ""/);
-  const uninstall = hook.split('!macro customUnInstall')[1].split('${IfNot} ${isUpdated}')[0];
+  const uninstall = hook.split('!macro customUnInstall')[1].split('!macroend')[0];
+  const [beforeGuard, realUninstall] = uninstall.split('${IfNot} ${isUpdated}');
+  assert.doesNotMatch(beforeGuard, /removeOwnedProtocol|DeleteRegKey/);
+  const cleanupBlock = realUninstall.split('${EndIf}')[0];
   for (const key of ['${DEEP_LINK_PROTOCOL_KEY}', '${UPDATE_PROTOCOL_KEY}']) {
     assert.ok(migration.includes(`!insertmacro removeOwnedProtocol HKCU "${key}" "$previousUserInstall"`));
-    assert.ok(uninstall.includes(`!insertmacro removeOwnedProtocol SHELL_CONTEXT "${key}" "$INSTDIR"`));
+    assert.ok(cleanupBlock.includes(`!insertmacro removeOwnedProtocol SHELL_CONTEXT "${key}" "$INSTDIR"`));
     assert.ok(install.includes(`WriteRegStr SHELL_CONTEXT "${key}\\shell\\open\\command" "" '"$appExe" -- "%1"'`));
   }
 });

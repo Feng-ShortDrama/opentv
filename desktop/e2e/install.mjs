@@ -106,7 +106,10 @@ async function smoke(installer) {
   }
   try {
     await install();
-    if (!process.argv.includes('--public')) await security.verify(win ? executable : target.root);
+    if (!process.argv.includes('--public')) {
+      await security.verify(win ? executable : target.root);
+      if (win) target.windows('Rollback');
+    }
     await launch();
     await install(true);
     await launch(win);

@@ -35,7 +35,8 @@
     !insertmacro quoteProjectHandler "opentv.zip"
   !endif
 
-  # Older uninstallers can leave HKCU commands shadowing HKLM on --updated.
+  # The previous uninstaller keeps both commands on --updated. Only now,
+  # after installApplicationFiles, can we remove owned HKCU shadows.
   ${If} $installMode == "all"
   ${AndIf} $previousUserInstall != ""
     !insertmacro removeOwnedProtocol HKCU "${DEEP_LINK_PROTOCOL_KEY}" "$previousUserInstall"
@@ -108,10 +109,11 @@
 
 # electron-builder invokes the old uninstaller during upgrades too.
 !macro customUnInstall
-  # --updated may switch hives. The new installer writes its own command.
-  !insertmacro removeOwnedProtocol SHELL_CONTEXT "${DEEP_LINK_PROTOCOL_KEY}" "$INSTDIR"
-  !insertmacro removeOwnedProtocol SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}" "$INSTDIR"
+  # This hook runs before un.atomicRMDir. On a locked file, un.restoreFiles
+  # rolls back only the files and aborts. Leave protocol changes to customInstall.
   ${IfNot} ${isUpdated}
+    !insertmacro removeOwnedProtocol SHELL_CONTEXT "${DEEP_LINK_PROTOCOL_KEY}" "$INSTDIR"
+    !insertmacro removeOwnedProtocol SHELL_CONTEXT "${UPDATE_PROTOCOL_KEY}" "$INSTDIR"
     # Only stable owns the automatic host setup. Uninstalling a candidate
     # must not restore the shared agent settings from under the stable app.
     !if "${APP_ID}" == "io.opentv.desktop"
