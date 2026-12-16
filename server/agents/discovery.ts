@@ -790,7 +790,7 @@ const cleanTerminalLines = (raw: string) =>
     .map((line) => (line.includes('\r') ? line.split('\r').pop()! : line).trim());
 
 function parseVersion(text: string): string | undefined {
-  return stripAnsi(text).match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?\b/)?.[0];
+  return stripAnsi(text).match(/\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)\b/i)?.[1];
 }
 
 export const validModelId = (value: unknown): value is string =>

@@ -1501,3 +1501,50 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
     return text.includes('$0.4345');
   });
 });
+
+test('OPEND-7057: browser login survives reload and credentials arriving after focus', async (t) => {
+  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (process.platform === 'win32' || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
+    return t.skip('Requires POSIX, build and Chrome');
+  }
+  const { home, runtime, providers, signInAs } = await createWorkspaceFixture(t);
+  const bin = path.join(home, 'vela');
+  await writeFile(bin, `#!/bin/sh
+[ "$1" = login ] || exit 1
+echo 'Open this URL to continue: https://open-design.ai/mock'
+while [ ! -f "$AMR_HOME/config.json" ]; do sleep 0.1; done
+`, { mode: 0o700 });
+  process.env.OPENTV_VELA_BIN = bin;
+  const studio = await createStudio({
+    projectsDir: path.join(home, 'projects'), configPath: providers.configPath,
+    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const { url } = await studio.listen(0, '127.0.0.1');
+  const browser = await runtime.launchBrowser({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  await page.goto(`${url}/settings/account`, { waitUntil: 'domcontentloaded' });
+  const login = '[data-testid="opendesign-login"]';
+  await page.waitForSelector(login);
+  const started = page.waitForResponse(r => r.url().endsWith('/api/account/login'));
+  await page.click(login);
+  assert.equal((await (await started).json()).account.signedIn, false);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => /Checking sign-in status|正在同步登录状态/.test(document.body.innerText));
+
+  // The first check on return must still see a signed-out account.
+  const other = await browser.newPage();
+  await other.bringToFront();
+  const returned = page.waitForResponse(r => r.url().endsWith('/api/account/status?refresh=true'));
+  await page.bringToFront();
+  assert.equal((await (await returned).json()).account.signedIn, false);
+  await new Promise(resolve => setTimeout(resolve, 1750));
+  await signInAs('amy');
+  await page.waitForSelector('[data-testid="account-workspace-row"]');
+  assert.equal(await page.$(login), null);
+  const text = await page.evaluate(() => document.body.innerText);
+  assert.match(text, /Connected|已连接/);
+  assert.match(text, /Sign out|退出登录/);
+  assert.match(text, /Amy Shang/);
+});

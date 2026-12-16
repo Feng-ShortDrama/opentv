@@ -921,6 +921,7 @@ export async function getAccountStatus(
     ...(remoteState.billing ? { billing: remoteState.billing } : {}),
     ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
     connectorInstalled,
+    ...(!signedIn && pendingLogin ? { loginPending: true } : {}),
     ...(connectorVersion ? { connectorVersion } : {}),
     ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
     ...(pendingLogin?.error ? { error: pendingLogin.error } : {}),

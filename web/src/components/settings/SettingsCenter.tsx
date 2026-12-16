@@ -165,6 +165,7 @@ export function SettingsCenter() {
   const setLocale = useAppStore((s) => s.setLocale);
   const health = useAppStore((s) => s.health);
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const loginPolling = useAppStore((s) => s.loginPolling);
   const plan = formatPlanTierLabel(useAppStore(planLabel), isZh);
   const accountAction = useAppStore(showAccountAction);
   const pricing = useAppStore(showPricing);
@@ -325,9 +326,9 @@ export function SettingsCenter() {
                       <span className="otv-sc-row-label">
                         {accountStatus?.signedIn
                           ? accountStatus.displayName || accountStatus.email || 'OpenDesign User'
-                          : isZh
-                            ? '未登录 OpenDesign'
-                            : 'Not signed in'}
+                          : loginPolling
+                            ? (isZh ? '正在同步登录状态…' : 'Checking sign-in status…')
+                            : (isZh ? '未登录 OpenDesign' : 'Not signed in')}
                       </span>
                       <span
                         className={

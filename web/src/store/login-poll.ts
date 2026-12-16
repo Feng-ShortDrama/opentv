@@ -1,5 +1,5 @@
 // Keep one timer and at most one status request per browser authorization.
-export function pollBrowserLogin(check: () => Promise<boolean>, win = window, doc = document) {
+export function pollBrowserLogin(check: () => Promise<boolean>, win = window, doc = document, onStop?: () => void) {
   const deadline = Date.now() + 180_000;
   let stopped = false;
   let checking = false;
@@ -7,10 +7,12 @@ export function pollBrowserLogin(check: () => Promise<boolean>, win = window, do
   let timer: number;
 
   function stop() {
+    if (stopped) return;
     stopped = true;
     win.clearTimeout(timer);
     win.removeEventListener('focus', poll);
     doc.removeEventListener('visibilitychange', onVisibility);
+    onStop?.();
   }
 
   function onVisibility() {
