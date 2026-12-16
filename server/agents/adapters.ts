@@ -1,3 +1,4 @@
+import { buildExternalAgentEnv } from './environment.ts';
 import type { ChildProcess } from 'node:child_process';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -325,7 +326,7 @@ async function runCodexAppServerTurn(
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
-        env: opts.mcpUrl && !isPlan ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl && !isPlan ? opts.mcpUrl : undefined, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -865,7 +866,7 @@ async function runCodexExecJsonTurn(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
-        env: opts.mcpUrl && !isPlan ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl && !isPlan ? opts.mcpUrl : undefined, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1071,7 +1072,7 @@ export async function runClaudeStreamAdapter(opts: {
         const child = adoptAgentProcess(
           spawn(command.bin, command.args, {
             ...command.spawnOptions,
-            env: effectiveMcpUrl ? { ...process.env, OPENTV_MCP_URL: effectiveMcpUrl } : undefined,
+            env: buildExternalAgentEnv(process.env, effectiveMcpUrl, command.spawnOptions?.env),
             cwd: opts.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
@@ -1391,7 +1392,7 @@ export async function runAcpAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
-        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1793,7 +1794,7 @@ export async function runAgyStreamJsonAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
-        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1972,7 +1973,7 @@ export async function runPiRpcAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
-        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -2112,20 +2113,20 @@ export async function runDshHeadlessAdapter(opts: {
     mcpUrl: opts.mode === 'plan' ? undefined : opts.mcpUrl,
     cwd: opts.cwd,
   });
-  const command = process.platform === 'win32' ? await agentInvocation(opts.bin, args) : { bin: opts.bin, args };
+  const command = await agentInvocation(opts.bin, args);
   await opts.callbacks.onStatus('connecting', 'DeepSeek Harness (dsh)');
   const msgId = randomUUID();
 
   await new Promise<void>((resolve, reject) => {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
-        ...(command as { spawnOptions?: Record<string, unknown> }).spawnOptions,
-        env: opts.mcpUrl && opts.mode !== 'plan' ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : process.env,
+        ...command.spawnOptions,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl && opts.mode !== 'plan' ? opts.mcpUrl : undefined, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       }),
-      (command as { spawnOptions?: Record<string, unknown> }).spawnOptions as any,
+      command.spawnOptions,
     );
     let buf = '';
     let fullText = '';
@@ -2218,19 +2219,20 @@ export async function runHermesOneShotAdapter(opts: {
     '-z',
     fullPrompt,
   ];
-  const command = process.platform === 'win32' ? await agentInvocation(opts.bin, args) : { bin: opts.bin, args };
+  const command = await agentInvocation(opts.bin, args);
   await opts.callbacks.onStatus('connecting', 'Hermes Agent');
   const msgId = randomUUID();
 
   await new Promise<void>((resolve, reject) => {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
-        ...(command as { spawnOptions?: Record<string, unknown> }).spawnOptions,
+        ...command.spawnOptions,
+        env: buildExternalAgentEnv(process.env, undefined, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       }),
-      (command as { spawnOptions?: Record<string, unknown> }).spawnOptions as any,
+      command.spawnOptions,
     );
     let stdout = '';
     let stderr = '';
@@ -2339,7 +2341,7 @@ export async function runCliFallbackAdapter(opts: {
     const child = adoptAgentProcess(
       spawn(command.bin, command.args, {
         ...command.spawnOptions,
-        env: opts.mcpUrl ? { ...process.env, OPENTV_MCP_URL: opts.mcpUrl } : undefined,
+        env: buildExternalAgentEnv(process.env, opts.mcpUrl, command.spawnOptions?.env),
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

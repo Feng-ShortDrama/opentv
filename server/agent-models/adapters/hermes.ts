@@ -5,7 +5,7 @@ import { ConfigIssue, detectCli, reason } from './opencode.ts';
 
 const provider = 'opentv-go';
 
-export async function location(ctx: AgentContext) {
+export function hermesRoot(ctx: Pick<AgentContext, 'platform' | 'home' | 'env'>) {
   const path = ctx.platform === 'win32' ? win32 : posix;
   const local = ctx.env.LOCALAPPDATA?.trim() || path.join(ctx.home, 'AppData', 'Local');
   // Match hermes_constants._platform_default_hermes_home. The sticky
@@ -21,11 +21,21 @@ export async function location(ctx: AgentContext) {
   // HERMES_HOME may already point directly at a named profile.
   const parent = path.basename(path.dirname(home));
   const pinned = (ctx.platform === 'win32' ? parent.toLowerCase() : parent) === 'profiles';
-  const profile = pinned ? '' : (await ctx.readText(path.join(home, 'active_profile')))?.trim().toLowerCase();
+  return { home, path, marker: pinned ? undefined : path.join(home, 'active_profile') };
+}
+
+export function hermesProfile({ home, path }: ReturnType<typeof hermesRoot>, active?: string | null) {
+  const profile = active?.trim().toLowerCase();
   const named = profile && profile !== 'default';
   if (named && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile)) throw new ConfigIssue('Hermes 活动 profile 名称无效。');
   const dir = named ? path.join(home, 'profiles', profile) : home;
   const file = path.join(dir, 'config.yaml');
+  return { home, dir, file, named };
+}
+
+export async function location(ctx: AgentContext) {
+  const root = hermesRoot(ctx);
+  const { home, dir, file, named } = hermesProfile(root, root.marker ? await ctx.readText(root.marker) : null);
   const notes = ['仅切换当前活动的 Hermes profile，其他 profile 保持不变。'];
   if (named && !await ctx.exists(dir) && !await ctx.exists(file)) throw new ConfigIssue('Hermes 活动 profile 不存在。');
   return { file, home, notes };
