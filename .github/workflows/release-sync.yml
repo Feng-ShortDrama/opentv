@@ -3,6 +3,29 @@ name: Sync desktop release
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        default: true
+      prune_github:
+        type: boolean
+        default: true
+      notify:
+        type: boolean
+        default: false
+    secrets:
+      CLOUDFLARE_R2_RELEASES_AK:
+        required: false
+      CLOUDFLARE_R2_RELEASES_SK:
+        required: false
+      FEISHU_DESKTOP_NOTIFY_WEBHOOK:
+        required: false
+      FEISHU_DESKTOP_NOTIFY_SECRET:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -42,7 +65,7 @@ permissions:
 # CopyObject cannot conditionally replace a destination. Serialize all writers,
 # including backfills, without cancelling queued releases or blocking previews.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.run_id || 'opentv-desktop-r2-publish' }}
+  group: ${{ inputs.dry_run && github.run_id || 'opentv-desktop-r2-publish' }}
   queue: max
 
 jobs:
@@ -51,7 +74,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      DRY_RUN: ${{ inputs.dry_run || false }}
       PRUNE_GITHUB: ${{ vars.DESKTOP_RELEASE_PRUNE != 'false' && (github.event_name == 'release' || inputs.prune_github) }}
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
@@ -64,7 +87,7 @@ jobs:
       # Backfills can target tags that predate the sync scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.sha || 'main' }}
+          ref: ${{ inputs.dry_run && github.sha || 'main' }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -86,7 +86,7 @@ export async function replaceLatest({ repo, tag, sha, dir, notes, dryRun }: Repl
         (latest.body ?? '').replaceAll('\r\n', '\n') !== expectedBody.replaceAll('\r\n', '\n')) {
       throw new Error('Unexpected final release, tag or notes');
     }
-    console.log(`Verified ${names.length} assets on Latest release ${release.id}. Run release-sync.yml manually for ${tag}.`);
+    console.log(`Verified ${names.length} assets on Latest release ${release.id}.`);
   } catch (error) {
     console.error(`Replacement failed during ${step}. Original tag SHA: ${original}. No automatic rollback. Do not sync yet.`);
     try {

@@ -517,6 +517,20 @@ jobs:
           esac
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
+      - name: Upload candidates and update metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/candidate-api-env.txt
+            desktop/release/OpenDesign-TV-*.AppImage
+            desktop/release/OpenDesign-TV-*.dmg
+            desktop/release/OpenDesign-TV-*.zip
+            desktop/release/OpenDesign-TV-*-setup.exe
+            desktop/release/OpenDesign-TV-*.blockmap
+            desktop/release/latest*.yml
       - name: Save Electron cache to R2
         if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
@@ -548,20 +562,6 @@ jobs:
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir" \
             "${paths[@]}"
-      - name: Upload candidates and update metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ inputs.profile == 'test' && 'test-' || '' }}OpenDesign-TV-${{ matrix.runner }}-${{ matrix.arch }}
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            desktop/release/candidate-api-env.txt
-            desktop/release/OpenDesign-TV-*.AppImage
-            desktop/release/OpenDesign-TV-*.dmg
-            desktop/release/OpenDesign-TV-*.zip
-            desktop/release/OpenDesign-TV-*-setup.exe
-            desktop/release/OpenDesign-TV-*.blockmap
-            desktop/release/latest*.yml
       - name: Show first-launch instructions for internal testers
         shell: bash
         if: (runner.os == 'macOS' && env.NOTARIZE != 'true') || (runner.os == 'Windows' && inputs.profile == 'test')
