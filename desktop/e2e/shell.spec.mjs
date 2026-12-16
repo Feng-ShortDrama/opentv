@@ -72,6 +72,19 @@ for (const locale of ['en-US', 'zh-CN', 'system']) {
   });
 }
 
+test('a cold launch with a project protocol URL opens the requested canvas', async ({ desktop }) => {
+  const { page, origin, stop } = await desktop.start();
+  const created = await page.request.post(origin + '/api/projects', { headers: { Origin: origin }, data: { name: 'Cold launch' } });
+  const { project } = await created.json();
+  await stop();
+
+  const isolated = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test';
+  const scheme = isolated ? 'opendesign-tv-candidate' : 'opendesign-tv';
+  const next = await desktop.start({ activation: scheme + '://open?project=' + project.id });
+  expect(new URL(next.page.url()).pathname.split('/').slice(0, 4)).toEqual(['', 'projects', project.id, 'canvas']);
+  await next.stop();
+});
+
 test('second launch restores the original window, imports bundles and rejects unsafe URLs', async ({ desktop }) => {
   const { app, page, second, origin, stop } = await desktop.start();
   const calls = await app.evaluateHandle(({ app, BrowserWindow, shell, dialog }) => {
@@ -114,7 +127,7 @@ test('second launch restores the original window, imports bundles and rejects un
   const count = async session => (await (await session.page.request.get(session.origin + '/api/projects')).json()).projects.length;
   expect(await count({ page, origin })).toBe(2);
   await stop();
-  const next = await desktop.start({ bundle });
+  const next = await desktop.start({ activation: bundle });
   expect(await count(next)).toBe(3);
   await next.stop();
 });
