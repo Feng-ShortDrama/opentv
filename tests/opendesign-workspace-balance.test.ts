@@ -1487,6 +1487,13 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   );
   await capture('after-02-settings-account-nexu-updated');
 
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  const usageLink = '[data-testid="account-usage"]';
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('$42.575'), {}, usageLink);
+  assert.equal(await page.$eval(usageLink, el => el.textContent?.trim()), '余额 $42.575');
+  await page.click(usageLink);
+  await page.waitForSelector('[data-testid="usage-view"]');
+
   // 3. Canvas Header: topbar shows `nexu` + `$42.58` (NOT unlabeled `$0.0000`) and Popover shows both cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',

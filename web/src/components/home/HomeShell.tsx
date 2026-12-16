@@ -44,13 +44,7 @@ function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   return isZh ? `${name} 套餐` : `${name} plan`;
 }
 
-function SidebarUsage({
-  balance,
-  workspaceLabel,
-}: {
-  balance?: number;
-  workspaceLabel?: string;
-}) {
+function SidebarUsage({ balance }: { balance?: number }) {
   const standalone = useAppStore(s => s.standalone);
   const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
@@ -59,10 +53,9 @@ function SidebarUsage({
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
-  const scopePrefix = workspaceLabel ? `${workspaceLabel} · ` : '';
   const description = amount
-    ? `${scopePrefix}${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}`
-    : `${scopePrefix}${t.app.usageDetails}`;
+    ? `${t.app.cloudBalance} ${amount} · ${t.app.usageDetails}`
+    : t.app.usageDetails;
 
   return (
     <NavLink
@@ -75,7 +68,7 @@ function SidebarUsage({
       onMouseEnter={() => void preloadHomeTab('usage')}
       onFocus={() => void preloadHomeTab('usage')}
     >
-      {amount ? <><span>{workspaceLabel ?? t.app.balance} </span>{amount}</> : t.app.usageDetails}
+      {amount ? <><span>{t.app.sidebarBalance} </span>{amount}</> : t.app.usageDetails}
     </NavLink>
   );
 }
@@ -242,10 +235,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   </Button>
                 }
               />
-              <SidebarUsage
-                balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined}
-                workspaceLabel={accountStatus?.signedIn && scope.isTeam ? scope.shortBadge : undefined}
-              />
+              <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
             </div>
 
             <PopoverContent
