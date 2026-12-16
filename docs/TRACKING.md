@@ -43,6 +43,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | --- | --- | --- | --- | --- | --- |
 | Web 浏览器 | `web` | Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
 | Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上 | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
+| Electron 主进程（原生更新） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
 | Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
 | 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
@@ -69,7 +70,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ---
 
-## 3. 事件总览（共 14 个事件）
+## 3. 事件总览（共 20 个事件）
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
@@ -79,6 +80,12 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 | `element_viewed` | 界面曝光 | Web / Desktop 前端 | 12 处核心卡点、弹窗、付费墙、空态引导与 Agent 交互卡片真实曝光时（StrictMode 去重单报） | [`web/src/tracking/useElementViewed.ts`](../web/src/tracking/useElementViewed.ts) 及各卡点组件 | 曝光→点击转化分母、阻断率与关闭流失 |
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
 | `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
+| `desktop_update_check_started` | 业务事实 | Electron 主进程 | 支持的安装包实际开始检查 | [更新流程](../desktop/src/updates.ts) | 检查次数 |
+| `desktop_update_check_finished` | 业务事实 | Electron 主进程 | 检查结束，含已是最新、发现新版和失败 | 同上 | 检查成功率、新版可用率 |
+| `desktop_update_download_finished` | 业务事实 | Electron 主进程 | macOS 或 Windows NSIS 下载并验证完成或失败 | 同上 | 下载成功率、耗时和差分占比 |
+| `desktop_update_prompt_failed` | 业务事实 | Electron 主进程 | 静音通知、弹窗调用、打开下载页或写入跳过版本失败 | 同上 | 提示及操作错误分布 |
+| `desktop_update_install_started` | 业务事实 | Electron 主进程 | 准备退出安装或立即重启安装 | 同上 | 安装尝试次数 |
+| `desktop_update_install_finished` | 业务事实 | Electron 主进程 | 安装报错或下次启动确认目标版本 | [更新流程](../desktop/src/updates.ts)、[更新埋点](../desktop/src/updateTracking.ts) | 已确认的安装结果 |
 | `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录到达终态 | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
 | `work_created` | 业务事实 | Node 服务端 / MCP | 项目创建（空白 / 首页 Prompt / 模板 / 目录关联 / ZIP 导入）成功，含 UI 与外部 MCP | [`server/index.ts`](../server/index.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 发起创作数、入口来源分布、模板复用率 |
 | `generation_finished` | 业务事实 | Node 服务端 / MCP | 任意画布节点执行到达终态（统一收口在 `WorkflowExecutor.runNode`，覆盖单节点、整图批量子节点、Agent 与 MCP，零双计） | [`server/workflows/executor.ts`](../server/workflows/executor.ts) | 节点生成成功率、模型/渠道分布、重试率与成本 |
@@ -115,10 +122,11 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ### 4.2 `element_viewed` 曝光点位清单（编译态注册表 `UI_VIEW_REGISTRY`）
 
-全部曝光通过 [`useElementViewed`](../web/src/tracking/useElementViewed.ts) 触发，受 [`shared/tracking-registry.ts`](../shared/tracking-registry.ts) 编译态强校验，利用 `useRef` 逻辑去重键防 React 19 `<StrictMode>` 双发，且不写入任何浏览器存储。涉及转化外链/登录的曝光与其按钮共用同一受控 `entry_id`。
+渲染进程的曝光通过 [`useElementViewed`](../web/src/tracking/useElementViewed.ts) 触发，受 [`shared/tracking-registry.ts`](../shared/tracking-registry.ts) 编译态强校验，利用 `useRef` 逻辑去重键防 React 19 `<StrictMode>` 双发，且不写入任何浏览器存储。涉及转化外链/登录的曝光与其按钮共用同一受控 `entry_id`。
 
 | `area` | `element` | `ui_tier` | 额外维度字段 | 触发条件 |
 | --- | --- | --- | --- | --- |
+| `desktop_update` | `prompt` | `utility` | `prompt_kind`、更新公参（见 4.6） | 原生对话框打开或静音通知触发 `show` |
 | `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广公告横幅曝光 |
 | `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
 | `provider_setup` | `modal` | `core` | `trigger`（`home_launch \| agent_message \| run_node \| run_workflow \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
@@ -153,6 +161,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 | `area` | `element` | `ui_tier` | 关键维度字段 | 触发入口 |
 | --- | --- | --- | --- | --- |
+| `desktop_update` | `prompt` | `utility` | `option_value`、`prompt_kind`、更新公参（见 4.6） | 原生更新对话框返回用户选择或用户点击就绪通知 |
 | `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
 | `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
@@ -235,6 +244,21 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
   - `tool_name`: `opentv_*` MCP 工具名；`transport`: `'http' | 'stdio'`；`duration_ms`: 整数毫秒；`outcome`: `'success' | 'failure'`；`error_category`: 仅失败时上报。
   - Studio 托管 CLI Agent 通过 `POST /mcp?turn=...` 调用时复用发起轮次 `surface`；进程内 Pi Agent 调用通过 `skipToolCallTracking` 跳过，不与 `turn_finished` 混计。
 
+### 4.6 桌面稳定版更新
+
+主进程通过 [`updateTracking.ts`](../desktop/src/updateTracking.ts) 复用 `OpenTvTracker`，本机服务停止后仍能记录安装错误。仅打包的正式版启用。候选包和开发版不检查、不记录。主进程按本机服务的配置路径检查用户授权，沿用环境禁用、测试静默和配置损坏时停报的规则。
+
+所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source=stable`。版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误仅传 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`。不传异常原文、日志、路径、用户名、URL 或查询参数。
+
+| 事件 | 计数与属性 |
+| --- | --- |
+| `desktop_update_check_started`、`desktop_update_check_finished` | 两者都带 `trigger`，取首次发起的 `startup`、`scheduled`（四小时定时与唤醒复查）或 `manual`。并发加入同一次检查只计一次。`metadata_only=true` 表示仅检查元数据，包括已有就绪版本时的定时复查、便携版和 AppImage。已有就绪版本时手动操作只弹重启框，不新增检查。结束时 `outcome=current / available / failure`，发现新版后下载失败不改变检查结果。 |
+| `desktop_update_download_finished` | `outcome=success / failure`、整数毫秒 `duration_ms`、布尔值 `differential`。根据 electron-updater 6.8 的差分与回退日志前缀在本地判断，回退全量或未观察到差分时为 `false`。macOS 需等待 Squirrel 确认就绪。复用已暂存版本或交给浏览器下载不计。 |
+| `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
+| `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。 |
+| `desktop_update_install_started` | 停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 仅记目标版本和方式。后续只读复查即使发现更新版本也不会改变安装目标。 |
+| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。下次启动时只消费一次标记，运行版本匹配才记成功，版本不符或授权撤回时丢弃。立即重启的停止服务或安装错误当场报一次失败并清理标记。退出钩子内的安装错误只追加白名单类别，留待下次启动上报一次失败。未确认的安装没有终态。 |
+
 ---
 
 ## 5. UTM 归因与出站转化链路（对齐公司 OpenDesign / AMR 数仓规范）
@@ -316,6 +340,7 @@ npm run typecheck
 npm run lint:ui
 npm run build
 node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts
+npm --prefix desktop run test:updates
 ```
 
 [`tests/tracert-tracking.test.ts`](../tests/tracert-tracking.test.ts) 使用本地临时 Mock Collector（完整校验 Collector v1 `schema_version: 1` + `request_id` ACK 协议），覆盖：
