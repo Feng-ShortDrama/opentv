@@ -143,7 +143,7 @@ async function fixture(t: TestContext) {
     clearOpenDesignCaches();
     server.close();
     server.closeAllConnections();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -1517,15 +1517,15 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
     return t.skip('Requires npm run build and CHROME_PATH');
   }
   const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  let studio: Awaited<ReturnType<typeof createStudio>>;
+  t.after(async () => { await studio?.close(); });
   const { state, home, signIn, providers, store, project, canvas } = await fixture(t);
   state.models = Array.from({ length: 16 }, (_, i) => i ? { id: 'other-' + i } : firstModel);
   state.media = [magi];
   await signIn();
-  const studio = await createStudio({
-    projectsDir: store.projectsRoot, configPath: providers.configPath,
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+  studio = await createStudio({
+    projectsDir: store.projectsRoot, configPath: providers.configPath, templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
   });
-  t.after(async () => { await studio.close(); });
   const { url } = await studio.listen(0, '127.0.0.1');
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 960 });

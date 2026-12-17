@@ -5,7 +5,7 @@ import { VoiceBoundary } from './VoiceBoundary';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import { readOpenSkydivePrefs, subscribeOpenSkydivePrefs, voiceStorage, writeOpenSkydivePrefs } from './openSkydivePrefs';
-import { matchesVoiceShortcut, VoiceDock } from './VoiceDock';
+import { matchesVoiceShortcut, useDockPosition, VoiceDock } from './VoiceDock';
 import voiceCss from '@/components/voice/voiceStyles';
 
 const LazyVoiceCompanion = lazyWithRetry(
@@ -15,6 +15,7 @@ const LazyVoiceCompanion = lazyWithRetry(
 
 export default function VoiceLauncher() {
   const t = useI18n();
+  const position = useDockPosition();
   const [prefs, setPrefs] = useState(readOpenSkydivePrefs);
   const [mounted, setMounted] = useState(false);
   const [requested, setRequested] = useState<'expand' | 'listen' | 'temporary' | null>(
@@ -84,7 +85,7 @@ export default function VoiceLauncher() {
   const orb = prefs.hidden || exportOpen ? null : (
     <>
       {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
-      <VoiceDock compact onExpand={() => {
+      <VoiceDock position={position} compact onExpand={() => {
         if (requested) return;
         const saved = writeOpenSkydivePrefs({ collapsed: false, hidden: false });
         setRequested(saved.collapsed ? 'temporary' : 'expand');
@@ -102,6 +103,7 @@ export default function VoiceLauncher() {
     }}>
       <Suspense fallback={orb}>
         <LazyVoiceCompanion
+          position={position}
           onMounted={setMounted}
           startListening={requested === 'listen'}
           temporaryExpansion={requested === 'temporary'}

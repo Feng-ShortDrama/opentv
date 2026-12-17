@@ -101,6 +101,29 @@ test('voice chunk failure keeps the workspace, restores the orb and allows retry
   assert.deepEqual(errors, []);
 });
 
+test('opening the voice engine preserves the dragged position with read-only storage', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    window.setPlatform('MacIntel');
+    Storage.prototype.setItem = () => { throw new DOMException('Read-only', 'QuotaExceededError'); };
+  });
+  await page.$eval('.otv-sk-mini-orb', orb => {
+    orb.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 20, clientY: 30 }));
+    orb.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 260, clientY: 170 }));
+    orb.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  });
+  await page.waitForSelector('.otv-vc-root.is-custom-pos');
+  const position = () => page.$eval('.otv-vc-root', el => el.getAttribute('style'));
+  const dragged = await position();
+  assert.ok(dragged);
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('Space');
+  await page.keyboard.up('Alt');
+  await page.waitForSelector('.otv-sk-pill-main');
+  assert.equal(await position(), dragged);
+  assert.deepEqual(errors, []);
+});
+
 test('the first microphone shortcut still works with read-only preferences', browserOptions, async t => {
   const { page, errors } = await openCompanion(t);
   await page.evaluate(() => {

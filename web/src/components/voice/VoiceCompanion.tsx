@@ -19,7 +19,7 @@ import { FreefallOverlay } from './FreefallOverlay';
 import { createDelegateQueue, resampleToInt16, startAmphionLiveSession, type AmphionLiveHandle, type DelegateQueue } from './amphionLiveClient';
 import { captureDesktopWindowDataUrl, OpenSkydiveCursorSvg, sendDesktopCursorOverlay } from './OpenSkydiveCursorSvg';
 import { OpenSkydivePermissionCard } from './OpenSkydivePermissionCard';
-import { VoiceDock, matchesVoiceShortcut } from './VoiceDock';
+import { VoiceDock, matchesVoiceShortcut, type useDockPosition } from './VoiceDock';
 import {
   formatShortVisionLabel,
   observeOpenSkydiveVisibility,
@@ -143,7 +143,8 @@ const DEMO_CHIPS_EN = [
   'Open Safari',
 ];
 
-export function VoiceCompanion({ startListening, temporaryExpansion, onMounted }: {
+export function VoiceCompanion({ position, startListening, temporaryExpansion, onMounted }: {
+  position: ReturnType<typeof useDockPosition>;
   onMounted: (mounted: true) => void;
   startListening: boolean;
   temporaryExpansion: boolean;
@@ -2971,7 +2972,7 @@ export function VoiceCompanion({ startListening, temporaryExpansion, onMounted }
       )}
 
       {!isCompletelyHidden && (
-        <VoiceDock compact={isCompactOrb} orbClass={orbClass} onExpand={handleExpandPill}>
+        <VoiceDock position={position} compact={isCompactOrb} orbClass={orbClass} onExpand={handleExpandPill}>
         {({ isDraggingPill, handlePillPointerDown, resetPosition, dragMovedRef }) => (
         <>
         {/* Skydive-inspired Liquid-Glass floating capsule: draggable anywhere on screen, double-click to snap back to top center. */}

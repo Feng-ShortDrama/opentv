@@ -18,15 +18,9 @@ interface DockControls {
   resetPosition: () => void;
 }
 
-export function VoiceDock({ compact, orbClass = '', onExpand, children }: {
-  compact: boolean;
-  orbClass?: string;
-  onExpand: () => void;
-  children?: (controls: DockControls) => ReactNode;
-}) {
-  const t = useI18n();
-  const location = useLocation();
-  const [pillPos, setPillPos] = useState<{ x: number; y: number } | null>(() => {
+// Keep the in-memory position across the orb, Suspense fallback and full engine.
+export function useDockPosition() {
+  return useState<{ x: number; y: number } | null>(() => {
     try {
       const raw = voiceStorage().getItem('otv_openskydive_pos') || voiceStorage().getItem('otv_opendive_pos');
       if (!raw) return null;
@@ -39,6 +33,18 @@ export function VoiceDock({ compact, orbClass = '', onExpand, children }: {
     }
     return null;
   });
+}
+
+export function VoiceDock({ position, compact, orbClass = '', onExpand, children }: {
+  position: ReturnType<typeof useDockPosition>;
+  compact: boolean;
+  orbClass?: string;
+  onExpand: () => void;
+  children?: (controls: DockControls) => ReactNode;
+}) {
+  const t = useI18n();
+  const location = useLocation();
+  const [pillPos, setPillPos] = position;
   const [isDraggingPill, setIsDraggingPill] = useState(false);
   const hudRootRef = useRef<HTMLDivElement | null>(null);
   const dragMovedRef = useRef(false);
@@ -103,7 +109,7 @@ export function VoiceDock({ compact, orbClass = '', onExpand, children }: {
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-  }, []);
+  }, [setPillPos]);
 
   // Keep dragged pill within viewport bounds on window resize.
   useEffect(() => {
@@ -119,7 +125,7 @@ export function VoiceDock({ compact, orbClass = '', onExpand, children }: {
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [setPillPos]);
 
   // Default-docked compact orb: step aside when the bottom-right corner holds a control
   // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
