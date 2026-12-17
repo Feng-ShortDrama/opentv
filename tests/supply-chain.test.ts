@@ -381,6 +381,13 @@ test('every npm project applies the same release-age cooldown and audit threshol
     const config = Object.fromEntries(read(path).split('\n').filter(Boolean).map(line => line.split('=')));
     assert.ok(Number(config['min-release-age']) >= 5, path);
     assert.equal(config['audit-level'], 'high', path);
+    assert.equal(config['allow-git'], 'none', path);
+    // Older npm ignores min-release-age and allow-git, so declare the minimum and keep the lockfile in sync.
+    const manifest = path.replace('.npmrc', 'package.json');
+    const lockfile = JSON.parse(read(path.replace('.npmrc', 'package-lock.json')));
+    assert.equal(JSON.parse(read(manifest)).engines?.npm, '>=11.10.0', manifest);
+    assert.equal(lockfile.packages[''].engines?.npm, '>=11.10.0', manifest);
+    assert.ok(!JSON.stringify(lockfile).includes('"resolved":"git'), manifest);
   }
 });
 

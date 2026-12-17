@@ -10,7 +10,8 @@
   "author": "上海智启心源人工智能科技有限公司",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "npm": ">=11.10.0"
   },
   "scripts": {
     "test:updates": "node --experimental-strip-types --test scripts/updates.test.mjs scripts/cursorOverlay.test.mjs",
