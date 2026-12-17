@@ -12,8 +12,7 @@ import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
-import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts';
-import { stopLocalModelProcesses } from './local-models.ts';
+import { mountLazyVoice } from './lazy-voice.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
@@ -559,7 +558,7 @@ export async function createServer(
     return c.json({
       ok: true,
       version: healthVersion(),
-      ...(process.env.OPENTV_DESKTOP_APP === '1' ? { pid: process.pid } : {}),
+      ...(desktopApp ? { pid: process.pid } : {}),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -3582,8 +3581,9 @@ export async function createServer(
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
-  // Keep the transcribe handler after the API wildcard so the guard sees its registered route last.
-  app.route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
+  const stopLocalModelProcesses = mountLazyVoice(app, providers);
+  // Keep the CSP in sync with voice-companion without importing the engine.
+  const asrWsUrl = (process.env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082').replace(/^http/, 'ws');
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
@@ -3728,7 +3728,7 @@ export async function createServer(
       && !!localRequestPort(c.req.raw, peerSocket(c));
     const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
     noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
-      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? STREAMING_ASR_WS_URL : undefined,
+      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? asrWsUrl : undefined,
     );
     if (hasPublicOrigin) {
       html = html.replaceAll(BRAND.websiteUrl, publicOrigin!);
