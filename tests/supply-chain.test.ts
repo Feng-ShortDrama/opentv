@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderTestInstaller } from '../scripts/release/r2.ts';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { parse } from 'yaml';
 
 const read = (path: string) => readFileSync(path, 'utf8');
@@ -54,6 +55,41 @@ test('macOS installer pins both identities before removing quarantine', () => {
   assert.ok(check > 0 && check < script.indexOf('xattr -dr'));
 });
 
+test('release preflight rejects self-hosted substitutes before checkout or signing', () => {
+  const { jobs } = parse(read(workflows + 'desktop-candidate.yml'));
+  const guard = jobs.release_package.steps[0];
+  assert.equal(guard.id, 'attest_runner');
+  assert.equal(guard.if, "needs.validate.outputs.attest == 'true'");
+  assert.equal(guard.shell, 'bash');
+  assert.equal(guard['continue-on-error'], undefined);
+  const blacksmith = 'blacksmith-6vcpu-macos-15';
+  const mac = { runner: 'macos-15', host: blacksmith, arch: 'arm64' };
+  const runner = { environment: 'self-hosted', name: blacksmith + '-example', os: 'macOS', arch: 'ARM64' };
+  function check(matrix: object, override: Partial<typeof runner> = {}) {
+    const approved = runInNewContext(guard.env.APPROVED.slice(3, -2), {
+      matrix, runner: { ...runner, ...override },
+      startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+    });
+    return spawnSync('bash', ['-eo', 'pipefail', '-c', guard.run], {
+      env: { ...process.env, APPROVED: String(approved) },
+    }).status;
+  }
+  for (const host of ['macos-15', 'macos-26', 'macos-15-intel', 'windows-2025', 'ubuntu-24.04']) {
+    const matrix = ['macos-15', 'macos-26'].includes(host)
+      ? { ...mac, host, runner: host } : { runner: host, arch: 'x64' };
+    assert.equal(check(matrix, { environment: 'github-hosted' }), 0, host);
+    assert.equal(check(matrix), 1, host);
+    assert.equal(check(matrix, { environment: '' }), 1, host);
+  }
+  assert.equal(check(mac), 0);
+  assert.equal(check(mac, { name: 'unrelated-runner' }), 1);
+  assert.equal(check(mac, { os: 'Linux' }), 1);
+  assert.equal(check(mac, { arch: 'X64' }), 1);
+  assert.equal(check({ ...mac, arch: 'x64' }), 1);
+  assert.equal(check({ ...mac, host: blacksmith + '-other' }), 1);
+  assert.equal(check({ ...mac, host: 'opentv-macos-arm64' }), 1);
+});
+
 test('only trusted release packaging has OIDC and attests the verified files before upload', () => {
   const { jobs } = parse(read(workflows + 'desktop-candidate.yml'));
   const trusted = jobs.release_package;
@@ -62,7 +98,6 @@ test('only trusted release packaging has OIDC and attests the verified files bef
   assert.equal(jobs.package.permissions?.['id-token'], undefined);
   assert.match(trusted.if, /needs.validate.outputs.attest == 'true'/);
   const steps = trusted.steps;
-  for (const step of steps) assert.doesNotMatch(step.if ?? '', /runner\.environment/);
   const signing = steps.find((step: { name?: string }) => step.name === 'Check Windows signing configuration');
   assert.equal(signing.if, "runner.os == 'Windows'");
   assert.match(signing.run, /RUNNER_ENVIRONMENT -ne 'github-hosted'/);
@@ -73,7 +108,7 @@ test('only trusted release packaging has OIDC and attests the verified files bef
   assert.ok(indexes[1] < index('Upload candidates and update metadata'));
   for (const i of indexes) {
     assert.match(steps[i].uses, /^actions\/attest@[0-9a-f]{40}$/);
-    assert.equal(steps[i].if, "needs.validate.outputs.attest == 'true'");
+    assert.equal(steps[i].if, "needs.validate.outputs.attest == 'true' && steps.attest_runner.outcome == 'success'");
     for (const ext of ['.dmg', '.zip', '-setup.exe', '.AppImage']) assert.ok(steps[i].with['subject-path'].includes(ext));
   }
   assert.match(steps[indexes[0]].with['subject-path'], /\.cdx\.json/);

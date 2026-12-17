@@ -236,6 +236,23 @@ jobs:
       OPENTV_API_ENV: ${{ inputs.api_env }}
       OPENTV_UPDATE_CHANNEL: ${{ inputs.profile == 'release' && inputs.sign && (matrix.certum || !startsWith(matrix.runner, 'windows')) && needs.validate.outputs.update_channel || 'none' }}
     steps: &package_steps
+      - name: Verify the release runner before checkout and signing
+        id: attest_runner
+        if: needs.validate.outputs.attest == 'true'
+        shell: bash
+        env:
+          # The Apple silicon scale set names its runners after the selected label.
+          APPROVED: >-
+            ${{ (runner.environment == 'github-hosted' &&
+                 (!matrix.host || matrix.host == 'macos-15' || matrix.host == 'macos-26')) ||
+                (runner.environment == 'self-hosted' && matrix.host == 'blacksmith-6vcpu-macos-15' &&
+                 matrix.arch == 'arm64' && runner.os == 'macOS' && runner.arch == 'ARM64' &&
+                 startsWith(runner.name, 'blacksmith-6vcpu-macos-15-')) }}
+        run: |
+          if [[ "$APPROVED" != true ]]; then
+            echo "::error::Unexpected runner for release signing and attestations."
+            exit 1
+          fi
       - name: Check Windows signing configuration
         if: runner.os == 'Windows'
         shell: pwsh
@@ -716,7 +733,7 @@ jobs:
         id: sbom
         run: node scripts/release/sbom.ts
       - name: Attest desktop build provenance
-        if: needs.validate.outputs.attest == 'true'
+        if: needs.validate.outputs.attest == 'true' && steps.attest_runner.outcome == 'success'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -726,7 +743,7 @@ jobs:
             desktop/release/OpenDesign-TV-*.AppImage
             desktop/release/OpenDesign-TV-*.cdx.json
       - name: Attest desktop SBOM
-        if: needs.validate.outputs.attest == 'true'
+        if: needs.validate.outputs.attest == 'true' && steps.attest_runner.outcome == 'success'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
