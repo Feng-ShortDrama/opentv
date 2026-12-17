@@ -32,8 +32,10 @@ import { DesktopSidecarManager } from './sidecar.ts';
 import type { PermissionIpcHost } from './permissionGuide.ts';
 
 // OpenSkydive permission code stays out of the startup bundle.
-let permissionGuide: Promise<typeof import('./permissionGuide.ts')> | undefined;
-const loadPermissionGuide = () => permissionGuide ??= import('./permissionGuide.ts');
+type PermissionGuide = typeof import('./permissionGuide.ts');
+let permissionGuide: Promise<PermissionGuide> | undefined;
+let guideModule: PermissionGuide | undefined;
+const loadPermissionGuide = () => permissionGuide ??= import('./permissionGuide.ts').then(mod => guideModule = mod);
 
 // Keep the launch setting for sidecar restarts. Remove it before Electron
 // creates windows or the main process starts any other children.
@@ -555,6 +557,9 @@ function registerIpc(): void {
   });
 
   // Permission guide IPC is validated and served by the lazily loaded guide module.
+  // The open guide window may use everything except the status read.
+  const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
+    fromMain(event) || name !== 'get-native-permissions' && guideModule?.isPermissionGuideSender(event.sender);
   const guideHost: PermissionIpcHost = {
     mainWindow: () => mainWindow,
     fromMain,
@@ -563,10 +568,12 @@ function registerIpc(): void {
     focusMain: focusMainWindow,
   };
   for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app']) {
-    ipcMain.handle('opentv:' + name, async (event, ...args) => (await loadPermissionGuide()).handlePermissionIpc(guideHost, name, event, args));
+    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name)
+      ? loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, name, event, args)) : undefined);
   }
-  ipcMain.on?.('opentv:start-app-drag', event =>
-    void loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, 'start-app-drag', event, [])));
+  ipcMain.on?.('opentv:start-app-drag', event => {
+    if (guideAllowed(event, 'start-app-drag')) void loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, 'start-app-drag', event, []));
+  });
 
   handle(
     'opentv:set-theme',
