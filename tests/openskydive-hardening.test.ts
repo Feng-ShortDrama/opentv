@@ -256,8 +256,10 @@ test('AmphionLive verifies the complete pinned legacy cache and repairs only cor
   t.mock.property(pin, 'files', fixture);
   await mkdir(path.join(spec.localPath, 'encoder'), { recursive: true });
   t.after(() => rm(spec.localPath, { recursive: true, force: true }));
-  for (const name of names) await writeFile(path.join(spec.localPath, name), 'good');
-  assert.equal(hasCachedAmphionLiveWeights(), true);
+  await writeFile(path.join(spec.localPath, names[0]), 'good');
+  assert.equal(await hasCachedAmphionLiveWeights(), false);
+  await writeFile(path.join(spec.localPath, names[1]), 'good');
+  assert.equal(await hasCachedAmphionLiveWeights(), true);
   assert.equal(await verifiedModel(spec), true);
   const calls: string[] = [];
   const repair = () => downloadModel(spec, 'https://huggingface.co', new AbortController().signal, async input => {
@@ -267,6 +269,7 @@ test('AmphionLive verifies the complete pinned legacy cache and repairs only cor
   await repair();
   assert.deepEqual(calls, []);
   await writeFile(path.join(spec.localPath, names[1]), 'evil');
+  assert.equal(await hasCachedAmphionLiveWeights(), false);
   assert.equal(await verifiedModel(spec), false);
   await repair();
   assert.deepEqual(calls, [`https://huggingface.co/${pin.repo}/resolve/${pin.revision}/encoder/config.json`]);
@@ -365,9 +368,11 @@ test('MLX downloads and VLM startup require native Apple Silicon and 16 GiB', as
     arch.mock.mockImplementation(() => cpu);
     ram.mock.mockImplementation(() => memory * 1024 ** 3);
     const list = await models();
-    for (const id of ['qwen2.5-vl-7b', 'dexter-0.8b']) {
+    for (const id of ['qwen2.5-vl-7b', 'dexter-0.8b', 'amphionlive-9b']) {
       assert.equal(list.find(m => m.id === id)?.canDownload, false);
-      assert.equal((await startLocalModelDownload(id)).ok, false);
+      const result = await startLocalModelDownload(id);
+      assert.equal(result.ok, false);
+      assert.match(result.error!, /Apple Silicon.*16/);
     }
     assert.equal(list.find(m => m.id === 'qwen2.5-vl-7b')?.canStart, false);
     assert.equal(list.find(m => m.id === 'sensevoice')?.canDownload, true);
@@ -376,6 +381,7 @@ test('MLX downloads and VLM startup require native Apple Silicon and 16 GiB', as
   platform.mock.mockImplementation(() => 'darwin');
   ram.mock.mockImplementation(() => 16 * 1024 ** 3);
   assert.equal((await models()).find(m => m.id === 'qwen2.5-vl-7b')?.canStart, true);
+  assert.equal((await models()).find(m => m.id === 'amphionlive-9b')?.canDownload, true);
   release.mock.mockImplementation(() => '23.6');
   assert.equal((await models()).find(m => m.id === 'qwen2.5-vl-7b')?.canDownload, false);
   assert.match((await startLocalVlmServer()).error!, /macOS 15/);

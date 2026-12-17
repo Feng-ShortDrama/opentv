@@ -8,7 +8,8 @@ import localPins from '../shared/local-models.json' with { type: 'json' };
 import { downloadH3Artifact, matchesArtifact, regularFile } from './providers/h3-download.ts';
 
 import amphion from './amphion-live-files.json' with { type: 'json' };
-import { AMPHION_LIVE_MODEL_ID } from './amphion-live.ts';
+
+export const AMPHION_LIVE_MODEL_ID = 'amphionlive-9b';
 
 // AmphionLive owns a separate cache outside the desktop OpenSkydive cleanup root.
 const pins = { ...localPins, [AMPHION_LIVE_MODEL_ID]: amphion };

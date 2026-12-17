@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { AMPHION_LIVE_MODEL_ID, verifiedModel } from './local-model-weights.ts';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,7 @@ const AMPHION_PORT = 8769;
 const AMPHION_LOOPBACK_WS = `ws://${AMPHION_HOST}:${AMPHION_PORT}/ws/amphionlive`;
 const AMPHION_MODEL_NAME = 'AmphionLive-1.0-9B-MLX';
 
-export const AMPHION_LIVE_MODEL_ID = 'amphionlive-9b';
+export { AMPHION_LIVE_MODEL_ID };
 export const AMPHION_LIVE_MODEL_DIR = path.join(homedir(), '.cache', 'amphionlive-mlx', 'mlx-v4.3-9b');
 
 export const AMPHION_LIVE_MODEL_SPEC = {
@@ -31,8 +31,8 @@ export const AMPHION_LIVE_MODEL_SPEC = {
   deletable: true,
 } as const;
 
-export function hasCachedAmphionLiveWeights(): boolean {
-  return existsSync(path.join(AMPHION_LIVE_MODEL_DIR, 'duplex_heads.safetensors'));
+export function hasCachedAmphionLiveWeights(): Promise<boolean> {
+  return verifiedModel(AMPHION_LIVE_MODEL_SPEC);
 }
 
 function checkLoopbackHealthz(): Promise<boolean> {
@@ -65,7 +65,7 @@ function checkLoopbackHealthz(): Promise<boolean> {
 }
 
 export async function probeAmphionLiveStatus(): Promise<AmphionLiveStatus> {
-  const cached = hasCachedAmphionLiveWeights();
+  const cached = await hasCachedAmphionLiveWeights();
   const ready = await checkLoopbackHealthz();
   return {
     amphionLiveReady: ready,

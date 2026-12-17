@@ -153,7 +153,7 @@ function supportsMlx() {
 
 function canDownload(spec: ModelSpec) {
   if (spec.id === BUILTIN_LOCAL_VLM_MODEL_ID) return supportsLocalVlm();
-  return spec.id !== 'dexter-0.8b' || supportsMlx();
+  return (spec.id !== 'dexter-0.8b' && spec.id !== AMPHION_LIVE_MODEL_SPEC.id) || supportsMlx();
 }
 
 function supportsLocalVlm() {

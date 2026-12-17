@@ -169,6 +169,7 @@ test('settings disable unsupported MLX actions and keep other downloads availabl
     window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
       ? Promise.resolve(Response.json({ totalInstalledMb: 0, models: [
           { id: 'qwen2.5-vl-7b', name: 'Qwen2.5-VL-7B-Instruct', format: 'MLX 4-bit', expectedMb: 5392, canDownload: false },
+          { id: 'amphionlive-9b', name: 'AmphionLive-1.0-9B', format: 'MLX 4-bit', expectedMb: 10215, canDownload: false },
           { id: 'dexter-0.8b', name: 'Dexter-1-0.8B', format: 'MLX fp16', expectedMb: 4250, canDownload: false },
           { id: 'sensevoice', name: 'SenseVoiceSmall', format: 'ONNX int8', expectedMb: 230, canDownload: true },
         ] }))
@@ -176,16 +177,19 @@ test('settings disable unsupported MLX actions and keep other downloads availabl
     window.render(true);
   });
   await page.waitForSelector('.otv-sk-set-model-row');
+  const reason = await page.$$eval('.otv-sc-row', rows =>
+    rows.find(row => row.textContent?.includes('AmphionLive-1.0-9B'))?.textContent);
+  assert.match(reason ?? '', /Apple Silicon · ≥ 16 GiB/);
   const buttons = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll('.otv-sc-row')).filter(row =>
-      /Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall/.test(row.textContent ?? ''));
+      /Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall|AmphionLive-1.0-9B/.test(row.textContent ?? ''));
     return rows.map(row => [
-      row.textContent?.match(/Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall/)?.[0],
+      row.textContent?.match(/Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall|AmphionLive-1.0-9B/)?.[0],
       row.querySelector('button')?.disabled,
     ]);
   });
   assert.deepEqual(buttons, [
-    ['Qwen2.5-VL', true], ['SenseVoiceSmall', false], ['Qwen2.5-VL', true], ['Dexter-1-0.8B', true],
+    ['Qwen2.5-VL', true], ['SenseVoiceSmall', false], ['AmphionLive-1.0-9B', true], ['Qwen2.5-VL', true], ['Dexter-1-0.8B', true],
   ]);
   assert.deepEqual(errors, []);
 });
