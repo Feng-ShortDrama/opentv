@@ -15,6 +15,24 @@ import { getWindowsInstallationDirName } from 'app-builder-lib/out/targets/targe
 import { stageH3, useBundledEncoder } from './build-h3.mjs';
 import { generateLicenses } from './licenses.mjs';
 
+test('storage scans and native confirmation copy stay out of the startup import graph', async () => {
+  const { metafile } = await build({
+    absWorkingDir: path.resolve(import.meta.dirname, '..'),
+    entryPoints: ['src/main.ts'], outdir: 'dist', platform: 'node', format: 'esm',
+    bundle: true, splitting: true, write: false, metafile: true, external: ['electron', 'electron-updater'],
+  });
+  const eager = new Set(['src/main.ts']);
+  for (const file of eager) {
+    for (const dep of metafile.inputs[file].imports) {
+      if (!dep.external && dep.kind !== 'dynamic-import') eager.add(dep.path);
+    }
+  }
+  for (const file of ['src/storage.ts', '../shared/storage.ts', '../shared/update-cache-text.json']) {
+    assert.ok(metafile.inputs[file], file + ' should be bundled');
+    assert.ok(!eager.has(file), file + ' should load on demand');
+  }
+});
+
 test('desktop tracking bundles without server event builders or login allowlists', async () => {
   const { outputFiles } = await build({
     entryPoints: [path.resolve(import.meta.dirname, '../src/desktopTracking.ts')],

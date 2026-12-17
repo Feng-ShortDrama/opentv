@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { test } from 'node:test';
 
 export function testUpdateCache(nsisFixture) {
@@ -24,5 +26,32 @@ export function testUpdateCache(nsisFixture) {
     } finally {
       await check;
     }
+  });
+}
+
+export function testStorageIpc(desktopFixture) {
+  test('storage rejects subframes, off-origin windows, raw paths and project deletion', async t => {
+    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
+    const handle = handlers.get('opentv:storage');
+    assert.equal(handle({ ...event, senderFrame: {} }, 'scan'), undefined);
+    await assert.rejects(bridge.storage('clean', '../projects'), /Invalid storage/);
+    await assert.rejects(bridge.storage('clean', 'projects'), /Read-only/);
+    event.senderFrame.url = 'https://other.invalid';
+    assert.equal(await bridge.storage('scan'), undefined);
+  });
+
+  test('a missing storage chunk only fails the request, logs safely and permits retry', async t => {
+    let attempts = 0;
+    const { bridge, logs } = await desktopFixture(t, 'linux', false, undefined, {}, 'system', {
+      loadStorage() {
+        if (!attempts++) throw new Error('private chunk path');
+      },
+    });
+    assert.equal(attempts, 0);
+    await assert.rejects(bridge.storage('scan'), /Storage unavailable/);
+    const log = await readFile(path.join(logs, 'main.log'), 'utf8');
+    assert.match(log, /storage_load_failed/);
+    assert.doesNotMatch(log, /private chunk path/);
+    assert.ok((await bridge.storage('scan')).some(row => row.group === 'projects'));
   });
 }

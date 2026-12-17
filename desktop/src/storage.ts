@@ -1,80 +1,15 @@
-import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { BRAND } from '../../shared/brand.ts';
+import { lstatSync, unlinkSync } from 'node:fs';
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../../shared/api-environment.ts';
-import { storageGroups, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
+import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
 import { archivedLogFiles, sidecarRotations } from './logger.ts';
-import type { UpdateChannel } from './updatePolicy.ts';
-
-// Match electron-updater's ElectronAppAdapter and the package names from
-// scripts/update-channel.mjs. Neither the renderer nor layout.json picks a path.
-export function updateCacheRoot(home: string, platform: NodeJS.Platform, channel: UpdateChannel, env: NodeJS.ProcessEnv) {
-  if (channel === 'none') return;
-  const name = channel === 'test' ? '@opentvdesktop-test-updater' : '@opentvdesktop-updater';
-  if (platform === 'darwin') return path.posix.join(home, 'Library', 'Caches', name);
-  if (platform !== 'win32' || env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR) return;
-  const base = env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local');
-  if (path.win32.isAbsolute(base)) return path.win32.join(base, name);
-}
-
-interface Paths {
-  updates?: { root: string; reserve: () => () => void };
-  home: string;
-  profile: string;
-  projects: string;
-  logs: string;
-  temp: string;
-  cache: string;
-  runtime: string;
-}
-
-export function storageLayout(paths: Paths) {
-  const data = path.join(paths.home, '.opentv');
-  return {
-    formatVersion: 1,
-    profile: paths.profile,
-    runtime: paths.runtime,
-    roots: {
-      updates: paths.updates ? [paths.updates.root] : [],
-      projects: [paths.projects],
-      models: [path.join(data, 'local-h3', 'models', 'MiniMax-H3')],
-      templates: [path.join(paths.cache, 'template-bundles')],
-      vision: [path.join(paths.temp, 'opentv-vision-face-cluster-v1')],
-      logs: [paths.logs, path.join(data, 'logs')],
-      crashes: [path.join(paths.profile, 'Crashpad')],
-    },
-  };
-}
-
-// The manifest records the installed layout. Never use paths from disk as
-// cleanup authority. A newer or corrupt manifest makes this version read-only.
-function ensureLayout(paths: Paths, startup = false): boolean {
-  const file = path.join(paths.profile, 'layout.json');
-  try {
-    const info = lstatSync(file, { throwIfNoEntry: false });
-    const layout = storageLayout(paths);
-    if (info) {
-      if (!info.isFile()) return false;
-      const manifest = JSON.parse(readFileSync(file, 'utf8'));
-      if (manifest.formatVersion !== 1) return false;
-      if (!startup || JSON.stringify(manifest) === JSON.stringify(layout)) return true;
-    }
-    // Stage even the first write so a disk-full error leaves no broken manifest.
-    const tmp = file + '.' + randomUUID();
-    try {
-      writeFileSync(tmp, JSON.stringify(layout, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-      renameSync(tmp, file);
-    } finally {
-      rmSync(tmp, { force: true });
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { storageLayout, type initializeStorage, type Paths } from './storageLayout.ts';
+import type { NativeLocale } from './i18n.ts';
+import type { MessageBoxOptions } from 'electron';
 
 function managed(group: StorageGroup, relative: string, index: number) {
   switch (group) {
@@ -176,11 +111,12 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
   return { row, files, folder };
 }
 
-export function createInventory(paths: Paths) {
-  ensureLayout(paths, true);
+type Storage = ReturnType<typeof initializeStorage>;
+
+export function createInventory({ paths, writable: isWritable }: Storage) {
   return {
     async scan() {
-      const writable = ensureLayout(paths);
+      const writable = isWritable();
       const groups = storageGroups.filter(group => group !== 'updates' || paths.updates);
       return Promise.all(groups.map(async group => (await inspect(paths, group, writable)).row));
     },
@@ -188,13 +124,13 @@ export function createInventory(paths: Paths) {
       return (await inspect(paths, group, false)).folder;
     },
     async clean(group: StorageGroup, confirm: (bytes: number) => Promise<boolean>) {
-      if (group === 'projects' || !ensureLayout(paths)) throw new Error('Read-only storage');
+      if (group === 'projects' || !isWritable()) throw new Error('Read-only storage');
       const { row, files } = await inspect(paths, group, true);
       if (!row.reclaimable || !await confirm(row.reclaimable)) return;
       const release = group === 'updates' ? paths.updates?.reserve()
         : group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;
       try {
-        if (!ensureLayout(paths)) throw new Error('Read-only storage');
+        if (!isWritable()) throw new Error('Read-only storage');
         // Check the same files again after the native prompt. Never recursively
         // remove a directory or touch files created while waiting for consent.
         const verified = await inspect(paths, group, true);
@@ -224,4 +160,38 @@ export function createInventory(paths: Paths) {
       }
     },
   };
+}
+
+interface StorageHost {
+  trusted: () => boolean;
+  currentLocale: () => NativeLocale;
+  openPath: (dir: string) => Promise<string>;
+  showMessageBox: (options: MessageBoxOptions) => Promise<{ response: number }>;
+}
+
+export async function manageStorage(storage: Storage, command: StorageCommand, group: StorageGroup,
+  { trusted, currentLocale, openPath, showMessageBox }: StorageHost) {
+  const inventory = createInventory(storage);
+  if (command === 'scan') return inventory.scan();
+  if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
+  if (command === 'reveal') {
+    const dir = await inventory.folder(group);
+    if (!dir || !trusted() || await openPath(dir)) throw new Error('Folder unavailable');
+    return [];
+  }
+  if (command !== 'clean') throw new Error('Invalid storage command');
+  await inventory.clean(group, async bytes => {
+    if (!trusted()) return false;
+    const locale = currentLocale();
+    const t = storageText[locale];
+    const action = group === 'models' ? t.remove : t.clean;
+    const result = await showMessageBox({
+      title: BRAND.displayName, type: 'info',
+      message: `${action} · ${t[group]} (${formatStorage(bytes, locale)})`,
+      detail: group === 'models' ? t.modelWarning : t.warning,
+      buttons: [t.cancel, action], defaultId: 0, cancelId: 0,
+    });
+    return result.response === 1 && Boolean(trusted());
+  });
+  return inventory.scan();
 }

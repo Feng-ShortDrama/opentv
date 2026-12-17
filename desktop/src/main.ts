@@ -1,7 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
-import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup } from '../../shared/storage.ts';
-import { createInventory, updateCacheRoot } from './storage.ts';
+import type { StorageCommand, StorageGroup } from '../../shared/storage.ts';
+import { initializeStorage, updateCacheRoot } from './storageLayout.ts';
 import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
@@ -106,7 +106,7 @@ const appRoot = resolveAppRoot();
 const env = process.env;
 const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
-const inventory = createInventory({
+const storage = initializeStorage({
   updates: updateCache ? { root: updateCache, reserve: () => updates.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
   projects: path.resolve(appRoot, projectsDir),
@@ -489,28 +489,15 @@ function registerIpc(): void {
     async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
     const trusted = recheck(win);
-    if (command === 'scan') return inventory.scan();
-    if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
-    if (command === 'reveal') {
-      const dir = await inventory.folder(group);
-      if (!dir || !trusted() || await shell.openPath(dir)) throw new Error('Folder unavailable');
-      return [];
-    }
-    if (command !== 'clean') throw new Error('Invalid storage command');
-    await inventory.clean(group, async bytes => {
-      if (!trusted()) return false;
-      const locale = currentLocale();
-      const t = storageText[locale];
-      const action = group === 'models' ? t.remove : t.clean;
-      const result = await dialog.showMessageBox(win, {
-        title: BRAND.displayName, type: 'info',
-        message: `${action} · ${t[group]} (${formatStorage(bytes, locale)})`,
-        detail: group === 'models' ? t.modelWarning : t.warning,
-        buttons: [t.cancel, action], defaultId: 0, cancelId: 0,
-      });
-      return result.response === 1 && Boolean(trusted());
+    const { manageStorage } = await import('./storage.ts').catch(() => {
+      diagnostics.logger.log('main', 'error', 'storage_load_failed');
+      throw new Error('Storage unavailable');
     });
-    return inventory.scan();
+    if (!trusted()) return;
+    return manageStorage(storage, command, group, {
+      trusted, currentLocale, openPath: dir => shell.openPath(dir),
+      showMessageBox: options => dialog.showMessageBox(win, options),
+    });
   });
 
   handle('opentv:check-for-updates', () => checkForUpdates());

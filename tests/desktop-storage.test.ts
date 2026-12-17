@@ -12,9 +12,12 @@ import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '.
 import { uploadBundle } from '../desktop/src/import-bundle.ts';
 import { findActivation, parseLink } from '../desktop/src/activation.ts';
 import { DesktopLogger, logFiles, streams } from '../desktop/src/logger.ts';
-import { createInventory, storageLayout, updateCacheRoot } from '../desktop/src/storage.ts';
+import { createInventory as openInventory } from '../desktop/src/storage.ts';
+import { initializeStorage, storageLayout, updateCacheRoot, type Paths } from '../desktop/src/storageLayout.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
+
+const createInventory = (paths: Paths) => openInventory(initializeStorage(paths));
 
 test('a live runtime owner survives a second writer and its shutdown', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'runtime-'));

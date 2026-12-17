@@ -3,7 +3,7 @@ import { registerIpcContracts } from './ipc-contract.test.mjs';
 import './recovery.test.mjs';
 import './sidecar-brand.test.mjs';
 import './permissionGuide.test.mjs';
-import { testUpdateCache } from './update-cache.test.mjs';
+import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -934,6 +934,7 @@ describe('desktop update entry points', () => {
       quitAndInstall() { actions.push('restart'); },
     });
     const mocks = {
+      get './storage.ts'() { return startup.loadStorage?.(); },
       electron,
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
@@ -1841,15 +1842,7 @@ describe('desktop update entry points', () => {
     }
   });
 
-  test('storage rejects subframes, off-origin windows, raw paths and project deletion', async t => {
-    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
-    const handle = handlers.get('opentv:storage');
-    assert.equal(handle({ ...event, senderFrame: {} }, 'scan'), undefined);
-    await assert.rejects(bridge.storage('clean', '../projects'), /Invalid storage/);
-    await assert.rejects(bridge.storage('clean', 'projects'), /Read-only/);
-    event.senderFrame.url = 'https://other.invalid';
-    assert.equal(await bridge.storage('scan'), undefined);
-  });
+  testStorageIpc(desktopFixture);
 
   test('Japanese and Korean menus follow explicit and system language changes', async t => {
     const fixture = await desktopFixture(t, 'darwin', false, 'show', {}, 'ja-JP');
