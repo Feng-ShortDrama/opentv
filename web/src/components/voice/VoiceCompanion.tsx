@@ -2823,7 +2823,10 @@ export function VoiceCompanion() {
         return;
       }
       if (ev.key === 'Escape') {
-        if (!micOn && !isDrivingRef.current && !pendingConfirm) {
+        // The first active Esc can end driving or dismiss the last confirmation.
+        const now = performance.now();
+        const doubleEscape = lastEscAtRef.current !== null && now - lastEscAtRef.current < 450;
+        if (!doubleEscape && !micOn && !isDrivingRef.current && !pendingConfirm) {
           lastEscAtRef.current = null;
           return;
         }
@@ -2836,8 +2839,7 @@ export function VoiceCompanion() {
           pendingConfirm.resolve(false);
           setPendingConfirm(null);
         }
-        const now = performance.now();
-        if (lastEscAtRef.current !== null && now - lastEscAtRef.current < 450) {
+        if (doubleEscape) {
           lastEscAtRef.current = null;
           stopMic();
           setGuideAnnotations([]);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { build } from 'vite';
 import { launchBrowser } from './helpers/browser.ts';
 
@@ -14,9 +14,7 @@ declare global {
   }
 }
 
-test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', {
-  skip: !process.env.CHROME_PATH, timeout: 60_000,
-}, async t => {
+async function openCompanion(t: TestContext) {
   const result = await build({
     configFile: false, logLevel: 'error',
     resolve: { alias: { '@': path.resolve('web/src'), '@shared': path.resolve('shared') } },
@@ -49,7 +47,13 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   await page.goto('http://127.0.0.1/');
   assert.deepEqual(errors, []);
   await page.waitForSelector('.otv-sk-mini-orb');
+  return { page, errors };
+}
 
+test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', {
+  skip: !process.env.CHROME_PATH, timeout: 60_000,
+}, async t => {
+  const { page, errors } = await openCompanion(t);
   const doubleEscape = () => page.evaluate(() => {
     const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
     handled.preventDefault();
@@ -102,5 +106,56 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   await page.evaluate(() => window.render(false));
   assert.deepEqual(await visibility(true), [true, true, true]);
   assert.deepEqual(await visibility(false), [true, true, true]);
+  assert.deepEqual(errors, []);
+});
+
+test('double Escape still stops the Agent after the first press cancels a mic-off drive', {
+  skip: !process.env.CHROME_PATH, timeout: 60_000,
+}, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = document.createElement('canvas');
+      const stream = canvas.captureStream();
+      canvas.getContext('2d')!.fillRect(0, 0, 10, 10);
+      return stream;
+    };
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).endsWith('/freefall-stream')
+      ? Promise.resolve(Response.json({ type: 'cmd', cmd: { verb: 'click', risk: 'confirm', raw: 'test' } }))
+      : fetch(input, init);
+    document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click();
+  });
+  await page.waitForSelector('.otv-sk-pill-main');
+  await page.click('.otv-sk-pill-main');
+  await page.waitForSelector('.otv-sk-toggle');
+  await page.click('.otv-sk-toggle');
+  await page.waitForSelector('.otv-sk-sensor.is-screen');
+  await page.click('.otv-sk-pill-main');
+  await page.waitForSelector('.otv-vc-input');
+
+  // Let React commit the idle state between presses without depending on CI scheduling.
+  const escapeAt = (ms: number) => page.evaluate(ms => {
+    const now = performance.now;
+    performance.now = () => ms;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    performance.now = now;
+    return window.stops;
+  }, ms);
+  const cancelDrive = async (ms: number) => {
+    await page.type('.otv-vc-input', 'test');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.otv-ff-action-pill.is-warn');
+    assert.equal(await page.$('.otv-sk-sensor.is-mic'), null);
+    assert.deepEqual(await escapeAt(ms), []);
+    await page.waitForFunction(() => !document.querySelector('.otv-ff-action-pill.is-warn') &&
+      document.querySelector('.otv-sk-phase')?.textContent === 'OpenSkydive');
+  };
+  await cancelDrive(1000);
+  assert.deepEqual(await escapeAt(1450), []);
+  await cancelDrive(2000);
+  assert.deepEqual(await escapeAt(2449), [['project', 'session']]);
+  assert.deepEqual(await escapeAt(2500), [['project', 'session']]);
+  assert.deepEqual(await escapeAt(2550), [['project', 'session']]);
   assert.deepEqual(errors, []);
 });
