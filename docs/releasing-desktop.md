@@ -35,24 +35,43 @@
 
 - 正式版签名只能从 main 触发。在其他分支用 `profile=release`、`sign=true` 打 Mac 包会因环境只允许 main 而失败。
 - 发布 tag 须以 `v` 开头（例如 `v0.1.4`）。在页面发布草稿触发的同步运行在 tag 上，不带 `v` 的 tag 无法部署到 `desktop-production-release`。
-- 一个作业只能声明一个环境。签名的 Mac 正式作业使用 `macos-signing`，不再写回 R2 候选缓存；缓存由 `cache-maintenance.yml` 预热。
+- `desktop-release.yml` 选 `publish_and_sync=true` 时，`release` 作业先公开 GitHub Release 和 tag，随后的 `sync` 作业才等 `desktop-production-release` 审批。拒绝审批只会挡住 R2 同步和飞书通知，不会撤回 Release。需要先人工把关再公开时，走「保留草稿 → 页面发布」。
+- 一个作业只能声明一个环境。签名的 Mac 和 Windows 正式作业不进 `ci-cache-write`，只读 R2 候选缓存、不写回：
+  - `cache-maintenance.yml` 在 `media.sh`、`MEDIA.txt` 或该工作流变更时，为 `ubuntu-24.04`、`windows-2025`、`macos-15`、`macos-26`、`macos-15-intel` 预热媒体工具，签名作业照常命中，不用现场编译 FFmpeg。
+  - Electron 缓存没有预热，只由 main 上未签名正式构建写入，签名作业基本会未命中，改由 electron-builder 直接下载 Electron（每个平台约 120–145 MB）。
+  - 按近期正式候选实测，Electron 缓存命中与未命中时 Mac 签名步骤只差约 5–7 秒；以前未命中时回写缓存本身还要 11–29 秒。所以不写回不会让签名正式版变慢，暂不预热 Electron。
 
 #### 后续把凭据迁到环境级
 
-目前这些凭据仍是仓库级 Secret（`APPLE_*` 是组织级 Secret，所有仓库共用）。声明环境后作业仍能读到，只是多了审批。迁移由仓库管理员按以下顺序进行，不在日志、截图或工单里写任何取值：
+目前这些凭据仍是仓库级 Secret（`APPLE_*` 是组织级 Secret，所有仓库共用）。声明环境后作业仍能读到，只是多了审批。
 
-1. 在 **Settings → Environments** 中，为每个环境逐项添加同名 Secret：
+在拆分测试和生产 R2 密钥之前，以下工作流不经任何审批就能读到同一对生产 R2 写密钥 `CLOUDFLARE_R2_RELEASES_AK/SK`，可以绕过 `desktop-production-release` 写生产 R2：
+- `pr-desktop-preview.yml` 的每日测试包
+- `desktop-signed-config.yml` 的 `channel=test` 发布
+- `publish-skill-catalog.yml` 在未配置 `CLOUDFLARE_R2_SKILLS_*` 时的回退
+
+`APPLE_SIGNING_*` 同样会被 PR 预览和签名测试包读取。下面第 1 步完成前，审批只是软门禁。
+
+迁移由仓库管理员按以下顺序进行，不在日志、截图或工单里写任何取值：
+
+1. **必须先闭环：拆分测试和生产 R2 密钥。**
+   - 为每日测试包和测试渠道运行时配置新建只能写 `opentv/desktop/test/` 等测试前缀的 R2 令牌。
+   - 为技能目录配置专用的 `CLOUDFLARE_R2_SKILLS_*`，并删除它对 `CLOUDFLARE_R2_RELEASES_*` 的回退。
+   - 相应修改这三个工作流读取的 Secret 名称。
+   - 这一步完成前，不要删除仓库级 `CLOUDFLARE_R2_RELEASES_*`。
+2. 在 **Settings → Environments** 中为每个环境添加同名 Secret。环境级与仓库级同名时环境级优先，直接读取 Secret 的工作流不用改。`desktop-release.yml` 调用 `release-sync.yml` 时已用 `secrets: inherit` 转交 Secret，它的 `sync` 作业也能读到环境级 Secret。
    - `macos-signing`：`APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。
    - `desktop-production-release`：`CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK`、`FEISHU_DESKTOP_NOTIFY_WEBHOOK`、`FEISHU_DESKTOP_NOTIFY_SECRET`、`OPENTV_MIRROR_URL`（如有）。
-   - `runtime-config-stable`：`OPENTV_RUNTIME_CONFIG_STABLE_KEY_PEM`、`OPENTV_RUNTIME_CONFIG_STABLE_CERT_JSON`，以及 `OPENTV_RUNTIME_CONFIG_STABLE_REVOCATIONS_JSON`（如有）。
-   - 环境级 Secret 与仓库级同名时优先生效，所以工作流不用改。
-2. 用 `gh secret list -R "$repo" --env <环境名>` 核对名称齐全，再分别跑一次预演或测试运行，确认读取正常：签名测试候选、`release-sync.yml` 的 `dry_run=true`、`desktop-signed-config.yml` 的 `channel=stable`、`publish=false`。
-3. 确认以下仍在使用这些仓库级 Secret 的工作流有替代凭据或已同步迁移，再删除仓库级副本：
-   - `pr-desktop-preview.yml` 的每日测试包，用 `CLOUDFLARE_R2_RELEASES_*`。
-   - `publish-skill-catalog.yml` 的回退，用 `CLOUDFLARE_R2_RELEASES_*`。
-   - PR 预览和签名测试包，用 `APPLE_SIGNING_*` 和 `APPLE_TEAM_ID`，它们不进审批环境。
-4. `APPLE_*` 是组织级 Secret，需要组织管理员把本仓库移出可见范围或另建仓库级副本。`APPLE_TEAM_ID` 不是密钥，验签和测试渠道安装脚本都要用，保持可见。
-5. 迁移后跑一次完整的签名候选和同步预演，确认未签名构建、PR 预览和测试渠道运行时配置仍然不需要审批。
+   - `runtime-config-stable`：
+     - `OPENTV_RUNTIME_CONFIG_STABLE_KEY_PEM`、`OPENTV_RUNTIME_CONFIG_STABLE_CERT_JSON`，以及 `OPENTV_RUNTIME_CONFIG_STABLE_REVOCATIONS_JSON`（如有）；
+     - 稳定渠道 `publish=true` 要写 R2，所以这个环境也要有 `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK`。
+3. 保留仓库级副本，用真正进入环境的运行验证。环境级 Secret 优先生效，所以以下运行在仓库级副本还在时读到的就是环境级取值。预演（`dry_run=true`）、测试档候选和测试渠道配置都不进环境，不能用来验证。
+   - `macos-signing`：在 main 上触发 `desktop-candidate.yml`，参数为 `profile=release`、`sign=true`、`notarize=true`、`api_env=test`、`update_channel=none`，批准后确认签名、公证和验签都成功。这个候选不会被发布。
+   - `runtime-config-stable`：在 main 上运行 `desktop-signed-config.yml`，参数为 `channel=stable`、`publish=false`，确认签名和验签成功。R2 写入在下一次稳定渠道 `publish=true` 时确认。
+   - `desktop-production-release`：没有无副作用的验证方式，用下一次测试渠道预发布（如 `v0.1.4-test.N`）的非预演同步确认 R2 写入：在 main 上手动运行 `release-sync.yml`，参数为 `dry_run=false`、`notify=false`。飞书通知在下一次需要发卡的同步时确认。页面发布触发的同步总会发卡。
+4. 以上都通过后，确认没有其他工作流还在用这些仓库级 Secret（`git grep -n "secrets\.<名称>" .github/workflows`），再删除仓库级副本。
+5. `APPLE_*` 是组织级 Secret，要由组织管理员把本仓库移出可见范围，或者在本仓库另建仓库级副本。PR 预览和签名测试包不进审批环境，仍需读取 `APPLE_SIGNING_*`，移除前要先给它们准备好替代来源。`APPLE_TEAM_ID` 不是密钥，验签和测试渠道安装脚本都要用，保持可见。
+6. 迁移完成后，再跑一次未签名候选、PR 预览和测试渠道运行时配置，确认它们仍然不需要审批，也能读到所需凭据。
 
 用以下只读命令查找当前审批人和可见的配置名称。无权查看时请管理员核对组织授权及环境保护规则。
 
