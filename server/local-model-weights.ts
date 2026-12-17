@@ -34,20 +34,23 @@ async function targetPath(model: ModelLocation, relative: string, create: boolea
 
 export async function modelProgress(model: ModelLocation) {
   let bytes = 0;
-  let hasParts = false;
+  let diskBytes = 0;
   for (const item of pins[model.id].files) {
-    const target = path.join(model.localPath, item.path);
-    for (const file of [target, target + '.part']) {
-      const stat = await lstat(file).catch(error => {
-        if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-      });
-      if (stat?.isFile()) {
-        bytes += stat.size;
-        if (file !== target) hasParts = true;
+    try {
+      const target = await targetPath(model, item.path, false);
+      const final = await regularFile(target);
+      const partial = await regularFile(target + '.part');
+      diskBytes += (final?.size ?? 0) + (partial?.size ?? 0);
+      // A repair preserves the previous file until the replacement verifies.
+      bytes += partial?.size ?? final?.size ?? 0;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.warn('Cannot read local model progress', model.id, item.path);
+        break;
       }
     }
   }
-  return { bytes, hasParts };
+  return { bytes, diskBytes };
 }
 
 export async function removeModelFiles(model: ModelLocation) {

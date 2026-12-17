@@ -480,3 +480,39 @@ test('a transient I/O error does not poison the verification cache', async t => 
   }
   assert.equal(await verifiedModel(model), true);
 });
+
+test('one parent link loop cannot block unrelated inventory entries', {
+  skip: process.platform === 'win32' && 'POSIX link loop',
+}, async t => {
+  const dir = path.join(home, 'turn-detector');
+  await symlink(dir, dir);
+  t.after(() => rm(dir));
+  assert.equal((await listLocalModels()).models.length, 6);
+});
+
+test('VLM status and inventory agree when a verified shard has stale partial bytes', async t => {
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { BUILTIN_LOCAL_VLM_DIR, getLocalVlmStatus } = await import('../server/local-models.ts');
+  const id = 'qwen2.5-vl-7b';
+  t.mock.property(pins[id], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
+  const file = path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors');
+  await writeFile(file, 'good');
+  await writeFile(file + '.part', 'go');
+  assert.equal((await getLocalVlmStatus()).installed, true);
+  assert.equal((await listLocalModels()).models.find(m => m.id === id)?.installed, true);
+});
+
+test('repair progress counts only the replacement and storage counts both copies', async () => {
+  const { modelProgress } = await import('../server/local-model-weights.ts');
+  const model = { id: 'whisper-base-global', localPath: path.join(home, 'repair') } as const;
+  await mkdir(model.localPath);
+  const file = path.join(model.localPath, 'ggml-base.bin');
+  await writeFile(file, 'corrupt');
+  await writeFile(file + '.part', 'go');
+  const progress = await modelProgress(model);
+  assert.equal(progress.bytes, 2);
+  assert.equal(progress.diskBytes, 9);
+});

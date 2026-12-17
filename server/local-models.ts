@@ -247,13 +247,14 @@ export async function listLocalModels(locale?: string): Promise<{
 }> {
   const isZh = !locale || locale.toLowerCase().startsWith('zh');
   const now = Date.now();
+  let totalBytes = 0;
   const entries = await Promise.all(
     MODEL_SPECS.map(async (spec): Promise<LocalModelEntry> => {
-      const [{ bytes, hasParts }, running] = await Promise.all([
+      const [{ bytes, diskBytes }, running] = await Promise.all([
         modelProgress(spec),
         isHealthy(spec.healthUrl),
       ]);
-      const installedMbExact = bytes / (1024 * 1024);
+      totalBytes += diskBytes;
       const expectedMb = Math.ceil(expectedBytes(spec) / (1024 * 1024));
       const dl = activeDownloads.get(spec.id);
       const isDownloading = dl?.state === 'downloading';
@@ -285,8 +286,9 @@ export async function listLocalModels(locale?: string): Promise<{
         speedMbPerSec = dl.speedMbPerSec;
       }
 
-      const installed = !isDownloading && !hasParts && await verifiedModel(spec);
-      const partial = !isDownloading && !installed && (hasParts || installedMbExact >= 0.5);
+      const installed = !isDownloading && await verifiedModel(spec);
+      const installedMbExact = (installed ? expectedBytes(spec) : bytes) / (1024 * 1024);
+      const partial = !isDownloading && !installed && diskBytes > 0;
 
       const clampedMb = isDownloading || partial ? Math.min(expectedMb, Math.round(installedMbExact)) : Math.round(installedMbExact);
       const downloadPercent = installed
@@ -340,7 +342,7 @@ export async function listLocalModels(locale?: string): Promise<{
     }),
   );
 
-  const totalInstalledMb = Math.round(entries.reduce((sum, m) => sum + m.installedMb, 0));
+  const totalInstalledMb = Math.round(totalBytes / (1024 * 1024));
   return { models: entries, totalInstalledMb };
 }
 
