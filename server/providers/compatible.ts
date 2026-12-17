@@ -1,4 +1,6 @@
 import { currentGeneration } from '../generation-tracking.ts';
+import { dispatcher, initializeCompatibleProxy, proxyOptions } from './compatible-proxy.ts';
+export { configureCompatibleProxy } from './compatible-proxy.ts';
 import type { CatalogQuery } from './catalog-query.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
@@ -33,28 +35,10 @@ function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Rec
   return headers;
 }
 
-// Electron 43 embeds Undici 7.30.2, which retries a dropped CONNECT even
-// after fetch aborts. Use the fixed transport (undici#3897) only for these
-// requests, retaining Node fetch's legacy handler API and the sidecar routes.
-let proxyOptions: import('undici').EnvHttpProxyAgent.Options | undefined;
-let dispatcher: import('undici').Dispatcher1Wrapper | undefined;
-
-export function configureCompatibleProxy(env: NodeJS.ProcessEnv): void {
-  const httpProxy = env.http_proxy ?? env.HTTP_PROXY ?? '';
-  const httpsProxy = env.https_proxy ?? env.HTTPS_PROXY ?? '';
-  if (env.NODE_USE_ENV_PROXY === '1' && (httpProxy || httpsProxy)) {
-    // Snapshot before project .env files are loaded, just as Node does.
-    proxyOptions = { httpProxy, httpsProxy, noProxy: env.no_proxy ?? env.NO_PROXY ?? '' };
-  }
-}
-
 async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
   if (!proxyOptions) return fetch(url, init);
-  if (!dispatcher) {
-    const { Dispatcher1Wrapper, EnvHttpProxyAgent } = (await import('undici')).default;
-    dispatcher ??= new Dispatcher1Wrapper(new EnvHttpProxyAgent(proxyOptions));
-  }
-  const options = { ...init, dispatcher };
+  if (!dispatcher) initializeCompatibleProxy((await import('undici')).default);
+  const options = dispatcher ? { ...init, dispatcher } : init;
   return fetch(url, options);
 }
 

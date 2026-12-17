@@ -3,7 +3,7 @@ import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
 import { zhStageActors, zhStageRecording } from './stage3d.ts';
-import { openskydiveZh } from './openskydive.ts';
+import { openskydiveZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
@@ -58,6 +58,7 @@ export const zh = {
   app: {
     mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: BRAND.displayName,
+    ...voiceLauncherZh,
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',
     adaptDrama: '短剧改编',

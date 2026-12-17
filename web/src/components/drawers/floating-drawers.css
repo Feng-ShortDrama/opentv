@@ -514,7 +514,13 @@
   white-space: nowrap;
 }
 
+.otv-list-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 36px;
+}
+
 .otv-list-row-compact {
+  contain-intrinsic-block-size: auto 24px;
   padding-block: var(--od-space-6);
 }
 
@@ -566,6 +572,11 @@
 
 .otv-drawer-expanded .otv-asset-grid-2 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.otv-asset-tile {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 120px;
 }
 
 .otv-asset-footer {

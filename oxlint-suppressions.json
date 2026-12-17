@@ -225,7 +225,7 @@
       "count": 6
     },
     "od/no-swallowed-catch": {
-      "count": 8
+      "count": 6
     }
   },
   "desktop/src/memory-sampler.ts": {
@@ -306,7 +306,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "desktop/src/sidecar-process.ts": {
@@ -2370,7 +2370,7 @@
   },
   "tests/openskydive-browser.test.ts": {
     "od/no-process-env": {
-      "count": 3
+      "count": 2
     },
     "od/no-raw-storage": {
       "count": 2
@@ -3645,25 +3645,22 @@
       "count": 11
     },
     "od/no-cjk-literal": {
-      "count": 195
+      "count": 181
     },
     "od/no-locale-branch": {
-      "count": 73
+      "count": 67
     },
     "od/no-raw-fetch": {
       "count": 11
     },
-    "od/no-raw-storage": {
-      "count": 9
-    },
     "od/no-swallowed-catch": {
-      "count": 29
+      "count": 25
     },
     "od/no-window-bus": {
       "count": 6
     },
     "react-hooks/exhaustive-deps": {
-      "count": 7
+      "count": 6
     },
     "unicorn/no-useless-spread": {
       "count": 1
@@ -3674,9 +3671,6 @@
       "count": 1
     },
     "od/no-raw-storage": {
-      "count": 14
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     },
     "od/no-window-bus": {
@@ -3893,7 +3887,7 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 51
+      "count": 50
     },
     "od/no-error-message-match": {
       "count": 1

@@ -1,4 +1,5 @@
 import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '@shared/agent-action';
 import { getTranslations } from '@/i18n';
@@ -161,9 +162,7 @@ function useLiveElapsedMs(startedAt: number | undefined, active: boolean, interv
       return;
     }
     const tick = () => setElapsedMs(Math.max(0, Date.now() - startedAt));
-    tick();
-    const timer = window.setInterval(tick, intervalMs);
-    return () => window.clearInterval(timer);
+    return visibleInterval(tick, intervalMs);
   }, [active, startedAt, intervalMs]);
   return elapsedMs;
 }

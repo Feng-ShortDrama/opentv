@@ -15,6 +15,7 @@ import { subscribeEvents } from '../api/sse';
 import { BillingProvider } from '../components/billing/Billing';
 import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
+import { VoiceEntry } from '../components/voice/VoiceEntry';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LoginNotice } from '../components/chrome/LoginNotice';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
@@ -22,9 +23,6 @@ import { CanvasDraftRecovery } from '../components/chrome/CanvasDraftRecovery';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { useUpdateReady } from '../components/updates/updateReady';
 const LazyUpdateReadyNotice = lazy(() => import('../components/updates/UpdateReadyNotice'));
-const LazyVoiceCompanion = lazy(() =>
-  import('../components/voice/VoiceCompanion').then((m) => ({ default: m.VoiceCompanion })),
-);
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
@@ -177,7 +175,7 @@ export function RootLayout() {
       setTheme(initialTheme, { persist: false });
     }
 
-    void bootstrap().then(async () => {
+    void bootstrap(initialParams?.get('projectId') ? 'local' : undefined).then(async () => {
       if (disposed) return;
       const pid = initialParams?.get('projectId');
       const cid = initialParams?.get('canvasId') ?? undefined;
@@ -529,11 +527,7 @@ export function RootLayout() {
           <LazyUpdateReadyNotice key={updateReady.version} update={updateReady} />
         </Suspense>
       )}
-      {!hosted && (
-        <Suspense fallback={null}>
-          <LazyVoiceCompanion />
-        </Suspense>
-      )}
+      {!hosted && <VoiceEntry />}
 
       {toasts.length > 0 && (
         <div

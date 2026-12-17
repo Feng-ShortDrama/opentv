@@ -393,6 +393,99 @@ test('advance our own queued edit from the last PUT, never from an external writ
   api.saveCanvas = async (_: string, doc: unknown) => doc;
 });
 
+for (const timing of ['in flight', 'acknowledged', 'superseded']) {
+  test(`Generate during autosave keeps the validated snapshot when the save is ${timing}`, async t => {
+    const { store, api } = await loadUi(t);
+    const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'image', position: { x: 0, y: 0 }, data: { prompt: 'Rain' } }] };
+    const { saveActiveCanvas, runNode } = store.getState();
+    const revisions: string[] = [];
+    const runs: string[] = [];
+    api.saveCanvas = async (_: string, doc: CanvasDocument) => {
+      revisions.push(doc.revision!);
+      return { ...doc, revision: 'r' + revisions.length };
+    };
+    api.runNode = async (_p: string, _c: string, _n: string, _overrides: unknown, revision: string) => {
+      runs.push(revision);
+      return {};
+    };
+    store.setState({
+      activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+      refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+      // Arrange both orderings at the boundary between async validation and the run's flush.
+      saveActiveCanvas: async () => {
+        const autosave = saveActiveCanvas(true);
+        if (timing !== 'in flight') await autosave;
+        if (timing === 'superseded') {
+          const saved = store.getState().getActiveCanvas();
+          store.setState({ canvases: { 'p:a': { ...saved, name: 'later edit' } } });
+        }
+        await saveActiveCanvas(true);
+        await autosave;
+      },
+    });
+    await runNode('shot');
+    assert.deepEqual(revisions, timing === 'in flight' ? ['r0'] : ['r0', 'r1']);
+    assert.deepEqual(runs, timing === 'superseded' ? [] : [timing === 'in flight' ? 'r1' : 'r2']);
+  });
+}
+
+for (const scenario of ['pending edit', '409 merge', '409 merge with failed PUT'] as const) {
+  test(`Generate joins the rebased save after a ${scenario}`, async t => {
+    const { store, api, ApiError, canvasSaves } = await loadUi(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'image', position: { x: 0, y: 0 }, data: { prompt: 'Rain' } }] };
+    const writes: CanvasDocument[] = [];
+    const runs: string[] = [];
+    const rebased = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { saveActiveCanvas, updateNode, runNode } = store.getState();
+    store.setState({
+      activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
+      refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+      saveActiveCanvas: async (immediate: boolean) => {
+        const saving = saveActiveCanvas(immediate);
+        // Let the rebased PUT finish only once Generate has joined it.
+        if (immediate) release.resolve();
+        await saving;
+      },
+    });
+    api.getCanvas = async () => ({ ...canvas, name: 'Remote', revision: 'r1' });
+    api.saveCanvas = async (_: string, doc: CanvasDocument) => {
+      writes.push(doc);
+      if (writes.length === 1) {
+        if (scenario !== 'pending edit') throw new ApiError('conflict', 409);
+        return { ...doc, revision: 'r1' };
+      }
+      rebased.resolve();
+      if (scenario === '409 merge with failed PUT' && writes.length === 2) throw new Error('offline');
+      await release.promise;
+      return { ...doc, revision: 'r2' };
+    };
+    api.runNode = async (_p: string, _c: string, _n: string, _overrides: unknown, revision: string) => {
+      runs.push(revision);
+      return {};
+    };
+
+    updateNode('shot', { prompt: scenario === 'pending edit' ? 'First' : 'Edited' });
+    const autosave = canvasSaves.flush('p:a');
+    if (scenario === 'pending edit') updateNode('shot', { prompt: 'Edited' });
+    await rebased.promise;
+    const retry = scenario === '409 merge with failed PUT';
+    if (retry) {
+      await autosave;
+      assert.equal(canvasSaves.status(), 'error');
+    }
+    assert.equal(store.getState().getActiveCanvas(), writes[1]);
+    await runNode('shot');
+    await autosave;
+    assert.deepEqual(writes.map(doc => doc.revision), retry ? ['r0', 'r1', 'r1'] : ['r0', 'r1']);
+    assert.equal(writes.at(-1)!.nodes[0].data.prompt, 'Edited');
+    if (scenario !== 'pending edit') assert.equal(writes.at(-1)!.name, 'Remote');
+    assert.equal(canvasSaves.status(), 'synced');
+    assert.deepEqual(runs, ['r2']);
+  });
+}
+
 test('empty selection and save failure never start local generation', async (t) => {
   const { store, api } = await loadUi(t);
   const canvas = { ...canvasFixture(), nodes: [{ id: 'shot', type: 'video', position: { x: 0, y: 0 }, data: { prompt: 'Rain' } }] };

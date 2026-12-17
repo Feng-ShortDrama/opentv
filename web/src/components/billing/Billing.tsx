@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { visibleInterval } from '@/utils/visibleInterval';
 import { isTrustedStripeCheckoutUrl, rechargeIntentUrl } from '@shared/link-billing';
 import {
   buildFallbackPricingConfig,
@@ -55,9 +56,7 @@ export function useOffers(wallet?: Wallet, options?: OfferOptions) {
   const activeRepeatTiers = options?.repeatTiers;
   useEffect(() => {
     if (!campaign) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => setNow(Date.now()), 1000);
   }, [campaign]);
   const repeat = hasRepeatOffer(wallet, now);
   function bonusFor(amount: number) {

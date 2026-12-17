@@ -1,7 +1,7 @@
 import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
-import { installDesktopExtraCa } from './desktop-extra-ca.ts';
 import { GenerationTrace } from './generation-tracking.ts';
+import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry } from './child-processes.ts';
 import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
@@ -12,8 +12,7 @@ import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
-import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts';
-import { stopLocalModelProcesses } from './local-models.ts';
+import { mountLazyVoice } from './lazy-voice.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
@@ -226,6 +225,7 @@ export interface ServerOptions {
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
   runtimeConfig?: RuntimeConfigStore;
+  initialProxy?: Promise<void>;
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
@@ -441,6 +441,7 @@ export async function createServer(
     () => !extractRequestTrackingContext(c.req.raw).dnt && tracker.isActive(), next)));
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
+  const { afterProxy, markPending } = deferDesktopNetwork(app, options.initialProxy);
   const api = new Hono();
 
   // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
@@ -559,7 +560,7 @@ export async function createServer(
     return c.json({
       ok: true,
       version: healthVersion(),
-      ...(process.env.OPENTV_DESKTOP_APP === '1' ? { pid: process.pid } : {}),
+      ...(desktopApp ? { pid: process.pid } : {}),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -3582,8 +3583,7 @@ export async function createServer(
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
-  // Keep the transcribe handler after the API wildcard so the guard sees its registered route last.
-  app.route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
+  const { stopLocalModelProcesses, asrWsUrl } = mountLazyVoice(app, providers, process.env);
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
@@ -3728,7 +3728,7 @@ export async function createServer(
       && !!localRequestPort(c.req.raw, peerSocket(c));
     const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
     noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
-      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? STREAMING_ASR_WS_URL : undefined,
+      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? asrWsUrl : undefined,
     );
     if (hasPublicOrigin) {
       html = html.replaceAll(BRAND.websiteUrl, publicOrigin!);
@@ -3736,7 +3736,7 @@ export async function createServer(
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
     // Bootstrap the same public snapshot before the first route or promo can mount.
     if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
-    html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
+    html = injectUiPreferencesIntoHtml(markPending(html), uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), trackingConfig);
     return new Response(html, {
       status: 200,
@@ -3774,7 +3774,7 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
-    runtime?.start();
+    afterProxy(eventsShutdown.signal, () => runtime?.start());
     if (shouldWriteRuntimeState) {
       const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
@@ -3892,9 +3892,9 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
-  installDesktopExtraCa();
+  const initialProxy = installDesktopNetwork(process);
   monitorDesktopFaults();
-  const starting = startServer();
+  const starting = startServer({ initialProxy });
   const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'
     ? watchDesktopParent(async () => (await starting).close(), () => {
       void starting.then(handle => handle.watcher.refresh(), () => {});

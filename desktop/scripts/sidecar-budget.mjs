@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkBudgets } from './budgets.cjs';
-import { readSidecarRss, waitForSidecar } from '../src/sidecar-ipc.ts';
+import { readSidecarRss } from '../src/sidecar-network.ts';
+import { waitForSidecar } from '../src/sidecar-ipc.ts';
 import { findFreePort } from '../src/sidecar.ts';
 
 export async function checkSidecarBudget(entry, root = tmpdir()) {

@@ -1,16 +1,15 @@
 import { BRAND } from '../../shared/brand.ts';
-import { sidecarArchive } from './diagnostics.ts';
 import type { DesktopLogger } from './logger.ts';
-import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-bridge.ts';
+import { attachSecretBridge, type DesktopStorage } from './secret-bridge.ts';
 import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
-import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
+import { prepareNetwork, sendProxy, type ProxyOptions, type ResolveProxy } from './sidecar-proxy.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { prewarmAppImage } from './prewarm.ts';
-import { readSidecarRss, waitForSidecar } from './sidecar-ipc.ts';
+import { waitForSidecar } from './sidecar-ipc.ts';
 import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
 import net from 'node:net';
@@ -18,7 +17,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 
-const HEALTH_POLL_INTERVALS_MS = [40, 80, 120, 180, 250] as const;
 export const DEFAULT_SIDECAR_PORT = DEFAULT_OPENTV_PORT;
 
 export function resolveSidecarRuntimeBinary(options: {
@@ -124,20 +122,13 @@ export async function findFreePort(host = '127.0.0.1'): Promise<number> {
   });
 }
 
-// An external development API has no parent IPC channel.
-async function waitForDevServer(origin: string, signal?: AbortSignal) {
-  const timeoutMs = 45_000;
-  const deadline = Date.now() + timeoutMs;
-  let attempt = 0;
-  while (Date.now() < deadline) {
-    signal?.throwIfAborted();
-    if (await checkServerHealth(origin)) return;
-    const waitMs = HEALTH_POLL_INTERVALS_MS[Math.min(attempt, HEALTH_POLL_INTERVALS_MS.length - 1)]!;
-    attempt += 1;
-    await new Promise(resolve => setTimeout(resolve, waitMs));
+// Managed startup uses IPC. Diagnostics and health probes run later.
+async function loadSidecarTools() {
+  try {
+    return await import('./sidecar-network.ts');
+  } catch {
+    console.warn('[opentv-sidecar] failed to load sidecar tools');
   }
-
-  throw new Error(`${BRAND.displayName} backend did not become ready within ${Math.round(timeoutMs / 1000)}s.`);
 }
 
 interface SidecarDiagnostics {
@@ -183,7 +174,9 @@ export class DesktopSidecarManager {
   private readonly cacheDir?: string;
   private readonly onSpawn?: () => void;
   private readonly extraCa?: string;
+  private readonly proxyOptions?: ProxyOptions;
   private readonly resolveProxy?: ResolveProxy;
+  private network?: ReturnType<typeof prepareNetwork>;
   private child: ChildProcess | null = null;
   private stopping = false;
   onUnexpectedExit?: () => void;
@@ -192,8 +185,9 @@ export class DesktopSidecarManager {
   private _origin = '';
   private _appUrl = '';
 
-  archive(client?: unknown) {
-    return sidecarArchive(this.child, client);
+  async archive(client?: unknown) {
+    const child = this.child;
+    return (await loadSidecarTools())?.sidecarArchive(child, client);
   }
 
   constructor(options: {
@@ -203,6 +197,7 @@ export class DesktopSidecarManager {
     storage?: DesktopStorage;
     extraCa?: string;
     resolveProxy?: ResolveProxy;
+    proxyOptions?: ProxyOptions;
     appRoot: string;
     packaged?: boolean;
     projectsDir: string;
@@ -217,6 +212,7 @@ export class DesktopSidecarManager {
     this.storage = options.storage;
     this.extraCa = options.extraCa;
     this.resolveProxy = options.resolveProxy;
+    this.proxyOptions = options.proxyOptions;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
     this.projectsDir = options.projectsDir;
@@ -241,8 +237,9 @@ export class DesktopSidecarManager {
     return this._appUrl;
   }
 
-  readRss() {
-    return readSidecarRss(this.child);
+  async readRss() {
+    const child = this.child;
+    return (await loadSidecarTools())?.readSidecarRss(child);
   }
 
   isRunning(): boolean {
@@ -250,7 +247,12 @@ export class DesktopSidecarManager {
   }
 
   async healthy() {
-    return this.isRunning() && checkServerHealth(this.origin, this.child?.pid);
+    if (!this.isRunning()) return false;
+    const { origin, child } = this;
+    // A missing chunk cannot be repaired by repeatedly restarting a live child.
+    const probes = await loadSidecarTools();
+    if (!probes) return this.child === child && this.isRunning() && child?.connected === true;
+    return probes.checkServerHealth(origin, child?.pid);
   }
 
   async ensureStarted(): Promise<{ appUrl: string; apiOrigin: string; managed: boolean }> {
@@ -271,6 +273,7 @@ export class DesktopSidecarManager {
     if (!this.packaged && !desktopEnvironment?.candidate && devUrl && devApi) {
       this._appUrl = devUrl;
       this._origin = devApi;
+      const { waitForDevServer } = await import('./sidecar-network.ts');
       await waitForDevServer(devApi, signal);
       return { appUrl: devUrl, apiOrigin: devApi, managed: false };
     }
@@ -281,10 +284,12 @@ export class DesktopSidecarManager {
       throw new Error(`${BRAND.displayName} server entry not found at ${serverEntry}`);
     }
 
-    const [{ port }, desktopPath, networkEnv] = await Promise.all([
+    const network = prepareNetwork({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy, this.proxyOptions);
+    const [{ port }, desktopPath, networkEnv, devTools] = await Promise.all([
       resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort),
       process.env.PATH === '' ? '' : augmentDesktopPath(),
-      sidecarNetworkEnv({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy),
+      network.startup,
+      !this.packaged && import('./sidecar-network.ts'),
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
@@ -307,7 +312,7 @@ export class DesktopSidecarManager {
 
     const desktopAppPath = resolveDesktopAppBundlePath(process.execPath, process.platform, this.isPackaged);
     const env: NodeJS.ProcessEnv = {
-      ...networkEnv,
+      ...network.snapshot(networkEnv),
       PATH: desktopPath,
       ...(this.cacheDir && !isTranslocated ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
       ELECTRON_RUN_AS_NODE: '1',
@@ -339,6 +344,13 @@ export class DesktopSidecarManager {
 
     const nodeBin = resolveSidecarRuntimeBinary({ env });
     const args = serverEntry === compiled ? [compiled] : ['--experimental-strip-types', serverEntry];
+    // The sidecar installs the initial proxy itself so Node's restore()
+    // always returns to direct agents, even when a proxy was set at launch.
+    if (env.NODE_USE_ENV_PROXY === '1' && env.OPENTV_NO_SYSTEM_PROXY !== '1' &&
+        (env.HTTP_PROXY || env.HTTPS_PROXY) && network.live) {
+      env.NODE_USE_ENV_PROXY = '0';
+      env.OPENTV_INSTALL_ENV_PROXY = '1';
+    }
     const child = spawn(nodeBin, args, {
       cwd: this.appRoot,
       env,
@@ -348,12 +360,13 @@ export class DesktopSidecarManager {
     });
     watchSidecarGroups(child);
     this.child = child;
+    this.network = network;
     this.onSpawn?.();
 
     if (this.storage) attachSecretBridge(child, this.storage);
-    if (!this.packaged) {
-      if (child.stdout) forwardLogs(child.stdout, '[opentv-sidecar] ');
-      if (child.stderr) forwardLogs(child.stderr, '[opentv-sidecar:err] ');
+    if (devTools) {
+      if (child.stdout) devTools.forwardLogs(child.stdout, '[opentv-sidecar] ');
+      if (child.stderr) devTools.forwardLogs(child.stderr, '[opentv-sidecar:err] ');
     }
     const log = this.diagnostics?.logger;
     log?.log('sidecar', 'info', 'spawn');
@@ -361,6 +374,13 @@ export class DesktopSidecarManager {
     child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
     child.on('message', (msg: unknown) => {
       if (this.child !== child || this.stopping) return;
+      if (msg && typeof msg === 'object' && 'type' in msg && msg.type === 'opentv:proxy-ready') {
+        network.connect(snapshot => {
+          if (this.child === child && !this.stopping && child.connected) {
+            sendProxy(child, snapshot);
+          }
+        });
+      }
       // Keep the credential bridge and archive replies out of diagnostic events.
       if (msg === 'opentv:consent-changed' || (msg && typeof msg === 'object' && 'type' in msg &&
           (msg.type === 'fault' || msg.type === 'diagnostic'))) this.diagnostics?.message(msg);
@@ -401,6 +421,10 @@ export class DesktopSidecarManager {
     }
 
     return { appUrl: origin, apiOrigin: origin, managed: true };
+  }
+
+  refreshProxy(): void {
+    if (!this.stopping && this.child?.connected) void this.network?.refresh();
   }
 
   refreshProjects(): void {

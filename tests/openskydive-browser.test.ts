@@ -10,11 +10,12 @@ declare global {
     statusRequests: AbortSignal[];
     render(settings: boolean): void;
     setPlatform(platform: string): void;
-    writeOpenSkydivePrefs(prefs: { hidden: boolean }): void;
+    readOpenSkydivePrefs(): { collapsed: boolean };
+    writeOpenSkydivePrefs(prefs: { hidden: boolean; collapsed?: boolean }): void;
   }
 }
 
-async function openCompanion(t: TestContext) {
+async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 'fail'>, failLauncher = false) {
   const result = await build({
     configFile: false, logLevel: 'error',
     resolve: { alias: { '@': path.resolve('web/src'), '@shared': path.resolve('shared') } },
@@ -25,6 +26,10 @@ async function openCompanion(t: TestContext) {
     },
   });
   assert.ok('output' in result);
+  const engine = result.output.find(asset => asset.type === 'chunk' &&
+    Object.keys(asset.modules).some(file => file.endsWith('/voice/VoiceCompanion.tsx')));
+  assert.ok(engine);
+  const engineRequests: string[] = [];
   const files = new Map(result.output.map(asset => [
     '/' + asset.fileName, asset.type === 'chunk' ? asset.code : asset.source,
   ]));
@@ -36,8 +41,13 @@ async function openCompanion(t: TestContext) {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(String(error)));
   await page.setRequestInterception(true);
-  page.on('request', request => {
+  page.on('request', async request => {
     const name = new URL(request.url()).pathname;
+    if (failLauncher && name.includes('/VoiceLauncher-')) return request.respond({ status: 503, body: 'offline' });
+    if (name === '/' + engine.fileName) {
+      engineRequests.push(name);
+      if (await delayEngine?.() === 'fail') return request.respond({ status: 503, body: 'offline' });
+    }
     if (name === '/') return request.respond({
       contentType: 'text/html', body: '<main></main><script type="module" src="/entry.js"></script>',
     });
@@ -45,17 +55,141 @@ async function openCompanion(t: TestContext) {
     return body ? request.respond({ contentType: 'text/javascript', body }) : request.abort();
   });
   await page.goto('http://127.0.0.1/');
+  if (failLauncher) {
+    await page.waitForSelector('[data-testid="voice-retry"]');
+    const retry = await page.$eval('[data-testid="voice-retry"]', button => button.getBoundingClientRect().bottom);
+    assert.ok(retry <= page.viewport()!.height - 54, 'keep the home help button accessible');
+    failLauncher = false;
+    await page.click('[data-testid="voice-retry"]');
+  }
   assert.deepEqual(errors, []);
   await page.waitForSelector('.otv-sk-mini-orb');
-  return { page, errors };
+  assert.deepEqual(engineRequests, [], 'idle orb must not fetch the voice engine');
+  return { page, errors, engineRequests };
 }
 
-const browserOptions = {
-  skip: !process.env.CHROME_PATH, timeout: 60_000,
-};
+const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
+
+test('a failed voice launcher can retry without navigating away', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t, undefined, true);
+  assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation').length), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('voice chunk failure keeps the workspace, restores the orb and allows retry', browserOptions, async t => {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let offline = true;
+  const { page, errors } = await openCompanion(t, async () => {
+    requested.resolve();
+    await release.promise;
+    if (offline) return 'fail';
+  });
+  await page.evaluate(() => document.querySelector('main')!.dataset.unsaved = 'draft');
+  await page.evaluate(() => document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click());
+  await requested.promise;
+  const visible = await page.evaluate(() => Boolean(document.querySelector('.otv-sk-mini-orb')));
+  release.resolve();
+  assert.ok(visible, 'keep the orb visible during the pending import');
+  await page.waitForFunction(() => window.readOpenSkydivePrefs().collapsed);
+  assert.equal(await page.evaluate(() => document.querySelector('main')?.dataset.unsaved), 'draft');
+  assert.deepEqual(errors, []);
+  offline = false;
+  await page.evaluate(() => document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click());
+  await page.waitForSelector('.otv-sk-pill-main');
+  assert.equal(await page.evaluate(() => document.querySelector('main')?.dataset.unsaved), 'draft');
+  assert.deepEqual(errors, []);
+});
+
+test('opening the voice engine preserves the dragged position with read-only storage', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    window.setPlatform('MacIntel');
+    Storage.prototype.setItem = () => { throw new DOMException('Read-only', 'QuotaExceededError'); };
+  });
+  await page.$eval('.otv-sk-mini-orb', orb => {
+    orb.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 20, clientY: 30 }));
+    orb.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 260, clientY: 170 }));
+    orb.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  });
+  await page.waitForSelector('.otv-vc-root.is-custom-pos');
+  const position = () => page.$eval('.otv-vc-root', el => el.getAttribute('style'));
+  const dragged = await position();
+  assert.ok(dragged);
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('Space');
+  await page.keyboard.up('Alt');
+  await page.waitForSelector('.otv-sk-pill-main');
+  assert.equal(await position(), dragged);
+  assert.deepEqual(errors, []);
+});
+
+test('the first microphone shortcut still works with read-only preferences', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    window.setPlatform('MacIntel');
+    Storage.prototype.setItem = () => { throw new DOMException('Read-only', 'QuotaExceededError'); };
+  });
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('Space');
+  await page.keyboard.up('Alt');
+  await page.waitForSelector('.otv-sk-circle-btn.is-stop');
+  await page.click('.otv-sk-circle-btn.is-stop');
+  await page.click('.otv-sk-circle-btn.is-open');
+  await page.waitForSelector('.otv-sk-pill-main');
+  assert.deepEqual(errors, []);
+});
+
+for (const cancel of ['shortcut', 'hide', 'escape']) {
+  test('cancel a pending microphone activation via ' + cancel, browserOptions, async t => {
+    const requested = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { page, errors } = await openCompanion(t, () => {
+      requested.resolve();
+      return release.promise;
+    });
+    await page.evaluate(() => window.setPlatform('MacIntel'));
+    const toggle = async () => {
+      await page.keyboard.down('Alt');
+      await page.keyboard.press('Space');
+      await page.keyboard.up('Alt');
+    };
+    await toggle();
+    await requested.promise;
+    if (cancel === 'hide') await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: true }));
+    else if (cancel === 'escape') {
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+    } else await toggle();
+    release.resolve();
+    await page.waitForNetworkIdle();
+    if (cancel === 'hide') {
+      assert.equal(await page.$('.otv-vc-root'), null);
+      await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: false }));
+    }
+    await page.waitForSelector('.otv-sk-pill-main');
+    assert.equal(await page.$('.otv-sk-circle-btn.is-stop'), null);
+    assert.equal(await page.evaluate(() => window.statusRequests.length), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('OpenSkydive honors a second setting change while the voice chunk loads', browserOptions, async t => {
+  const { page, errors, engineRequests } = await openCompanion(t);
+  const original = await page.$('.otv-sk-mini-orb');
+  assert.ok(original);
+  await page.evaluate(() => {
+    window.writeOpenSkydivePrefs({ hidden: false, collapsed: false });
+    window.writeOpenSkydivePrefs({ hidden: false, collapsed: true });
+  });
+  await page.waitForFunction(element => !element.isConnected, {}, original);
+  await page.waitForSelector('.otv-sk-mini-orb');
+  assert.equal(engineRequests.length, 1);
+  assert.deepEqual(errors, []);
+});
 
 test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', browserOptions, async t => {
-  const { page, errors } = await openCompanion(t);
+  const { page, errors, engineRequests } = await openCompanion(t);
   const doubleEscape = () => page.evaluate(() => {
     const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
     handled.preventDefault();
@@ -82,6 +216,10 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: true }));
   await page.waitForSelector('.otv-sk-mini-orb', { hidden: true });
   assert.equal(await altSpace(), false);
+  await page.reload();
+  await page.waitForFunction(() => typeof window.render === 'function');
+  assert.equal(await page.$('.otv-sk-mini-orb'), null);
+  assert.equal(engineRequests.length, 0);
   assert.equal(await page.evaluate(() => window.statusRequests.length), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('otv_freefall_model')), null);
 
@@ -89,6 +227,7 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   await page.waitForSelector('.otv-sk-mini-orb');
   assert.equal(await altSpace(), true);
   await page.waitForSelector('.otv-sk-circle-btn.is-stop');
+  assert.equal(engineRequests.length, 1);
   await page.waitForFunction(() => localStorage.getItem('otv_freefall_model') === 'fixture-model');
   assert.deepEqual(await doubleEscape(), { afterFirst: 0, stops: [['project', 'session']] });
 

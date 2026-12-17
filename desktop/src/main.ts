@@ -141,11 +141,8 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   storage: safeStorage,
   cacheDir,
   onSpawn: () => timing.mark('sidecar_spawn'),
-  resolveProxy: async url => {
-    // Port selection and OS proxy reads can start before Electron's session exists.
-    await app.whenReady();
-    return session.defaultSession.resolveProxy(url);
-  },
+  proxyOptions: { ready: app.whenReady() },
+  resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
   packaged: app.isPackaged,
   projectsDir,
@@ -265,7 +262,7 @@ const recovery = desktopRecovery({
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
-    if (mainWindow) void reportHome(mainWindow).catch(() => {});
+    if (mainWindow) void reportHome(mainWindow).catch(() => { /* fail-open: timing must not interrupt window recovery */ });
     void drainActivations();
   },
 });
@@ -1128,18 +1125,18 @@ void app.whenReady().then(async () => {
   if (startupFailed || shutdown.active) return;
   if (cacheDir) {
     flushCompileCache();
-    void pruneOldCaches(cacheDir).catch(() => {});
+    void pruneOldCaches(cacheDir).catch(() => { /* fail-open: retry cleanup at the next launch */ });
   }
-  app.on('browser-window-focus', () => {
+  const refresh = () => {
+    sidecar.refreshProxy();
     sidecar.refreshProjects();
     updateBanner?.refresh();
-  });
-  powerMonitor.on('resume', () => {
-    sidecar.refreshProjects();
-    updateBanner?.refresh();
-  });
+  };
+  app.on('browser-window-focus', refresh);
+  powerMonitor.on('resume', refresh);
+  const proxyTimer = setInterval(() => sidecar.refreshProxy(), 60_000).unref();
   const stopUpdates = updates.start(powerMonitor);
-  app.on('will-quit', stopUpdates);
+  app.on('will-quit', () => { clearInterval(proxyTimer); stopUpdates(); });
 }).catch(failStartup);
 
 // A renderer crash can also reject loadURL, or arrive after it resolves but

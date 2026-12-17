@@ -1,4 +1,5 @@
 import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { animateSpinner } from '@/utils/animateSpinner';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
@@ -120,14 +121,13 @@ export function LocalH3Card() {
   useEffect(() => {
     if (!launchState?.running) return;
     pollCountRef.current = 0;
-    const timer = window.setInterval(() => {
+    return visibleInterval(() => {
       pollCountRef.current += 1;
       void loadLaunchLogs();
       if (pollCountRef.current % 3 === 0) {
         void loadStatus(true);
       }
-    }, 2000);
-    return () => window.clearInterval(timer);
+    }, 2000, null);
   }, [launchState?.running, loadLaunchLogs, loadStatus]);
 
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);

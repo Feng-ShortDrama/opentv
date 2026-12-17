@@ -43,11 +43,11 @@ const KEY_COLLAPSED = 'otv_openskydive_collapsed';
 const KEY_HIDDEN = 'otv_openskydive_hidden';
 
 function readPrefItem(key: string): string | null {
-  return window.localStorage.getItem(key);
+  return voiceStorage().getItem(key);
 }
 
 function writePrefItem(key: string, value: string): void {
-  window.localStorage.setItem(key, value);
+  voiceStorage().setItem(key, value);
 }
 
 export function readOpenSkydivePrefs(): OpenSkydivePrefs {
@@ -95,7 +95,8 @@ export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSky
     if (patch.collapsed !== undefined) writePrefItem(KEY_COLLAPSED, patch.collapsed ? '1' : '0');
     if (patch.hidden !== undefined) writePrefItem(KEY_HIDDEN, patch.hidden ? '1' : '0');
   } catch {
-    // fail-open: ignore storage write failures in restricted environments.
+    // fail-open: avoid echoing stale values over a session-only expansion.
+    return readOpenSkydivePrefs();
   }
   const next = readOpenSkydivePrefs();
   window.dispatchEvent(new CustomEvent<OpenSkydivePrefs>(OPENSKYDIVE_PREFS_EVENT, { detail: next }));
@@ -142,4 +143,9 @@ export function formatShortVisionLabel(spec: string, models: VisionModelOption[]
     return parts[parts.length - 1] || spec;
   }
   return spec.split(':').pop() || spec;
+}
+
+// Keep the original unprefixed keys, including the pre-rename position.
+export function voiceStorage() {
+  return window.localStorage;
 }

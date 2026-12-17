@@ -20,6 +20,20 @@ interface Context {
   canvasKey: (projectId: string, canvasId: string) => string;
 }
 
+// Autosave and the run's explicit flush can both finish during lazy
+// validation. Only follow our own PUT responses, never edits or SSE updates.
+export function matchesSavedCanvas(
+  acknowledged: Context['acknowledged'], doc: CanvasDocument, current?: CanvasDocument,
+) {
+  if (!current) return false;
+  while (doc !== current) {
+    const saved = acknowledged.get(doc);
+    if (!saved || saved === doc) return false;
+    doc = saved;
+  }
+  return true;
+}
+
 export function canvasPersistence({
   get, set, signal, canvasSaves, clientSaveId, deletingCanvases, acknowledged, hosted, canvasKey,
 }: Context): Pick<AppState, 'saveCanvas' | 'saveActiveCanvas' | 'restoreCanvasDraft'> {
@@ -60,6 +74,15 @@ export function canvasPersistence({
     if (slot) persist(next, slot);
   }
 
+  function acknowledge(key: string, sent: CanvasDocument, saved: CanvasDocument) {
+    if (get().canvases[key] !== sent) return false;
+    originals.set(saved, saved);
+    // A rebase can replace the queued snapshot without replacing its write closure.
+    acknowledged.set(sent, saved);
+    set(state => ({ canvases: { ...state.canvases, [key]: saved } }));
+    return true;
+  }
+
   return {
     restoreCanvasDraft: (draftKey, draft, expected) => {
       if (mounted) return false;
@@ -92,6 +115,12 @@ export function canvasPersistence({
       const key = canvasKey(activeProjectId, activeCanvasId);
       const doc = get().canvases[key];
       if (signal.aborted || !doc || deletingCanvases.has(key)) return;
+      // A run can flush the exact immutable snapshot already being autosaved.
+      // Re-enqueuing it would try to write the old revision after its own ACK.
+      if (immediate && queued.get(key) === doc) {
+        await canvasSaves.flush(key, { resetFailures: true });
+        return;
+      }
       const scope = !mounted && !hosted && draftScope(get().accountStatus);
       const root = scope && get().projects.find(project => project.id === activeProjectId)?.rootDir;
       let retireDraft: ReturnType<typeof persist>;
@@ -129,12 +158,7 @@ export function canvasPersistence({
         if (attempts.length < 5) {
           try {
             const saved = await api.saveCanvas(activeProjectId, sent, clientSaveId);
-            if (get().canvases[key] === sent) {
-              originals.set(saved, saved);
-              if (sent === doc) acknowledged.set(doc, saved);
-              set(state => ({ canvases: { ...state.canvases, [key]: saved } }));
-              return;
-            }
+            if (acknowledge(key, sent, saved)) return;
             response = { saved };
           } catch (error) {
             response = { error };
@@ -142,7 +166,7 @@ export function canvasPersistence({
         }
         const { finishCanvasWrite } = await import('./writeCanvas');
         await finishCanvasWrite({
-          activeProjectId, get, set, key, clientSaveId, unacknowledged, rebase, originals, queued,
+          activeProjectId, get, set, key, clientSaveId, unacknowledged, rebase, originals, queued, acknowledge,
         }, sent, response);
       }, retireDraft, () => {
         queued.delete(key);

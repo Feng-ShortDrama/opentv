@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { bindHost, createStandaloneHost } from '@/host';
 import { initializeStore, useAppStore } from '@/store/useAppStore';
-import { VoiceCompanion } from '@/components/voice/VoiceCompanion';
+import { VoiceEntry } from '@/components/voice/VoiceEntry';
 import { OpenSkydiveSettingsSection } from '@/components/settings/OpenSkydiveSettingsSection';
-import { writeOpenSkydivePrefs } from '@/components/voice/openSkydivePrefs';
+import { readOpenSkydivePrefs, writeOpenSkydivePrefs } from '@/components/voice/openSkydivePrefs';
 
 initializeStore({ get: () => null, set() {} });
 const stops: string[][] = [];
@@ -30,7 +30,7 @@ const root = createRoot(document.querySelector('main')!);
 function render(settings = false) {
   flushSync(() => root.render(
     <MemoryRouter>
-      <VoiceCompanion />
+      <VoiceEntry />
       {settings && <OpenSkydiveSettingsSection />}
     </MemoryRouter>,
   ));
@@ -39,4 +39,4 @@ function setPlatform(platform: string) {
   bindHost(createStandaloneHost({ navigator: { platform, userAgent: 'Fixture' } }));
 }
 render();
-Object.assign(window, { stops, statusRequests, render, setPlatform, writeOpenSkydivePrefs });
+Object.assign(window, { stops, statusRequests, render, setPlatform, readOpenSkydivePrefs, writeOpenSkydivePrefs });

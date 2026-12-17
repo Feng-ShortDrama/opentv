@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import JSZip from 'jszip';
-import { createDesktopArchive, gpuSnapshot, incidentId, sidecarArchive } from '../desktop/src/diagnostics.ts';
+import { createDesktopArchive, gpuSnapshot, incidentId } from '../desktop/src/diagnostics.ts';
+import { sidecarArchive } from '../desktop/src/sidecar-network.ts';
 import { DesktopLogger, logFiles, redactDesktopText } from '../desktop/src/logger.ts';
 import { faultSummary, validatedFault } from '../shared/desktop-fault.ts';
 

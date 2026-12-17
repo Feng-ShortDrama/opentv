@@ -1,4 +1,5 @@
 import { useI18n } from '../../../store/useI18n';
+import { useStore, type StoreApi } from 'zustand';
 import React from 'react';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -41,7 +42,7 @@ import {
 export interface EditorInspectorProps {
   timeline: EditorTimelineState;
   selection: EditorSelection;
-  playheadSec: number;
+  playhead: StoreApi<number>;
   isZh: boolean;
   onChangeTimeline: (next: EditorTimelineState, recordHistory?: boolean) => void;
   onApplyStyleToAll: (style: SubtitleStyleKind) => void;
@@ -89,7 +90,7 @@ const SUBTITLE_STYLES: ReadonlyArray<{
 export const EditorInspector: React.FC<EditorInspectorProps> = ({
   timeline,
   selection,
-  playheadSec,
+  playhead,
   isZh,
   onChangeTimeline,
   onApplyStyleToAll,
@@ -101,6 +102,9 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
     selection?.kind === 'clip'
       ? timeline.clips.find((c) => c.id === selection.id) ?? null
       : null;
+  const canSplitHere = useStore(playhead, seconds => selectedClip !== null &&
+    seconds > selectedClip.startSec + 0.1 &&
+    seconds < selectedClip.startSec + selectedClip.durationSec - 0.1);
   const selectedSubtitle =
     selection?.kind === 'subtitle'
       ? timeline.subtitles.find((s) => s.id === selection.id) ?? null
@@ -119,7 +123,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
 
   const splitSelectedClip = (clipId: string) => {
     const prevIds = new Set(timeline.clips.map((c) => c.id));
-    const nextClips = splitClipAtTime(timeline.clips, clipId, playheadSec);
+    const nextClips = splitClipAtTime(timeline.clips, clipId, playhead.getState());
     if (nextClips !== timeline.clips) {
       onChangeTimeline({ ...timeline, clips: nextClips }, true);
       const rightClip = nextClips.find((c) => !prevIds.has(c.id));
@@ -328,10 +332,6 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
       roundSec((maxSource - trimStart) / speed),
     );
     const volPercent = Math.round((selectedClip.volume ?? 1) * 100);
-    const canSplitHere =
-      playheadSec > selectedClip.startSec + 0.1 &&
-      playheadSec < selectedClip.startSec + selectedClip.durationSec - 0.1;
-
     const audioTrackOptions: ReadonlyArray<{ id: Exclude<EditorTrackKind, 'video'>; zh: string; en: string }> = [
       { id: 'audio-vo', zh: '配音', en: 'Voiceover' },
       { id: 'audio-bgm', zh: '配乐', en: 'BGM' },
@@ -657,10 +657,6 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
         : isZh
           ? '无'
           : 'None';
-
-    const canSplitHere =
-      playheadSec > selectedClip.startSec + 0.1 &&
-      playheadSec < selectedClip.startSec + selectedClip.durationSec - 0.1;
 
     return (
       <div className="otv-ve-inspector" data-testid="inspector-video">

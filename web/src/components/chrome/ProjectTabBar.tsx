@@ -1,4 +1,5 @@
 import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { API_ENV } from '@shared/api-environment';
 import { Badge } from 'open-design-ui/badge';
 import { PortalContainer } from "../../productRoot";
@@ -49,13 +50,10 @@ function GitHubStarLink() {
         if (!cancelled) setStars(value);
       });
     };
-    refresh();
-    const timer = window.setInterval(refresh, STARS_REFRESH_MS);
-    document.addEventListener('visibilitychange', refresh);
+    const stop = visibleInterval(refresh, STARS_REFRESH_MS);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
+      stop();
     };
   }, [mounted]);
 
