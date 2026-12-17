@@ -21,7 +21,7 @@ const clips = Array.from({ length: 40 }, (_, i) => ({
 }));
 const editorTimeline = { clips, subtitles: [], aspectRatio: '16:9', resolution: '1080p', fps: 24 };
 const state = useAppStore.getState();
-state.locale = 'en';
+state.locale = 'en-US';
 state.activeProjectId = 'cut';
 const canvas = {
   id: 'canvas', projectId: 'cut', edges: [],
