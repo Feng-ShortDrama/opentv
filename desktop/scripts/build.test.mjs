@@ -870,14 +870,21 @@ test('missing activation probes cannot authorize a protocol or infer idle status
 });
 
 test('Windows sidecar job reaps detached descendants even when the owner is hard-killed', {
-  skip: process.platform !== 'win32', timeout: 30_000,
+  skip: process.platform !== 'win32',
 }, async t => {
-  const { once } = await import('node:events');
-  const { spawn } = await import('node:child_process');
   const { buildWindowsTools } = await import('./windows-tools.mjs');
   const root = await mkdtemp(path.join(os.tmpdir(), 'sidecar tools '));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  // Finish cold MinGW compilation and import checks before starting the
+  // process budget. A build error still fails the parent test.
   buildWindowsTools(root);
+  await t.test('bind, spawn and reap the detached process tree', { timeout: 30_000 },
+    childTest => verifySidecarJob(childTest, root));
+});
+
+async function verifySidecarJob(t, root) {
+  const { once } = await import('node:events');
+  const { spawn } = await import('node:child_process');
   const grandchild = 'console.log(process.pid); setTimeout(() => {}, 15000)';
   const wrapper = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}],
     { detached: true, windowsHide: true, stdio: 'inherit' }); setTimeout(() => {}, 15000)`;
@@ -902,7 +909,7 @@ test('Windows sidecar job reaps detached descendants even when the owner is hard
   child.kill('SIGKILL');
   await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(Error('grandchild survived')), 5000).unref())]);
   assert.throws(() => process.kill(pid, 0));
-});
+}
 
 test('desktop tools reject MinGW runtime dependencies and unreadable import tables', async () => {
   const { checkWindowsImports } = await import('./windows-tools.mjs');
