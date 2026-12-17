@@ -1779,6 +1779,10 @@ describe('desktop update entry points', () => {
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(imports, beforeQuit);
     assert.ok(f.actions.includes('stop'));
+    // This fixture mocks quit. Deliver the final event before profile cleanup
+    // so Windows can unlink the real SQLite file.
+    f.app.emit('quit');
+    await assert.rejects(list(), { code: 'ERR_INVALID_STATE' });
   });
 
   test('a draft request cannot migrate to a new document while the handler loads', async t => {

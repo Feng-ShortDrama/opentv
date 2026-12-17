@@ -3,8 +3,11 @@ import { desktopDrafts } from './canvasDrafts.ts';
 
 type Run = (request: DraftRequest) => DraftResponse;
 
-export function createDraftHandler(profile: string, environment: string) {
-  return trackDrafts(desktopDrafts(profile, environment));
+export function createDraftHandler(profile: string, environment: string, app: Electron.App) {
+  const store = desktopDrafts(profile, environment);
+  // Only quit is final. A cancelled restart still needs this connection.
+  app.once('quit', store.close);
+  return trackDrafts(store.run);
 }
 
 export function trackDrafts(run: Run) {

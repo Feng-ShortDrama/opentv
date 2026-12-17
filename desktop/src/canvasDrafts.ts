@@ -82,7 +82,6 @@ export function openDrafts(filename: string) {
   return { run, close: () => db.close() };
 }
 
-let drafts: ReturnType<typeof openDrafts> | undefined;
 export function desktopDrafts(profile: string, environment: string) {
-  return (drafts ??= openDrafts(join(profile, 'canvas-drafts-' + environment + '.sqlite'))).run;
+  return openDrafts(join(profile, 'canvas-drafts-' + environment + '.sqlite'));
 }
