@@ -1,7 +1,7 @@
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { mediaLimitMessage } from '@shared/media-limit';
 import type { WorkflowJob } from '@shared/types';
-import { formatQueuedReason, queueCopy, videoOrders } from '../../i18n/video-orders';
+import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '../../i18n/video-orders';
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
@@ -216,6 +216,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     && !activeJobs.some(job => job.id === (o.jobId ?? o.id))) ?? [];
   const totalRunningCount = activeJobCount + activeAgentTasks.length;
 
+  const exportHint = t.workspace.addNodeBeforeExport;
   const qCopy = queueCopy[locale];
   const localizeJobKind = (kind: WorkflowJob['kind']): string => qCopy.jobKind[kind] ?? kind;
   const getJobTitle = (j: WorkflowJob): string => {
@@ -719,7 +720,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
                 <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
                 <div>
-                  {order.status === 'pending' ? order.waitTimedOut ? videoCopy.timedOut : videoCopy.pending : videoCopy.ready}
+                  {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}
                   {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
                 </div>
                 <Button
@@ -962,7 +963,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               openModal('export', 'bundle');
             }}
             disabled={!exportEnabled}
-            title={exportEnabled ? t.modals.exportTitle : copy.exportHint}
+            title={exportEnabled ? t.modals.exportTitle : exportHint}
             aria-label={t.modals.exportTitle}
             data-testid="share-bundle-btn"
           >
@@ -983,7 +984,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             openModal('export', 'video');
           }}
           disabled={!exportEnabled}
-          title={exportEnabled ? t.workspace.exportSettings : copy.exportHint}
+          title={exportEnabled ? t.workspace.exportSettings : exportHint}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
@@ -1112,7 +1113,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 icon={<RiShareLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-share"
                 disabled={!exportEnabled}
-                title={exportEnabled ? undefined : copy.exportHint}
+                title={exportEnabled ? undefined : exportHint}
                 onClick={() => {
                   setMoreMenuOpen(false);
                   trackUiClick('canvas_header', 'open_export', {

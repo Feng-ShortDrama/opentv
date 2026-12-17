@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
-import { EventEmitter, getEventListeners } from 'node:events';
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { execFile } from 'node:child_process';
+import { createServer as createHttpsServer } from 'node:https';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { localCertificates, tunnelProxy } from '../../tests/fixtures/byok-tls.ts';
+import { EventEmitter, getEventListeners, once } from 'node:events';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -236,4 +242,59 @@ test('lazy remake keeps the guarded multipart routes visible before loading', as
   assert.equal((await send('sessions', { origin: 'https://other.example' })).status, 403);
   assert.equal((await send('cast/generate')).status, 415);
   assert.equal((await send('sessions')).status, 400);
+});
+
+test('bundled BYOK transport loads Undici and streams text through a real CONNECT tunnel', async t => {
+  const { cwd, root } = await localCertificates(t);
+  // Match the sidecar's split ESM output and CommonJS loader in build.mjs.
+  await build({
+    entryPoints: [join(import.meta.dirname, '../../server/providers/compatible.ts')],
+    outdir: cwd, outExtension: { '.js': '.mjs' },
+    platform: 'node', target: 'node22', bundle: true, format: 'esm', splitting: true,
+    banner: { js: "import { createRequire as createSidecarRequire } from 'node:module'; globalThis.require ??= createSidecarRequire(import.meta.url);" },
+  });
+  const requests = [];
+  const upstream = createHttpsServer({
+    key: await readFile(join(cwd, 'server.key')), cert: await readFile(join(cwd, 'server.pem')),
+  }, async (req, res) => {
+    requests.push(req.method + ' ' + req.url);
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'fixture' }] }));
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (!JSON.parse(body).stream) return res.writeHead(400).end();
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: {"choices":');
+    setImmediate(() => res.end('[{"delta":{"content":" second"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+  });
+  const listen = async server => {
+    t.after(() => { server.close(); });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server.address().port;
+  };
+  const tunnels = [];
+  const proxyPort = await listen(tunnelProxy(await listen(upstream), tunnels));
+  const entry = pathToFileURL(join(cwd, 'compatible.mjs'));
+  // Only the new dispatcher knows the proxy. Native fetch cannot resolve .invalid.
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { configureCompatibleProxy, listCompatibleModels, generateByokText } from '${entry.href}';
+    configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:${proxyPort}' });
+    const baseUrl = 'https://api.example.invalid/v1';
+    const [model] = await listCompatibleModels({ providerId: 'relay', baseUrl });
+    assert.equal(model?.id, 'fixture');
+    const deltas = [];
+    const result = await generateByokText({
+      baseUrl, model: model.id, messages: [{ role: 'user', content: 'fixture' }],
+      onDelta: delta => deltas.push(delta),
+    });
+    assert.deepEqual(deltas, ['first', ' second']);
+    assert.equal(result.content, 'first second');
+    assert.equal(result.finishReason, 'stop');
+  `], { timeout: 20000, env: {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
+    ELECTRON_RUN_AS_NODE: '1', NODE_EXTRA_CA_CERTS: root,
+  } });
+  assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions']);
+  assert.ok(tunnels.length > 0 && tunnels.every(host => host === 'api.example.invalid:443'));
 });

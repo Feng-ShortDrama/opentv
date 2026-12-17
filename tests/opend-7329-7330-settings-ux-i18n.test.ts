@@ -246,6 +246,24 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     assert.equal(formatLocalH3HardwareBadge(cpuOnly.hardware, 'zh-CN'), 'Intel Core i7-13700K · 32 GB 内存');
     assert.equal(formatLocalH3HardwareBadge(cpuOnly.hardware, 'en-US'), 'Intel Core i7-13700K · 32 GB RAM');
 
+    // 7b. Low-VRAM Vulkan GPU (RTX 2060 6GB / AMD RX 9060 XT) recommends h3-ncnn-vulkan
+    const amdHw: LocalH3HardwareInfo = {
+      platform: 'win32',
+      arch: 'x64',
+      totalRamGb: 16,
+      freeDiskGb: 300,
+      gpuVendor: 'amd',
+      gpuName: 'AMD Radeon RX 9060 XT',
+      vramGb: 16,
+      appleSilicon: false,
+    };
+    const amdRec = makeReport(amdHw, { recommendedEngine: 'h3-ncnn', canRunLocally: true });
+    assert.equal(resolveLocalH3RecommendationCode(amdRec), 'vulkan_h3ncnn_recommended');
+    assert.ok(formatLocalH3Summary(amdRec, 'zh-CN').includes('h3-ncnn-vulkan'));
+    assert.ok(formatLocalH3Summary(amdRec, 'en-US').includes('4 GB RAM + 6 GB VRAM'));
+    assert.equal(formatLocalH3HardwareBadge(amdHw, 'zh-CN'), 'AMD Radeon RX 9060 XT · 16 GB 显存 · Vulkan');
+    assert.equal(formatLocalH3HardwareBadge(amdHw, 'en-US'), 'AMD Radeon RX 9060 XT · 16 GB VRAM · Vulkan');
+
     // 8. System requirements table localization across all 4 supported locales
     const reqExpectations = [
       { locale: 'zh-CN', title: '系统配置要求', specHeader: '配置项', minHeader: '最低（可运行）', recHeader: '推荐（流畅）', linuxTab: 'Linux / 远程' },

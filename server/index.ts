@@ -13,6 +13,7 @@ import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts
 import { stopLocalModelProcesses } from './local-models.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { catalogQuery } from './providers/catalog-query.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
 import { rendererPolicy } from './renderer-policy.ts';
 import { createAdaptorServer } from '@hono/node-server';
@@ -134,6 +135,7 @@ import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projec
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
+import { buildH3NcnnConnectMeta } from './providers/h3-ncnn.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   runLocalH3Doctor,
@@ -2532,11 +2534,7 @@ export async function createServer(
   });
 
   api.get('/models', async (c) => {
-    const modality = (c.req.query('modality') as ModelModality | undefined) || undefined;
-    const providerId = c.req.query('providerId') || undefined;
-    const query = c.req.query('q') || undefined;
-    const refresh = c.req.query('refresh') === 'true';
-    const { models, warnings } = await providers.listModelsWithWarnings({ modality, providerId, query, refresh });
+    const { models, warnings } = await providers.listModelsWithWarnings(catalogQuery(c.req));
     return c.json({ models, ...(warnings.length > 0 ? { warnings } : {}) });
   });
 
@@ -2752,33 +2750,19 @@ export async function createServer(
   });
 
   api.post('/local-h3/connect', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      baseUrl?: string;
-      engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-    };
+    const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn'; roughMode?: number };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
-    const engine =
-      body.engine ??
-      report.activeEngine ??
-      (report.recommendedEngine !== 'cloud-fallback'
-        ? report.recommendedEngine
-        : 'freevideo');
-    if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
-      return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
+    const engine = body.engine ?? report.activeEngine ?? (report.recommendedEngine !== 'cloud-fallback' ? report.recommendedEngine : 'freevideo');
+    if ((engine === 'h3c' || engine === 'h3-ncnn') && !(await verifyLocalH3Engine(report, engine))) {
+      return c.json({ error: engine === 'h3-ncnn' ? 'Failed to verify h3-ncnn-vulkan binary and weights.' : '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
     }
+    const ncnnMeta = engine === 'h3-ncnn' ? buildH3NcnnConnectMeta(report, body.baseUrl, body.roughMode) : undefined;
     const baseUrl = engine === 'h3c'
       ? report.services.find((item) => item.engine === 'h3c')?.endpoint
-      : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
-
+      : ncnnMeta ? ncnnMeta.baseUrl : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
     const provider = await providers.upsertProvider({
-      id: 'local-minimax-h3',
-      kind: 'local-video',
-      name: 'Local MiniMax H3 (Free)',
-      enabled: true,
-      baseUrl,
-      defaultVideoModel: 'local/minimax-h3-fl2va',
-      defaultImageModel: 'local/minimax-h3-image',
-      notes: `engine=${engine}`,
+      id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3 (Free)', enabled: true, baseUrl,
+      defaultVideoModel: 'local/minimax-h3-fl2va', defaultImageModel: 'local/minimax-h3-image', notes: ncnnMeta?.notes ?? `engine=${engine}`,
     });
     return c.json({ provider, report });
   });

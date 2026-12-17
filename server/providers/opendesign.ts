@@ -1,12 +1,12 @@
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
-import { VelaLoginProgress } from './vela-login.ts';
+import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
-import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
+import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFileSync, type ChildProcess } from 'node:child_process';
@@ -164,15 +164,6 @@ export interface StartLoginOptions {
   readonly accountScope?: GetAccountStatusOptions;
 }
 
-interface PendingLoginState {
-  id: string;
-  cleanup: Promise<void>;
-  progress: VelaLoginProgress;
-  authUrl?: string;
-  error?: LoginError;
-  stop: (reason: LoginError) => void;
-}
-
 let cachedStatus: {
   fetchedAt: number;
   status: AccountStatus;
@@ -309,16 +300,11 @@ let pendingLogin: PendingLoginState | null = null;
 // separate from account errors, which would break unrelated BYOK operations.
 let lastLoginError: LoginError | undefined;
 
-function loginFields(login: PendingLoginState) {
-  return {
-    loginPending: true, loginId: login.id,
-    ...(login.authUrl ? { authUrl: login.authUrl } : {}),
-    ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
-  };
-}
 // Only paired catalog 401s from the same account can disprove the local fallback.
 // Keep this evidence in memory, scoped to the credentials that were rejected.
 let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
+// Survives failed logins and cache resets until the credentials change or the user signs out.
+let reauth: Reauthorization | undefined;
 
 let loadCatalog = createLinkCatalog();
 
@@ -930,7 +916,7 @@ async function resolveLegacyCredentials(): Promise<{
 }
 
 function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {
-  return rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
+  return Boolean(reauth) || rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
     rejectedCatalog.runtimeHash === hashToken(nonEmptyString(runtimeKey));
 }
 
@@ -1228,6 +1214,7 @@ export async function getAccountStatus(
     userId = nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
+    runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   } else {
     connectorInstalled = true;
@@ -1240,6 +1227,7 @@ export async function getAccountStatus(
     const whoami = await runVelaWhoami(bin, amrHome, profile);
     identityFailed = Boolean(whoami.failed);
     identityVerified = whoami.ok;
+    if (reauth && whoami.failed && reauth.tokenHash === hashToken(controlKey)) reauth.controlRejected = true;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     const profileEmail = nonEmptyString(profile?.user?.email);
     if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
@@ -1257,7 +1245,9 @@ export async function getAccountStatus(
   const nextTokenHash = hashToken(token);
   const rejection = rejectedCatalog;
   const sameCredentials = rejection && rejection.tokenHash === nextTokenHash && rejection.runtimeHash === runtimeHash;
-  const reauthRequired = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  const catalogRejected = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  const reauthPending = reauth;
+  const reauthRequired = catalogRejected || Boolean(reauthPending && !reauthSatisfied(reauthPending, nextTokenHash, runtimeHash, identityVerified));
   if (reauthRequired) signedIn = false;
 
   const { workspaceId: preferredWorkspaceId, unresolved: unresolvedSelection } = signedIn
@@ -1316,8 +1306,9 @@ export async function getAccountStatus(
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
+  if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
   if (rejection && rejection === rejectedCatalog) {
-    if (reauthRequired) rejection.confirmed = true;
+    if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
   }
   const identityOrScopeChanged =
@@ -1434,6 +1425,13 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
+  if (hookId === 'session_expired_401' && !reauth) {
+    const { profile } = await resolveActiveCredentials();
+    const tokenHash = hashToken(nonEmptyString(profile?.controlKey));
+    if (tokenHash && !profile?.pendingLogin && !reauth && !pendingLogin) {
+      reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
+    }
+  }
   const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
@@ -1564,9 +1562,11 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     }
     if (pendingLogin !== state) return;
     if (code !== 0) return state.stop(progress.exitError(code, signal));
+    const { profile: kept } = reauth ? await resolveActiveCredentials().catch(() => ({ profile: null })) : { profile: null };
+    if (reauth && kept) await verifyKeptRuntime(reauth, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
     const after = await getAccountStatus(true, options?.accountScope).catch(() => null);
     if (pendingLogin !== state) return;
-    if (!after?.signedIn) return state.stop('credential_persist_error');
+    if (!after?.signedIn) return state.stop(reauth ? 'invalid_state' : 'credential_persist_error');  // Kept rejected credentials.
     release();
     emitEvent({ type: 'account:updated' });
     finishOnce('success');
@@ -1595,7 +1595,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   await cancelPendingLogin();
-  lastLoginError = undefined;
+  lastLoginError = reauth = undefined;
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
     // A locked or corrupt record must not prevent a local sign-out.
@@ -2628,7 +2628,7 @@ export class OpenDesignMediaError extends Error {
     retryAfterMs?: number,
   ) {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
-    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
+    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|input[_ -]?policy|sensitive[_ -]?content|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
     const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
     const requiredCredits = status === 402 ? /required\s+credits\s*[:=]\s*(\d+)/i.exec(errText)?.[1] : undefined;
     const baseMessage = mediaLimitMessage(code, false);
@@ -2724,11 +2724,12 @@ function formatElapsedZh(elapsedMs: number): string {
   return rem > 0 ? `${min} 分 ${rem} 秒` : `${min} 分钟`;
 }
 
-function resolveUpstreamPollProgress(
+export function resolveUpstreamPollProgress(
   task: Record<string, any>,
   elapsedMs: number,
   pollCount: number,
-): { progress: number; message: string } {
+): { progress: number; message: string } | undefined {
+  if (isUnconfirmedVideoTask(task)) return undefined; // Unconfirmed: no real progress, so no time-based estimate.
   const rawStatus = String(task.status ?? '').toLowerCase();
   const stageLabel =
     rawStatus === 'queued' || rawStatus === 'pending' || rawStatus === 'submitted'
@@ -2764,10 +2765,10 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
-  videoTaskId?: string,
+  videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
-  let lastRunningMs: number | undefined;
+  let live: VideoPollState = {};
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
     ...buildOpenDesignWorkspaceHeaders(workspaceId),
@@ -2775,7 +2776,7 @@ async function pollOpenDesignTask(
   let pollCount = 0;
   while (true) {
     signal?.throwIfAborted();
-    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, lastRunningMs);
+    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, live.lastRunningMs, recoverable ? live.unconfirmedPolls : 0);
     if (!wait) break;
     await delay(wait, undefined, { signal });
     pollCount += 1;
@@ -2824,13 +2825,11 @@ async function pollOpenDesignTask(
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
       throw createOpenDesignTaskFailureError(modality, String(task.status), task.error, ref);
     }
-    if (videoTaskId) {
-      lastRunningMs = isActiveVideoTaskStatus(task.status) ? Date.now() - startedAt : undefined;
-    }
-    const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
-    onProgress?.(progress, message);
+    if (videoTaskId) live = videoPollState(live, task, Date.now() - startedAt);
+    const shown = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
+    if (shown) onProgress?.(shown.progress, shown.message);
   }
-  if (videoTaskId) throw new VideoPendingError(videoTaskId, true);
+  if (videoTaskId) throw new VideoPendingError(videoTaskId, live.unconfirmedPolls ? NEEDS_RECONCILIATION : true);
   throw new Error('OpenDesign media generation timed out');
 }
 
@@ -3190,7 +3189,7 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
 
 export async function recoverOpenDesignVideo(
   order: VideoOrder, scope: GetAccountStatusOptions,
-  update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>,
+  update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>,
 ) {
   const auth = await getOpenDesignBearer(scope);
   if (!auth) throw new VideoRecoveryAccessError(401);
@@ -3216,7 +3215,7 @@ export async function recoverOpenDesignVideo(
       await update('failed');
       return;
     }
-    if (task.status !== 'succeeded') return;
+    if (task.status !== 'succeeded') return markPendingVideoOrder(order, task, update);
     invalidateOpenDesignStatusCache();
     await update('succeeded', videoCost(task));
   }
@@ -3250,6 +3249,7 @@ export async function generateOpenDesignVideo(opts: {
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
   onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
+  recoverableOrder?: boolean; // onReceipt is persisted as an order; recovery also needs the account identity.
   onProgress?: (progress: number, message?: string) => void;
   model: string;
   mode?: string;
@@ -3560,11 +3560,11 @@ export async function generateOpenDesignVideo(opts: {
         'video',
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
-        submittedTaskId,
+        submittedTaskId, Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {
-        await opts.onReceipt?.({ ...receipt, status: 'pending', waitTimedOut: true }, activeSpec!);
+        await opts.onReceipt?.({ ...receipt, status: 'pending', waitTimedOut: err.timedOut || true }, activeSpec!);
       }
       opts.onTerminalError?.(err);
       if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {
@@ -3610,9 +3610,11 @@ export async function validateOpenDesignSpeechVoice(
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(model.id);
   const resolved = await loadSpeechModel(auth, modelId, model, signal);
-  if (!resolveSpeechVoice(resolved, requested)) {
-    throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
-  }
+  if (!resolveSpeechVoice(resolved, requested)) missingSpeechVoice(modelId);
+}
+
+function missingSpeechVoice(modelId: string): never {
+  throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
 }
 
 export async function generateOpenDesignAudio(opts: {
@@ -3667,9 +3669,7 @@ export async function generateOpenDesignAudio(opts: {
       model = await loadSpeechModel(auth, modelId, catalogModel, opts.signal);
     }
     voice = resolveSpeechVoice(model, requested, catalogDefault);
-    if (!model || !voice) {
-      throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
-    }
+    if (!model || !voice) missingSpeechVoice(modelId);
     const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
     if (max && Array.from(text).length > max) {
       throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);

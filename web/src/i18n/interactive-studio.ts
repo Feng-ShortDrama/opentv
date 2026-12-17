@@ -233,7 +233,6 @@ const messages = {
     chrome: {
       defaultTemplateName: (name: string) => `${name} 模板`,
       saveFailed: '保存失败',
-      exportHint: '请先在画布中添加节点',
       switchProject: '切换项目',
       newProject: '新建项目',
       projectName: (index: number) => `短剧画布 ${index}`,
@@ -560,7 +559,6 @@ const messages = {
     chrome: {
       defaultTemplateName: (name: string) => `${name} Template`,
       saveFailed: 'Save failed',
-      exportHint: 'Add a node to the canvas first',
       switchProject: 'Switch project',
       newProject: 'New project',
       projectName: (index: number) => `Drama Canvas ${index}`,

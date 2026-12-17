@@ -144,6 +144,12 @@ const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
   [/^test\s+error$|^failed$/i, '连接测试失败，请检查配置后重试'],
 ];
 
+// Content moderation rejections, including input-image privacy checks
+// (e.g. `input_policy`, `InputImageSensitiveContentDetected.PrivacyInformation`).
+export function isContentSafetyError(raw: string): boolean {
+  return /content[_\s]*policy|input[_\s]*policy|sensitive[_\s]*content|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw);
+}
+
 export function formatUserError(
   input: unknown,
   locale: UserErrorLocale = 'zh-CN',
@@ -328,7 +334,7 @@ export function formatUserError(
   }
 
   // 14. Content Safety / Moderation
-  if (/content[_\s]*policy|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw)) {
+  if (isContentSafetyError(raw)) {
     return isZh
       ? '提示词或参考图触发了安全审核，请调整描述后重试'
       : 'Your prompt or reference image triggered content safety checks. Adjust it and try again.';

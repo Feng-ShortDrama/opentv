@@ -1,3 +1,5 @@
+import { openskydiveZh } from './openskydive.ts';
+
 export const zh = {
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
@@ -236,6 +238,7 @@ export const zh = {
     openMembership: '开通会员',
     budgetBadge: '1/10价模型',
     exportSettings: '导出成片',
+    addNodeBeforeExport: '请先在画布中添加节点',
     shareBundle: '分享项目包',
     saveTemplate: '存为模板',
     undo: '撤销',
@@ -776,4 +779,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
+  openskydive: openskydiveZh,
 } as const;

@@ -1,3 +1,4 @@
+import type { CatalogQuery } from './catalog-query.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import {
   extractConfigUiPreferences,
@@ -82,10 +83,12 @@ import {
 import {
   arkImageInput,
   clearCompatibleModelsCache,
+  resetCompatibleFailures,
+  configureCompatibleProxy,
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
-  generateCompatibleText,
+  generateByokText,
   listCompatibleModels,
   testCompatibleConnection,
 } from './compatible.ts';
@@ -533,10 +536,12 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
   if (envLoaded) return;
   envLoaded = true;
   loadedEnvCwd = cwd;
+  const env = process.env;
+  configureCompatibleProxy(env);
   const values = readLocalEnvValues(cwd);
   for (const [key, val] of Object.entries(values)) {
-    if (process.env[key] === undefined) {
-      process.env[key] = val;
+    if (env[key] === undefined) {
+      env[key] = val;
     }
   }
 }
@@ -776,19 +781,16 @@ function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
   return cleaned;
 }
 
+type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] };
+
 export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<
-    string,
-    { fetchedAt: number; result: { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] } }
-  >();
-  private readonly modelCatalogInFlight = new Map<
-    string,
-    Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }>
-  >();
+  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
+  private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
   private modelCatalogEpoch = 0;
+  private catalogRequest = 0;
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
@@ -1170,6 +1172,7 @@ export class ProviderService {
       return { ...cfg, providers: existingList };
     });
 
+    resetCompatibleFailures(id);
     return sanitizeProviderForClient(withDefaultKey(await openProvider(updatedRecord!, this.secrets),
       buildDefaultProviders().find(provider => provider.id === id)));
   }
@@ -1185,6 +1188,7 @@ export class ProviderService {
       removed = filtered.length !== existingList.length;
       return { ...cfg, providers: filtered };
     });
+    if (removed) resetCompatibleFailures(id);
     return removed;
   }
 
@@ -1382,7 +1386,7 @@ export class ProviderService {
         }
       } else if (provider.kind === 'openai-compatible') {
         if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
-        if (!input.catalogOnly) return testCompatibleConnection({ baseUrl, apiKey });
+        if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey });
         let failed = false;
         models = await listCompatibleModels({
           providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
@@ -1456,13 +1460,7 @@ export class ProviderService {
     return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
   }
 
-  async listModelsWithWarnings(opts: {
-    modality?: ModelModality;
-    providerId?: string;
-    query?: string;
-    refresh?: boolean;
-    signal?: AbortSignal;
-  } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+  async listModelsWithWarnings(opts: CatalogQuery = {}): Promise<ModelCatalog> {
     if (hasWorkflowAccount()) {
       const providers = await this.loadInternalProviders();
       return this.collectModelsWithWarnings(providers.filter(p => p.enabled && (!opts.providerId || p.id === opts.providerId)), opts);
@@ -1473,46 +1471,47 @@ export class ProviderService {
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
     const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
+    const flightKey = (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey;
     const now = Date.now();
+    const cached = this.modelCatalogCache.get(cacheKey);
     if (!opts.refresh && !opts.signal) {
-      const cached = this.modelCatalogCache.get(cacheKey);
-      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
-        return { models: cached.result.models, warnings: cached.result.warnings };
+      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
+        (opts.retry === 'background' || cached.retries.every(deadline => now < deadline()))) {
+        return cached.result;
       }
-      const inFlight = this.modelCatalogInFlight.get(cacheKey);
-      if (inFlight) {
-        return inFlight;
-      }
+      const inFlight = this.modelCatalogInFlight.get(flightKey);
+      if (inFlight) return inFlight;
     }
 
     const epoch = this.modelCatalogEpoch;
+    const request = ++this.catalogRequest;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts);
+      const retries: Array<() => number> = [];
+      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
+        deadline => { if (deadline) retries.push(deadline); });
       for (const provider of providers) {
         if (provider.credentialError) result.warnings.push({
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
         });
       }
+      // A slower partial lookup must not overwrite a recovered catalog.
+      if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
       if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
+        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retries });
       }
       return result;
     })();
 
-    if (!opts.refresh) {
-      this.modelCatalogInFlight.set(cacheKey, promise);
-    }
+    if (!opts.refresh && !opts.signal) this.modelCatalogInFlight.set(flightKey, promise);
     try {
       return await promise;
     } finally {
-      if (this.modelCatalogInFlight.get(cacheKey) === promise) {
-        this.modelCatalogInFlight.delete(cacheKey);
-      }
+      if (this.modelCatalogInFlight.get(flightKey) === promise) this.modelCatalogInFlight.delete(flightKey);
     }
   }
 
-  async listModels(opts: Parameters<ProviderService['listModelsWithWarnings']>[0] = {}): Promise<ModelDescriptor[]> {
+  async listModels(opts: CatalogQuery = {}): Promise<ModelDescriptor[]> {
     opts.signal?.throwIfAborted();
     const { models } = await this.listModelsWithWarnings(opts);
     opts.signal?.throwIfAborted();
@@ -1533,7 +1532,7 @@ export class ProviderService {
     const cacheKey = '||';
     const cached = this.modelCatalogCache.get(cacheKey);
     if (cached) {
-      if (Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+      if (cached.retries.some(deadline => Date.now() >= deadline()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
         void this.listModelsWithWarnings({}).catch(() => {});
       }
       return cached.result.models;
@@ -1555,14 +1554,14 @@ export class ProviderService {
 
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
-    opts: { modality?: ModelModality; query?: string; refresh?: boolean; signal?: AbortSignal },
-    onCatalogFailure?: () => void,
-  ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+    opts: CatalogQuery,
+    onCatalogFailure?: (retryAt?: () => number) => void,
+  ): Promise<ModelCatalog> {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
-        const reportFailure = () => {
-          onCatalogFailure?.();
+        const reportFailure = (_error?: unknown, retryAt?: () => number) => {
+          onCatalogFailure?.(retryAt);
           if (opts.refresh) warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });
@@ -1596,8 +1595,9 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             customModels: p.customModels,
+            retry: opts.retry === 'manual' && opts.retryProvider && opts.retryProvider !== p.id ? 'automatic' : opts.retry,
             forceRefresh: opts.refresh,
-            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
+            signal: opts.signal,
           });
           return annotateProviderModels(p, models);
         }
@@ -2794,7 +2794,7 @@ export class ProviderService {
 
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
-      const res = await generateCompatibleText({
+      const res = await generateByokText({
         redirect: req.authorizeText ? 'error' : undefined,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -3109,9 +3109,9 @@ export class ProviderService {
         onQueueState: req.onQueueState,
         onProgress: req.onProgressUpdate,
         onReceipt: async (receipt, spec) => req.onReceipt?.({
-          ...receipt,
-          estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
+          ...receipt, estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
         }),
+        recoverableOrder: Boolean(req.onReceipt),
         model: model.id,
         mode: req.nodeMode ?? req.mode,
         prompt: req.prompt,

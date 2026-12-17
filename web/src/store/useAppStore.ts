@@ -1014,7 +1014,7 @@ export interface AppState {
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
+  refreshModels: (opts?: { manual?: true | string; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
@@ -3903,7 +3903,7 @@ function createAppStore(
     }
     let result: Awaited<ReturnType<NonNullable<Capabilities['models']>['listModels']>>;
     try {
-      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh }, opts?.manual);
     } catch {
       if (request === modelRequest) set({ modelsStatus: 'error' });
       return false;

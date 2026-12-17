@@ -1,3 +1,5 @@
+import { openskydiveEn } from './openskydive.ts';
+
 export const en = {
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
@@ -236,6 +238,7 @@ export const en = {
     openMembership: 'Upgrade',
     budgetBadge: '1/10 Cost',
     exportSettings: 'Export video',
+    addNodeBeforeExport: 'Add a node to the canvas first',
     shareBundle: 'Share bundle',
     saveTemplate: 'Save Template',
     undo: 'Undo',
@@ -775,4 +778,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
+  openskydive: openskydiveEn,
 } as const;

@@ -66,6 +66,8 @@ import {
   type ClientDiagnosticsPayload,
 } from '../diagnostics/clientDiagnostics';
 
+declare const __OPENTV_MOUNTED__: boolean;
+
 export interface AgentTurnInput {
   singleReference?: string;
   stagePrompt?: string;
@@ -651,7 +653,7 @@ export const api = {
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
-  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; waitTimedOut?: boolean | 'needs_reconciliation'; canvas?: CanvasDocument }> {
     return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
       method: 'POST', body: '{}',
     });
@@ -830,24 +832,22 @@ export const api = {
   },
 
   async listModelsWithWarnings(opts?: {
-    modality?: ModelModality;
-    providerId?: string;
-    q?: string;
-    refresh?: boolean;
+    modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean; manual?: true | string;
   }): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
     if (opts?.providerId) params.set('providerId', opts.providerId);
     if (opts?.q) params.set('q', opts.q);
     if (opts?.refresh) params.set('refresh', 'true');
-    const qs = params.toString();
-    const data = await request<unknown>(`/models${qs ? `?${qs}` : ''}`);
+    // The mounted product uses the shell's model catalog, without sidecar retry controls.
+    const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+    const manual = mounted ? undefined : opts?.manual;
+    if (typeof manual === 'string') params.set('retryProvider', manual);
+    const data = await request<{ warnings?: ModelCatalogWarning[] }>(`/models${params.size ? `?${params}` : ''}`, mounted ? undefined : {
+      headers: { 'X-OpenTV-Catalog-Retry': globalThis.document?.hidden ? 'background' : manual ? 'manual' : 'automatic' },
+    });
     const models = unwrap<ModelDescriptor[]>(data, 'models');
-    const rawWarnings =
-      data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
-        ? ((data as { warnings: ModelCatalogWarning[] }).warnings)
-        : [];
-    return { models: Array.isArray(models) ? models : [], warnings: rawWarnings };
+    return { models: Array.isArray(models) ? models : [], warnings: Array.isArray(data?.warnings) ? data.warnings : [] };
   },
 
   async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {
@@ -1311,10 +1311,8 @@ export const api = {
   },
 
   async connectLocalH3(input?: {
-    baseUrl?: string;
-    engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-    h3cBin?: string;
-    h3cModelDir?: string;
+    baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn';
+    h3cBin?: string; h3cModelDir?: string; roughMode?: 0 | 1 | 2 | 3;
   }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
     return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
       '/local-h3/connect',
@@ -1330,10 +1328,8 @@ export const api = {
   },
 
   async startLocalH3(input?: {
-    modelFolder?: string;
-    mirror?: 'default' | 'cn';
-    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-    port?: number;
+    modelFolder?: string; mirror?: 'default' | 'cn';
+    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c' | 'h3-ncnn'; port?: number; roughMode?: 0 | 1 | 2 | 3;
   }): Promise<{
     started: boolean;
     alreadyRunning?: boolean;
