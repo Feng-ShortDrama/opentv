@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
+import roots from '../desktop/config/runtime-config-roots.json' with { type: 'json' };
 import { nextSequence, publishConfig } from '../scripts/release/runtime-config.ts';
 import { RuntimeConfigStore } from '../server/signed-config/store.ts';
 import { parseEd25519PublicKey, verifyRevocations, verifySignedConfigEnvelope, type Channel } from '../server/signed-config/verifier.ts';
@@ -45,6 +46,44 @@ function fixture(t: TestContext) {
     '--payload', 'payload.json', '--sequence', '7', '--out', 'test.json'];
   return { dir, read, save, run, keygen, pin, issue, revoke, sign, encrypted };
 }
+
+test('desktop pins are distinct, canonical Ed25519 public keys', () => {
+  const stable = parseEd25519PublicKey(roots.stable);
+  const testKey = parseEd25519PublicKey(roots.test);
+  assert.ok(!stable.equals(testKey));
+});
+
+test('pinned channels start with defaults and silently throttle missing config responses', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'opentv-missing-config-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  for (const channel of ['test', 'stable'] as const) {
+    let now = Date.now();
+    const urls: string[] = [];
+    const response = Promise.withResolvers<Response>();
+    const store = new RuntimeConfigStore({ home, channel, rootSpki: roots[channel], now: () => now,
+      fetcher: async url => {
+        urls.push(String(url));
+        return response.promise;
+      },
+    });
+    store.start();
+    t.after(() => store.close());
+    assert.deepEqual(store.current(), defaultRuntimeConfig);
+    response.resolve(new Response(null, { status: 404 }));
+    await store.refresh();
+    await store.refresh();
+    assert.deepEqual(urls, ['https://releases.open-design.ai/opentv/desktop/config/' + channel + '.json']);
+    assert.deepEqual(store.current(), defaultRuntimeConfig);
+    now += 30 * 60_000;
+    await store.refresh();
+    assert.equal(urls.length, 2);
+    assert.deepEqual(store.current(), defaultRuntimeConfig);
+  }
+  assert.equal(warnings.mock.callCount(), 0);
+  assert.equal(errors.mock.callCount(), 0);
+});
 
 test('channel payloads ship the exact built-in defaults', () => {
   for (const channel of ['test', 'stable']) {
