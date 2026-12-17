@@ -47,6 +47,42 @@ test('weekly Dependabot checks cover all npm projects with grouped updates and a
   assert.ok(npm.groups['electron-stack']);
 });
 
+test('the root undici dependency and both npm overrides pin the same fixed release', () => {
+  const { dependencies, overrides } = JSON.parse(read('package.json'));
+  const { packages } = JSON.parse(read('package-lock.json'));
+  const version = dependencies.undici;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.ok(Number(version.split('.')[0]) >= 8);
+  assert.equal(overrides.undici, version);
+  assert.equal(JSON.parse(read('desktop/package.json')).overrides.undici, version);
+  assert.equal(packages[''].dependencies.undici, version);
+  assert.equal(packages['node_modules/undici'].version, version);
+});
+
+test('npm locks resolve undici at or above the CVE-2026-139849 fixes', () => {
+  // GHSA-5p8q-mfqp-v63m: EnvHttpProxyAgent drops TLS options on one route. Pi pins 8.12.4,
+  // so the root lock relies on an override. First affected and first fixed release per major.
+  const ranges: Record<string, [number[], number[]]> = {
+    6: [[6, 14, 0], [6, 29, 2]], 7: [[7, 0, 0], [7, 30, 4]], 8: [[8, 0, 0], [8, 14, 1]],
+  };
+  const compare = (a: number[], b: number[]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const expected = JSON.parse(read('package.json')).dependencies.undici;
+  let checked = 0;
+  for (const lock of ['package-lock.json', 'desktop/package-lock.json', 'integrations/dsh/package-lock.json', 'packages/opentv/package-lock.json']) {
+    const { packages } = JSON.parse(read(lock)) as { packages: Record<string, { version?: string }> };
+    for (const [path, { version }] of Object.entries(packages)) {
+      if (!path.endsWith('node_modules/undici')) continue;
+      assert.ok(version, lock + ' ' + path);
+      assert.equal(version, expected, lock + ' ' + path);
+      checked += 1;
+      const parts = version.split(/[.-]/).slice(0, 3).map(Number);
+      const range = ranges[parts[0]];
+      if (range && compare(parts, range[0]) >= 0) assert.ok(compare(parts, range[1]) >= 0, lock + ' ' + path + ' ' + version);
+    }
+  }
+  assert.ok(checked > 0);
+});
+
 test('macOS installer pins both identities before removing quarantine', () => {
   const script = read('scripts/release/install-test-mac.sh');
   assert.ok(script.indexOf('case "$BUNDLE_ID"') > script.indexOf('CFBundleIdentifier'));
