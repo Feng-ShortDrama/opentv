@@ -90,13 +90,17 @@ export default defineConfig({
           if (normalized.includes('/web/src/platform/') || normalized.endsWith('/shared/model-presets.ts')) {
             return 'model-catalog';
           }
+          // The root layout loads translations before editing starts. Keep
+          // discard available offline without preloading all locales at boot.
+          if (normalized.endsWith('/web/src/store/discardCanvas.ts') ||
+              normalized.endsWith('/web/src/i18n/index.ts')) {
+            return 'canvas-discard';
+          }
           // Keep the store's framework-independent canvas code out of the entry bundle.
           if (
             normalized.endsWith('/shared/canvas-graph.ts') ||
             normalized.endsWith('/shared/canvas-ports.ts') ||
             normalized.endsWith('/web/src/store/canvasSaves.ts') ||
-            // Keep discard confirmation available if the sidecar goes offline.
-            normalized.endsWith('/web/src/store/discardCanvas.ts') ||
             normalized.endsWith('/web/src/store/writeCanvas.ts') ||
             normalized.endsWith('/web/src/store/reconcileCanvas.ts')
           ) {
