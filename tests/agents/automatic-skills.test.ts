@@ -230,3 +230,17 @@ test('recovery retries a staged skill and preserves a user directory created aft
   assert.equal(await readFile(other, 'utf8'), 'bundled');
   assert.ok(!existsSync(staged));
 });
+
+test('a later shared host restores missing skills without rewriting its healthy siblings', async t => {
+  const { options, agents, other, addAlias } = await fixture(t);
+  await bootstrapDetectedMcpHosts(options);
+  const marker = path.join(agents, 'opentv-director', 'opentv-install.json');
+  const original = await readFile(marker);
+  await rm(path.dirname(other), { recursive: true });
+  await addAlias();
+  const next = await bootstrapDetectedMcpHosts(options);
+  assert.deepEqual(next.connectedHosts, ['claude']);
+  assert.deepEqual(next.updatedSkills, ['another']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+  assert.deepEqual(await readFile(marker), original);
+});
