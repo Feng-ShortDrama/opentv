@@ -212,7 +212,10 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
   - `hook_id`: 白名单触点 ID（见第 5 节，缺省回退 `'settings_account_signin'`）
   - `entry_id`: 与前端 `element_viewed` / `account.signin_click` 共用的 UUID
   - `entry_occurred_at`: ISO-8601 UTC 时间戳
-  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）；`duration_ms`: 整数毫秒；`error_category`: 仅非 `success` 时上报
+  - `outcome` 取 `success | failure | cancelled | timeout`，`duration_ms` 为整数毫秒。一个登录进程只上报一次终态，重复点击复用当前授权。重新开始会先取消旧进程。
+  - 登录专用 `error_category` 仅在非成功时上报。用户取消、网页拒绝授权（`oauth_denied`）记 `cancelled`，授权过期、等待授权链接或确认超时记 `timeout`。浏览器启动失败后仍允许手动完成，若最终等待超时则记 `outcome=timeout` 和 `error_category=browser_open_error`。
+  - 其他失败类别为 `network_error`、`browser_open_error`、`credential_persist_error`、`vela_binary_missing`、`invalid_authorization_url`、`invalid_state`、`runtime`（无法识别）。旧版连接器按已知诊断和退出码归类。
+  - 可选 `exit_code` 为已知的进程退出码（整数）。可选 `auth_stage` 只取匹配本次尝试的 jsonl-v1 阶段 `attempt_started | device_auth_create_result | activation_ready | browser_open_result | device_authorization_result | token_exchange_result | credential_persist_result`。不上传授权 URL、设备码、原始输出、错误文本或凭据。
 - **`work_created`**
   - `work_id`: 匿名化项目 ID（必填）
   - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake 与短剧改编 Adapt）

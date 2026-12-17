@@ -1,3 +1,4 @@
+import { AUTH_STAGES, LOGIN_ERRORS, type AuthStage, type LoginError } from '../shared/account-login.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
 import {
@@ -835,7 +836,9 @@ export class OpenTvTracker {
     hookId?: OpenTvHookId | string;
     entryId?: string;
     entryOccurredAt?: string;
-    outcome: 'success' | 'failure' | 'cancelled';
+    outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
+    authStage?: AuthStage;
+    exitCode?: number;
     durationMs: number;
     error?: unknown;
     ctx?: RequestTrackingContext;
@@ -856,8 +859,10 @@ export class OpenTvTracker {
         entry_occurred_at: entryOccurredAt,
         outcome: input.outcome,
         duration_ms: Math.max(0, Math.round(input.durationMs)),
+        ...(input.authStage && AUTH_STAGES.includes(input.authStage) ? { auth_stage: input.authStage } : {}),
+        ...(Number.isInteger(input.exitCode) ? { exit_code: input.exitCode } : {}),
         ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
+          ? { error_category: LOGIN_ERRORS.includes(input.error as LoginError) ? input.error : classifyTrackingError(input.error) }
           : {}),
       },
       input.ctx,

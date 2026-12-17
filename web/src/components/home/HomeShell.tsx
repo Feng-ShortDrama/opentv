@@ -473,6 +473,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <Button
                   type="button"
                   variant="plain"
+                  data-testid="sidebar-menu-signin-btn"
                   className="otv-nav-item"
                   onClick={() => {
                     setShowUserMenu(false);

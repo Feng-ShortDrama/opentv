@@ -184,8 +184,7 @@ export function SettingsCenter() {
   const handleAccountLogin = async () => {
     setAccountBusy(true);
     try {
-      if (!(await loginOpenDesign({ hookId: 'settings_account_signin' }))) return;
-      pushToast(isZh ? '已启动 OpenDesign 登录' : 'Started OpenDesign sign-in', 'info');
+      await loginOpenDesign({ hookId: 'settings_account_signin' });
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Login failed', 'error');
     } finally {

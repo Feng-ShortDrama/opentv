@@ -820,6 +820,9 @@ export interface AccountStatus {
   connectorInstalled: boolean;
   connectorVersion?: string;
   loginPending?: boolean;
+  loginId?: string;
+  loginError?: import('./account-login.ts').LoginError;
+  browserOpenFailed?: boolean;
   reauthRequired?: boolean;
   authUrl?: string;
   error?: string;

@@ -1,3 +1,4 @@
+import type { LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import type { MediaHealthMap } from '@shared/media-refs';
@@ -793,6 +794,10 @@ export interface AppState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   loginPolling: boolean;
+  loginNotice?: 'starting' | 'pending' | LoginError;
+  cancelLogin: (restart?: boolean) => Promise<void>;
+  dismissLoginNotice: () => void;
+  retryLogin: () => Promise<boolean>;
   loginIncomplete: boolean;
   billing: BillingSummary;
   standalone: boolean;
@@ -1173,6 +1178,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
   const changed = accountAccessChanged(state.accountStatus, accountStatus);
   return {
     accountStatus,
+    ...(accountStatus.signedIn ? { loginNotice: undefined } : {}),
     loginIncomplete: false,
     sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
     ...(changed ? {
@@ -1547,6 +1553,7 @@ function createAppStore(
       canLogin: Boolean(next.auth?.login),
       canLogout: Boolean(next.auth?.logout),
       accountStatus: null,
+      loginNotice: undefined,
       loginIncomplete: false,
       billing: { available: false },
       modelsLoaded: false,
@@ -1629,6 +1636,16 @@ function createAppStore(
   }
   let accountRequest = 0;
   let loginAttempt = 0;
+  let lastLoginHook: OpenTvHookId = 'settings_account_signin';
+  let openLoginTab = false;
+  function openAuthorization(status: AccountStatus) {
+    if (!openLoginTab || !status.authUrl || !status.loginPending) return;
+    openLoginTab = false;
+    if (getHost().surface === 'web') {
+      // A browser may block the asynchronous popup. The manual link stays visible.
+      try { window.open(status.authUrl, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
+    }
+  }
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 
   // A reload loses the timer, but the local Vela process can still be authorizing.
@@ -1649,8 +1666,12 @@ function createAppStore(
           const result = await accountSnapshot(capabilities, refresh);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
+        onPending: ({ summary, ...status }) => {
+          openAuthorization(status);
+          set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
+        },
         onIncomplete: ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true }));
+          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: status.loginError ?? 'runtime' }));
         },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
@@ -1659,9 +1680,13 @@ function createAppStore(
           await get().refreshModels({ refresh: true });
         },
       }),
-      window, document, () => set({ loginPolling: false }),
+      window, document, expired => set({
+        loginPolling: false,
+        ...(expired && attempt === loginAttempt ? { loginNotice: 'timeout' as const, loginIncomplete: true } : {}),
+      }),
     );
-    set({ loginPolling: true, loginIncomplete: false });
+    openAuthorization(status);
+    set({ loginPolling: true, loginIncomplete: false, loginNotice: 'pending' });
   }
 
   // Polling also drives the jobs menu when SSE is disconnected. A delayed
@@ -3971,6 +3996,34 @@ function createAppStore(
     else await get().refreshAccount(true, { skipModels: !returning });
   },
 
+  retryLogin: () => get().loginOpenDesign({ hookId: lastLoginHook }),
+  dismissLoginNotice: () => set({ loginNotice: undefined }),
+  cancelLogin: async (restart = false) => {
+    const id = get().accountStatus?.loginId;
+    if (!get().standalone || !id || get().loginNotice !== 'pending') return;
+    const attempt = ++loginAttempt;
+    ++accountRequest;
+    stopLoginPoll?.();
+    openLoginTab = false;
+    set({ loginNotice: 'starting' });
+    try {
+      await api.cancelAccountLogin(id);
+    } catch {
+      if (attempt === loginAttempt) {
+        set({ loginNotice: 'network_error' });
+        void get().refreshAccount(true, { skipModels: true });
+      }
+      return;
+    }
+    if (attempt !== loginAttempt) return;
+    const current = get().accountStatus;
+    if (current?.loginId === id) {
+      set({ accountStatus: { ...current, loginPending: false, loginId: undefined, authUrl: undefined },
+        loginNotice: 'cancelled', loginIncomplete: true });
+    }
+    if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
+  },
+
   loginOpenDesign: async (opts) => {
     if (!capabilities.auth?.login) return false;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
@@ -3986,16 +4039,27 @@ function createAppStore(
     cancelCheckout();
     const attempt = ++loginAttempt;
     const version = ++accountRequest;
+    if (get().standalone) {
+      lastLoginHook = hookId;
+      openLoginTab = true;
+      set({ loginNotice: 'starting', loginIncomplete: false });
+    }
     const result = await changingAccount(capabilities.auth.login(
       get().standalone ? { hookId, entryId, entryOccurredAt } : undefined,
     ));
     if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
-      reportCapabilityError(result.error);
+      if (get().standalone) set({ loginNotice: 'network_error' });
+      else reportCapabilityError(result.error);
       return false;
     }
     const { account, started } = result.data;
+    if (get().standalone && version !== accountRequest) {
+      if (get().loginNotice === 'starting') set({ loginNotice: undefined });
+      await get().refreshAccount(true, { skipModels: true });
+      return started;
+    }
     if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
     if (attempt !== loginAttempt || version !== accountRequest) return started;
@@ -4007,6 +4071,10 @@ function createAppStore(
     } else {
       if (!get().modelsLoaded) {
         void get().refreshModels();
+      }
+      if (get().standalone && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
+        set({ loginNotice: accountStatus.loginError ?? (accountStatus.connectorInstalled ? 'runtime' : 'vela_binary_missing'), loginIncomplete: true });
+        return false;
       }
       startLoginPoll(accountStatus, attempt);
     }
