@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, expect, candidate } from './fixture.mjs';
 
+test.use({ nativeShell: true });
+
 async function clickMenu(app, label) {
   await app.evaluate(({ Menu, BrowserWindow }, label) => {
     const item = Menu.getApplicationMenu().items.flatMap(menu => menu.submenu.items)
@@ -15,6 +17,12 @@ async function checkLocale({ app, page }, zh) {
   await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
     .filter(menu => menu.visible).map(menu => menu.label))).toEqual(
     expect.arrayContaining(zh ? ['文件', '编辑', '显示'] : ['File', 'Edit', 'View']));
+  if (process.platform === 'darwin') {
+    const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+      .filter(item => item.visible).map(item => [item.label, item.submenu.items.filter(i => i.visible).map(i => i.label)]));
+    expect(labels[0][1]).toContain(zh ? '检查更新…' : 'Check for Updates…');
+    expect(labels.map(([name]) => name)).toContain(zh ? '窗口' : 'Window');
+  }
   const dialogs = await app.evaluateHandle(({ dialog }) => {
     const calls = [];
     dialog.showOpenDialog = async (...args) => {
@@ -72,6 +80,31 @@ for (const locale of ['en-US', 'zh-CN', 'system']) {
   });
 }
 
+test('Windows resolves both installed protocols to the installed executable', async ({ desktop }) => {
+  test.skip(process.platform !== 'win32' || process.env.OPENTV_DISPOSABLE_USER !== '1');
+  // Only the native shell fixture exposes Electron's main process.
+  const { app, stop } = await desktop.start();
+  const suffix = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test' ? '-candidate' : '';
+  for (const url of [`opendesign-tv${suffix}://open?project=test`, `opentv-update${suffix}://restart/`]) {
+    const handler = await app.evaluate(async ({ app }, uri) => (await app.getApplicationInfoForProtocol(uri)).path, url);
+    expect(handler.toLowerCase(), url).toBe(process.env.OPENTV_E2E_EXE.toLowerCase());
+  }
+  await stop();
+});
+
+test('a cold launch with a project protocol URL opens the requested canvas', async ({ desktop }) => {
+  const { page, origin, stop } = await desktop.start();
+  const created = await page.request.post(origin + '/api/projects', { headers: { Origin: origin }, data: { name: 'Cold launch' } });
+  const { project } = await created.json();
+  await stop();
+
+  const isolated = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test';
+  const scheme = isolated ? 'opendesign-tv-candidate' : 'opendesign-tv';
+  const next = await desktop.start({ activation: scheme + '://open?project=' + project.id });
+  expect(new URL(next.page.url()).pathname.split('/').slice(0, 4)).toEqual(['', 'projects', project.id, 'canvas']);
+  await next.stop();
+});
+
 test('second launch restores the original window, imports bundles and rejects unsafe URLs', async ({ desktop }) => {
   const { app, page, second, origin, stop } = await desktop.start();
   const calls = await app.evaluateHandle(({ app, BrowserWindow, shell, dialog }) => {
@@ -114,7 +147,7 @@ test('second launch restores the original window, imports bundles and rejects un
   const count = async session => (await (await session.page.request.get(session.origin + '/api/projects')).json()).projects.length;
   expect(await count({ page, origin })).toBe(2);
   await stop();
-  const next = await desktop.start({ bundle });
+  const next = await desktop.start({ activation: bundle });
   expect(await count(next)).toBe(3);
   await next.stop();
 });

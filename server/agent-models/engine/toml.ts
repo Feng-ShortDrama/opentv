@@ -97,6 +97,10 @@ export function patchToml(text: string, { path, value }: FieldEdit, eol: string)
     const lineEnd = text.indexOf('\n', table.range[1]);
     return insert(lineEnd < 0 ? text.length : lineEnd + 1, assignment(path.slice(table.resolvedKey.length)));
   }
+  if (!dotted && path.length > 1 && value && typeof value === 'object' && !Array.isArray(value)) {
+    const wrapped = path.reduceRight<unknown>((child, key) => ({ [key]: child }), value);
+    return insert(text.length, stringify(wrapped).trim().replace(/\r?\n/g, eol));
+  }
   if (path.length === 1 || dotted) return insert(end, assignment(path));
   return insert(text.length, '[' + path.slice(0, -1).map(keyText).join('.') + ']' + eol + assignment(path.slice(-1)));
 }

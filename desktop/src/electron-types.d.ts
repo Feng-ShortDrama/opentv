@@ -8,6 +8,8 @@ declare global {
 
 declare module 'electron' {
   export interface BrowserWindowConstructorOptions {
+    parent?: BrowserWindow;
+    modal?: boolean;
     width?: number;
     height?: number;
     minWidth?: number;
@@ -27,6 +29,7 @@ declare module 'electron' {
       nodeIntegration?: boolean;
       sandbox?: boolean;
       spellcheck?: boolean;
+      v8CacheOptions?: 'bypassHeatCheck';
       backgroundThrottling?: boolean;
     };
   }
@@ -38,11 +41,13 @@ declare module 'electron' {
       mainFrame: { url: string };
       send(channel: string, ...args: unknown[]): void;
       reload(): void;
+      getURL(): string;
+      forcefullyCrashRenderer(): void;
+      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string; exitCode: number }) => void): void;
       focus?(): void;
       executeJavaScript(code: string): Promise<boolean>;
       setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
       setVisualZoomLevelLimits(minimumLevel: number, maximumLevel: number): Promise<void>;
-      on(event: 'render-process-gone', listener: (event: unknown, details: { reason: string }) => void): void;
       on(event: 'will-prevent-unload', listener: (event: { preventDefault(): void }) => void): void;
       on(event: 'will-navigate', listener: (event: { url: string; preventDefault(): void }) => void): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
@@ -74,6 +79,8 @@ declare module 'electron' {
 
   export const app: {
     readonly isPackaged: boolean;
+    commandLine: { appendSwitch(name: string, value: string): void };
+    getAppMetrics(): Array<{ type: string; memory: { workingSetSize: number } }>;
     setName(name: string): void;
     setAppUserModelId(id: string): void;
     getName(): string;
@@ -81,7 +88,9 @@ declare module 'electron' {
     getLocale(): string;
     getPath(name: 'home' | 'appData' | 'userData' | 'downloads' | 'logs'): string;
     setPath(name: string, path: string): void;
-    requestSingleInstanceLock(): boolean;
+    isDefaultProtocolClient(protocol: string, path?: string, args?: string[]): boolean;
+    getApplicationInfoForProtocol(url: string): Promise<{ path: string }>;
+    requestSingleInstanceLock(additionalData?: object): boolean;
     isReady(): boolean;
     whenReady(): Promise<void>;
     relaunch(): void;
@@ -89,9 +98,10 @@ declare module 'electron' {
     exit(exitCode?: number): void;
     hide(): void;
     focus?(options?: { steal?: boolean }): void;
+    on(event: 'child-process-gone', listener: (event: unknown, details: { type: string; reason: string; exitCode: number }) => void): void;
     on(event: 'before-quit', listener: (event: { preventDefault(): void }) => void): void;
-    on(event: 'open-file', listener: (event: { preventDefault(): void }, path: string) => void): void;
-    on(event: 'second-instance', listener: (event: unknown, argv: string[]) => void): void;
+    on(event: 'open-file' | 'open-url', listener: (event: { preventDefault(): void }, path: string) => void): void;
+    on(event: 'second-instance', listener: (event: unknown, argv: string[], cwd: string, data: unknown) => void): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
   };
 
@@ -102,6 +112,7 @@ declare module 'electron' {
   export const dialog: {
     showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>;
     showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>;
+    showSaveDialog(window: BrowserWindow, options: { defaultPath: string }): Promise<{ canceled: boolean; filePath?: string }>;
     showErrorBox(title: string, content: string): void;
     showOpenDialog(
       window: BrowserWindow,

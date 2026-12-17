@@ -75,6 +75,23 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: node scripts/release/prepare-draft.ts
 
+      - name: Upload desktop sourcemaps to Sentry
+        if: github.ref == 'refs/heads/main' && !inputs.dry_run && !inputs.prerelease && vars.OPENTV_SENTRY_DSN != ''
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_ORG" || -z "$SENTRY_PROJECT" ]]; then
+            echo "::warning::Desktop symbol upload is not configured"
+            exit 0
+          fi
+          for dir in "$RUNNER_TEMP"/candidates/desktop-symbols-*; do
+            test -f "$dir/main.mjs.map"
+            npx --yes @sentry/cli@2.58.6 sourcemaps upload --release "opendesign-tv-desktop@${RELEASE_TAG#v}" \
+              --ext js --ext mjs --ext cjs --ext map "$dir"
+          done
+
       - name: Upload all assets and optionally publish
         if: inputs.dry_run == false
         env:

@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { NodeProps } from '@xyflow/react';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -31,7 +32,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const isZh = locale === 'zh-CN';
 
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number } | null>(null);
+  const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number; scaled: boolean } | null>(null);
 
   const take = activeVisualTake(nodeData);
   const output = nodeData.outputAssets?.[0];
@@ -41,16 +42,17 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
 
   const syncNaturalDimensions = useCallback((el: HTMLImageElement | null, url: string) => {
     if (!el || !url) return;
+    if (el.dataset.thumbnail && output?.width && output.height) return;
     const width = el.naturalWidth;
     const height = el.naturalHeight;
     if (width > 0 && height > 0) {
       setNaturalDims((prev) =>
         prev && prev.url === url && prev.width === width && prev.height === height
           ? prev
-          : { url, width, height },
+          : { url, width, height, scaled: !!el.dataset.thumbnail },
       );
     }
-  }, []);
+  }, [output?.width, output?.height]);
 
   useLayoutEffect(() => {
     const el = imgRef.current;
@@ -69,7 +71,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     : getEmptyMediaNodeLayout('image');
   const previewSubtitle = [
     formatShortModelName(take?.modelId, models),
-    measuredSpecs('image', isZh, mediaWidth, mediaHeight),
+    activeNatural?.scaled ? measuredSpecs('image', isZh) : measuredSpecs('image', isZh, mediaWidth, mediaHeight),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -129,7 +131,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             preview();
           }}
         >
-          <img
+          <MediaThumbnail
             key={imgUrl}
             ref={imgRef}
             src={imgUrl}

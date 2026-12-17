@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
+import { reserveH3, rotateH3Log } from '../storage-maintenance.ts';
 import { freeVideo, launchFreeVideo } from './h3-freevideo.ts';
 import { bundledH3, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
 import { prepareWeights, totalWeightBytes } from './h3-weights.ts';
@@ -168,16 +169,22 @@ export function startLocalH3(providers: ProviderService, options: H3Options = {}
   mkdirSync(installDir(), { recursive: true, mode: 0o700 });
   mkdirSync(path.dirname(status.logPath), { recursive: true, mode: 0o700 });
   active = { status, controller, providers };
+  let releaseActivity: (() => Promise<void>) | undefined;
+  let writable = false;
   const log = (line: string) => {
     status.lines.push(line);
+    if (!writable) return;
     try { appendFileSync(status.logPath, line + '\n', { mode: 0o600 }); } catch { /* Keep live status available. */ }
   };
-  log('Starting H3 setup ' + status.startedAt);
   // Shared data may also be used from an independent stdio MCP process.
   void lockfile.lock(installDir(), {
     onCompromised: (error) => controller.abort(error),
   }).then(async (release) => {
     try {
+      releaseActivity = await reserveH3('use');
+      await rotateH3Log(status.logPath);
+      writable = true;
+      log('Starting H3 setup ' + status.startedAt);
       controller.signal.throwIfAborted();
       await setup(options, providers, controller.signal, status, log);
       status.cancellable = false;
@@ -195,7 +202,8 @@ export function startLocalH3(providers: ProviderService, options: H3Options = {}
       if (err?.code === 'ENOSPC') status.failureReason = 'disk';
       log(err?.code === 'ELOCKED' ? 'H3 setup is running in another process.' : err?.message || 'H3 setup failed');
     }
-  }).finally(() => {
+  }).finally(async () => {
+    await releaseActivity?.();
     status.cancellable = status.running = false;
     clearLocalH3DoctorCache();
   });

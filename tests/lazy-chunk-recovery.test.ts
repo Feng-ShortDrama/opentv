@@ -8,7 +8,7 @@ import { after, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToPipeableStream } from 'react-dom/server';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import {
   CHUNK_RELOAD_STORAGE_KEY,
@@ -746,13 +746,14 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromeBinary,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
     });
 
-    try {
+    t.after(() => handle.close());
+    {
       // A direct settings visit must not load the home sidebar and its popover dependencies.
       {
         const page = await browser.newPage();
@@ -1457,9 +1458,6 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
         assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('\n')}`);
         await page.close();
       }
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

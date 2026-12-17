@@ -20,14 +20,15 @@ export function studioTurnEndpoint(raw?: string): URL | undefined {
 // A Studio-launched CLI may use its preinstalled stdio launcher. Forward to
 // the owning Studio process so it checks the live turn before every tool.
 // A stale binding must never start a separate, unrestricted local executor.
-export async function startTurnBridge(url: URL): Promise<void> {
+export async function startTurnBridge(url: URL, desktop?: { check(): Promise<void>; message: string }): Promise<void> {
   const stdio = new StdioServerTransport();
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
   const pending = new Set<Promise<void>>();
   let ready = Promise.resolve();
   let unavailable = false;
 
-  function exchange(message?: JSONRPCMessage): Promise<IncomingMessage> {
+  async function exchange(message?: JSONRPCMessage): Promise<IncomingMessage> {
+    await desktop?.check();
     return new Promise((resolve, reject) => {
       // Direct loopback connection. Never follow a redirect, inherit a proxy
       // or automatically replay a tool whose result is unknown.
@@ -63,7 +64,7 @@ export async function startTurnBridge(url: URL): Promise<void> {
       unavailable = true;
       if ('id' in message) await stdio.send({
         jsonrpc: '2.0', id: message.id,
-        error: { code: -32000, message: 'Studio turn unavailable or expired. Verify task state before retrying.' },
+        error: { code: -32000, message: desktop?.message ?? 'Studio turn unavailable or expired. Verify task state before retrying.' },
       });
     }
   }

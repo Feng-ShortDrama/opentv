@@ -1,3 +1,4 @@
+import { KeychainUnavailableError } from '../providers/desktop-secrets.ts';
 import { authorizationUrl, isLoginPending } from '../providers/opendesign.ts';
 import type { McpDeps } from './tools.ts';
 
@@ -44,12 +45,14 @@ export async function accountResult(deps: McpDeps, login: boolean) {
         })
       : providers.getAccountStatus(true),
     providers.listProviderDiagnostics(),
-  ]).catch(() => {
+  ]).catch(error => {
+    if (error instanceof KeychainUnavailableError) throw error;
     throw new Error(zh
       ? '本地 OpenDesign 账号服务不可用，请检查 vela 和 OpenDesign TV 配置后重试。'
       : 'Local OpenDesign account service unavailable. Check vela and your OpenDesign TV configuration, then retry.');
   });
 
+  if (account.credentialError) throw new KeychainUnavailableError();
   const summary = accountSummary(account.signedIn, configured);
   if (!login) return summary;
   if (summary.signedIn) {

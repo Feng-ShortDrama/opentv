@@ -4,8 +4,10 @@ const { tmpdir } = require('node:os');
 const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
+const { checkBudgets, limits } = require('./budgets.cjs');
+
 // Serialized below to run inside the packaged Electron, including on Windows.
-async function checkServer() {
+async function checkServer(check, limits) {
   const { strictEqual } = await import('node:assert');
   const { execFileSync } = await import('node:child_process');
   const { writeFile } = await import('node:fs/promises');
@@ -15,6 +17,9 @@ async function checkServer() {
     host: '127.0.0.1', port: 0, writeRuntimeState: false, projectsDir: join(process.cwd(), 'projects'),
   });
   try {
+    check(process.platform + '-packaged', {
+      sidecarMs: Math.ceil(performance.now()), sidecarMiB: Math.ceil(process.memoryUsage.rss() / 2 ** 20),
+    }, limits);
     const response = await fetch(server.url + '/api/health', { signal: AbortSignal.timeout(5000) });
     const health = await response.json();
     if (!response.ok || health.ok !== true) throw new Error('Sidecar health check failed');
@@ -128,7 +133,7 @@ function smoke(executable, resources) {
     const sidecar = join(home, 'app-server');
     cpSync(join(resources, 'app-server'), sidecar, { recursive: true });
     const checks = [
-      ['server/index.mjs', `await (${checkServer})();`],
+      ['server/index.mjs', `await (${checkServer})(${checkBudgets}, ${JSON.stringify(limits)});`],
       ['mcp/index.mjs', 'await import(process.argv[1])'],
     ];
     for (const [entry, script] of checks) {
@@ -161,8 +166,11 @@ function smokeMac(app) {
 
 // electron-builder afterPack, before signing.
 module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
-  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   const product = packager.appInfo.productFilename;
+  const executable = electronPlatformName === 'darwin' ? product + '.app'
+    : electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
+  await require('./security.cjs').harden(join(appOutDir, executable), electronPlatformName);
+  require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');
     await require('./mac-helpers.cjs')(app);
@@ -177,8 +185,7 @@ module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
     renameSync(filtered, archive);
     return smokeMac(app);
   }
-  const binary = electronPlatformName === 'win32' ? product + '.exe' : packager.executableName;
-  smoke(join(appOutDir, binary), join(appOutDir, 'resources'));
+  smoke(join(appOutDir, executable), join(appOutDir, 'resources'));
 };
 
 // Recheck the signed macOS bundle in the candidate workflow.

@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use, useEffect, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { isSubtitlePath } from '@shared/asset-urls';
@@ -23,6 +24,7 @@ import { useI18n } from '../../store/useI18n';
 import { LazyStyle } from '../common/LazyStyle';
 import assetsViewCss from './assets-view.css?inline';
 
+const PAGE_SIZE = 24;
 const WAVE_HEIGHTS = [12, 22, 16, 30, 20, 34, 18, 28, 14, 26, 20, 32, 16, 24, 12];
 
 export function AssetsView() {
@@ -34,6 +36,7 @@ export function AssetsView() {
 
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'script'>('all');
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
   const [preview] = useState(() => Dialog.createHandle<AssetItem>());
   const portal = use(PortalContainer);
 
@@ -73,6 +76,10 @@ export function AssetsView() {
       (a.prompt ?? '').toLowerCase().includes(q)
     );
   });
+
+  const pages = Math.ceil(filtered.length / PAGE_SIZE);
+  const current = Math.max(0, Math.min(page, pages - 1));
+  const pageItems = filtered.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE);
 
   const badgeLabel = ({ kind, category, relativePath }: AssetItem) => {
     if (isSubtitlePath(relativePath)) return t.assets.subtitles;
@@ -114,7 +121,7 @@ export function AssetsView() {
           variant="pill"
           size="sm"
           value={kindFilter}
-          onValueChange={(value) => setKindFilter(value as typeof kindFilter)}
+          onValueChange={(value) => { setKindFilter(value as typeof kindFilter); setPage(0); }}
           className="otv-od-tabs-scroll"
         >
           <TabsList aria-label={t.app.assets}>
@@ -142,11 +149,22 @@ export function AssetsView() {
             type="text"
             placeholder={t.app.search}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(0); }}
           />
         </div>
       </div>
 
+      {pages > 1 && (
+        <div className="otv-form-row">
+          <Button size="sm" variant="secondary" disabled={current === 0} onClick={() => setPage(current - 1)}>
+            {locale === 'zh-CN' ? '上一页' : 'Previous'}
+          </Button>
+          <span aria-live="polite">{current + 1} / {pages}</span>
+          <Button size="sm" variant="secondary" disabled={current === pages - 1} onClick={() => setPage(current + 1)}>
+            {locale === 'zh-CN' ? '下一页' : 'Next'}
+          </Button>
+        </div>
+      )}
       {filtered.length === 0 ? (
         <div className="otv-card otv-card-pad" style={{ padding: 'var(--od-space-48)', alignItems: 'center', gap: 'var(--od-space-10)' }}>
           <RiImageLine size={24} className="otv-subtle" />
@@ -156,7 +174,7 @@ export function AssetsView() {
         </div>
       ) : (
         <div className="otv-grid-4">
-          {filtered.map((asset) => {
+          {pageItems.map((asset) => {
             const mediaUrl = api.getAssetFileUrl(asset.projectId, asset);
             const FileIcon = asset.kind === 'model3d' ? ModelAssetIcon : RiFileTextLine;
             return (
@@ -169,9 +187,7 @@ export function AssetsView() {
                       className="otv-asset-preview"
                       aria-label={`${t.assets.preview} ${asset.name}`}
                     >
-                      {asset.kind === 'image'
-                        ? <img src={mediaUrl} alt={asset.name} />
-                        : <video src={mediaUrl} muted playsInline preload="metadata" />}
+                      <MediaThumbnail src={mediaUrl} kind={asset.kind} alt={asset.name} />
                     </Dialog.Trigger>
                   )}
                   {asset.kind === 'audio' && (
@@ -181,7 +197,7 @@ export function AssetsView() {
                           <span key={idx} style={{ height: h }} />
                         ))}
                       </div>
-                      <audio src={mediaUrl} controls />
+                      <audio src={mediaUrl} controls preload="none" />
                     </div>
                   )}
                   {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (

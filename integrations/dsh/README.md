@@ -85,6 +85,8 @@ dsh plugin --profile web add /abs/path/to/opentv/integrations/dsh/dist/opentv-ds
         studioOrigin: http://127.0.0.1:41730
 ```
 
+内嵌 Studio 只允许来自 `http://127.0.0.1` 或 `http://localhost` 的 DSH 工作台，端口默认为 `3085`。如需复用已运行的 Studio 并自定义端口，请在启动 Studio 和 DSH 时设置相同的 `OPENTV_DSH_PORT`。
+
 安装后访问 `http://127.0.0.1:3085/opentv-dsh/status` 即可检查 OpenDesign TV 服务健康状态与已挂载的 `mcp__opentv__*` 工具数量。
 
 ---

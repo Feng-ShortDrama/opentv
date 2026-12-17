@@ -12,9 +12,15 @@ export function api(path: string, ...args: string[]) {
 type Pull = {
   number: number; state: string; updated_at: string; user: { login: string };
   base: { ref: string }; head: { sha: string; ref: string; repo: { full_name: string } | null };
+  labels: { name: string }[];
 };
 type Event = {
-  pull_request?: Pull; label?: { name: string }; issue?: { number: number; pull_request?: object };
+  workflow_run?: {
+    event: string; conclusion: string; path: string; display_title: string;
+    head_repository: { full_name: string } | null; head_branch: string; head_sha: string;
+    actor: { login: string }; triggering_actor: { login: string };
+  };
+  issue?: { number: number; pull_request?: object };
   comment?: { body: string; created_at: string; user: { login: string } };
 };
 
@@ -80,32 +86,50 @@ export function plan(event: Event, env: NodeJS.ProcessEnv, get = api) {
     if (env.GITHUB_REF !== 'refs/heads/main') return skip('Nightlies require main.');
     return { id: 'nightly', sha: env.GITHUB_SHA, platforms: Object.keys(platforms) };
   }
-  const label = env.GITHUB_EVENT_NAME === 'pull_request_target';
-  const command = label ? /^preview:(mac|win|all)$/.exec(event.label?.name ?? '')
-    : /^\/pack (mac|win|all)(?: ([0-9a-fA-F]{7,40}))?(?: test)?$/.exec(event.comment?.body.trim() ?? '');
-  if (!command) return skip('Expected preview:mac|win|all or /pack mac|win|all [SHA] [test].');
-  const [, target, prefix] = command;
-  const number = label ? event.pull_request?.number : event.issue?.number;
-  if (!number || (!label && (env.GITHUB_EVENT_NAME !== 'issue_comment' ||
-      !event.issue?.pull_request || event.comment?.user.login !== env.GITHUB_ACTOR))) {
-    return skip('Expected a PR label or a PR comment by the triggering account.');
+  const actors = new Set([env.GITHUB_ACTOR, env.GITHUB_TRIGGERING_ACTOR]);
+  let pr: Pull;
+  let target: string;
+  if (env.GITHUB_EVENT_NAME === 'workflow_run') {
+    const run = event.workflow_run;
+    if (run?.event !== 'pull_request' || run.conclusion !== 'success' ||
+        run.path !== '.github/workflows/desktop-preview-label.yml' || run.head_repository?.full_name !== repo) {
+      return skip('Expected a successful same-repository label signal.');
+    }
+    // The PR controls the run title. Treat it only as a hint, never as authorization.
+    const label = /^preview:(mac|win|all) #([1-9]\d*)$/.exec(run.display_title);
+    if (!label) return skip('Expected a desktop preview label and PR number.');
+    target = label[1];
+    pr = get(`pulls/${label[2]}`);
+    if (!trusted(pr, run.head_sha) || pr.head.ref !== run.head_branch ||
+        !pr.labels.some(l => l.name === 'preview:' + target)) {
+      return skip('The preview label or PR head changed. Reapply the label.');
+    }
+    actors.add(run.actor?.login);
+    actors.add(run.triggering_actor?.login);
+  } else {
+    if (env.GITHUB_EVENT_NAME !== 'issue_comment' || !event.issue?.pull_request ||
+        !event.comment || event.comment.user.login !== env.GITHUB_ACTOR) {
+      return skip('Expected a PR comment by the triggering account.');
+    }
+    const command = /^\/pack (mac|win|all)(?: ([0-9a-fA-F]{7,40}))?(?: test)?$/.exec(event.comment.body.trim());
+    if (!command) return skip('Expected /pack mac|win|all [SHA] [test].');
+    target = command[1];
+    pr = get(`pulls/${event.issue.number}`);
+    if (!trusted(pr, pr.head.sha)) return skip('Only open, same-repository PRs targeting main are eligible.');
+    if (!matchesComment(pr, event.comment.created_at, command[2], get)) {
+      return skip('Cannot confirm this comment targets the current head. Review it and retry with its SHA or a preview label.');
+    }
   }
-  const pr: Pull = get(`pulls/${number}`);
-  if (!trusted(pr, pr.head.sha)) return skip('Only open, same-repository PRs targeting main are eligible.');
-  if (label && event.pull_request!.head.sha !== pr.head.sha) return skip('PR head changed. Reapply the preview label.');
-  for (const actor of new Set([env.GITHUB_ACTOR, env.GITHUB_TRIGGERING_ACTOR])) {
+  for (const actor of actors) {
     if (!actor || !hasPermission(actor, ['write', 'maintain', 'admin'], get)) {
       return skip('Requester and rerun actor both need write permission.');
     }
-  }
-  if (!label && !matchesComment(pr, event.comment!.created_at, prefix, get)) {
-    return skip('Cannot confirm this comment targets the current head. Review it and retry with its SHA or a preview label.');
   }
   if (target !== 'win' && !approvedForSigning(pr, get)) {
     return skip('Mac signing requires approval of the current SHA by a maintainer or admin other than the PR author.');
   }
   return {
-    id: `pr-${number}`, sha: pr.head.sha,
+    id: `pr-${pr.number}`, sha: pr.head.sha,
     platforms: target === 'all' ? Object.keys(platforms) : [target === 'mac' ? 'mac-arm64' : 'windows'],
   };
 }

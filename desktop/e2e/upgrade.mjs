@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { launchPackaged } from './launch.mjs';
 import { _electron } from 'playwright';
 import { serveUpdate, versionParts } from './feed.mjs';
 import { alive } from './fixture.mjs';
@@ -26,10 +27,10 @@ for (const path of [state, projects]) assert.ok(!existsSync(path), 'Restore the 
 const feed = await serveUpdate(candidateDir, previous, { oldDirectory: dirname(baseline) });
 const env = { ...process.env, OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_SKILLS_SOURCE: 'repository' };
 for (const key of ['OPENTV_HOME', 'OPENTV_CONFIG_PATH', 'OPENTV_RUNTIME_PATH', 'OPENTV_PROJECTS_DIR']) delete env[key];
-const launch = () => _electron.launch({
+const options = {
   executablePath: executable, env, timeout: 60_000,
   args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--noerrdialogs'],
-});
+};
 
 function windowAction(action, pid) {
   if (win) return windows(action, pid);
@@ -51,7 +52,7 @@ try {
   assert.equal(installedVersion(), previous);
   await mkdir(state, { recursive: true });
   await writeFile(config, JSON.stringify({ settings: { telemetryEnabled: false, locale: 'en-US' } }), { flag: 'wx' });
-  app = await launch();
+  app = await _electron.launch(options);
   const page = await app.firstWindow({ timeout: 60_000 });
   await page.getByTestId('home-view').waitFor();
   const before = await readRuntime(runtime, new URL(page.url()).origin);
@@ -111,8 +112,8 @@ try {
   await until(() => assert.ok(!alive(before.pid)));
   if (mode === 'quit') {
     assert.ok(!existsSync(runtime), 'Unexpected relaunch after quit');
-    app = await launch();
-    const next = await app.firstWindow();
+    app = await launchPackaged(options);
+    const next = app.page;
     await next.getByTestId('home-view').waitFor();
     assert.equal(await next.evaluate(async () => (await window.__OPENTV_DESKTOP__.getAppInfo()).appVersion), feed.version);
   }

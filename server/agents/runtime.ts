@@ -1,3 +1,4 @@
+import { buildExternalAgentEnv } from './environment.ts';
 import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory } from '../../shared/agent-session-utils.ts';
@@ -70,7 +71,6 @@ import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mc
 import { mcpArgs } from '../paths.ts';
 import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
-import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
@@ -1039,8 +1039,7 @@ export async function readSwitchedAgentModel(
 async function oneShotInvocation(bin: string, args: string[]) {
   // One-shot prompts are multiline user input. Resolve known Windows shims
   // directly and never fall back to passing the prompt through cmd.exe.
-  if (process.platform === 'win32') return agentInvocation(bin, args);
-  return { bin, args };
+  return agentInvocation(bin, args);
 }
 
 function missingDshProvider() {
@@ -1069,7 +1068,7 @@ async function writeDshModelPatch(
       // and home layers without booting the agent or passing the user prompt.
       const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
       const { stdout } = await runCommand(command.bin, command.args, {
-        cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
+        cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
       if (profile.errors.length) throw new Error();
@@ -1132,10 +1131,7 @@ export function buildLocalCliInvocation(options: {
   // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
     !options.switchedModel && modelId && modelId !== 'default' ? modelId : undefined;
-  const env: NodeJS.ProcessEnv = {
-    ...(options.baseEnv ?? process.env),
-    ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
-  };
+  const env = buildExternalAgentEnv(options.baseEnv, mcpUrl);
 
   const mountSessionMcp = Boolean(mcpUrl && mode !== 'plan');
 
@@ -1257,7 +1253,7 @@ export function buildLocalCliInvocation(options: {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
-        env,
+        env: options.baseEnv ?? process.env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -3534,6 +3530,7 @@ ${choiceHint}
         return { result: { jobs: jobs.slice(0, limit), totalCount: jobs.length } };
       }
       case 'inspect_media': {
+        const { inspectLocalMediaFile } = await import('../mcp/tools.ts');
         const rel = typeof args.relativePath === 'string' ? args.relativePath.trim() : '';
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
         if (rel) {
@@ -3567,6 +3564,7 @@ ${choiceHint}
         if (!args.assetRelativePath || args.sourcePath) {
           throw Error('Unsupported sourcePath. 请把普通素材拖进对话，或在本轮点名要导入的完整文件路径。');
         }
+        const { importProjectAssetAndAttach } = await import('../mcp/tools.ts');
         const result = await importProjectAssetAndAttach({
           projectStore: this.projectStore,
           projectId,
@@ -4151,7 +4149,7 @@ ${choiceHint}
           try {
             child = spawn(command.bin, command.args, {
               cwd: projectDir,
-              env,
+              env: { ...env, ...command.spawnOptions?.env },
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             });

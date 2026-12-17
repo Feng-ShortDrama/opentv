@@ -1,4 +1,5 @@
 import { createServer } from './fixtures/server.ts';
+import { reserveH3 } from '../server/storage-maintenance.ts';
 import { createHash } from 'node:crypto';
 import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../server/providers/h3-install.ts';
 import { downloadH3Artifact } from '../server/providers/h3-download.ts';
@@ -338,8 +339,20 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(cancelLocalH3(), true);
     assert.equal((await waitForExit()).failureReason, 'cancelled');
     await assert.rejects(readFile(cfg), { code: 'ENOENT' });
+    const release = await reserveH3('clean', home);
+    try {
+      startLocalH3(providers, opts);
+      assert.match((await waitForExit()).lines.join(' '), /Local H3 is busy/);
+      await assert.rejects(readFile(cfg), { code: 'ENOENT' });
+    } finally {
+      await release();
+    }
+    const log = getLocalH3LaunchStatus().logPath;
+    await fs.truncate(log, 8 * 1024 ** 2);
     startLocalH3(providers, opts);
     const status = await waitForExit();
+    assert.equal((await fs.stat(log + '.1')).size, 8 * 1024 ** 2);
+    assert.deepEqual(await fs.readdir(path.join(home, '.opentv', 'h3-activity')), []);
     assert.equal(status.exitCode, 0, status.lines.join('\n'));
     assert.equal(status.managed, false);
     const saved = JSON.parse(await readFile(cfg, 'utf8'));

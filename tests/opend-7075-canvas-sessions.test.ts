@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import {
   isSessionSnapshotStale,
   resolveLegacyCanvasId,
@@ -460,13 +460,17 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       };
     }) as typeof handle.agentRuntime.providers.generateText;
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox'],
     });
 
-    try {
+    t.after(async () => {
+      accountReady.resolve();
+      await handle.close();
+    });
+    {
       // Seed realistic project matching QA scenario
       const { project } = await handle.store.createProject({
         name: 'QA-41730 · 雨夜追踪',
@@ -924,10 +928,6 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         (await page.evaluate(() => window.location.pathname)).endsWith('/canvas/canvas-1'),
         'Clicking deleted-canvas session must keep current canvas intact',
       );
-    } finally {
-      accountReady.resolve();
-      await browser.close();
-      await handle.close();
     }
   });
 });

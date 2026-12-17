@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ApiEnvironment } from '../../shared/api-environment.ts';
@@ -7,8 +7,8 @@ import type { ApiEnvironment } from '../../shared/api-environment.ts';
 const [build, expected, next] = process.argv.slice(2);
 if (build === 'candidate') {
   Object.assign(globalThis, await import('../../desktop/src/candidate.ts'));
-} else if (build === 'release') {
-  Object.assign(globalThis, { __OPENTV_DESKTOP_ENV__: { environment: 'prod' } });
+} else if (build === 'release' || build === 'test-feed') {
+  Object.assign(globalThis, { __OPENTV_DESKTOP_ENV__: { environment: 'prod', testChannel: build === 'test-feed' } });
 }
 const { API_ENV, desktopEnvironment, withApiEnvironment } = await import('../../shared/api-environment.ts');
 const { isAllowedWebExternalUrl } = await import('../../shared/external-urls.ts');
@@ -26,6 +26,15 @@ const web = test ? 'https://open-design.powerformer.net' : 'https://open-design.
 const other = test ? 'https://open-design.ai' : 'https://open-design.powerformer.net';
 const go = test ? 'https://corouter.powerformer.net/' : 'https://go.open-design.ai/';
 const candidate = desktopEnvironment?.candidate;
+const { resolveRuntimeStatePath } = await import('../../server/mcp/runtime-path.ts');
+const runtimeDir = build === 'test-feed' ? path.join(os.homedir(), '.opentv', 'desktop-candidate', 'prod')
+  : candidate?.home ?? path.join(os.homedir(), '.opentv');
+assert.equal(resolveRuntimeStatePath(), path.join(runtimeDir, 'runtime.json'));
+if (candidate || build === 'test-feed') {
+  assert.equal(resolveRuntimeStatePath({ OPENTV_RUNTIME_PATH: 'shared' }), path.join(runtimeDir, 'runtime.json'));
+  const { DesktopSidecarManager } = await import('../../desktop/src/sidecar.ts');
+  assert.equal(new DesktopSidecarManager({ appRoot: '.', projectsDir: '.' }).preferredPort, 0);
+}
 assert.equal(API_ENV, expected);
 assert.deepEqual(provider.resolveAmrProfile(), {
   profileName: expected, apiUrl: api, linkUrl: link, loginUrl: web + '/cloud/login',
@@ -136,4 +145,13 @@ for (const extra of [
 }
 assert.equal(requests.length, before);
 save();
-if (next) candidate!.saveSelection(next as ApiEnvironment);
+if (next) {
+  const abandoned = path.join(home, 'handoff-Abc123');
+  mkdirSync(abandoned);
+  writeFileSync(path.join(abandoned, 'config.json'), 'interrupted');
+  const shared = path.join(process.env.AMR_HOME!, 'config.json');
+  const previous = readFileSync(shared, 'utf8');
+  candidate!.saveSelection(next as ApiEnvironment);
+  assert.equal(existsSync(home), false);
+  assert.equal(readFileSync(shared, 'utf8'), previous);
+}

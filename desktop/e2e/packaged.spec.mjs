@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
+import { checkLoopbackConnections, sampleMemory } from './startup.mjs';
 import { mediaEnv } from './lifecycle.mjs';
 import { seedProject, verifyProject } from './install.mjs';
 import { test, expect, candidate, missing } from './fixture.mjs';
@@ -32,8 +34,22 @@ async function checkExport(origin, project, health, home) {
 }
 
 test('installed sidecar, MCP, media, saved project and clean restart', async ({ desktop }) => {
-  const { origin, page, health, ui, runtime, stop } = await desktop.start();
+  const first = await desktop.start({ measure: 'create' });
+  const { origin, page, health, ui, runtime, stop } = first;
+  await checkLoopbackConnections(page);
+  const isolated = candidate || process.env.OPENTV_UPDATE_CHANNEL === 'test';
+  // Packaged clients expose only Chromium CDP. Check the manifest written by
+  // this launch. OS folder APIs can resolve the disposable user's native home.
+  const roots = process.platform === 'win32' ? [desktop.env.APPDATA, process.env.APPDATA]
+    : process.platform === 'darwin' ? [desktop.home, homedir()].map(home => path.join(home, 'Library/Application Support'))
+    : [desktop.env.XDG_CONFIG_HOME];
+  const profile = roots.filter(Boolean).map(root => path.join(root, isolated ? 'OpenTV Test' : 'OpenTV'))
+    .find(dir => existsSync(path.join(dir, 'layout.json')));
+  assert.ok(profile, 'Missing storage manifest in the expected profile');
+  const layout = JSON.parse(readFileSync(path.join(profile, 'layout.json'), 'utf8'));
+  expect(layout).toMatchObject({ formatVersion: 1, profile, runtime: desktop.env.OPENTV_RUNTIME_PATH });
   if (process.platform === 'linux') {
+    await sampleMemory(first, 'create-home');
     const proc = '/proc/' + runtime.pid;
     const [exe, script] = readFileSync(proc + '/cmdline', 'utf8').split('\0');
     expect(exe).toBe(desktop.executable);
@@ -63,13 +79,15 @@ test('installed sidecar, MCP, media, saved project and clean restart', async ({ 
   const { project } = seed;
   if (!missing) await checkExport(origin, project, health, desktop.home);
   await stop();
-  const next = await desktop.start();
+  const next = await desktop.start({ measure: 'reopen' });
+  if (process.platform === 'linux') await sampleMemory(next, 'reopen-home');
   await verifyProject(seed, desktop.config, next.origin);
   const opened = await next.page.request.get(next.origin + '/api/projects/' + project.id);
   expect(await opened.json()).toMatchObject({ project: { name: project.name }, activeCanvas: { id: project.activeCanvasId } });
   await next.page.goto(next.origin + '/projects/' + project.id + '/canvas/' + project.activeCanvasId);
   await expect(next.ui('canvas-sub-bar')).toBeVisible();
   await expect(next.page.locator('.react-flow')).toBeVisible();
+  if (process.platform === 'linux') await sampleMemory(next, 'reopen-canvas');
   await next.stop();
   await verifyProject(seed, desktop.config);
 });

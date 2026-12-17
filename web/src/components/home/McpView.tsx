@@ -638,6 +638,12 @@ export function McpView() {
             ? '请先将 OpenDesign TV.app移至「应用程序」并重新打开，再重试同步。'
             : 'Move OpenDesign TV.app to /Applications and relaunch before syncing.',
         });
+      } else if (s.failedHosts?.length) {
+        setSyncNotice({
+          ok: false,
+          message: isZh ? `以下宿主同步失败，请检查配置。 ${s.failedHosts.join('、')}`
+            : `Could not sync these hosts. Check their configuration. ${s.failedHosts.join(', ')}`,
+        });
       } else if (s.synced) {
         setSyncNotice({
           ok: true,
@@ -1264,8 +1270,8 @@ export function McpView() {
                         <div className="otv-subtle otv-mcp-transport-desc">
                           {setupTransport === 'stdio'
                             ? isZh
-                              ? '受管 Stdio（推荐）：无需常开 OpenDesign TV。'
-                              : 'Managed Stdio (recommended): works even when OpenDesign TV is closed.'
+                              ? '受管 Stdio 使用桌面密钥或账号时，请保持 OpenDesign TV 运行。升级后请重新连接 MCP。'
+                              : 'Keep OpenDesign TV open to use desktop keys or sign-in over stdio. Reconnect MCP after upgrading.'
                             : isZh
                               ? `HTTP (:${endpointPort})：需保持 OpenDesign TV 运行。`
                               : `HTTP (:${endpointPort}): requires OpenDesign TV running.`}

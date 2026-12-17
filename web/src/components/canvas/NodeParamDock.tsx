@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
@@ -2553,19 +2554,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 onClick={() => insertReference(refItem.token)}
               >
                 {refItem.kind === 'image' && refItem.url ? (
-                  <img src={refItem.url} alt={refItem.slotLabel} />
+                  <MediaThumbnail src={refItem.url} alt={refItem.slotLabel} />
                 ) : refItem.kind === 'image' ? (
                   <span className="otv-dock-ref-fallback otv-dock-ref-fallback-icon">
                     <RiImageLine size={14} aria-hidden="true" />
                   </span>
                 ) : refItem.kind === 'video' && refItem.url ? (
-                  <video
-                    src={refItem.url}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    className="otv-dock-ref-video"
-                  />
+                  <MediaThumbnail src={refItem.url} kind="video" className="otv-dock-ref-video" />
                 ) : refItem.kind === 'video' ? (
                   <span className="otv-dock-ref-fallback otv-dock-ref-fallback-icon">
                     <RiFilmLine size={14} aria-hidden="true" />
@@ -3110,7 +3105,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             >
                               <span className="otv-mention-option-main">
                                 {item.kind === 'image' && item.url ? (
-                                  <img
+                                  <MediaThumbnail
                                     src={item.url}
                                     alt={item.slotLabel}
                                     className="otv-mention-option-thumb"
@@ -3153,7 +3148,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               >
                                 <span className="otv-mention-option-main">
                                   {thumbUrl ? (
-                                    <img
+                                    <MediaThumbnail
                                       src={thumbUrl}
                                       alt={displayLabel}
                                       className="otv-mention-option-thumb"
@@ -3195,7 +3190,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               >
                                 <span className="otv-mention-option-main">
                                   {thumbUrl ? (
-                                    <img
+                                    <MediaThumbnail
                                       src={thumbUrl}
                                       alt={cleanTitle}
                                       className="otv-mention-option-thumb"

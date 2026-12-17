@@ -1,6 +1,5 @@
 import type { AppUpdater, Logger } from 'electron-updater';
-import { parse } from 'yaml';
-import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, validPayload, type UpdateChannel } from './updatePolicy.ts';
+import { feedUrl, manualInstaller, requiresUpdate, trustedUpdateUrl, validPayload, type UpdateChannel } from './updatePolicy.ts';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -195,6 +194,7 @@ async function verifyMacUpdate(native: UpdateOptions['nativeMacUpdater']) {
 type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
 
 interface UpdateOptions {
+  logger?: Logger;
   notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
   channel?: UpdateChannel;
@@ -206,7 +206,7 @@ interface UpdateOptions {
   promptRelease: (version: string, shown: () => void) => Promise<'open' | 'skip' | 'later' | undefined>;
   openExternal: (url: string) => Promise<void>;
   nativeMacUpdater: NodeJS.EventEmitter & { checkForUpdates?: () => void };
-  showReady: (version: string, restart: () => void, shown: () => void, failed: () => void) => void;
+  showReady: (version: string, restart: () => void, shown: () => void, failed: () => void) => void | Promise<void>;
   confirmRestart: (version: string, shown: () => void) => Promise<boolean | undefined>;
   restartAndInstall: (updater: Updater, version: string) => Promise<void>;
   platform?: NodeJS.Platform;
@@ -218,15 +218,15 @@ interface UpdateOptions {
 
 export function createDesktopUpdates({
   packaged, channel = 'stable', currentVersion = '', invalidated, required, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
-  showReady, nativeMacUpdater, report,
+  showReady, nativeMacUpdater, report, logger,
   platform = process.platform, arch = process.arch, env = process.env, signed = hasDeveloperId,
   load = async () => {
     const { autoUpdater } = (await import('electron-updater')).default;
     if (platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE && !env.PORTABLE_EXECUTABLE_DIR) {
       // Never widen the transport boundary on an NSIS installation that
       // would silently skip Authenticode verification.
-      const config = parse(await readFile(path.join(process.resourcesPath!, 'app-update.yml'), 'utf8'));
-      requirePublisher(config?.publisherName);
+      const { verifyUpdatePublisher } = await import('./updatePublisher.ts');
+      verifyUpdatePublisher(await readFile(path.join(process.resourcesPath!, 'app-update.yml'), 'utf8'));
     }
     autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => {
       done({ cancel: !trustedUpdateUrl(url, channel) });
@@ -235,6 +235,8 @@ export function createDesktopUpdates({
     return autoUpdater;
   },
 }: UpdateOptions) {
+  let developerId: Promise<boolean> | undefined;
+  let startup: ReturnType<typeof setTimeout> | undefined;
   let updater: Updater | undefined;
   let pending: Promise<void> | undefined;
   let manual = false;
@@ -326,7 +328,7 @@ export function createDesktopUpdates({
     if (restart) await restartAndInstall(ready, target);
   }
 
-  function notifyReady(ready: Updater, target: string) {
+  async function notifyReady(ready: Updater, target: string) {
     const prompt = { target, prompt: 'notification' } as const;
     let clicked = false;
     const restart = () => {
@@ -337,7 +339,7 @@ export function createDesktopUpdates({
     };
     const failed = () => report?.({ type: 'prompt_failed', ...prompt, action: 'show', ...failure() });
     try {
-      showReady(target, restart, () => report?.({ type: 'prompt_shown', ...prompt }), failed);
+      await showReady(target, restart, () => report?.({ type: 'prompt_shown', ...prompt }), failed);
     } catch {
       failed();
     }
@@ -346,7 +348,7 @@ export function createDesktopUpdates({
   async function run(trigger: UpdateTrigger): Promise<UpdateNotice | void | 'refresh'> {
     if (!enabled) return 'development';
     const portable = platform === 'win32' && Boolean(env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR);
-    const canInstall = (platform === 'darwin' && await signed()) || (platform === 'win32' && !portable);
+    const canInstall = (platform === 'darwin' && await (developerId ??= signed())) || (platform === 'win32' && !portable);
     if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return 'unsupported';
 
     const check = { trigger, metadata_only: !canInstall || Boolean(downloaded) };
@@ -355,6 +357,7 @@ export function createDesktopUpdates({
     try {
       if (!updater) {
         updater = await load();
+        if (logger) updater.logger = logger;
         updater.on('error', () => {});
         updater.allowPrerelease = channel === 'test';
         updater.on('download-progress', progress => {
@@ -454,6 +457,7 @@ export function createDesktopUpdates({
 
   function check(source: UpdateTrigger) {
     // A click can join a background check, including its download and prompt.
+    clearTimeout(startup);
     if (source === 'manual') manual = true;
     if (pending) return pending;
     clearTimeout(retry);
@@ -477,7 +481,7 @@ export function createDesktopUpdates({
 
   function start(monitor: Pick<typeof import('electron').powerMonitor, 'on' | 'removeListener'>) {
     if (!enabled) return () => {};
-    void check('startup').catch(() => {});
+    startup = setTimeout(() => { void check('startup').catch(() => {}); }, 12_000);
     const recheck = () => { void check('scheduled').catch(() => {}); };
     const interval = setInterval(recheck, 4 * 60 * 60 * 1000);
     let wake: ReturnType<typeof setTimeout> | undefined;
@@ -487,6 +491,7 @@ export function createDesktopUpdates({
     };
     monitor.on('resume', resume);
     return () => {
+      clearTimeout(startup);
       clearInterval(interval);
       clearTimeout(retry);
       clearTimeout(wake);

@@ -60,8 +60,11 @@ test('the bilingual upgrade instructions direct original Mac users to the DMG', 
 });
 
 test('CI checks isolated release guide and candidate edits without running the full suite', () => {
-  const steps = parse(read('.github/workflows/ci.yml')).jobs.checks.steps;
-  const scope = steps.find((step: { id?: string }) => step.id === 'scope');
+  const { jobs } = parse(read('.github/workflows/ci.yml'));
+  assert.equal(jobs.scope.outputs.run_release, '${{ steps.scope.outputs.run_release }}');
+  assert.equal(jobs.core.needs, 'scope');
+  const steps = jobs.core.steps;
+  const scope = jobs.scope.steps.find((step: { id?: string }) => step.id === 'scope');
   const detect = scope.run.match(/detect_scope\(\) \{[\s\S]*?^\}/m)?.[0];
   assert.ok(detect);
   for (const path of ['desktop/README.md', 'docs/releasing-desktop.md', 'docs/release-notes/v0.1.1.md',
@@ -73,8 +76,8 @@ test('CI checks isolated release guide and candidate edits without running the f
   }
   assert.match(scope.run, /run_release=\$run_release.*GITHUB_OUTPUT/);
   const check = steps.find((step: { run?: string }) => step.run?.includes('tests/release-consistency.test.ts'));
-  assert.equal(check.if, "steps.scope.outputs.run_core == 'false' && steps.scope.outputs.run_release == 'true'");
+  assert.equal(check.if, "needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_release == 'true'");
   const install = steps.find((step: { id?: string }) => step.id === 'install');
-  assert.match(install.if, /steps.scope.outputs.run_release == 'true'/);
-  assert.match(install['continue-on-error'], /steps.scope.outputs.run_release == 'false'/);
+  assert.match(install.if, /needs.scope.outputs.run_release == 'true'/);
+  assert.match(install['continue-on-error'], /needs.scope.outputs.run_release == 'false'/);
 });

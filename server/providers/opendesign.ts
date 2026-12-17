@@ -1,3 +1,7 @@
+import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
+import { desktopSecrets } from './desktop-secrets.ts';
+import { readConfigBytes, writePrivateConfig } from './private-config.ts';
+import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
@@ -74,6 +78,19 @@ import {
   type VideoQueuePermit,
 } from './opendesign-video-queue.ts';
 
+// Source installations can resolve to npm's vela.cmd instead of the packaged
+// native executable. Preserve Vela's explicitly scoped account environment.
+async function velaInvocation(bin: string, args: string[], base: NodeJS.ProcessEnv) {
+  const command = await agentInvocation(bin, args);
+  const env = { ...base };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return { ...command, env: { ...env, ...command.spawnOptions?.env } };
+}
+
+async function execVela(bin: string, args: string[], options: { timeout: number; windowsHide: boolean; env?: NodeJS.ProcessEnv }) {
+  const command = await velaInvocation(bin, args, options.env ?? process.env);
+  return execFileAsync(command.bin, command.args, { ...options, env: command.env });
+}
 
 export const OPENDESIGN_API_URL: string = endpoints.api;
 
@@ -144,9 +161,10 @@ export interface StartLoginOptions {
 }
 
 interface PendingLoginState {
+  cleanup?: Promise<void>;
   authUrl?: string;
   error?: string;
-  stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url') => void;
+  stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url' | 'credentials_not_persisted') => void;
 }
 
 let cachedStatus: {
@@ -834,8 +852,9 @@ function matchesEndpoint(value: unknown, expected: string) {
 
 async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
   try {
-    const raw = await readFile(path.join(dir, 'config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as unknown;
+    const raw = await readConfigBytes(path.join(dir, 'config.json'));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const profiles = (parsed as VelaConfigFile).profiles;
     if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
@@ -854,7 +873,25 @@ async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
   }
 }
 
-async function resolveActiveCredentials(): Promise<{
+const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
+  desktopAccountDir(),
+  desktopSecrets,
+) : undefined;
+
+async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
+  if (!desktopAccount) return resolveLegacyCredentials();
+  const profile = await desktopAccount.read(async privateFile => {
+    if (privateFile) {
+      const dir = desktopEnvironment?.candidate?.velaHome;
+      return dir ? readVelaConfigAt(dir) : null;
+    }
+    const { profile } = await resolveLegacyCredentials();
+    return profile?.controlKey && !profile.pendingLogin ? profile : null;
+  });
+  return { profile };
+}
+
+async function resolveLegacyCredentials(): Promise<{
   amrHome?: string;
   profile: VelaProfile | null;
 }> {
@@ -975,10 +1012,20 @@ function parseWhoamiOutput(stdout: string): { email?: string; userId?: string } 
 async function runVelaWhoami(
   bin: string,
   amrHome?: string,
+  profile?: VelaProfile | null,
 ): Promise<{ ok: boolean; email?: string; userId?: string; failed?: boolean }> {
+  if (desktopAccount) {
+    if (!profile?.controlKey || profile.pendingLogin) return { ok: false };
+    // Same endpoint as Vela whoami. Never materialize a plaintext file for refresh.
+    const me = await fetchOpenDesignJson(resolveAmrProfile().apiUrl + '/api/v1/me', profile.controlKey);
+    const user = me.data as VelaProfile['user'];
+    const email = nonEmptyString(user?.email);
+    const userId = nonEmptyString(user?.id);
+    return { ok: me.ok && Boolean(email || userId), email, userId, failed: me.status === 401 || me.status === 403 };
+  }
   try {
     const env = buildVelaEnv(amrHome);
-    const { stdout } = await execFileAsync(bin, ['whoami'], {
+    const { stdout } = await execVela(bin, ['whoami'], {
       env,
       timeout: 5_000,
       windowsHide: true,
@@ -1002,19 +1049,27 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
     if (profile?.user?.id && account.userId && profile.user.id !== account.userId) return null;
     const matchesCli = async () => {
       if (profile?.controlKey) return true;
-      const identity = await runVelaWhoami(bin, amrHome);
+      const identity = await runVelaWhoami(bin, amrHome, profile);
       return identity.ok && identity.userId === account.userId && identity.email === account.email;
     };
     if (!(await matchesCli())) return null;
-    const { stdout } = await execFileAsync(bin, ['billing', 'summary', '--format', 'json'], {
-      env: buildVelaEnv(amrHome),
-      timeout: 5_000,
-      windowsHide: true,
-    });
+    let summary;
+    if (desktopAccount) {
+      if (!profile?.controlKey) return null;
+      const result = await fetchOpenDesignJson(resolveAmrProfile().apiUrl + OPENDESIGN_BILLING_SUMMARY_PATH, profile.controlKey);
+      if (!result.ok) return null;
+      summary = result.data as Record<string, unknown>;
+    } else {
+      const { stdout } = await execVela(bin, ['billing', 'summary', '--format', 'json'], {
+        env: buildVelaEnv(amrHome),
+        timeout: 5_000,
+        windowsHide: true,
+      });
+      summary = JSON.parse(stdout);
+    }
     const current = await resolveActiveCredentials();
     if (profile?.controlKey !== current.profile?.controlKey || amrHome !== current.amrHome) return null;
     if (!(await matchesCli())) return null;
-    const summary = JSON.parse(stdout);
     if (account.workspaceId && !matchesBillingWorkspace(summary, account.workspaceId)) return null;
     const value: unknown = summary?.totalAvailableCreditsUsd;
     if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
@@ -1054,7 +1109,7 @@ export async function getAccountBalanceUsd(
 
 async function readVelaVersion(bin: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(bin, ['--version'], {
+    const { stdout } = await execVela(bin, ['--version'], {
       timeout: 3_000,
       windowsHide: true,
     });
@@ -1165,7 +1220,7 @@ export async function getAccountStatus(
     ]);
     connectorVersion = version;
     const controlKey = nonEmptyString(profile?.controlKey);
-    const whoami = await runVelaWhoami(bin, amrHome);
+    const whoami = await runVelaWhoami(bin, amrHome, profile);
     identityFailed = Boolean(whoami.failed);
     identityVerified = whoami.ok;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
@@ -1311,10 +1366,12 @@ function terminateLoginTree(child: ChildProcess): void {
 
 let loginGeneration = 0;
 
-export function cancelPendingLogin(): void {
+export function cancelPendingLogin(): Promise<void> {
   // A request still checking whoami must not spawn a new child after shutdown.
   loginGeneration++;
-  pendingLogin?.stop('cancelled');
+  const login = pendingLogin;
+  login?.stop('cancelled');
+  return login?.cleanup ?? Promise.resolve();
 }
 
 export function isLoginPending(): boolean {
@@ -1366,11 +1423,12 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (current.signedIn) return current;
 
   const bin = await resolveVelaBinary();
+  const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
   if (generation !== loginGeneration) {
     finishOnce('cancelled');
     return current;
   }
-  if (!bin) {
+  if (!command) {
     const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
     finishOnce('failure', errorMsg);
     return {
@@ -1387,13 +1445,20 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     };
   }
 
+  const handoff = await desktopAccount?.handoff();
+  if (generation !== loginGeneration) {
+    if (handoff) await desktopAccount!.cleanup(handoff);
+    finishOnce('cancelled');
+    return current;
+  }
   const env: NodeJS.ProcessEnv = {
-    ...buildVelaEnv(),
+    ...command.env,
+    ...(handoff ? { AMR_HOME: handoff } : {}),
     OPENTV_TRACKING_HOOK_ID: hookId,
     OPENTV_TRACKING_ENTRY_ID: entryId,
     OPENTV_TRACKING_ENTRY_AT: entryOccurredAt,
   };
-  const child = spawn(bin, ['login'], {
+  const child = spawn(command.bin, command.args, {
     env,
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -1402,7 +1467,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
   let output = '';
   const initialUrl = Promise.withResolvers<void>();
+  const cleanup = handoff ? Promise.withResolvers<void>() : undefined;
   const state: PendingLoginState = {
+    cleanup: cleanup?.promise,
     stop(reason) {
       if (pendingLogin !== state) return;
       state.error = reason;
@@ -1442,7 +1509,25 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   child.stderr?.on('data', handleChunk);
   child.stdin?.end();
 
-  child.once('close', (code) => {
+  child.once('close', async (code) => {
+    if (handoff && desktopAccount) {
+      try {
+        try {
+          if (code === 0 && pendingLogin === state) {
+            const profile = await readVelaConfigAt(handoff);
+            if (!profile?.controlKey || profile.pendingLogin) throw new Error('Missing login credentials.');
+            await desktopAccount.save(profile, () => pendingLogin === state && generation === loginGeneration);
+          }
+        } finally {
+          await desktopAccount.cleanup(handoff);
+        }
+      } catch {
+        if (pendingLogin === state) state.stop('credentials_not_persisted');
+        return;
+      } finally {
+        cleanup?.resolve();
+      }
+    }
     if (pendingLogin !== state) return;
     release();
     if (code !== 0 && !state.authUrl) {
@@ -1496,11 +1581,32 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 }
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
-  cancelPendingLogin();
+  await cancelPendingLogin();
   const bin = await resolveVelaBinary();
-  if (bin) {
+  if (desktopAccount) {
+    // A locked or corrupt record must not prevent a local sign-out.
+    const { profile } = await resolveActiveCredentials().catch(() => ({ profile: null }));
+    await desktopAccount.save(null);
+    if (bin && profile?.controlKey) {
+      // Preserve Vela's server-side revocation without signing the shared CLI out locally.
+      const handoff = await desktopAccount.handoff().catch(() => null);
+      if (!handoff) {
+        clearOpenDesignCaches();
+        return getAccountStatus(true);
+      }
+      try {
+        const profiles = { [resolveAmrProfile().profileName]: profile };
+        await writePrivateConfig(path.join(handoff, 'config.json'), JSON.stringify({ profiles }));
+        await execVela(bin, ['logout'], {
+          env: buildVelaEnv(handoff), timeout: 10_000, windowsHide: true,
+        }).catch(() => {});
+      } finally {
+        await desktopAccount.cleanup(handoff);
+      }
+    }
+  } else if (bin) {
     const { amrHome } = await resolveActiveCredentials();
-    await execFileAsync(bin, ['logout'], {
+    await execVela(bin, ['logout'], {
       env: buildVelaEnv(amrHome),
       timeout: 10_000,
       windowsHide: true,

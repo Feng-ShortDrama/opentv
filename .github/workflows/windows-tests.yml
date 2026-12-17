@@ -33,11 +33,11 @@ jobs:
             desktop server shared packages/opentv mcp integrations/dsh \
             package.json package-lock.json scripts/local-h3 scripts/windows-signing \
             'scripts/*mcp.ts' 'scripts/test-*.mjs' tests/agents tests/agent-models tests/fixtures \
-            tests/opendesign-fixture.ts web/src/api/job-poll.ts web/src/api/transport.ts \
+            tests/helpers/browser.ts tests/opendesign-fixture.ts web/src/api/job-poll.ts web/src/api/transport.ts \
             web/src/store/preferences.ts web/src/utils/monetization.ts \
             'tests/agent-*.test.ts' 'tests/pi-*.test.ts' 'tests/project-*.test.ts' \
             'tests/media-*.test.ts' 'tests/ffmpeg-*.test.ts' tests/unit.test.ts \
-            tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts \
+            tests/desktop-credentials.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts tests/desktop-watchdog.test.ts \
             tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts \
             .github/workflows/pr-desktop-preview.yml .github/scripts/desktop-preview.ts \
             scripts/ci/preview-plane.ts tests/desktop-preview.test.ts \
@@ -96,11 +96,17 @@ jobs:
       - name: Desktop tool tests
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: npm --prefix desktop run test:tools
+      - name: Desktop startup tests
+        run: node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+      - name: Build desktop for startup and size budgets
+        run: npm --prefix desktop run build
+      - name: Check desktop startup and size budgets
+        run: node --experimental-strip-types desktop/scripts/check-budgets.mjs
       - name: Server paths, subprocesses, project storage and media
         if: ${{ !cancelled() && steps.media.outcome == 'success' }}
         run: >-
           node --experimental-strip-types --test --test-concurrency=4 --test-timeout=120000
-          tests/unit.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts
+          tests/unit.test.ts tests/desktop-credentials.test.ts tests/atomic-rename.test.ts tests/concurrent-node-write.test.ts tests/desktop-watchdog.test.ts
           tests/project-asset-index.test.ts tests/project-import.test.ts tests/project-share-bundle.test.ts
           tests/opend-7133-asset-processes.test.ts tests/opend-7136-media-recovery.test.ts
           tests/media-input-validation.test.ts tests/media-recovery.test.ts tests/ffmpeg-burn-subtitles.test.ts

@@ -78,8 +78,8 @@ export class Transaction {
   // Preserve unparseable peers verbatim during a targeted restore.
   invalid: Partial<Record<AgentId, unknown>> = {};
 
-  constructor(home: string) {
-    this.dir = stateDir(home);
+  constructor(home: string, directory = stateDir(home)) {
+    this.dir = directory;
     this.state = path.join(this.dir, 'state.json');
   }
 
@@ -135,10 +135,14 @@ export class Transaction {
     return bytes;
   }
 
+  // Other consumers can retain baselines referenced by their own install records.
+  protected async retainedSnapshots(): Promise<string[]> { return []; }
+
   // Only sweep engine snapshots after the referencing state is durable.
   async collect({ agents, pending }: Records) {
     const invalidRecords = JSON.stringify(this.invalid);
     const keep = new Set(pending?.map(i => i.snapshot));
+    for (const name of await this.retainedSnapshots()) keep.add(name);
     for (const agent of Object.values(agents)) {
       for (const file of agent.files) {
         if (file.baseline) keep.add(file.baseline);
