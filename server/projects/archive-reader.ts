@@ -65,7 +65,7 @@ export async function archiveEntries(zip: ZipFile) {
     // Old uploads could end in a dot. Allow it only on an asset leaf, keeping
     // the original path for references but rejecting Windows aliases in either order.
     const target = name.startsWith('assets/') && name.endsWith('.') ? name.slice(0, -1) : name;
-    if (files.has(target) || files.has(target + '.') || /[:\0]/.test(target) ||
+    if ((!loose && (files.has(target) || files.has(target + '.'))) || /[:\0]/.test(target) ||
         target.split('/').some(p => !p || /[. ]$/.test(p))) {
       throw new Error('Unsafe path in archive: ' + name);
     }

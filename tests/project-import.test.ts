@@ -382,6 +382,15 @@ test('a project folder imports beside loose files at the archive root', async t 
     await assert.rejects(fs.stat(path.join(copy.project.rootDir, name)), { code: 'ENOENT' });
   }
 
+  // A loose file may share a name with a project file in either entry order.
+  for (const order of [['我的 项目/README.md', 'README.md'], ['README.md', '我的 项目/README.md']]) {
+    const named = new JSZip();
+    named.file('我的 项目/project.json', JSON.stringify(project));
+    named.file('我的 项目/' + project.canvases[0].file, JSON.stringify(canvas));
+    for (const name of order) named.file(name, 'notes');
+    assert.equal((await importProjectZip(store, await named.generateAsync({ type: 'nodebuffer' }))).canvas.id, canvas.id);
+  }
+
   zip.file('README-from-user.txt:stream', 'invalid', { createFolders: false });
   await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), /Unsafe path/);
   zip.remove('README-from-user.txt:stream');
