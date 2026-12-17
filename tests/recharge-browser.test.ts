@@ -106,6 +106,20 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     const label = bonus.getBoundingClientRect();
     return label.left >= price.right && label.top >= price.top && label.bottom <= price.bottom;
   })), 'Keep each bonus to the right of its price');
+  // Exercise the real tooltip before scrolling to the form or switching locale.
+  // The shared popover intentionally closes on any scroll or resize.
+  const expiry = '.otv-icon-tooltip:popover-open';
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator('.tv-expiry').hover();
+  await page.waitForSelector(expiry, { visible: true });
+  assert.equal(await page.$eval(expiry, el => el.textContent), 'Paid funds never expire. Bonuses last 30 days.');
+  await page.mouse.move(0, 0);
+  await page.waitForSelector(expiry, { hidden: true });
+  await page.keyboard.press('Tab');
+  await page.focus('.tv-expiry');
+  await page.waitForSelector(expiry, { visible: true });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(expiry, { hidden: true });
   for (const width of [1540, 960]) {
     await page.setViewport({ width, height: 850 });
     assert.ok(await page.$eval('.tv-custom', form => {
@@ -132,21 +146,8 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   await page.keyboard.press('Escape');
   assert.equal(await page.$('.tv-title .tv-workspace'), null);
   assert.doesNotMatch(await page.$eval('.tv-pricing > p', el => el.textContent ?? ''), /永久有效|30 天/);
-  const expiry = '.otv-icon-tooltip:popover-open';
-  await page.waitForSelector(expiry, { hidden: true });
-  await page.$eval('.tv-expiry', async el => {
-    el.scrollIntoView({ block: 'center', behavior: 'instant' });
-    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  });
-  await page.hover('.tv-expiry');
-  await page.waitForSelector(expiry, { visible: true });
-  assert.match(await page.$eval(expiry, el => el.textContent ?? ''), /充值本金永久有效，赠金到账后 30 天内有效/);
-  await page.mouse.move(0, 0);
-  await page.waitForSelector(expiry, { hidden: true });
-  await page.keyboard.press('Tab');
-  await page.focus('.tv-expiry');
-  await page.waitForSelector(expiry, { visible: true });
-  await page.keyboard.press('Escape');
+  assert.equal(await page.$eval('.tv-expiry', el => el.getAttribute('data-icon-tooltip')),
+    '充值本金永久有效，赠金到账后 30 天内有效。');
   await (await page.$$('.tv-categories [role="tab"]'))[1].click();
   const videoPrices = await page.$$eval('.tv-rates tbody tr', rows =>
     rows.map(row => row.querySelector('td:last-child')?.textContent));
