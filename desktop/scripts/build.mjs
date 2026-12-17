@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { endpoints } from '../src/sentry.ts';
 import { collectSymbols } from './symbols.mjs';
 import { generateLicenses } from './licenses.mjs';
+import { buildWindowsTools } from './windows-tools.mjs';
 import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
@@ -193,6 +194,7 @@ await copyFile(vela, target);
 await chmod(target, 0o755);
 
 await stageMacLocalizations();
+if (process.platform === 'win32') buildWindowsTools('.stage');
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
 
 const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');

@@ -12,6 +12,13 @@ async function checkServer(check, limits) {
   const { execFileSync } = await import('node:child_process');
   const { writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
+  if (process.platform === 'win32') {
+    // Exercise the packaged OpenTV.exe Node-API host with no build tools on PATH.
+    const binding = { exports: {} };
+    process.dlopen(binding, join(process.cwd(), 'app-server', 'desktop-tools.dll'));
+    strictEqual(binding.exports.jobBound, true);
+    strictEqual(typeof binding.exports.registryPath(), 'string');
+  }
   const { startServer } = await import(process.argv[1]);
   const server = await startServer({
     host: '127.0.0.1', port: 0, writeRuntimeState: false, projectsDir: join(process.cwd(), 'projects'),

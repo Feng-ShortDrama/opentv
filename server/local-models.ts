@@ -492,7 +492,7 @@ const localVlmState: {
 
 function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawnManaged(cmd, args, { ...mlxChildOptions(), stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawnManaged(cmd, args, { ...mlxChildOptions(), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(async () => {
@@ -778,7 +778,7 @@ async function launchVlm(signal: AbortSignal, onLaunch: (proc: ChildProcess) => 
     ],
     {
       ...mlxChildOptions(undefined, { HF_HUB_OFFLINE: '1', PYTHONUNBUFFERED: '1' }),
-      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     },
   );
   localVlmState.proc = proc;

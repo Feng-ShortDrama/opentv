@@ -150,6 +150,13 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
     type: 'INTEGRITY', id: 'ELECTRONASAR', lang: 1033, codepage: 0,
     bin: Buffer.from(JSON.stringify([{ file: 'resources\\app.asar', alg: 'SHA256', value: hash }])),
   });
+  const manifest = '<assembly><asmv3:application xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">' +
+    '<asmv3:windowsSettings><dpiAware>true/pm</dpiAware></asmv3:windowsSettings></asmv3:application>' +
+    '<trustInfo><requestedExecutionLevel level="asInvoker"/></trustInfo></assembly>';
+  resource.entries.push(
+    { type: 24, id: 1, lang: 1033, codepage: 0, bin: Buffer.from(manifest) },
+    { type: 10, id: 1, lang: 1033, codepage: 0, bin: Buffer.from(sentinel) },
+  );
   resource.outputResource(exe);
   await writeFile(binary, Buffer.from(exe.generate()));
   await security.checkIntegrity(mac, true);
@@ -167,6 +174,14 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   }
   await savePlistFile(plist, { ...metadata, NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } });
   await assert.rejects(security.checkIntegrity(mac, true));
+  for (let pass = 0; pass < 2; pass++) {
+    await security.harden(binary, 'win32');
+    const resources = NtExecutableResource.from(NtExecutable.from(await readFile(binary)));
+    const xml = Buffer.from(resources.entries.find(entry => entry.type === 24).bin).toString();
+    const setting = '<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>';
+    assert.ok(xml.includes(setting));
+    assert.equal(xml.replace(setting, ''), manifest);
+  }
   await security.checkIntegrity(binary, false);
   await writeFile(join(input, 'main.js'), 'modified-content');
   await createPackage(input, archive);

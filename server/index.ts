@@ -1,5 +1,6 @@
 import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
+import { prepareDesktopEnvironment } from './desktop-tools.ts';
 import { GenerationTrace } from './generation-tracking.ts';
 import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
@@ -3879,9 +3880,7 @@ export async function createServer(
   };
 }
 
-export async function startServer(
-  options: ServerOptions = {},
-): Promise<OpenTvServerHandle> {
+export async function startServer(options: ServerOptions = {}): Promise<OpenTvServerHandle> {
   const handle = await createServer({
     ...options,
     writeRuntimeState: options.writeRuntimeState ?? true,
@@ -3892,10 +3891,11 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
+  const desktop = prepareDesktopEnvironment(process.env);
   const initialProxy = installDesktopNetwork(process);
   monitorDesktopFaults();
   const starting = startServer({ initialProxy });
-  const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'
+  const desktopShutdown = desktop
     ? watchDesktopParent(async () => (await starting).close(), () => {
       void starting.then(handle => handle.watcher.refresh(), () => {});
     }) : undefined;
