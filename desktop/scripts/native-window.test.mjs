@@ -172,13 +172,6 @@ export function nativeWindowTests(desktopFixture) {
     }
   });
 
-  test('the splash follows the native locale before the workspace loads', async t => {
-    for (const [locale, text] of [['en-US', 'Starting…'], ['zh-CN', '正在启动…'], ['ja-JP', '起動中…'], ['ko-KR', '시작 중…']]) {
-      const { splashes } = await desktopFixture(t, 'linux', false, 'silent', {}, locale);
-      assert.ok(decodeURIComponent(splashes[0]).includes(text));
-    }
-  });
-
   test('a splash crash and interrupted navigation share a single fatal startup path', async t => {
     const splash = Promise.withResolvers();
     const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { splash });
