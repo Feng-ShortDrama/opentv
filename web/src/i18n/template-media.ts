@@ -54,7 +54,7 @@ export function templateMediaMessage(raw: string, locale: Locale) {
   }
   if (/cannot\s+delete\s+built-in\s+workflow\s+template/i.test(raw)) return messages[locale].builtIn;
   if (/template\s+name\s+is\s+required/i.test(raw)) return messages[locale].name;
-  if (/^This archive contains \d+ project folders/.test(raw)) return messages[locale].archive;
+  if (/^Invalid archive: contains \d+ project folders/.test(raw)) return messages[locale].archive;
   if (locale === 'zh-CN') {
     for (const [pattern, text] of zhFallbacks) if (pattern.test(raw)) return text;
   }

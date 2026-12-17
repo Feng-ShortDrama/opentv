@@ -9,6 +9,7 @@ import JSZip from 'jszip';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
 import { createServer } from './fixtures/server.ts';
+import { classifyDiagnosticError } from '../server/diagnostics.ts';
 import type { AssetRef, CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
 async function fixture(t: TestContext) {
@@ -293,6 +294,23 @@ test('hand-packed Windows bundles skip Explorer metadata and unrelated files', a
   }
 });
 
+test('a ZIP with several project folders is a 400 validation error on synchronous import', async t => {
+  const { app, store } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Two folders' });
+  const zip = new JSZip();
+  for (const folder of ['first', 'second']) {
+    zip.file(folder + '/project.json', JSON.stringify(project));
+    zip.file(folder + '/' + project.canvases[0].file, JSON.stringify(canvas));
+  }
+  const response = await app.request('/api/projects/import?wait=1', {
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: await zip.generateAsync({ type: 'arraybuffer' }),
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, 'Invalid archive: contains 2 project folders. Import one project at a time.');
+  assert.equal(classifyDiagnosticError('Invalid archive: contains 2 project folders. Import one project at a time.').category,
+    'validation_error');
+});
+
 test('official example directories import with their canvases and media', async t => {
   const { store } = await fixture(t);
   for (const name of ['short-drama-neon-rain', 'comic-drama-cyber-changan']) {
@@ -406,5 +424,5 @@ test('a project folder imports beside loose files at the archive root', async t 
   // match unrelated error rules in the UI.
   for (let i = 0; i < 50; i++) zip.file(`Timeout ${'x'.repeat(200)} ${i}/project.json`, JSON.stringify(project));
   await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })),
-    { message: 'This archive contains 52 project folders. Import one project at a time.' });
+    { message: 'Invalid archive: contains 52 project folders. Import one project at a time.' });
 });

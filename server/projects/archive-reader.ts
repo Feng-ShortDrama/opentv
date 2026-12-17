@@ -82,7 +82,8 @@ function projectPrefix(entries: Entry[]) {
     .map(e => e.fileName.slice(0, -'project.json'.length)))];
   if (folders.length > 1) {
     // Folder names stay out: they are unbounded and could match other UI error rules.
-    throw new Error(`This archive contains ${folders.length} project folders. Import one project at a time.`);
+    // "Invalid" keeps it a 400 validation error; the UI catalog explains it.
+    throw new Error(`Invalid archive: contains ${folders.length} project folders. Import one project at a time.`);
   }
   return folders[0] ?? entries[0].fileName.split('/')[0] + '/';
 }
