@@ -45,7 +45,6 @@ import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
-  AgentPermissionMode,
   AgentTurnFeedback,
   AspectRatio,
   AssetCategory,
@@ -78,6 +77,7 @@ import {
 import { confirmRun, reviewRun } from './workflows/run-review.ts';
 import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
+import type { CreateSessionInput, UpdateAgentSessionPatch } from '../shared/agent-session-utils.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
@@ -2987,16 +2987,7 @@ export async function createServer(
   });
 
   api.post('/projects/:id/agent/sessions', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      id?: string;
-      title?: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: 'auto' | 'plan' | 'canvas-only';
-      permissionMode?: AgentPermissionMode;
-      canvasId?: string;
-    };
+    const body = (await c.req.json().catch(() => ({}))) as CreateSessionInput;
     const session = await agentRuntime.createSession(c.req.param('id'), body);
     return c.json({ session }, 201);
   });
@@ -3013,15 +3004,7 @@ export async function createServer(
   });
 
   api.patch('/projects/:id/agent/sessions/:sid', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      title?: string;
-      pinned?: boolean;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: 'auto' | 'plan' | 'canvas-only';
-      permissionMode?: AgentPermissionMode;
-    };
+    const body = (await c.req.json().catch(() => ({}))) as UpdateAgentSessionPatch;
     const session = await agentRuntime.updateSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -3031,6 +3014,13 @@ export async function createServer(
       return c.json({ error: 'Session not found' }, 404);
     }
     return c.json({ session });
+  });
+
+  api.post('/projects/:id/agent/sessions/:sid/read', async (c) => {
+    const body = await c.req.json<{ turnId?: unknown }>();
+    if (typeof body?.turnId !== 'string' || !body.turnId) return c.json({ error: 'Invalid turn' }, 400);
+    const ok = await agentRuntime.markSessionRead(c.req.param('id'), c.req.param('sid'), body.turnId);
+    return c.json({ ok });
   });
 
   api.delete('/projects/:id/agent/sessions/:sid', async (c) => {

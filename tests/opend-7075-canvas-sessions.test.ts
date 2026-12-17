@@ -63,6 +63,40 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
     }
   });
 
+  it('OPEND-7536: read results survive a restart without reordering sessions or hiding a newer turn', async t => {
+    const root = await makeTempDir('opentv-read-');
+    const start = () => createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+    });
+    let server = await start();
+    t.after(() => server.close());
+    const { project } = await server.store.createProject({ name: 'Read cursor' });
+    const session = await server.agentRuntime.createSession(project.id, { agentId: 'codex' });
+    session.messages = [
+      { id: 'question', role: 'user', content: 'Hello', createdAt: session.createdAt },
+      { id: 'answer', role: 'assistant', content: 'Hi', createdAt: session.createdAt },
+    ];
+    session.lastTurnId = 'answer';
+    await server.agentRuntime.saveSession(session);
+    const summary = async () => (await server.agentRuntime.listAllTaskSummaries())[0];
+    assert.equal((await summary()).lastTurnId, 'answer');
+    const mark = (turn: string) => server.agentRuntime.markSessionRead(project.id, session.id, turn);
+    assert.equal(await mark('answer'), true);
+    await server.close();
+    server = await start();
+    const saved = await summary();
+    assert.equal(saved.readTurnId, 'answer');
+    assert.equal(saved.updatedAt, session.updatedAt);
+    session.messages.push({ id: 'next', role: 'user', content: 'Next', createdAt: session.createdAt });
+    await server.agentRuntime.saveSession(session);
+    assert.equal((await summary()).lastTurnId, 'next');
+    assert.equal((await summary()).readTurnId, undefined);
+    assert.equal(await mark('next'), true);
+    assert.equal(await mark('answer'), false);
+    assert.equal((await summary()).readTurnId, 'next');
+  });
+
   it('shared SSOT helpers strictly isolate canvas sessions and confine legacy unbound sessions to canvas-1', () => {
     const canvasesWithC1 = [{ id: 'canvas-1' }, { id: 'canvas-2-aaaa' }];
     const canvasesWithoutC1 = [{ id: 'canvas-2-aaaa' }, { id: 'canvas-3-bbbb' }];
@@ -652,6 +686,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       );
       await page.click('.otv-composer-settings-btn');
 
+      assert.equal(await page.$('.otv-unread-badge'), null);
       // 3. Emit an async SSE turn completion for Canvas 1 while viewing Canvas 2 -> MUST NOT leak into Canvas 2
       const updatedC1 = (await handle.agentRuntime.getSession(project.id, c1Session.id))!;
       const asyncMsgId = 'msg-c1-async-receipt';
@@ -685,8 +720,9 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         payload: { session: updatedC1 },
       });
 
-      // Give SSE a moment to arrive and process
-      await new Promise((r) => setTimeout(r, 400));
+      // OPEND-7536: only the background result should be unread, with a labeled count.
+      await page.waitForSelector('.otv-unread-badge', { timeout: 5_000 });
+      assert.equal(await page.$eval('.otv-unread-badge', badge => badge.textContent), '1 条未读');
       const c2AfterSse = await page.$eval('[data-testid="agent-panel"]', (el) => el.textContent || '');
       assert.ok(
         Boolean(await page.$('[data-testid="agent-empty-state"]')),

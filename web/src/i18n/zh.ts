@@ -8,6 +8,10 @@ export const zh = {
   exportTask: zhExportTask,
   editorSave: zhEditorSave,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
+  agentStatus: {
+    step: '逐步确认', auto: '自动放行', change: '点击切换确认策略',
+    unread: (count: number) => `${count} 条未读`,
+  },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',

@@ -14,8 +14,7 @@ import type {
   AgentPermissionMode,
   AgentSessionState,
   AgentToolEvent,
-  AgentTurnActivity,
-  AgentTurnFeedback,
+  AgentTurnActivity, AgentTurnFeedback,
   AgentUsage,
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
@@ -980,6 +979,7 @@ export interface AgentSession {
   lastTurnDurationMs?: number;
   lastTurnUsage?: AgentUsage;
   lastTurnId?: string;
+  readTurnId?: string;
   error?: string;
   errorCode?: AgentErrorCode;
   billing?: LinkBilling;

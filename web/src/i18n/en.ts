@@ -8,6 +8,10 @@ export const en = {
   exportTask: enExportTask,
   editorSave: enEditorSave,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
+  agentStatus: {
+    step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
+    unread: (count: number) => `${count} unread`,
+  },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
