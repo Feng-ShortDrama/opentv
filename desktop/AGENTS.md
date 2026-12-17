@@ -33,7 +33,10 @@ or build installers.
   export or installer checks, with `await import()` at the point of use.
 - Measure both builds when the change reaches the main process or sidecar:
   run the build and `check-budgets.mjs` above once as is and once with
-  `OPENTV_API_ENV=test`. Report both `mainStartup` values in the PR.
+  `OPENTV_API_ENV=test`. Test builds also require `OPENTV_TEST_ENDPOINTS`; use
+  the `.example.invalid` placeholders from
+  [README.md](README.md#api-environment) for a local measurement. Report both
+  `mainStartup` values in the PR.
 - A budget increase needs the new baseline in `desktop/README.md` and a reason
   in the PR. Do not raise a limit to make a change fit.
 - Bundle checks do not prove the app starts. When the main process, preload,

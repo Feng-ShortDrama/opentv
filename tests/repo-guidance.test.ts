@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
+import { parse } from 'yaml';
 
 const root = join(import.meta.dirname, '..');
 const read = (file: string) => readFileSync(join(root, file), 'utf8');
@@ -57,22 +58,57 @@ test('agent instruction references resolve with the harness checker', () => {
   }
 });
 
+type Step = { id?: string; name?: string; if?: string; run?: string; env?: Record<string, string>; 'continue-on-error'?: unknown };
+const ci = () => parse(read('.github/workflows/ci.yml')) as {
+  jobs: Record<string, { outputs?: Record<string, string>; steps: Step[] }>;
+};
+
 test('CI lints workflows with a pinned, checksum-verified actionlint gate', () => {
-  const ci = read('.github/workflows/ci.yml');
-  const step = ci.split('\n      - name: ').find(block => block.startsWith('Lint GitHub workflows'));
-  assert.ok(step, 'ci.yml has a "Lint GitHub workflows" step');
-  assert.match(step, /id: actionlint\n/);
-  assert.match(step, /continue-on-error: true/);
-  assert.match(step, /ACTIONLINT_VERSION: '\d+\.\d+\.\d+'/);
-  assert.match(step, /ACTIONLINT_SHA256: '[0-9a-f]{64}'/);
-  assert.match(step, /sha256sum -c -/);
-  assert.match(step, /actionlint" -color/);
-  const gate = ci.split('- name: Fail on gate errors')[1] ?? '';
-  assert.match(gate, /ACTIONLINT: \$\{\{ steps\.actionlint\.outcome \}\}/);
-  assert.match(gate, /for gate in [^\n]*\bACTIONLINT\b/);
-  const config = read('.github/actionlint.yaml');
-  const version = /ACTIONLINT_VERSION: '([\d.]+)'/.exec(step)?.[1];
-  assert.ok(version && config.includes(`actionlint ${version}`), 'actionlint.yaml names the pinned version');
+  const steps = ci().jobs.core.steps;
+  const step = steps.find(item => item.id === 'actionlint');
+  assert.ok(step?.run && step.env, 'ci.yml core job has an actionlint step');
+  assert.equal(step.name, 'Lint GitHub workflows');
+  assert.equal(step['continue-on-error'], true);
+  assert.match(step.env.ACTIONLINT_VERSION, /^\d+\.\d+\.\d+$/);
+  assert.match(step.env.ACTIONLINT_SHA256, /^[0-9a-f]{64}$/);
+  assert.match(step.run, /curl -sSfL --retry 3 /);
+  assert.match(step.run, /sha256sum -c -/);
+  assert.match(step.run, /"\$install_dir\/actionlint" -color/);
+  assert.ok(existsSync(join(root, '.github/actionlint.yaml')));
+  const gate = steps.find(item => item.name === 'Fail on gate errors');
+  assert.equal(gate?.env?.ACTIONLINT, '${{ steps.actionlint.outcome }}');
+  assert.match(gate?.run ?? '', /for gate in [^\r\n]*\bACTIONLINT\b/);
+});
+
+test('CI checks agent guide edits on docs-only pull requests', () => {
+  const { jobs } = ci();
+  assert.equal(jobs.scope.outputs?.run_guidance, '${{ steps.scope.outputs.run_guidance }}');
+  const scope = jobs.scope.steps.find(step => step.id === 'scope');
+  const detect = scope?.run?.match(/detect_scope\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(detect, 'detect_scope is defined');
+  const plan = (file: string) => spawnSync('bash', ['-eu', '-c',
+    detect + '\ndetect_scope "$1"\necho "$run_core $run_guidance"', 'scope', file], { encoding: 'utf8' }).stdout.trim();
+  for (const file of ['AGENTS.md', 'CLAUDE.md', 'REVIEW.md', 'desktop/AGENTS.md', 'server/CLAUDE.md', 'web/AGENTS.md']) {
+    assert.equal(plan(file), 'false true', file);
+  }
+  assert.equal(plan('docs/TRACKING.md'), 'false false');
+  assert.equal(plan('README.md'), 'false false');
+  assert.match(scope?.run ?? '', /"run_guidance=\$run_guidance"[^\r\n]*>> "\$GITHUB_OUTPUT"/);
+  const steps = jobs.core.steps;
+  const check = steps.find(step => step.run?.includes('tests/repo-guidance.test.ts'));
+  assert.equal(check?.if, "needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_guidance == 'true'");
+  const install = steps.find(step => step.id === 'install');
+  assert.match(install?.if ?? '', /needs\.scope\.outputs\.run_guidance == 'true'/);
+  // A failed install must fail the required check (#514).
+  assert.equal(install?.['continue-on-error'], undefined);
+  const cache = steps.find(step => step.id === 'npm_cache');
+  assert.match(cache?.if ?? '', /needs\.scope\.outputs\.run_guidance == 'true'/);
+});
+
+test('desktop guide gives a test build command that can run', () => {
+  const guide = read('desktop/AGENTS.md');
+  assert.match(guide, /OPENTV_API_ENV=test[\s\S]{0,200}OPENTV_TEST_ENDPOINTS/);
+  assert.match(guide, /README\.md#api-environment/);
 });
 
 function git(cwd: string, ...args: string[]) {
@@ -124,4 +160,33 @@ test('pre-commit quick check blocks staged conflict markers and broken JSON only
   result = precommit(repo);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /leftover conflict marker/);
+});
+
+test('pre-commit quick check lints the staged workflow blob, not the working tree', { skip: process.platform === 'win32' }, t => {
+  const repo = mkdtempSync(join(tmpdir(), 'opentv precommit 工作流 '));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  git(repo, 'init', '-q');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(repo, 'config', 'user.name', 'Test');
+  const bin = join(repo, 'bin');
+  mkdirSync(bin);
+  // A stand-in actionlint that fails when stdin carries the marker.
+  writeFileSync(join(bin, 'actionlint'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$ACTIONLINT_LOG"\nif grep -q STAGED_BAD; then echo "$4: bad"; exit 1; fi\n');
+  chmodSync(join(bin, 'actionlint'), 0o755);
+  const log = join(repo, 'actionlint.log');
+  // A fixed PATH keeps the stand-in first; git lives in one of these on CI and macOS.
+  const env = { PATH: [bin, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter), ACTIONLINT_LOG: log };
+  const workflow = join(repo, '.github/workflows/ci.yml');
+  mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+  writeFileSync(workflow, 'name: STAGED_BAD\n');
+  git(repo, 'add', '.github');
+  writeFileSync(workflow, 'name: fixed in the working tree only\n');
+  const run = () => spawnSync(process.execPath, [join(root, 'scripts/precommit.mjs')], { cwd: repo, encoding: 'utf8', env });
+  let result = run();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /actionlint failed/);
+  assert.match(readFileSync(log, 'utf8'), /-stdin-filename \.github\/workflows\/ci\.yml -/);
+  git(repo, 'add', '.github');
+  result = run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

@@ -28,7 +28,7 @@ Run the narrowest checks that cover the change, then the matching CI job's set.
 need their own `npm --prefix <dir> ci`.
 
 ```bash
-node scripts/precommit.mjs                 # < 5 s: staged JSON, conflict markers, harness quick verify
+node scripts/precommit.mjs                 # about 3 s: staged JSON, conflict markers, harness quick verify
 npm run verify                             # harness: changed-file lint, size and suppression ratchets
 npm run typecheck                          # server and web
 npm run lint:ui && npm run lint:icons      # UI changes
@@ -41,9 +41,11 @@ npm --prefix desktop run typecheck && npm --prefix desktop run test:tools   # de
 npm --prefix packages/opentv run build     # web/ or shared/ changes that reach the mounted product
 ```
 
-The pre-commit check is opt-in: `git config core.hooksPath .githooks`. It reads
-the staged blobs, runs `od-harness verify --quick`, checks agent guides when they
-change and runs `actionlint` on staged workflows if it is on `PATH`. CI also runs
+The pre-commit check is opt-in: `git config core.hooksPath .githooks`. It checks
+the staged blobs for whitespace errors, conflict markers and JSON syntax, and
+passes staged workflows to `actionlint` if it is on `PATH`. `od-harness verify
+--quick`, and `od-harness agents docs` when agent guides change, read the working
+tree, so stage everything before relying on them. CI also runs
 a pinned `actionlint` on every workflow, configured by `.github/actionlint.yaml`.
 
 Use offline fixtures and synthetic data in tests. Never call paid cloud APIs,

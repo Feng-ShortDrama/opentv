@@ -60,10 +60,14 @@ if (existsSync(harnessPackage) && existsSync(join(root, '.harness/config.json'))
 }
 
 const workflows = staged.filter(name => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(name));
-if (workflows.length) {
-  const lint = run('actionlint', ['-shellcheck=', '-pyflakes=', ...workflows]);
-  if (lint.error) notes.push('actionlint is not on PATH; CI lints workflows.');
-  else if (lint.status !== 0) failures.push(`actionlint failed:\n${lint.stdout}${lint.stderr}`.trim());
+for (const file of workflows) {
+  // Feed the staged blob so a working-tree fix cannot hide a staged error.
+  const lint = run('actionlint', ['-shellcheck=', '-pyflakes=', '-stdin-filename', file, '-'], { input: gitOutput('show', `:${file}`) });
+  if (lint.error) {
+    notes.push('actionlint is not on PATH; CI lints workflows.');
+    break;
+  }
+  if (lint.status !== 0) failures.push(`actionlint failed:\n${lint.stdout}${lint.stderr}`.trim());
 }
 
 const seconds = ((Date.now() - started) / 1000).toFixed(1);
