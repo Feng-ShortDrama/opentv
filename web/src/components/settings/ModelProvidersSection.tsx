@@ -294,7 +294,7 @@ export function ModelProvidersSection() {
       }
       const synced = isZh ? '模型目录已刷新' : 'Model catalog synced';
       if (action === 'sync' && !preview) {
-        const refreshed = await refreshModels({ refresh: true });
+        const refreshed = await refreshModels({ refresh: true, manual: id });
         if (requestId.current !== current) return;
         const state = useAppStore.getState();
         const warning = state.modelWarnings.find(item => item.providerId === id);

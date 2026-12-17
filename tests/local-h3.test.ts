@@ -5,6 +5,8 @@ import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../server/p
 import { downloadH3Artifact } from '../server/providers/h3-download.ts';
 import { checkAuthenticode, freeVideo, verifyFreeVideo } from '../server/providers/h3-freevideo.ts';
 import { prepareWeights } from '../server/providers/h3-weights.ts';
+import { prepareH3NcnnWeights } from '../server/providers/h3-ncnn-install.ts';
+import h3NcnnManifest from '../scripts/local-h3/h3-ncnn.json' with { type: 'json' };
 import { bundledH3, verifyBundledH3 } from '../server/providers/h3-runtime.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import manifest from '../scripts/local-h3/fl2va.json' with { type: 'json' };
@@ -25,9 +27,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { LocalH3DoctorReport, ProviderConfig } from '../shared/types.ts';
 import {
+  buildH3NcnnArgs,
   clearLocalH3DoctorCache,
+  computeH3NcnnDimensions,
   detectLocalVideoEngine,
   generateLocalVideo,
+  hasH3NcnnWeights,
   listLocalVideoModels,
   runLocalH3Doctor,
   verifyLocalH3Engine,
@@ -638,12 +643,12 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.ok(['nvidia', 'apple', 'amd', 'intel', 'unknown'].includes(report.hardware.gpuVendor));
     assert.equal(typeof report.hardware.appleSilicon, 'boolean');
 
-    assert.ok(Array.isArray(report.services) && report.services.length === 4);
+    assert.ok(Array.isArray(report.services) && report.services.length === 5);
     const engines = report.services.map((s) => s.engine).sort();
-    assert.deepEqual(engines, ['comfyui', 'freevideo', 'h3c', 'sglang']);
+    assert.deepEqual(engines, ['comfyui', 'freevideo', 'h3-ncnn', 'h3c', 'sglang']);
 
     assert.ok(
-      ['freevideo', 'comfyui', 'sglang', 'h3c', 'cloud-fallback'].includes(report.recommendedEngine),
+      ['freevideo', 'comfyui', 'sglang', 'h3c', 'h3-ncnn', 'cloud-fallback'].includes(report.recommendedEngine),
     );
     assert.ok(
       typeof report.recommendationCode === 'string' && report.recommendationCode.length > 0,
@@ -659,7 +664,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     clearLocalH3DoctorCache();
     const viaModule = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     assert.equal(viaModule.hardware.platform, report.hardware.platform);
-    assert.equal(viaModule.services.length, 4);
+    assert.equal(viaModule.services.length, 5);
   });
 
   it('doctor-h3.mjs does not report h3c as running while transformer shards are still downloading', async () => {
@@ -1174,5 +1179,184 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     }
     await writeFile(path.join(install, 'verified-fl2va.json'), '{}');
     assert.equal((await testLocalVideoConnection(provider)).ok, false, 'a stale receipt must not enable legacy fallback');
+  });
+
+  it('detects, recommends, validates, and generates video via h3-ncnn-vulkan CLI (low-VRAM BF16 Vulkan)', {
+    skip: process.platform === 'win32',
+  }, async () => {
+    // 1. Engine detection & dimension / CLI arg builders
+    assert.equal(detectLocalVideoEngine({ baseUrl: 'h3ncnn:///tmp/models/h3' }), 'h3-ncnn');
+    assert.equal(detectLocalVideoEngine({ notes: 'engine=h3-ncnn; h3ncnnBin=/usr/local/bin/h3-ncnn-vulkan' }), 'h3-ncnn');
+    assert.deepEqual(computeH3NcnnDimensions('16:9', '480p'), { width: 864, height: 480 });
+    assert.deepEqual(computeH3NcnnDimensions('9:16', '480p'), { width: 480, height: 864 });
+    assert.deepEqual(computeH3NcnnDimensions('16:9', '360p'), { width: 640, height: 352 });
+    assert.deepEqual(computeH3NcnnDimensions('16:9', '720p'), { width: 1312, height: 736 });
+
+    const fl2vaArgs = buildH3NcnnArgs({
+      modelDir: '/models/h3',
+      workflow: 'fl2va',
+      prompt: 'rainy street',
+      width: 832,
+      height: 480,
+      frames: 124,
+      outputPath: '/tmp/out.webm',
+      firstImagePath: '/tmp/first.png',
+      lastImagePath: '/tmp/last.png',
+      loras: ['/models/pi_h3_4step.safetensors'],
+      roughMode: 2,
+      steps: 4,
+      ramBudgetMib: 4096,
+      vramBudgetMib: 6144,
+    });
+    assert.ok(fl2vaArgs.includes('-t') && fl2vaArgs[fl2vaArgs.indexOf('-t') + 1] === 'fl2va');
+    assert.ok(fl2vaArgs.includes('-i') && fl2vaArgs[fl2vaArgs.indexOf('-i') + 1] === '/tmp/first.png');
+    assert.ok(fl2vaArgs.includes('--last-image') && fl2vaArgs[fl2vaArgs.indexOf('--last-image') + 1] === '/tmp/last.png');
+    assert.ok(fl2vaArgs.includes('--lora') && fl2vaArgs[fl2vaArgs.indexOf('--lora') + 1] === '/models/pi_h3_4step.safetensors');
+    assert.ok(fl2vaArgs.includes('--rough-mode') && fl2vaArgs[fl2vaArgs.indexOf('--rough-mode') + 1] === '2');
+    assert.ok(fl2vaArgs.includes('-l') && fl2vaArgs[fl2vaArgs.indexOf('-l') + 1] === '4');
+    assert.ok(fl2vaArgs.includes('--ram-budget') && fl2vaArgs[fl2vaArgs.indexOf('--ram-budget') + 1] === '4096');
+    assert.ok(fl2vaArgs.includes('--vram-budget') && fl2vaArgs[fl2vaArgs.indexOf('--vram-budget') + 1] === '6144');
+
+    // 2. Mock h3-ncnn-vulkan binary + model folder fixture
+    const dir = await makeTempDir('h3-ncnn-mock-');
+    const mockBin = path.join(dir, 'h3-ncnn', 'h3-ncnn-vulkan');
+    const mockModelDir = path.join(dir, 'models', 'h3-ncnn', 'h3');
+    await mkdir(path.dirname(mockBin), { recursive: true });
+    for (const rel of [
+      'processor/vocab.txt',
+      'vae/decoder.ncnn.param',
+      'vae/decoder.ncnn.bin',
+      'audio_vae/decoder.ncnn.param',
+      'audio_vae/decoder.ncnn.bin',
+      'transformer/fl2va/transformer-core.ncnn.param',
+      'transformer/fl2va/transformer-core.ncnn.bin',
+    ]) {
+      const full = path.join(mockModelDir, rel);
+      await mkdir(path.dirname(full), { recursive: true });
+      await writeFile(full, 'fixture');
+    }
+    assert.equal(hasH3NcnnWeights(mockModelDir), true);
+
+    const SYNTHETIC_WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
+    await writeFile(
+      mockBin,
+      [
+        '#!/usr/bin/env node',
+        'import { writeFileSync } from "node:fs";',
+        'const args = process.argv.slice(2);',
+        'if (args.includes("-h")) { console.error("Usage: h3-ncnn-vulkan [options]"); process.exit(0); }',
+        'const outIdx = args.indexOf("-o");',
+        'const sizeVal = args[args.indexOf("-s") + 1] || "";',
+        'const [w, h] = sizeVal.split(",").map(Number);',
+        'if (!Number.isFinite(w) || !Number.isFinite(h) || w % 32 !== 0 || h % 32 !== 0) process.exit(4);',
+        'if (!process.env.H3_WEIGHT_TMPDIR) process.exit(5);',
+        'if (outIdx < 0 || !args[outIdx + 1]) process.exit(2);',
+        `writeFileSync(args[outIdx + 1], Buffer.from(${JSON.stringify([...SYNTHETIC_WEBM])}));`,
+        'console.error("[mvk-info] noisy startup line");',
+        'console.error("dit step 1/4");',
+      ].join('\n'),
+      'utf8',
+    );
+    await chmod(mockBin, 0o755);
+
+    const provider: ProviderConfig = {
+      id: 'local-minimax-h3',
+      kind: 'local-video',
+      name: 'Local MiniMax H3 (Vulkan)',
+      enabled: true,
+      baseUrl: `h3ncnn://${mockModelDir}`,
+      notes: `engine=h3-ncnn; h3ncnnBin=${mockBin}; h3ncnnModelDir=${mockModelDir}; h3ncnnRoughMode=2; h3ncnnSteps=4`,
+    };
+
+    const models = listLocalVideoModels(provider);
+    assert.equal(models[0].defaultParams?.resolution, '480p');
+    assert.ok(models[0].description?.includes('h3-ncnn-vulkan'));
+
+    const connRes = await testLocalVideoConnection(provider);
+    assert.equal(connRes.ok, true);
+    assert.equal(connRes.modelCount, 3);
+
+    const progressLines: string[] = [];
+    const genRes = await generateLocalVideo({
+      baseUrl: provider.baseUrl,
+      notes: provider.notes,
+      model: 'local/minimax-h3-fl2va',
+      prompt: 'A ceramic teapot rotating slowly on a wooden table',
+      image: SYNTHETIC_PNG,
+      lastImage: SYNTHETIC_PNG,
+      duration: 3,
+      aspectRatio: '16:9',
+      resolution: '480p',
+      onProgress: (msg) => {
+        progressLines.push(msg);
+      },
+    });
+    assert.equal(genRes.outputs.length, 1);
+    assert.equal(genRes.outputs[0].mimeType, 'video/webm');
+    assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_WEBM);
+    assert.ok(progressLines.some((line) => line.includes('dit step 1/4')));
+    assert.ok(!progressLines.some((line) => line.includes('[mvk-info]')));
+
+    const mockReport = {
+      services: [{ engine: 'h3-ncnn', running: true, installed: true, binaryPath: mockBin, endpoint: `h3ncnn://${mockModelDir}` }],
+    } as LocalH3DoctorReport;
+    assert.equal(await verifyLocalH3Engine(mockReport, 'h3-ncnn'), true);
+
+    // 3. Doctor recommends h3-ncnn on low-VRAM NVIDIA (RTX 2060 6GB SM 7.5) and detects installed h3-ncnn
+    const preload = path.join(dir, 'lowvram.mjs');
+    await writeFile(
+      preload,
+      `
+        import os from 'node:os';
+        import child from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        os.platform = () => 'linux';
+        os.arch = () => 'x64';
+        os.totalmem = () => 8 * 1024 ** 3;
+        child.execFileSync = (cmd) => cmd === 'nvidia-smi' ? 'NVIDIA GeForce RTX 2060, 6144, 7.5\\n' : '';
+        syncBuiltinESMExports();
+        globalThis.fetch = async () => ({ ok: false });
+      `,
+    );
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--import', pathToFileURL(preload).href, path.join(REPO_ROOT, 'scripts/local-h3/doctor-h3.mjs'), '--json', '--install-dir', dir],
+    );
+    const doctorReport = JSON.parse(stdout) as LocalH3DoctorReport;
+    assert.equal(doctorReport.canRunLocally, true);
+    assert.equal(doctorReport.recommendedEngine, 'h3-ncnn');
+    assert.equal(doctorReport.recommendationCode, 'vulkan_h3ncnn_ready');
+    assert.equal(doctorReport.activeEngine, 'h3-ncnn');
+    assert.equal(doctorReport.activeEndpoint, `h3ncnn://${mockModelDir}`);
+  });
+
+  it('downloads and verifies h3-ncnn-vulkan BF16 weights with mirror fallback and disk space preflight', async t => {
+    assert.equal(h3NcnnManifest.files.length, 23);
+    const dir = await makeTempDir('h3-ncnn-dl-');
+    const name = 'h3/processor/vocab.txt';
+    t.mock.property(h3NcnnManifest, 'files', [{ path: name, size: bytes.length, sha256: artifact.sha256 }]);
+    let available = 1024 ** 3 + bytes.length - 1;
+    const disk = t.mock.method(fs, 'statfs', async () => ({ bavail: available, bsize: 1 }));
+    syncBuiltinESMExports();
+    t.after(() => { disk.mock.restore(); syncBuiltinESMExports(); });
+
+    const hostsHit: string[] = [];
+    const progressValues: number[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: URL) => {
+      hostsHit.push(url.hostname);
+      if (url.hostname === 'hf-mirror.com') return new Response(null, { status: 503 });
+      return new Response(bytes);
+    });
+
+    const run = () => prepareH3NcnnWeights(dir, dir, true, new AbortController().signal, (n) => progressValues.push(n));
+    await assert.rejects(run(), { code: 'ENOSPC' });
+    assert.deepEqual(hostsHit, []);
+
+    available++;
+    const modelDir = await run();
+    assert.equal(path.basename(modelDir), 'h3');
+    assert.deepEqual(hostsHit, ['hf-mirror.com', 'huggingface.co']);
+    assert.deepEqual(await readFile(path.join(dir, name)), bytes);
+    assert.ok(progressValues.at(-1) === bytes.length);
   });
 });

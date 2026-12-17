@@ -1,3 +1,5 @@
+import { openskydiveZh } from './openskydive.ts';
+
 export const zh = {
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
@@ -235,6 +237,7 @@ export const zh = {
     openMembership: '开通会员',
     budgetBadge: '1/10价模型',
     exportSettings: '导出成片',
+    addNodeBeforeExport: '请先在画布中添加节点',
     shareBundle: '分享项目包',
     saveTemplate: '存为模板',
     undo: '撤销',
@@ -405,6 +408,7 @@ export const zh = {
       urlHint: '粘贴抖音、B 站、YouTube、小红书链接或分享文案',
       invalidUrl: '未识别到有效链接，请粘贴包含 http:// 或 https:// 的地址。',
       clearUrl: '清空链接',
+      clearDraft: '清空草稿', clearDraftHint: '清空后无法恢复，其他素材来源的草稿会保留。',
       storyTitle: '短篇标题', optionalTitle: '标题（可选）', storyBody: '短篇正文',
       storyHint: '粘贴短篇小说、剧本或剧情大纲',
       example: '示例', minLength: '至少 {min} 字', remaining: '已写 {count} 字，还差 {remaining} 字',
@@ -774,4 +778,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
+  openskydive: openskydiveZh,
 } as const;

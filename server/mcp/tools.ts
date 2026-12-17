@@ -66,6 +66,7 @@ import {
 } from '../projects/store.ts';
 import {
   audioTrackForBinding,
+  bindNewNodeModel,
   loadGraphModels,
   modelUpdateModes,
   normalizeCanvasMedia,
@@ -1422,6 +1423,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       durationSec: z.number().positive().max(60).optional(),
       generateAudio: z.boolean().optional(),
       voiceId: z.string().optional(),
+      autoSelectVoice: z.boolean().optional().describe('Use the model default or first supported voice for a new voiceover.'),
       speakerVoice: z.string().optional(),
       audioTrackKind: z.enum(['voiceover', 'bgm', 'sfx']).optional(),
       seed: z.number().int().optional(),
@@ -1458,27 +1460,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         ...(args.presets !== undefined ? { presets: args.presets } : {}),
       };
       if ('presets' in dataPatch) dataPatch.presets = normalizeNodeStylePresets(dataPatch.presets);
-      const routing = await loadGraphModels(deps.providers, [{ ...dataPatch, type: nodeType }]);
-      const binding = await deps.providers.resolveNodeModelBinding({
-        graphMedia: routing?.select,
-        nodeType,
-        model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
-        providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
-        mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
-        audioTrackKind: audioTrackForBinding(dataPatch),
-        aspectRatio: dataPatch.aspectRatio,
-        resolution: dataPatch.resolution,
-        durationSec: dataPatch.durationSec,
+      const routing = await bindNewNodeModel(deps.providers, nodeType, dataPatch, {
+        autoSelectVoice: args.autoSelectVoice, signal: deps.signal,
       });
-      if (binding.clearModel) {
-        dataPatch.model = undefined;
-        dataPatch.providerId = undefined;
-      } else {
-        if (binding.model !== undefined) dataPatch.model = binding.model;
-        if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
-        if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
-      }
-      if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId),
         args.canvasId,
@@ -2347,7 +2331,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         modality: args.modality as ModelModality | undefined,
         providerId: args.providerId,
         query: args.query,
-        refresh: args.refresh,
+        refresh: args.refresh, retry: 'manual',
       });
       if (args.costTier) {
         models = models.filter((m) => m.costTier === args.costTier);
@@ -3334,7 +3318,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .optional()
         .describe('Mirror to use when action="start". "cn" prefers hf-mirror.com with Hugging Face fallback for FL2VA.'),
       engine: z
-        .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
+        .enum(['auto', 'freevideo', 'comfyui', 'h3c', 'h3-ncnn'])
         .optional()
         .describe('Local H3 engine override when action="start" (defaults to "auto").'),
     },
@@ -3346,9 +3330,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         startedResult = startLocalH3(deps.providers, {
           mirror: args.mirror === 'cn' ? 'cn' : 'default',
           engine:
-            args.engine === 'freevideo' ||
-            args.engine === 'comfyui' ||
-            args.engine === 'h3c'
+            args.engine === 'freevideo' || args.engine === 'comfyui' || args.engine === 'h3c' || args.engine === 'h3-ncnn'
               ? args.engine
               : 'auto',
         });

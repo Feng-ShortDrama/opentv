@@ -1014,7 +1014,7 @@ export interface AppState {
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
+  refreshModels: (opts?: { manual?: true | string; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
@@ -1029,6 +1029,7 @@ export interface AppState {
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
   rememberAgentSelection: (next: { agentId: string; modelId?: string; reasoning?: string }) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
+  cancelInspectLocalAgent: (agentId: string) => void;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
   setSettingsSection: (section: SettingsSection) => void;
@@ -3902,7 +3903,7 @@ function createAppStore(
     }
     let result: Awaited<ReturnType<NonNullable<Capabilities['models']>['listModels']>>;
     try {
-      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh }, opts?.manual);
     } catch {
       if (request === modelRequest) set({ modelsStatus: 'error' });
       return false;
@@ -4252,19 +4253,12 @@ function createAppStore(
   },
 
   inspectLocalAgent: async (agentId) => {
-    try {
-      const inspected = await api.inspectAgent(agentId);
-      set((state) => ({
-        localAgents: state.localAgents.map((a) => (a.id === inspected.id ? inspected : a)),
-        allLocalAgents: state.allLocalAgents.some((a) => a.id === inspected.id)
-          ? state.allLocalAgents.map((a) => (a.id === inspected.id ? inspected : a))
-          : [...state.allLocalAgents, inspected],
-      }));
-      return inspected;
-    } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : '检查 Agent 失败', 'error');
-      return null;
-    }
+    const { runAgentInspect } = await import('./agentInspect');
+    return runAgentInspect(store, agentId, { normalizeAgentId, selectableAgents });
+  },
+
+  cancelInspectLocalAgent: (agentId) => {
+    void import('./agentInspect').then(({ cancelAgentInspect }) => cancelAgentInspect(store, agentId, normalizeAgentId));
   },
 
   loadAgentTasks: async () => {

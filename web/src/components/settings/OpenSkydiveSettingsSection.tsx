@@ -9,7 +9,7 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
-import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
+import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSnapshot } from '../../host';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
@@ -346,14 +346,7 @@ export function OpenSkydiveSettingsSection() {
     void refreshPermissions();
   };
 
-  const relaunchToSettings = async () => {
-    try {
-      window.localStorage.setItem('otv_relaunch_return', 'openskydive-settings');
-    } catch {
-      // Ignore storage errors.
-    }
-    await host.invoke(nativePermissions, 'relaunch').catch(() => undefined);
-  };
+  const relaunchToSettings = () => relaunchAndReturn(host, () => window.localStorage, 'openskydive-settings');
 
   return (
     <div className="otv-sc-page">
@@ -368,7 +361,7 @@ export function OpenSkydiveSettingsSection() {
               <h1 className="otv-sc-page-title">OpenSkydive</h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? '实时语音与看屏操控配置。直接复用软件内已登录的 OpenDesign 账号或自定义 BYOK 供应商，也支持一键下载内置纯离线视觉模型（免装 Ollama）。'
+                  ? '实时语音与操控屏幕配置。直接复用软件内已登录的 OpenDesign 账号或自定义 BYOK 供应商，也支持一键下载内置纯离线视觉模型（免装 Ollama）。'
                   : 'Real-time voice and screen control. Reuse your OpenDesign account or configured BYOK providers, or run the built-in offline MLX vision model with zero Ollama dependency.'}
               </p>
             </div>

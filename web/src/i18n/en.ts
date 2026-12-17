@@ -1,3 +1,5 @@
+import { openskydiveEn } from './openskydive.ts';
+
 export const en = {
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
@@ -235,6 +237,7 @@ export const en = {
     openMembership: 'Upgrade',
     budgetBadge: '1/10 Cost',
     exportSettings: 'Export video',
+    addNodeBeforeExport: 'Add a node to the canvas first',
     shareBundle: 'Share bundle',
     saveTemplate: 'Save Template',
     undo: 'Undo',
@@ -406,6 +409,7 @@ export const en = {
       urlHint: 'Paste a video link or share text from Douyin, Bilibili, YouTube or Xiaohongshu',
       invalidUrl: 'No valid link found. Include http:// or https:// in the address.',
       clearUrl: 'Clear link',
+      clearDraft: 'Clear draft', clearDraftHint: 'This cannot be undone. Drafts for other sources will be kept.',
       storyTitle: 'Story title', optionalTitle: 'Title (optional)', storyBody: 'Story text',
       storyHint: 'Paste a short story, script or plot outline',
       example: 'Example', minLength: 'At least {min} characters', remaining: '{count} entered · Add {remaining} more',
@@ -773,4 +777,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
+  openskydive: openskydiveEn,
 } as const;

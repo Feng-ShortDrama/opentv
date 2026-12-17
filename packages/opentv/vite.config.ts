@@ -12,9 +12,10 @@ export default defineConfig({
   define: { __OPENTV_MOUNTED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
   resolve: {
     alias: {
-      // Library mode bundles static CSS into the entry. Keep settings & voice companion in their lazy chunks.
+      // Library mode bundles static CSS into the entry. Keep settings, voice companion & home toast in their lazy chunks.
       '@/components/settings/settingsStyles': resolve(import.meta.dirname, '../../web/src/components/settings/settings-center.css') + '?inline',
       '@/components/voice/voiceStyles': resolve(import.meta.dirname, '../../web/src/components/voice/voice-companion.css') + '?inline',
+      '@/components/home/homeToastStyles': resolve(import.meta.dirname, '../../web/src/components/home/home-toast.css') + '?inline',
       '@shared': resolve(import.meta.dirname, '../../shared'),
       '@': resolve(import.meta.dirname, '../../web/src'),
     },

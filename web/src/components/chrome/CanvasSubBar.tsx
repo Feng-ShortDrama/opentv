@@ -1,6 +1,6 @@
 import { mediaLimitMessage } from '@shared/media-limit';
 import type { WorkflowJob } from '@shared/types';
-import { formatQueuedReason, queueCopy, videoOrders } from '../../i18n/video-orders';
+import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '../../i18n/video-orders';
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
@@ -218,7 +218,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const totalRunningCount = activeJobCount + activeAgentTasks.length;
 
   const isZh = locale === 'zh-CN';
-  const exportHint = isZh ? '请先在画布中添加节点' : 'Add a node to the canvas first';
+  const exportHint = t.workspace.addNodeBeforeExport;
   const qCopy = queueCopy[locale];
   const localizeJobKind = (kind: WorkflowJob['kind']): string => qCopy.jobKind[kind] ?? kind;
   const getJobTitle = (j: WorkflowJob): string => {
@@ -724,7 +724,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
                 <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
                 <div>
-                  {order.status === 'pending' ? order.waitTimedOut ? videoCopy.timedOut : videoCopy.pending : videoCopy.ready}
+                  {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}
                   {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
                 </div>
                 <Button
