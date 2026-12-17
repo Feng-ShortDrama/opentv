@@ -835,3 +835,23 @@ test('a later refresh resends a snapshot lost during delivery or agent installat
   await network.refresh();
   assert.equal(attempts, 2);
 });
+
+test('a partial PAC refresh retains the effective static fallback after a failed OS read', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let initial = true;
+  const network = prepareNetwork({}, async url => {
+    if (url.startsWith('https:')) throw new Error('HTTPS PAC unavailable');
+    return initial ? 'DIRECT' : 'PROXY plain.invalid:8080';
+  }, { readSystem: async () => initial ? { HTTPS_PROXY: 'http://secure.invalid:8443' } : {} });
+  const ready = Promise.withResolvers<void>();
+  const received: Array<string | undefined> = [];
+  network.connect(snapshot => {
+    received.push(snapshot.HTTPS_PROXY);
+    ready.resolve();
+  });
+  await ready.promise;
+  initial = false;
+  await network.refresh();
+  assert.deepEqual(received, ['http://secure.invalid:8443', 'http://secure.invalid:8443']);
+});

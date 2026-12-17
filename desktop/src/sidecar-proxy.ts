@@ -41,7 +41,7 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
-type Route = { route?: string | null; sample?: string | null; generation: number };
+type Route = { route?: string | null; sample?: string | null; generation: number; effective?: string };
 type Routes = Partial<Record<'http' | 'https', Route>>;
 
 async function proxyEnvironment(
@@ -109,6 +109,12 @@ async function proxyEnvironment(
         system.HTTPS_PROXY = httpsRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 443) ? fixed.HTTPS_PROXY : undefined);
       }
     }
+    // A route may have used a manual proxy when PAC failed or bypassed the
+    // API. Keep that effective endpoint across partial refreshes and OS errors.
+    if (httpRoutes === plain) httpRoutes.effective = system.HTTP_PROXY;
+    else system.HTTP_PROXY = httpRoutes.effective;
+    if (httpsRoutes === secure) httpsRoutes.effective = system.HTTPS_PROXY;
+    else system.HTTPS_PROXY = httpsRoutes.effective;
   }
   return mergeProxyAwareEnv(process.platform, system, env);
 }
