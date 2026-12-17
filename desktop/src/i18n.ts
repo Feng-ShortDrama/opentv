@@ -1,3 +1,4 @@
+import saveAs from './save-as.json' with { type: 'json' };
 import { BRAND } from '../../shared/brand.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 
@@ -17,6 +18,7 @@ const { displayName } = BRAND;
 
 export const nativeStrings = {
   'en-US': {
+    saveAs: saveAs['en-US'],
     starting: 'Starting…',
     serviceUnavailable: 'Local service unavailable',
     workspaceUnavailable: 'Workspace unavailable',
@@ -111,6 +113,7 @@ export const nativeStrings = {
     restartButtons: ['Restart now', 'Later'],
   },
   'zh-CN': {
+    saveAs: saveAs['zh-CN'],
     starting: '正在启动…',
     serviceUnavailable: '本地服务无法连接',
     workspaceUnavailable: '无法显示工作区',
@@ -205,6 +208,7 @@ export const nativeStrings = {
     restartButtons: ['立即重启', '稍后'],
   },
   'ja-JP': {
+    saveAs: saveAs['ja-JP'],
     starting: '起動中…',
     serviceUnavailable: 'ローカルサービスに接続できません',
     workspaceUnavailable: 'ワークスペースを表示できません',
@@ -299,6 +303,7 @@ export const nativeStrings = {
     restartButtons: ['今すぐ再起動', '後で'],
   },
   'ko-KR': {
+    saveAs: saveAs['ko-KR'],
     starting: '시작 중…',
     serviceUnavailable: '로컬 서비스에 연결할 수 없습니다',
     workspaceUnavailable: '작업 공간을 표시할 수 없습니다',

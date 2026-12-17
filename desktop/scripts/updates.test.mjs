@@ -767,10 +767,10 @@ describe('desktop update entry points', () => {
     let toast;
     let sidecarDir, sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
-    const defaultSession = { fetch: startup.sessionFetch, webRequest: { onBeforeSendHeaders() {} },
+    const defaultSession = Object.assign(new EventEmitter(), { fetch: startup.sessionFetch, webRequest: { onBeforeSendHeaders() {} },
       async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
       setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler(fn) { this.check = fn; },
-    };
+    });
     const sender = Object.assign(new EventEmitter(), {
       session: defaultSession,
       mainFrame: { url: 'http://localhost/projects/one' },

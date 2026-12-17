@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, nativeTheme, screen } from 'electron';
+import { BrowserWindow, Menu, nativeTheme, screen, type DownloadItem, type WebContents } from 'electron';
 import path from 'node:path';
 import type { UiThemeMode } from '../../shared/ui-preferences.ts';
 import type { nativeStrings, NativeLocale } from './i18n.ts';
@@ -32,6 +32,16 @@ export function createNativeWindow({
   rememberWindow(stateFile, win);
   if (maximized) win.maximize();
   void win.webContents.setVisualZoomLevelLimits(1, 3);
+  // Electron defaults the title to the full download URL. Keep its generated
+  // path so the export's download attribute and last save directory still apply.
+  const { session } = win.webContents;
+  const onDownload = (_event: Electron.Event, item: DownloadItem, sender: WebContents) => {
+    if (sender === win.webContents && isTrusted(sender.getURL()) && isTrusted(item.getURL())) {
+      item.setSaveDialogOptions({ title: strings().saveAs });
+    }
+  };
+  session.on('will-download', onDownload);
+  win.once('closed', () => session.off('will-download', onDownload));
   let request = 0;
   win.webContents.on('context-menu', (_event, params) => {
     const current = ++request;
