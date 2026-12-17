@@ -131,7 +131,8 @@
     },
     {
       "name": "GPT Image 2.6",
-      "specification": "中等质量",
+      "specification": "1K",
+      "details": "Flare · quality=medium · $0.014536/张",
       "unit": "image",
       "microsPerUnit": 14536
     },

@@ -124,6 +124,12 @@ test('Membership compares effective unit prices separately from regular output a
   assert.match(await page.$eval('.tm-output th[scope=row]', el => el.textContent ?? ''), /Seedance 2\.6 1080p · 有参/);
   assert.match(await page.$eval('.tm-output .tv-info', el => el.getAttribute('data-icon-tooltip') ?? ''), /参考视频 4 秒 · 生成 5 秒/);
   assert.doesNotMatch(await page.$eval('.tv-membership', e => e.textContent ?? ''), /无视频输入|中等质量 · 生图/);
+  for (const table of ['.tm-prices', '.tm-output']) {
+    const label = await page.$$eval(table + ' th[scope=row]', cells =>
+      cells.find(c => c.textContent?.startsWith('GPT Image 2.6'))?.textContent);
+    assert.equal(label, 'GPT Image 2.6 1K');
+  }
+  assert.equal(normal[18], '8,255 张');
   assert.equal(normal[3], '868 秒');
   await page.click('.tm-prices header button');
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /HappyWan.*1080p.*\$0\.0825\/秒/);
