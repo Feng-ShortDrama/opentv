@@ -21,6 +21,18 @@ function updateErrorCategory(error: unknown): UpdateErrorCategory {
   return ['network', 'timeout'].includes(classifyTrackingError(error)) ? 'network' : 'other';
 }
 
+// Electron passes a Windows HRESULT description or a localized macOS
+// UNUserNotificationCenter message. Keep only a bounded category.
+export function notificationErrorCategory(error: unknown): UpdateErrorCategory {
+  const detail = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+  if (/HRESULT: -21434(?:20143|20142|20140)\b|0x803E01(?:11|12|14)\b|not (?:allowed|authori[sz]ed)|permission|不允许|未授权|未允許|許可されて|허용되지/i.test(detail)) {
+    return 'notification_disabled';
+  }
+  if (/HRESULT: -21434(?:20155|19896)\b|0x803E0(?:105|208)\b|platform is unavailable|proper privileges/i.test(detail)) return 'platform_unavailable';
+  if (/HRESULT: -2143419897\b|0x803E0207\b|dropped without being displayed/i.test(detail)) return 'dropped';
+  return 'other';
+}
+
 function failure(error?: unknown) {
   return { outcome: 'failure', error_category: updateErrorCategory(error) } as const;
 }
@@ -200,13 +212,15 @@ interface UpdateOptions {
   channel?: UpdateChannel;
   currentVersion?: string;
   invalidated?: () => void;
+  // The staged version or the minimum-version requirement changed.
+  changed?: () => void;
   required?: (version: string, ready: boolean, url: string) => Promise<'retry' | 'wait' | 'quit' | 'restart' | undefined>;
   userData: string;
   report?: Report;
   promptRelease: (version: string, shown: () => void) => Promise<'open' | 'skip' | 'later' | undefined>;
   openExternal: (url: string) => Promise<void>;
   nativeMacUpdater: NodeJS.EventEmitter & { checkForUpdates?: () => void };
-  showReady: (version: string, restart: () => void, shown: () => void, failed: () => void) => void | Promise<void>;
+  showReady: (version: string, restart: () => void, shown: () => void, failed: (error?: unknown) => void) => void | Promise<void>;
   confirmRestart: (version: string, shown: () => void) => Promise<boolean | undefined>;
   restartAndInstall: (updater: Updater, version: string) => Promise<void>;
   platform?: NodeJS.Platform;
@@ -217,7 +231,7 @@ interface UpdateOptions {
 }
 
 export function createDesktopUpdates({
-  packaged, channel = 'stable', currentVersion = '', invalidated, required, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
+  packaged, channel = 'stable', currentVersion = '', invalidated, changed, required, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
   showReady, nativeMacUpdater, report, logger,
   platform = process.platform, arch = process.arch, env = process.env, signed = hasDeveloperId,
   load = async () => {
@@ -262,6 +276,7 @@ export function createDesktopUpdates({
     downloaded = undefined;
     payloads = undefined;
     invalidated?.();
+    changed?.();
   }
 
   // Never hand a ZIP to ShipIt until shutdown. Once Squirrel has staged it,
@@ -337,11 +352,13 @@ export function createDesktopUpdates({
       report?.({ type: 'prompt_choice', ...prompt, choice: 'restart_install' });
       void restartAndInstall(ready, target);
     };
-    const failed = () => report?.({ type: 'prompt_failed', ...prompt, action: 'show', ...failure() });
+    const failed = (error?: unknown) => report?.({
+      type: 'prompt_failed', ...prompt, action: 'show', outcome: 'failure', error_category: notificationErrorCategory(error),
+    });
     try {
       await showReady(target, restart, () => report?.({ type: 'prompt_shown', ...prompt }), failed);
-    } catch {
-      failed();
+    } catch (error) {
+      failed(error);
     }
   }
 
@@ -399,8 +416,10 @@ export function createDesktopUpdates({
     }
     if (result && version) {
       const floor = (result.updateInfo as { minVersion?: unknown }).minVersion;
+      const previous = mandatoryTarget;
       mandatoryTarget = requiresUpdate(currentVersion, version, floor)
         ? (result.isUpdateAvailable ? version : String(floor)) : undefined;
+      if (previous !== mandatoryTarget) changed?.();
     }
     if (downloaded) return mandatoryTarget ? enforce(mandatoryTarget) : manual ? offerRestart(updater, downloaded) : undefined;
     if (mandatoryTarget && !result?.isUpdateAvailable) return enforce(mandatoryTarget);
@@ -419,6 +438,7 @@ export function createDesktopUpdates({
         downloaded = version;
         payloads = payloadIdentity(result.updateInfo);
         report?.({ ...metrics(), outcome: 'success' });
+        changed?.();
       } catch (error) {
         updater.autoInstallOnAppQuit = false;
         report?.({ ...metrics(), ...failure(error) });

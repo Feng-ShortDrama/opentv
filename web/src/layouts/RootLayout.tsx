@@ -18,6 +18,8 @@ import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LoginNotice } from '../components/chrome/LoginNotice';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
+import { useUpdateReady } from '../components/updates/updateReady';
+const LazyUpdateReadyNotice = lazy(() => import('../components/updates/UpdateReadyNotice'));
 const LazyVoiceCompanion = lazy(() =>
   import('../components/voice/VoiceCompanion').then((m) => ({ default: m.VoiceCompanion })),
 );
@@ -94,6 +96,7 @@ export function RootLayout() {
   const redo = useAppStore((s) => s.redo);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const pushToast = useAppStore((s) => s.pushToast);
+  const updateReady = useUpdateReady();
 
   const [isBundleDragOver, setIsBundleDragOver] = useState(false);
   const bundleDragDepthRef = useRef(0);
@@ -504,6 +507,11 @@ export function RootLayout() {
 
       <LazyModalHost />
       {!mountedBuild && !hosted && <LoginNotice />}
+      {!hosted && updateReady && !updateReady.dismissed && (
+        <Suspense fallback={null}>
+          <LazyUpdateReadyNotice update={updateReady} />
+        </Suspense>
+      )}
       {!hosted && (
         <Suspense fallback={null}>
           <LazyVoiceCompanion />

@@ -375,6 +375,42 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     launch(target);
     await flush();
     assert.equal(events.length, 3);
+
+    // The in-app ready card and the Settings restart share the prompt events.
+    collector.reset();
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
+    report({ type: 'prompt_shown', target, prompt: 'banner' });
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
+    report({ type: 'prompt_shown', target, prompt: 'banner' });
+    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'later' });
+    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'restart_install' });
+    report({ type: 'prompt_choice', target, prompt: 'settings', choice: 'restart_install' });
+    await flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.option_value ?? null]), [
+      ['element_viewed', 'banner', null],
+      ['element_clicked', 'banner', 'later'],
+      ['element_clicked', 'banner', 'restart_install'],
+      ['element_clicked', 'settings', 'restart_install'],
+    ]);
+    for (const event of events) {
+      assert.equal(event.properties?.area, 'desktop_update');
+      assert.equal(event.properties?.element, 'prompt');
+      assert.equal(event.properties?.target_version, target);
+    }
+    assert.ok(events.slice(1).every(e => e.properties?.nav_target === 'none'));
+
+    // Ready notification failures carry only a bounded category.
+    collector.reset();
+    for (const category of ['notification_disabled', 'platform_unavailable', 'dropped', 'other'] as const) {
+      report({ type: 'prompt_failed', target, prompt: 'notification', action: 'show', outcome: 'failure', error_category: category });
+    }
+    await flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.error_category]), [
+      ['desktop_update_prompt_failed', 'notification', 'notification_disabled'],
+      ['desktop_update_prompt_failed', 'notification', 'platform_unavailable'],
+      ['desktop_update_prompt_failed', 'notification', 'dropped'],
+      ['desktop_update_prompt_failed', 'notification', 'other'],
+    ]);
   });
 
   it('resolves desktop attribution from the selected profile, environment and packaged markers in order', async () => {

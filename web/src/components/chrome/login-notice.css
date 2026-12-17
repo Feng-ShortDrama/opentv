@@ -28,3 +28,12 @@
   justify-content: flex-end;
   gap: var(--od-space-8);
 }
+
+/* Desktop update card. Stack above a sign-in notice when both are visible. */
+.otv-update-notice {
+  border-color: var(--od-border-strong, var(--od-border-subtle));
+}
+
+.otv-login-notice:not(.otv-update-notice) ~ .otv-update-notice {
+  bottom: calc(var(--otv-sk-dock-bottom) + var(--od-space-16) + var(--otv-sk-pill-h) + 180px);
+}

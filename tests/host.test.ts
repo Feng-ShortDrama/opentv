@@ -103,6 +103,37 @@ test('update checks require a desktop preload and forward only checking state', 
   });
 });
 
+test('ready updates forward only a valid version and bounded actions', async () => {
+  const calls: unknown[][] = [];
+  const states: unknown[] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    checkForUpdates: async () => {},
+    subscribeUpdateReady(callback) {
+      for (const value of [
+        { version: '0.1.3', dismissed: false }, { version: '0.1.3' }, { version: '/Users/alice', dismissed: true },
+        { version: '0.1.4-test.3', dismissed: true }, null,
+      ]) callback(value);
+      return () => states.push('unsubscribed');
+    },
+    updateReadyAction: async (...args) => { calls.push(args); },
+  } });
+  const caps = await host.capabilities();
+  assert.deepEqual(caps.find(cap => cap.name === 'opentv.updates')?.events, ['ready']);
+  host.subscribe(appUpdates, 'ready', value => states.push(value))();
+  assert.deepEqual(states, [
+    { version: '0.1.3', dismissed: false }, null, null, { version: '0.1.4-test.3', dismissed: true }, null, 'unsubscribed',
+  ]);
+  assert.deepEqual(await host.invoke(appUpdates, 'readyAction', { action: 'restart', version: '0.1.3', source: 'settings' }), { ok: true, data: null });
+  for (const params of [{ action: 'install', version: '0.1.3' }, { action: 'later' }, { action: 'later', version: '0.1.3', source: 'menu' }]) {
+    assert.equal((await host.invoke(appUpdates, 'readyAction', params)).ok, false);
+  }
+  assert.deepEqual(calls, [['restart', '0.1.3', 'settings']]);
+  // Older preloads without the ready bridge keep the check-only capability.
+  const legacy = createStandaloneHost({ __OPENTV_DESKTOP__: { checkForUpdates: async () => {} } });
+  assert.equal((await legacy.invoke(appUpdates, 'readyAction', { action: 'later', version: '0.1.3' })).ok, false);
+  legacy.subscribe(appUpdates, 'ready', () => assert.fail())();
+});
+
 test('legacy picker, cancellation, partial preloads and IPC failures degrade independently', async () => {
   const legacy = createStandaloneHost({ opentvDesktop: { selectFolder: async () => null } });
   assert.ok(legacy.available(folder));

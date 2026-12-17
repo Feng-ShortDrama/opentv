@@ -57,6 +57,7 @@ import { OpenSkydiveSettingsSection } from './OpenSkydiveSettingsSection';
 import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
+import { sendUpdateReadyAction, updateReadyText, useUpdateReady } from '../updates/updateReady';
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
@@ -120,6 +121,9 @@ export function SettingsCenter() {
   useEffect(() => {
     if (canCheckUpdates) return host.subscribe(appUpdates, 'checking', value => setCheckingUpdates(value === true));
   }, [canCheckUpdates, host]);
+
+  const updateReady = useUpdateReady();
+  const readyText = updateReadyText(locale);
 
   const checkForUpdates = async () => {
     setCheckingUpdates(true);
@@ -1605,6 +1609,20 @@ export function SettingsCenter() {
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
               {version && <span className="otv-sc-pill">v{version}</span>}
+              {updateReady && (
+                <div className="otv-sc-row" data-testid="settings-update-ready" role="status">
+                  <span className="otv-sc-row-label">{readyText.status(updateReady.version)}</span>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    data-testid="settings-update-restart"
+                    onClick={() => void sendUpdateReadyAction('restart', updateReady.version, 'settings')}
+                  >
+                    {readyText.restart}
+                  </Button>
+                </div>
+              )}
               {canCheckUpdates && (
                 <Button
                   type="button"

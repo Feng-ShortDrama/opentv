@@ -24,6 +24,7 @@ import { observeHome, splashUrl, startupTiming } from './startup.ts';
 import { startMemorySampler } from './memory-sampler.ts';
 import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
 import type { createUpdateTracking } from './updateTracking.ts';
+import type { UpdateBanner } from './updateBanner.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
@@ -443,6 +444,27 @@ function sendUpdateStatus() {
   }
 }
 
+// The in-app notice works without notification permission. Load it only once
+// an update is staged, and never while a minimum version is enforced.
+let updateBanner: UpdateBanner | undefined;
+let loadingBanner: Promise<void> | undefined;
+function syncUpdateBanner() {
+  const staged = updates?.staged;
+  const ready = staged && !updates.mandatory ? staged.target : undefined;
+  if (updateBanner || !ready) return updateBanner?.sync(ready);
+  loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
+    updateBanner = createUpdateBanner({
+      send(state) {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('opentv:update-ready', state);
+      },
+      report: event => updateTracking?.report(event),
+      store: path.join(app.getPath('userData'), 'update-reminders.json'),
+    });
+    app.on('will-quit', updateBanner.dispose);
+  });
+  void loadingBanner.then(syncUpdateBanner, () => {});
+}
+
 function checkForUpdates() {
   if (shutdown.active) return;
   if (updates.manual) return updates.check('manual');
@@ -494,6 +516,18 @@ function registerIpc(): void {
   });
 
   handle('opentv:check-for-updates', () => checkForUpdates());
+  handle('opentv:update-ready-state', () => updateBanner?.state() ?? null);
+  handle('opentv:update-ready-action', (_win, action: unknown, version: unknown, source: unknown) => {
+    if (!updateBanner || typeof version !== 'string' || shutdown.active) return;
+    if (action === 'shown') return updateBanner.shown(version);
+    if (action === 'later') return updateBanner.later(version);
+    const staged = updates.staged;
+    if (action === 'restart' && staged?.target === version &&
+        updateBanner.restart(version, source === 'settings' ? 'settings' : 'banner')) {
+      // The shared path saves the canvas and refuses to stop running jobs.
+      void restartAndInstall(staged.updater, version);
+    }
+  });
   handle('opentv:export-diagnostics', (_win, client: unknown) => diagnostics.exportArchive(client));
   handle('opentv:open-logs-dir', () => diagnostics.openLogs());
   handle('opentv:renderer-error', (_win, reason: unknown, fault: unknown) => diagnostics.rendererError(reason, fault));
@@ -953,6 +987,7 @@ function createUpdates() {
     packaged: app.isPackaged,
     channel: updateChannel,
     currentVersion: app.getVersion(),
+    changed: syncUpdateBanner,
     invalidated() {
       windowsUpdateToast = undefined;
       if (menuUpdateVersion) {
@@ -1080,7 +1115,7 @@ function createUpdates() {
         });
       }
       notification.once('show', shown);
-      notification.once('failed', failed);
+      notification.once('failed', (_event, error) => failed(error));
       notification.once('click', activate);
       notification.once('action', activate);
       notification.show();
@@ -1123,8 +1158,14 @@ void app.whenReady().then(async () => {
     flushCompileCache();
     void pruneOldCaches(cacheDir).catch(() => {});
   }
-  app.on('browser-window-focus', () => sidecar.refreshProjects());
-  powerMonitor.on('resume', () => sidecar.refreshProjects());
+  app.on('browser-window-focus', () => {
+    sidecar.refreshProjects();
+    updateBanner?.refresh();
+  });
+  powerMonitor.on('resume', () => {
+    sidecar.refreshProjects();
+    updateBanner?.refresh();
+  });
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
 }).catch(failStartup);
