@@ -481,27 +481,17 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     readPackageVersion()
   ).slice(0, MAX_APP_VERSION_LENGTH);
 
-  if (!endpoints.tracert || isTelemetryForceDisabled(env)) {
-    return {
-      spmA: null,
-      browserEndpoint: null,
-      nodeEndpoint: null,
-      environment: null,
-      appVersion,
-      locked: true,
-      reason: 'environment',
-      configured: false,
-    };
-  }
+  const disabled = (reason: TrackingLockReason): ResolvedTrackerRuntime => ({
+    spmA: null, browserEndpoint: null, nodeEndpoint: null, environment: null, appVersion,
+    locked: reason === 'environment', reason, configured: false,
+  });
+  if (!endpoints.tracert || isTelemetryForceDisabled(env)) return disabled('environment');
 
-  const fileCfg = DEFAULT_TRACKING_CONFIG;
-  const envSpmA = env.OPENTV_TRACERT_SPM_A?.trim();
-  const envEndpoint = env.OPENTV_TRACERT_ENDPOINT?.trim();
-  const envEnvironment = env.OPENTV_TRACERT_ENV?.trim();
-
-  const rawSpmA = options.spmA !== undefined ? options.spmA : envSpmA || fileCfg.spmA;
-  const rawEndpoint = options.endpoint !== undefined ? options.endpoint : envEndpoint || endpoints.tracert;
-  const rawEnv = options.environment !== undefined ? options.environment : envEnvironment || fileCfg.environment;
+  const {
+    spmA: rawSpmA = env.OPENTV_TRACERT_SPM_A?.trim() || DEFAULT_TRACKING_CONFIG.spmA,
+    endpoint: rawEndpoint = env.OPENTV_TRACERT_ENDPOINT?.trim() || endpoints.tracert,
+    environment: rawEnv = env.OPENTV_TRACERT_ENV?.trim() || DEFAULT_TRACKING_CONFIG.environment,
+  } = options;
 
   const spmA = parseTracertSpmA(rawSpmA);
   const browserEndpoint = parseTracertEndpoint(rawEndpoint, { allowRelative: true });
@@ -516,16 +506,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     ? environment !== 'test'
     : isAutomatedTestRuntime(env, execArgv);
   if (devDisabled || testDisabled || spmA === null || browserEndpoint === null || environment === null) {
-    return {
-      spmA: null,
-      browserEndpoint: null,
-      nodeEndpoint: null,
-      environment: null,
-      appVersion,
-      locked: false,
-      reason: devDisabled ? 'dev_mode' : 'unconfigured',
-      configured: false,
-    };
+    return disabled(devDisabled ? 'dev_mode' : 'unconfigured');
   }
 
   return {

@@ -7,7 +7,8 @@ declare const __OPENTV_UPDATE_CHANNEL__: string;
 
 // Never forward free-form prerelease/build labels from a manifest or local file.
 export function releaseVersion(value?: string) {
-  return typeof value === 'string' && /^v?\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(value) ? value.replace(/^v/, '') : undefined;
+  const version = desktopVersion(value);
+  return version?.includes('-') ? undefined : version;
 }
 
 // Keep the official candidate suffix for health attribution only. Update
