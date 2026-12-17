@@ -413,6 +413,20 @@ test('the ready notice hides for a day after Later, returns on schedule or relau
   banner.refresh();
   assert.deepEqual(sent.at(-1), { version: '0.1.3', dismissed: false });
 
+  // A clock set back by 30 days keeps the timer within one snooze period
+  // instead of overflowing setTimeout into a 1 ms loop.
+  banner.later('0.1.3');
+  now -= 30 * 24 * hour;
+  banner.refresh();
+  assert.equal(banner.state().dismissed, true);
+  assert.deepEqual(timers.map(timer => timer.at - now), [24 * hour]);
+  timers[0].run();
+  assert.deepEqual(timers.map(timer => timer.at - now), [24 * hour]);
+  now += 31 * 24 * hour;
+  banner.refresh();
+  assert.deepEqual(sent.at(-1), { version: '0.1.3', dismissed: false });
+  assert.equal(timers.length, 0);
+
   // Later never hides a different staged version.
   banner.later('0.1.3');
   banner.sync('0.1.4');

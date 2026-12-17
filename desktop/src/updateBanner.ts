@@ -56,7 +56,9 @@ export function createUpdateBanner({
     clearTimer(timer);
     timer = undefined;
     if (current?.dismissed && snoozed && !exhausted(current.version)) {
-      timer = setTimer(publish, Math.max(0, snoozed.until - now()));
+      // Clamp to the snooze length. A clock set back by weeks would otherwise
+      // overflow setTimeout, which Node turns into a 1 ms busy loop.
+      timer = setTimer(publish, Math.min(snoozeMs, Math.max(0, snoozed.until - now())));
     }
     const next = JSON.stringify(current);
     if (next === published) return;

@@ -124,6 +124,17 @@ export function SettingsCenter() {
 
   const updateReady = useUpdateReady();
   const readyText = updateReadyText(locale);
+  const [restartingUpdate, setRestartingUpdate] = useState(false);
+  const restartUpdate = async (version: string) => {
+    if (restartingUpdate) return;
+    setRestartingUpdate(true);
+    try {
+      await sendUpdateReadyAction('restart', version, 'settings');
+    } finally {
+      // The main process may refuse while jobs run. Allow a later retry.
+      schedule(() => setRestartingUpdate(false), 1500);
+    }
+  };
 
   const checkForUpdates = async () => {
     setCheckingUpdates(true);
@@ -1617,7 +1628,9 @@ export function SettingsCenter() {
                     variant="primary"
                     size="sm"
                     data-testid="settings-update-restart"
-                    onClick={() => void sendUpdateReadyAction('restart', updateReady.version, 'settings')}
+                    disabled={restartingUpdate}
+                    aria-busy={restartingUpdate}
+                    onClick={() => void restartUpdate(updateReady.version)}
                   >
                     {readyText.restart}
                   </Button>
