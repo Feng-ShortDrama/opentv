@@ -235,7 +235,7 @@ test('all six repositories pin commits and SHA-256 for every runtime file', asyn
   }
 });
 
-test('cold voice and inventory status never read model contents and a failed background digest requires repair', async t => {
+test('cold voice and inventory status never read model contents and explicit verification exposes corrupt files', async t => {
   const { default: amphion } = await import('../server/amphion-live-files.json', { with: { type: 'json' } });
   const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
   const { AMPHION_LIVE_MODEL_SPEC: spec } = await import('../server/amphion-live.ts');
@@ -265,7 +265,11 @@ test('cold voice and inventory status never read model contents and a failed bac
     assert.equal(models.find(m => m.id === 'whisper-base-global')?.installed, true);
     assert.equal(reader.mock.callCount(), 0);
     assert.ok(performance.now() - started < 2000, 'metadata checks must not wait for hashing');
-    await waitFor(async () => reader.mock.callCount() >= 2 ? true : undefined, 'background verification');
+    await delay(1100);
+    assert.equal(reader.mock.callCount(), 0, 'no deferred background read');
+    const { verifiedModel } = await import('../server/local-model-weights.ts');
+    assert.equal(await verifiedModel(spec), false);
+    assert.equal(await verifiedModel({ id: 'whisper-base-global', localPath: dirs[1] }), false);
     await waitFor(async () => {
       const { models } = await listLocalModels();
       return [spec.id, 'whisper-base-global'].every(id => models.some(m => m.id === id && !m.installed && m.partial))
@@ -318,7 +322,18 @@ test('AmphionLive verifies the complete pinned legacy cache and repairs only cor
   assert.equal(await verifiedModel(spec), false);
   await repair();
   assert.deepEqual(calls, [`https://huggingface.co/${pin.repo}/resolve/${pin.revision}/encoder/config.json`]);
+  const { modelState, removeModelFiles } = await import('../server/local-model-weights.ts');
+  assert.equal(await modelState(spec), 'verified');
   assert.equal(await verifiedModel(spec), true);
+  await removeModelFiles(spec);
+  assert.equal(await modelState(spec), 'missing');
+  for (const name of names) await writeFile(path.join(spec.localPath, name), 'good');
+  assert.equal(await modelState(spec), 'downloaded', 'deletion evicts fingerprints');
+  await removeModelFiles(spec);
+  await repair();
+  assert.equal(calls.length, 3);
+  assert.equal(await modelState(spec), 'verified');
+  assert.equal((await listLocalModels()).models.find(m => m.id === spec.id)?.downloadPercent, 100);
 });
 
 test('in-process downloads abort on registry close, pause and explicit shutdown without starting Python', async t => {
@@ -359,7 +374,12 @@ test('legacy files are rehashed, resumed with Range and promoted only on SHA-256
   Object.assign(item, { size: 4, sha256: createHash('sha256').update('good').digest('hex') });
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, 'fake');
-  await writeFile(path.join(path.dirname(file), '.opendive-manifest.json'), '{"totalBytes":4}');
+  const marker = path.join(path.dirname(file), '.opendive-manifest.json');
+  await writeFile(marker, '{"totalBytes":4}');
+  const { verifiedModel, modelState } = await import('../server/local-model-weights.ts');
+  const model = { id, localPath: path.dirname(file) } as const;
+  assert.equal(await modelState(model), 'downloaded');
+  assert.equal(await verifiedModel(model), false);
   assert.equal((await status()).installed, false);
   let range: string | null = null;
   globalThis.fetch = async (_input, init) => {
@@ -376,6 +396,9 @@ test('legacy files are rehashed, resumed with Range and promoted only on SHA-256
   await startLocalModelDownload(id);
   await waitFor(async () => (await status()).installed || undefined, 'verified model');
   assert.equal(range, 'bytes=2-');
+  assert.equal(await modelState(model), 'verified');
+  assert.equal((await status()).downloadPercent, 100);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
   assert.equal(await readFile(file, 'utf8'), 'good');
   await writeFile(file, 'evil');
   assert.equal((await status()).installed, false);
@@ -613,6 +636,52 @@ test('repair progress counts only the replacement and storage counts both copies
   assert.equal(progress.diskBytes, 9);
 });
 
+test('a legacy VLM starts verification under the cleanup lease and rejects a corrupt shard before inference', async t => {
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
+  t.mock.method(os, 'release', () => '24.0');
+  t.mock.method(os, 'homedir', () => profile);
+  const { PassThrough } = await import('node:stream');
+  const { reserveH3 } = await import('../server/storage-maintenance.ts');
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { BUILTIN_LOCAL_VLM_DIR, ensureLocalVlmReady } = await import('../server/local-models.ts');
+  const { stopModelVerification } = await import('../server/local-model-weights.ts');
+  const id = 'qwen2.5-vl-7b';
+  stopModelVerification();
+  t.mock.property(pins[id], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
+  await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'evil');
+  const marker = path.join(BUILTIN_LOCAL_VLM_DIR, '.opendive-manifest.json');
+  await writeFile(marker, '{"totalBytes":4}');
+  const status = async () => (await listLocalModels()).models.find(m => m.id === id)!;
+  assert.equal((await status()).installed, true);
+  const shard = new PassThrough();
+  const reader = t.mock.method(fs, 'createReadStream', () => shard);
+  syncBuiltinESMExports();
+  try {
+    const start = ensureLocalVlmReady();
+    await waitFor(async () => reader.mock.callCount() || undefined, 'pre-launch verification');
+    assert.equal((await status()).verifying, true);
+    await assert.rejects(reserveH3('clean', profile), /busy/);
+    shard.end('evil');
+    assert.equal((await start).ok, false);
+    const row = await status();
+    assert.equal(row.needsRepair, true);
+    assert.equal(row.installed, false);
+    assert.equal(row.verifying, false);
+    await (await reserveH3('clean', profile))();
+  } finally {
+    shard.end();
+    reader.mock.restore();
+    syncBuiltinESMExports();
+    await stopLocalModelProcesses();
+    await rm(marker, { force: true });
+  }
+});
+
 test('uv requests native CPython and retries a failed locked install even after creating Python', {
   skip: process.platform === 'win32' && 'POSIX uv fixture',
 }, async t => {
@@ -628,6 +697,10 @@ test('uv requests native CPython and retries a failed locked install even after 
   }]);
   await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
   await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'good');
+  const marker = path.join(BUILTIN_LOCAL_VLM_DIR, '.opendive-manifest.json');
+  await writeFile(marker, '{"totalBytes":4}');
+  t.after(() => rm(marker, { force: true }));
+  assert.equal((await getLocalVlmStatus()).installed, true);
   const venv = path.join(home, 'mlx-vlm/.venv');
   await rm(venv, { recursive: true, force: true });
   const uv = path.join(profile, '.local/bin/uv');

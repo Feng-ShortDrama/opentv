@@ -20,6 +20,8 @@ export interface LocalModelEntry {
   installedMb: number | null;
   storageIncomplete?: boolean;
   installed: boolean;
+  verifying?: boolean;
+  needsRepair?: boolean;
   partial: boolean;
   running: boolean;
   starting?: boolean;
@@ -170,9 +172,11 @@ export function OpenSkydiveLocalModelLibrary({
                       )}
                       <span className="otv-sc-pill">{m.format}</span>
                       {m.canDownload === false && mlxHardware(m.id)}
+                      {m.needsRepair && <span className="otv-sc-pill">{t.modelsStatusRepair}</span>}
+                      {m.verifying && <span className="otv-sc-pill">{t.modelsStatusVerifying}</span>}
                       {m.running && <span className="otv-sc-pill otv-sc-pill--success">{t.modelsStatusRunning}</span>}
                       {!m.running && m.starting && <span className="otv-sc-pill">{t.modelsStatusStarting}</span>}
-                      {!m.running && !m.starting && m.installed && (
+                      {!m.running && !m.starting && !m.verifying && m.installed && (
                         <span className="otv-sc-pill">{t.modelsStatusInstalled}</span>
                       )}
                     </div>
@@ -207,7 +211,7 @@ export function OpenSkydiveLocalModelLibrary({
                         variant="secondary"
                         size="sm"
                         icon={<RiPlayLine size={13} />}
-                        disabled={vlmStarting || Boolean(m.starting)}
+                        disabled={vlmStarting || Boolean(m.starting || m.verifying)}
                         onClick={onStartLocalVlm}
                       >
                         {m.starting || vlmStarting ? t.modelsBtnStarting : t.modelsBtnStart}

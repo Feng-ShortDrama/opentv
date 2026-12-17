@@ -212,3 +212,24 @@ test('unknown usage never appears as zero in the OpenSkydive library', browserOp
   assert.doesNotMatch(text, /\b0 MB/);
   assert.deepEqual(errors, []);
 });
+
+test('OpenSkydive distinguishes downloaded, verifying and damaged weights', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
+      ? Promise.resolve(Response.json({ totalInstalledMb: 0, models: [
+          { id: 'qwen2.5-vl-7b', name: 'Qwen2.5-VL-7B', installed: true, verifying: true, canStart: true },
+          { id: 'amphionlive-9b', name: 'AmphionLive-1.0-9B', installed: true },
+          { id: 'whisper-base-global', name: 'Whisper', installed: false, partial: true, needsRepair: true },
+        ].map(model => ({ ...model, expectedMb: 9, installedMb: 9, canDownload: true })) }))
+      : fetch(input, init);
+    window.render(true);
+  });
+  await page.waitForSelector('.otv-sk-set-model-row');
+  const rows = await page.$$eval('.otv-sk-set-model-row', rows => rows.map(row => row.textContent));
+  assert.match(rows.find(row => row?.includes('Qwen2.5-VL-7B')) ?? '', /Verifying|校验中|検証中|검증 중/);
+  assert.match(rows.find(row => row?.includes('AmphionLive-1.0-9B')) ?? '', /Downloaded|已下载|ダウンロード済み|다운로드됨/);
+  assert.match(rows.find(row => row?.includes('Whisper')) ?? '', /Repair required|需要修复|修復が必要です|복구 필요/);
+  assert.deepEqual(errors, []);
+});

@@ -67,17 +67,22 @@ export async function modelProgress(model: ModelLocation) {
   return { bytes, diskBytes, storageIncomplete };
 }
 
+function clearChecks(model: ModelLocation) {
+  for (const item of pins[model.id].files) checks.delete(path.join(model.localPath, item.path));
+}
+
 export async function removeModelFiles(model: ModelLocation) {
   try {
     await targetPath(model, '.opendive-manifest.json', false);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return clearChecks(model);
     throw error;
   }
   const lost = new AbortController();
   const release = await lockfile.lock(model.localPath, { onCompromised: error => lost.abort(error) });
   try {
     await removeLocked(model, lost.signal);
+    clearChecks(model);
   } finally {
     await release();
   }
@@ -99,82 +104,53 @@ async function removeLocked(model: ModelLocation, signal: AbortSignal) {
   }
 }
 
-// Rehash legacy installations once per process and again after any change.
-// Concurrent settings polls share the same read of a multi-GB shard.
-interface Check { fingerprint: string; result: Promise<boolean>; changed: boolean; valid?: boolean }
+// Only the locked downloader or pre-inference verification reads weights.
+// Status requests never start a digest or await an in-flight read.
+interface Check { fingerprint: string; result: Promise<boolean>; valid?: boolean }
 const checks = new Map<string, Check>();
 const fingerprintOf = (sha256: string, stat: Stats) =>
   [sha256, stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs].join(':');
-const queued = new Set<string>();
-let background = Promise.resolve();
 let verification = new AbortController();
 
-// Only service shutdown cancels reads shared by inventory and startup.
 export function stopModelVerification() {
   verification.abort();
   verification = new AbortController();
   checks.clear();
-  queued.clear();
 }
 
-// Inventory and voice polls only stat the pinned files. Validate complete
-// installations in the background, one model at a time, after startup settles.
-function queueVerification(model: ModelLocation) {
-  if (queued.has(model.localPath)) return;
-  const { signal } = verification;
-  queued.add(model.localPath);
-  background = background.then(async () => {
-    if (signal.aborted) return;
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(done, 1000);
-      timer.unref();
-      function done() {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', done);
-        resolve();
-      }
-      signal.addEventListener('abort', done, { once: true });
-    });
-    if (signal.aborted) return;
-    await verifiedModel(model);
-    if (!signal.aborted) queued.delete(model.localPath);
-  });
-}
+type ModelState = 'missing' | 'downloaded' | 'verifying' | 'verified' | 'repair';
 
-export async function modelAvailable(model: ModelLocation) {
-  const { signal } = verification;
-  let unknown = false;
-  let changed = false;
+export async function modelState(model: ModelLocation): Promise<ModelState> {
+  let state: ModelState = 'verified';
   try {
     for (const item of pins[model.id].files) {
       const target = await targetPath(model, item.path, false);
       const stat = await regularFile(target);
-      if (signal.aborted || stat?.size !== item.size) return false;
+      if (stat?.size !== item.size) return 'missing';
       const check = checks.get(target);
-      if (check?.fingerprint !== fingerprintOf(item.sha256, stat)) {
-        unknown = true;
-        if (check) changed = true;
-      } else if (check.valid === false) return false;
-      else if (check.valid === undefined) {
-        unknown = true;
-        if (check.changed) changed = true;
-      }
+      if (!check) {
+        if (state === 'verified') state = 'downloaded';
+      } else if (check.fingerprint !== fingerprintOf(item.sha256, stat) || check.valid === false) {
+        return 'repair';
+      } else if (check.valid === undefined) state = 'verifying';
     }
-    if (!unknown) return true;
-    // The old downloader's completion marker only recorded a byte count.
-    // Do not trust that marker, or files changed since verification, until rechecked.
-    const legacy = await regularFile(path.join(model.localPath, '.opendive-manifest.json'));
-    if (signal.aborted) return false;
-    queueVerification(model);
-    return !changed && !legacy;
+    return state;
   } catch {
     // fail-open: an inaccessible or redirected path is never reported as installed.
-    return false;
+    return 'missing';
   }
 }
 
-export async function verifiedModel(model: ModelLocation) {
-  const { signal } = verification;
+export function modelInstalled(state: ModelState) {
+  return state !== 'missing' && state !== 'repair';
+}
+
+export async function modelAvailable(model: ModelLocation) {
+  return modelInstalled(await modelState(model));
+}
+
+export async function verifiedModel(model: ModelLocation, owner?: AbortSignal) {
+  const signal = owner ? AbortSignal.any([owner, verification.signal]) : verification.signal;
   try {
     for (const item of pins[model.id].files) {
       const target = await targetPath(model, item.path, false);
@@ -183,7 +159,7 @@ export async function verifiedModel(model: ModelLocation) {
       const fingerprint = fingerprintOf(item.sha256, stat);
       let check = checks.get(target);
       if (check?.fingerprint !== fingerprint) {
-        check = { fingerprint, changed: !!check, result: matchesArtifact(target, item, signal) };
+        check = { fingerprint, result: matchesArtifact(target, item, signal) };
         checks.set(target, check);
       }
       try {
@@ -242,9 +218,18 @@ export async function downloadModel(model: ModelLocation, endpoint: string, sign
       const target = await targetPath(model, item.path, true);
       const url = `${endpoint}/${repo}/resolve/${revision}/${item.path}`;
       await downloadH3Artifact(target, { ...item, url }, transfer, () => {}, undefined, { origin: new URL(endpoint).origin, fetch: request });
+      // downloadH3Artifact hashes both reused files and promoted replacements.
+      // Record the final identity while still holding the model lock and storage lease.
+      transfer.throwIfAborted();
+      const stat = await regularFile(target);
+      if (stat?.size !== item.size) throw new Error('Model changed during download');
+      checks.set(target, { fingerprint: fingerprintOf(item.sha256, stat), result: Promise.resolve(true), valid: true });
       // A valid final file can coexist with an obsolete interrupted retry.
       if (await regularFile(target + '.part')) await rm(target + '.part');
     }
+    transfer.throwIfAborted();
+    const legacy = await targetPath(model, '.opendive-manifest.json', false);
+    if (await regularFile(legacy)) await rm(legacy);
   } finally {
     await releaseUse?.();
     await release();

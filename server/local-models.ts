@@ -12,7 +12,7 @@ import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.
 import { buildExternalAgentEnv } from './agents/environment.ts';
 import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
-import { downloadModel, expectedBytes, modelAvailable, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
+import { downloadModel, expectedBytes, modelAvailable, modelInstalled, modelState, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
 const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
@@ -43,6 +43,8 @@ export interface LocalModelEntry {
   installedMb: number | null;
   storageIncomplete: boolean;
   installed: boolean;
+  verifying?: boolean;
+  needsRepair?: boolean;
   partial: boolean;
   running: boolean;
   starting?: boolean;
@@ -290,7 +292,8 @@ export async function listLocalModels(locale?: string): Promise<{
         speedMbPerSec = dl.speedMbPerSec;
       }
 
-      const installed = !isDownloading && await modelAvailable(spec);
+      const integrity = isDownloading ? 'missing' : await modelState(spec);
+      const installed = modelInstalled(integrity);
       const installedMbExact = (installed ? expectedBytes(spec) : bytes) / (1024 * 1024);
       const partial = !isDownloading && !installed && diskBytes > 0;
 
@@ -326,6 +329,8 @@ export async function listLocalModels(locale?: string): Promise<{
         installedMb: storageIncomplete && !bytes ? null : clampedMb,
         storageIncomplete,
         installed,
+        verifying: integrity === 'verifying',
+        needsRepair: integrity === 'repair',
         partial,
         running: installed && running,
         ...(spec.id === BUILTIN_LOCAL_VLM_MODEL_ID
@@ -730,7 +735,7 @@ async function startVlm(signal: AbortSignal): Promise<VlmStart> {
     const active = AbortSignal.any([signal, lost.signal]);
     active.throwIfAborted();
     const spec = MODEL_SPECS.find(m => m.id === BUILTIN_LOCAL_VLM_MODEL_ID)!;
-    if (!await verifiedModel(spec)) return { ok: false, error: 'MLX model changed during startup' };
+    if (!await verifiedModel(spec, active)) return { ok: false, error: 'MLX model changed during startup' };
     active.throwIfAborted();
     return await withJobSignal(active, () => launchVlm(active, proc => {
       launched = true;

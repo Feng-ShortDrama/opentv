@@ -10,6 +10,7 @@ import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
 import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSnapshot } from '../../host';
+import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
@@ -34,6 +35,7 @@ function formatSize(mb: number | null): string {
 }
 
 export function OpenSkydiveSettingsSection() {
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -147,7 +149,7 @@ export function OpenSkydiveSettingsSection() {
 
   // Poll while downloading or starting local VLM so speed/progress stays live.
   useEffect(() => {
-    const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting) || vlmStarting;
+    const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting || m.verifying) || vlmStarting;
     if (!active) return;
     const timer = window.setInterval(() => void fetchStatus(), 1500);
     return () => window.clearInterval(timer);
@@ -522,7 +524,11 @@ export function OpenSkydiveSettingsSection() {
               <div className="otv-sk-set-inline">
                 <span className="otv-sc-row-label">{isZh ? '内置纯离线本地视觉（免 Ollama）' : 'Built-in Offline Local Vision'}</span>
                 {localVlmEntry?.canDownload === false && mlxHardware(localVlmEntry.id)}
-                {localVlmEntry?.running ? (
+                {localVlmEntry?.needsRepair ? (
+                  <span className="otv-sc-pill">{t.openskydive.modelsStatusRepair}</span>
+                ) : localVlmEntry?.verifying ? (
+                  <span className="otv-sc-pill">{t.openskydive.modelsStatusVerifying}</span>
+                ) : localVlmEntry?.running ? (
                   <span className="otv-sc-pill otv-sc-pill--success">{isZh ? '本机运行中 · 免费' : 'Running locally'}</span>
                 ) : localVlmEntry?.starting || vlmStarting ? (
                   <span className="otv-sc-pill">{isZh ? '正在加载权重...' : 'Loading weights...'}</span>
@@ -578,7 +584,7 @@ export function OpenSkydiveSettingsSection() {
                       variant="primary"
                       size="sm"
                       icon={<RiPlayLine size={13} />}
-                      disabled={localVlmEntry.canStart === false || vlmStarting || Boolean(localVlmEntry.starting)}
+                      disabled={localVlmEntry.canStart === false || vlmStarting || Boolean(localVlmEntry.starting || localVlmEntry.verifying)}
                       onClick={() => void handleStartLocalVlm()}
                     >
                       {vlmStarting || localVlmEntry.starting ? (isZh ? '启动中...' : 'Starting...') : (isZh ? '启动本地视觉' : 'Start Local VLM')}
