@@ -266,6 +266,33 @@ test('opt-outs skip discovery and retain explicit proxy and extra roots', async 
   assert.equal(env.NODE_EXTRA_CA_CERTS, import.meta.filename);
 });
 
+test('closing a CONNECT tunnel ends one compatible catalog fetch without replay', async t => {
+  const proxy = http.createServer();
+  const connections: string[] = [];
+  proxy.on('connect', (req, socket) => {
+    connections.push(req.url!);
+    // Stop even a broken client after the first replay.
+    if (connections.length === 1) socket.destroy();
+    else socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+  });
+  const address = await listen(t, proxy);
+  const local = await listen(t, http.createServer((_req, res) => res.end('{"data":[{"id":"ok"}]}')));
+  const module = new URL('../server/providers/store.ts', import.meta.url);
+  const compatible = new URL('../server/providers/compatible.ts', import.meta.url);
+  await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import { loadLocalEnvOnce } from '${module.href}';
+    import { testCompatibleConnection } from '${compatible.href}';
+    loadLocalEnvOnce();
+    const local = await testCompatibleConnection({ baseUrl: 'http://${local}' });
+    if (!local.ok || local.modelCount !== 1) throw Error('loopback must bypass the proxy');
+    const result = await testCompatibleConnection({ baseUrl: 'https://api.example.invalid/v1' });
+    if (result.ok) throw Error('expected connection failure');
+  `], { timeout: 15000, env: {
+    ...cleanEnv, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://' + address, NO_PROXY: '127.0.0.1',
+  } });
+  assert.deepEqual(connections, ['api.example.invalid:443']);
+});
+
 test('Node sends external fetch through the proxy while loopback and parent health stay direct', {
   skip: !process.allowedNodeEnvironmentFlags.has('--use-env-proxy'),
 }, async t => {

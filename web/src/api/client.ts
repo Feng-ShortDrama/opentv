@@ -830,10 +830,7 @@ export const api = {
   },
 
   async listModelsWithWarnings(opts?: {
-    modality?: ModelModality;
-    providerId?: string;
-    q?: string;
-    refresh?: boolean;
+    modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean; manual?: boolean;
   }): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
     const params = new URLSearchParams();
     if (opts?.modality) params.set('modality', opts.modality);
@@ -841,7 +838,10 @@ export const api = {
     if (opts?.q) params.set('q', opts.q);
     if (opts?.refresh) params.set('refresh', 'true');
     const qs = params.toString();
-    const data = await request<unknown>(`/models${qs ? `?${qs}` : ''}`);
+    const retry = typeof document !== 'undefined' && document.hidden ? 'background' : opts?.manual ? 'manual' : 'automatic';
+    const data = await request<unknown>(`/models${qs ? `?${qs}` : ''}`, {
+      headers: { 'X-OpenTV-Catalog-Retry': retry },
+    });
     const models = unwrap<ModelDescriptor[]>(data, 'models');
     const rawWarnings =
       data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)

@@ -13,6 +13,7 @@ import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts
 import { stopLocalModelProcesses } from './local-models.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { catalogQuery } from './providers/catalog-query.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
 import { rendererPolicy } from './renderer-policy.ts';
 import { createAdaptorServer } from '@hono/node-server';
@@ -2529,11 +2530,7 @@ export async function createServer(
   });
 
   api.get('/models', async (c) => {
-    const modality = (c.req.query('modality') as ModelModality | undefined) || undefined;
-    const providerId = c.req.query('providerId') || undefined;
-    const query = c.req.query('q') || undefined;
-    const refresh = c.req.query('refresh') === 'true';
-    const { models, warnings } = await providers.listModelsWithWarnings({ modality, providerId, query, refresh });
+    const { models, warnings } = await providers.listModelsWithWarnings(catalogQuery(c.req));
     return c.json({ models, ...(warnings.length > 0 ? { warnings } : {}) });
   });
 

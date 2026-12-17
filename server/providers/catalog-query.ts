@@ -1,0 +1,22 @@
+import type { HonoRequest } from 'hono';
+import type { ModelModality } from '../../shared/types.ts';
+
+export type CatalogQuery = {
+  modality?: ModelModality;
+  providerId?: string;
+  query?: string;
+  refresh?: boolean;
+  retry?: 'automatic' | 'background' | 'manual';
+  signal?: AbortSignal;
+};
+
+export function catalogQuery(req: HonoRequest): CatalogQuery {
+  const mode = req.header('X-OpenTV-Catalog-Retry');
+  return {
+    modality: (req.query('modality') as ModelModality | undefined) || undefined,
+    providerId: req.query('providerId') || undefined,
+    query: req.query('q') || undefined,
+    refresh: req.query('refresh') === 'true',
+    retry: mode === 'background' || mode === 'automatic' ? mode : 'manual',
+  };
+}

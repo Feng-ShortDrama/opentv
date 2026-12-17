@@ -714,3 +714,18 @@ test('OPEND-7238: checkout checks stop on fulfillment, scope change, supersessio
   assert.equal(state().accountStatus.billing.balanceUsd, 13);
   assert.equal(timers.length, 0);
 });
+
+test('standalone distinguishes automatic, user and hidden catalog refreshes', async t => {
+  const { store } = await storeFixture(t);
+  const modes: Array<string | null> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    modes.push(new Headers(init.headers).get('X-OpenTV-Catalog-Retry'));
+    return Response.json({ models: [byok] });
+  });
+  const { refreshModels } = store.useAppStore.getState();
+  await refreshModels({ refresh: true });
+  await refreshModels({ refresh: true, manual: true });
+  Object.defineProperty(document, 'hidden', { value: true });
+  await refreshModels({ refresh: true });
+  assert.deepEqual(modes, ['automatic', 'manual', 'background']);
+});
