@@ -28,7 +28,8 @@ export function skillDirectoryKey(dir: string) {
 export async function readSkillMarker(dir: string): Promise<ManagedSkillMarker | null> {
   try {
     const bytes = await readBytes(path.join(dir, 'opentv-install.json'));
-    return bytes && JSON.parse(decode(bytes));
+    const marker = bytes && JSON.parse(decode(bytes));
+    return marker && typeof marker === 'object' && !Array.isArray(marker) ? marker : null;
   } catch {
     console.warn('[opentv-mcp] Invalid or unreadable skill installation marker, preserving its directory.');
     return null;
@@ -37,15 +38,22 @@ export async function readSkillMarker(dir: string): Promise<ManagedSkillMarker |
 
 // A link at the skill name itself belongs to the user, even when its target
 // looks managed. lstat also detects dangling links that existsSync misses.
+export async function inspectSkillTarget(dir: string): Promise<ManagedSkillMarker | null | 'missing' | 'conflict'> {
+  const entry = await lstat(dir).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    return 'conflict' as const;
+  });
+  if (!entry) return 'missing';
+  if (entry === 'conflict' || !entry.isDirectory()) return 'conflict';
+  return readSkillMarker(dir);
+}
+
 export async function automaticSkillTarget(
   dir: string, owner: string, home: string, skipped: Set<string>,
 ): Promise<'missing' | 'skip' | ManagedSkillMarker> {
-  const entry = await lstat(dir).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  });
-  if (!entry) return 'missing';
-  const marker = entry.isDirectory() ? await readSkillMarker(dir) : null;
+  const target = await inspectSkillTarget(dir);
+  if (target === 'missing') return target;
+  const marker = target === 'conflict' ? null : target;
   if (marker?.managedBy === owner && marker.installHome === home && marker.origin !== 'hosted') return marker;
   const name = path.basename(dir);
   if (!skipped.has(name) && marker?.origin !== 'hosted') {

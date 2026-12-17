@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { lstat, readdir, readFile, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { decode, hash, readBytes } from '../agent-models/engine/io.ts';
@@ -28,12 +29,20 @@ export class InstallTransaction extends Transaction {
     return this.snapshot(name);
   }
 
-  async apply(changes: Change[]) {
+  async apply(changes: Change[], skills: { targetDir: string }[] = []) {
     const changed = changes.filter(({ before, after }) =>
       before === null || after === null || !before.equals(Buffer.from(after)));
     if (!changed.length) return;
     if (new Set(changed.map(c => c.file)).size !== changed.length) throw new Error('Overlapping MCP destinations');
-    await this.commit({}, {}, changed);
+    // Rollback restores files. Also prune only newly created skill trees so
+    // the next startup can retry without claiming pre-existing empty folders.
+    const fresh = skills.filter(({ targetDir }) => !existsSync(targetDir));
+    try {
+      await this.commit({}, {}, changed);
+    } catch (error) {
+      for (const { targetDir } of fresh) await pruneSkill(targetDir);
+      throw error;
+    }
   }
 }
 
@@ -77,6 +86,11 @@ export async function stageSkill(src: string, target: string, marker: object) {
 
 // Only prune empty directories. Files appearing after the plan are untouched.
 export async function pruneSkill(root: string) {
+  const dir = await lstat(root).catch(error => {
+    if (error.code !== 'ENOENT') console.warn('[opentv-mcp] Unable to inspect an empty skill directory.');
+    return null;
+  });
+  if (!dir?.isDirectory()) return;
   for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (entry.isDirectory()) await pruneSkill(path.join(root, entry.name));
   }

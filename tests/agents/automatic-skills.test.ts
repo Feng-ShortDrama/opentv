@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { bootstrapDetectedMcpHosts, syncInstalledMcpHosts, uninstallMcpHost } from '../../server/mcp/hosts.ts';
+import { bootstrapDetectedMcpHosts, inspectMcpHostStatuses, syncInstalledMcpHosts, uninstallMcpHost } from '../../server/mcp/hosts.ts';
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), '技能 auto '));
@@ -57,6 +57,9 @@ for (const kind of ['symlink', 'file', 'directory', 'empty', 'dangling']) {
     assert.deepEqual(boot.connectedHosts, ['codex', 'claude']);
     assert.deepEqual(boot.skippedSkills, ['opentv-director']);
     assert.deepEqual(boot.updatedSkills, ['another']);
+    const { hosts } = await inspectMcpHostStatuses(options);
+    assert.equal(hosts.codex.status, 'connected');
+    assert.equal(hosts.claude.status, 'connected');
     assert.match(await readFile(config, 'utf8'), /mcp_servers.opentv/);
     assert.equal(await readFile(other, 'utf8'), 'bundled');
     assert.ok(log.mock.calls.some(call => call.arguments.join(' ').includes('opentv-director')));
@@ -113,4 +116,37 @@ test('a newly detected host reuses an earlier host’s actual skills directory w
   assert.deepEqual(next.connectedHosts, ['claude']);
   assert.deepEqual(next.updatedSkills, []);
   assert.deepEqual(await readFile(marker), original);
+});
+
+test('a failed automatic install can retry without claiming an existing empty skill directory', async t => {
+  const { options, agents, other } = await fixture(t);
+  const empty = path.join(agents, 'opentv-director');
+  await mkdir(empty);
+  const nested = path.join(options.repoRoot, 'skills', 'another', 'docs');
+  await mkdir(nested);
+  await writeFile(path.join(nested, 'guide.md'), 'guide');
+  const rename = fs.rename;
+  const mock = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === path.join(options.home, 'install-state.json')) throw new Error('Injected late failure');
+    await rename(from, to);
+  });
+  assert.deepEqual((await bootstrapDetectedMcpHosts(options)).failedHosts, ['codex']);
+  mock.mock.restore();
+  assert.ok(!existsSync(other));
+  const retry = await bootstrapDetectedMcpHosts(options);
+  assert.deepEqual(retry.connectedHosts, ['codex']);
+  assert.deepEqual(retry.updatedSkills, ['another']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+  assert.deepEqual(await readdir(empty), []);
+});
+
+test('a non-object installation marker cannot turn user files into an install destination', async t => {
+  const { options, agents } = await fixture(t);
+  const dir = path.join(agents, 'opentv-director');
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'SKILL.md'), 'mine');
+  await writeFile(path.join(dir, 'opentv-install.json'), '"missing"');
+  const result = await bootstrapDetectedMcpHosts(options);
+  assert.deepEqual(result.skippedSkills, ['opentv-director']);
+  assert.equal(await readFile(path.join(dir, 'SKILL.md'), 'utf8'), 'mine');
 });
