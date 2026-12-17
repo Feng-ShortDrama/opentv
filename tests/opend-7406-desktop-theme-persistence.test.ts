@@ -62,7 +62,7 @@ async function loadUiPreferencesSync(t: TestContext) {
   });
   const { createUiPreferencesSync } = await server.ssrLoadModule('/src/store/uiPreferencesSync.ts');
   const { api } = await server.ssrLoadModule('/src/api/client.ts');
-  return { createUiPreferencesSync, api };
+  return { createUiPreferencesSync, api, server };
 }
 
 function bootstrapDocument(values: Record<string, unknown>, sources: Record<string, string> = {}) {
@@ -252,6 +252,33 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       assert.equal(store.has(`${legacyPrefix}theme`), false);
       assert.equal(store.has(`${legacyPrefix}locale`), false);
     }
+  });
+
+  it('defaults only the desktop renderer to system and preserves upgraded language choices', async (t) => {
+    const { createUiPreferencesSync, server } = await loadUiPreferencesSync(t);
+    const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+    function initial(local: Record<string, string> = {}) {
+      const { preferences } = createMemoryPreferences(local);
+      return createUiPreferencesSync({
+        preferences,
+        storageKeys: {
+          theme: 'theme', locale: 'locale', canvasInputMode: 'canvasInputMode',
+          canvasScrollbarMode: 'canvasScrollbarMode', canvasMinimapVisible: 'canvasMinimapVisible',
+          drawerPinned: 'drawerPinned',
+        },
+        signal: AbortSignal.abort(),
+        onPersistedUiPrefs: assert.fail,
+      }).initial.languagePreference;
+    }
+    bootstrapDocument({});
+    assert.equal(initial(), 'zh-CN');
+    t.after(bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux' } })));
+    assert.equal(initial(), 'system');
+    assert.equal(initial({ locale: 'zh-CN' }), 'zh-CN');
+    bootstrapDocument({ locale: 'ja-JP' }, { locale: 'explicit' });
+    assert.equal(initial(), 'ja-JP');
+    bootstrapDocument({ locale: 'en-US' }, { locale: 'migrated' });
+    assert.equal(initial({ locale: 'ko-KR' }), 'ko-KR');
   });
 
   it('schedules an explicit PATCH when a local preference wins over a migrated server value', async (t) => {

@@ -1,5 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import { registerIpcContracts } from './ipc-contract.test.mjs';
+import { testStartupLocale } from './startup-locale.test.mjs';
 import './recovery.test.mjs';
 import './sidecar-brand.test.mjs';
 import './permissionGuide.test.mjs';
@@ -781,7 +782,7 @@ describe('desktop update entry points', () => {
     const home = previousHome ?? await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
     if (!previousHome) t.after(() => rm(home, { recursive: true, force: true }));
     const config = path.join(home, 'config.json');
-    await writeFile(config, JSON.stringify({ settings: { locale } }));
+    if (startup.config !== null) await writeFile(config, JSON.stringify(startup.config ?? { settings: { locale } }));
     env = { ...env, OPENTV_CONFIG_PATH: config };
     const appData = path.join(home, 'appData');
     const paths = new Map([['appData', appData], ['home', home]]);
@@ -821,7 +822,7 @@ describe('desktop update entry points', () => {
             startup.quit?.resolve();
           }
         },
-        getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
+        getLocale: () => startup.systemLocale ?? (zh ? 'zh-CN' : 'en-US'), getVersion: () => '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
         setPath(key, value) {
           assert.ok(statSync(value).isDirectory(), key);
@@ -1041,12 +1042,7 @@ describe('desktop update entry points', () => {
     };
   }
 
-  test('the splash follows the native locale before the workspace loads', async t => {
-    for (const [locale, text] of [['en-US', 'Starting…'], ['zh-CN', '正在启动…'], ['ja-JP', '起動中…'], ['ko-KR', '시작 중…']]) {
-      const { splashes } = await desktopFixture(t, 'linux', false, 'silent', {}, locale);
-      assert.ok(decodeURIComponent(splashes[0]).includes(text));
-    }
-  });
+  testStartupLocale(desktopFixture);
 
   test('a splash crash and interrupted navigation share a single fatal startup path', async t => {
     const splash = Promise.withResolvers();
@@ -1814,7 +1810,7 @@ describe('desktop update entry points', () => {
       for (const [locale, systemZh, zh] of [
         ['zh-CN', false, true], ['en-US', true, false],
         ['system', true, true], ['system', false, false],
-        [null, false, true], // first run matches the renderer default
+        [null, false, false], [null, true, true], // no valid saved preference
       ]) {
         const fixture = await desktopFixture(t, platform, systemZh, 'show', {}, locale);
         const { menu, bridge, dialogs, result } = fixture;

@@ -229,7 +229,7 @@ function readDesktopPreferences() {
 
 // Match the renderer's first-run default before its preference sync is available.
 const startupPreferences = readDesktopPreferences();
-let nativeLocale: UiLocale = startupPreferences.locale ?? 'zh-CN';
+let nativeLocale: UiLocale = startupPreferences.locale ?? 'system';
 
 function currentLocale() {
   return resolveNativeLocale(nativeLocale, () => app.getLocale());

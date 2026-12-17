@@ -11,6 +11,7 @@ import {
   type UiPreferenceSource,
 } from '@shared/ui-preferences';
 import { api } from '../api/client';
+import { getHost } from '../host';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import type { ThemeMode } from 'open-design-ui/dark-mode';
@@ -182,7 +183,7 @@ export function createUiPreferencesSync(options: {
 
   const initial: InitialUiPrefs = {
     theme: resolveInitial('theme', 'dark'),
-    languagePreference: resolveInitial('locale', 'zh-CN'),
+    languagePreference: resolveInitial('locale', getHost().surface === 'desktop' ? 'system' : 'zh-CN'),
     canvasInputMode: resolveInitial('canvasInputMode', 'auto'),
     canvasScrollbarMode: resolveInitial('canvasScrollbarMode', 'auto'),
     canvasMinimapVisible: resolveInitial('canvasMinimapVisible', false),
