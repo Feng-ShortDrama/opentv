@@ -62,8 +62,10 @@ test('only trusted release packaging has OIDC and attests the verified files bef
   assert.equal(jobs.package.permissions?.['id-token'], undefined);
   assert.match(trusted.if, /needs.validate.outputs.attest == 'true'/);
   const steps = trusted.steps;
-  assert.match(steps[0].if, /needs.validate.outputs.attest == 'true' && runner.environment != 'github-hosted'/);
-  assert.match(steps[0].run, /exit 1/);
+  for (const step of steps) assert.doesNotMatch(step.if ?? '', /runner\.environment/);
+  const signing = steps.find((step: { name?: string }) => step.name === 'Check Windows signing configuration');
+  assert.equal(signing.if, "runner.os == 'Windows'");
+  assert.match(signing.run, /RUNNER_ENVIRONMENT -ne 'github-hosted'/);
   const indexes = steps.flatMap((step: { uses?: string }, i: number) => step.uses?.startsWith('actions/attest@') ? [i] : []);
   assert.equal(indexes.length, 2);
   const index = (name: string) => steps.findIndex((step: { name?: string }) => step.name === name);
@@ -71,11 +73,23 @@ test('only trusted release packaging has OIDC and attests the verified files bef
   assert.ok(indexes[1] < index('Upload candidates and update metadata'));
   for (const i of indexes) {
     assert.match(steps[i].uses, /^actions\/attest@[0-9a-f]{40}$/);
-    assert.match(steps[i].if, /needs.validate.outputs.attest == 'true' && runner.environment == 'github-hosted'/);
+    assert.equal(steps[i].if, "needs.validate.outputs.attest == 'true'");
     for (const ext of ['.dmg', '.zip', '-setup.exe', '.AppImage']) assert.ok(steps[i].with['subject-path'].includes(ext));
   }
   assert.match(steps[indexes[0]].with['subject-path'], /\.cdx\.json/);
   assert.ok(steps[indexes[1]].with['sbom-path']);
+});
+
+test('release verification pins both the signing workflow and source ref for all three checks', () => {
+  const guide = read('docs/releasing-desktop.md');
+  assert.ok(!guide.includes('--deny-self-hosted-runners'));
+  const commands = guide.split('\n').filter(line => line.startsWith('gh attestation verify '));
+  assert.equal(commands.length, 3);
+  for (const command of commands) {
+    assert.ok(command.includes('--signer-workflow "$repo/.github/workflows/desktop-candidate.yml"'));
+    assert.ok(command.includes('--source-ref refs/heads/main'));
+  }
+  assert.ok(commands.some(command => command.includes('--predicate-type https://cyclonedx.org/bom')));
 });
 
 test('CycloneDX inventory includes both npm locks and all verified media source digests', async () => {

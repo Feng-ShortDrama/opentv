@@ -44,7 +44,9 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。`update_channel=auto` 默认按初始 API 环境选择更新源，prod 对应 stable，test 对应 test。允许 prod 显式选 test，拒绝 test 选 stable。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
-正式发版使用 GitHub 托管的 `macos-15`（默认）或 `macos-26`，启用 `include_mac_x64`、签名、公证和 `WINDOWS_SIGNER=ssign`。只有本仓库 main 上符合这些条件且更新渠道为 stable 的 `release · prod` 构建才会在各打包作业内签发公开来源证明和 SBOM 证明。测试包、分支包和自托管构建不会申请证明。正式发布拒绝缺少证明的候选，历史包仍可预演。
+手动构建 Apple 芯片包默认使用 Blacksmith 托管的 `blacksmith-6vcpu-macos-15`，也可选 GitHub 托管的 `macos-15` 或 `macos-26`。这三个标签均可用于正式版证明。常驻的 `opentv-macos-arm64` Mac mini 还承担其他工作负载，不签发证明。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
+
+正式发版需启用 `include_mac_x64`、签名、公证和 `WINDOWS_SIGNER=ssign`。只有本仓库 main 上符合上述条件且更新渠道为 stable 的 `release · prod` 手动构建才会在各打包作业内签发公开来源证明和 SBOM 证明。正式发布拒绝缺少证明的候选，历史包仍可预演。
 
 桌面包默认提供 Pricing。[签名运行时配置](runtime-config.md) 可临时关闭入口。通道根公钥必须在构建前固定，缺省时不发起配置请求。正式发版前请核对运行标题中的 `release · prod`。各平台的冒烟测试在入口启用时从侧边栏打开 `/pricing` 并返回首页，停用时检查入口已隐藏，全程不会下单或支付。macOS 和 Windows 的截图中可查看 `*-pricing.png`。
 
@@ -134,15 +136,15 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 
 ### 验证安装包来源和 SBOM
 
-下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。
+Apple 芯片包的证明可能来自 Blacksmith 托管的 Mac。以下命令同时限定签发工作流和来源分支。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。
 
 ```sh
 repo=nexu-io/opendesign-tv
 installer=OpenDesign-TV-0.1.1-mac-arm64.dmg
 sbom=OpenDesign-TV-0.1.1-mac-arm64.cdx.json
-gh attestation verify "$installer" -R "$repo" --deny-self-hosted-runners
-gh attestation verify "$sbom" -R "$repo" --deny-self-hosted-runners
-gh attestation verify "$installer" -R "$repo" --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
+gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main
+gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main
+gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --predicate-type https://cyclonedx.org/bom
 ```
 
 CycloneDX 1.6 清单记录构建输入，包含根目录和 desktop 锁文件中的开发、运行时和跨平台可选依赖，以及 `.media/SOURCES.txt` 中 FFmpeg、OpenH264 和 zlib 的源码版本与摘要。它没有枚举操作系统和编译器的全部组件。

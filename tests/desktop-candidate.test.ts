@@ -51,10 +51,10 @@ test('release keeps both default platforms, optional architectures and signing c
   assert.equal(inputs.profile.default, 'release');
   assert.equal(inputs.api_env.default, 'prod');
   assert.equal(inputs.enable_pricing, undefined);
-  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
+  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
   assert.deepEqual(matrix(), [
     { runner: 'windows-2025', arch: 'x64', certum: true },
-    { runner: 'macos-15', host: 'macos-15', arch: 'arm64' },
+    { runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' },
   ]);
   const full = matrix({ INCLUDE_MAC_X64: 'true', INCLUDE_LINUX: 'true', MAC_ARM64_RUNNER: 'macos-26' });
   assert.deepEqual(full.map((job: { runner: string }) => job.runner),
@@ -68,13 +68,22 @@ test('release keeps both default platforms, optional architectures and signing c
   assert.equal(matrix({ SIGN: 'false', NOTARIZE: 'false' })[0].certum, false);
 });
 
+test('attested jobs use the selected Apple silicon host and the platform runner elsewhere', () => {
+  const runsOn = workflow.jobs.release_package['runs-on'].slice(3, -2);
+  for (const host of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
+    const jobs = matrix({ MAC_ARM64_RUNNER: host, INCLUDE_MAC_X64: 'true', INCLUDE_LINUX: 'true' });
+    assert.deepEqual(jobs.map((job: object) => runInNewContext(runsOn, { matrix: job })),
+      ['windows-2025', host, 'macos-15-intel', 'ubuntu-24.04']);
+  }
+});
+
 test('test builds exactly the selected platform without Certum, Intel or notarization', () => {
   const single = (platform: string, sign = 'true') => matrix({
     PROFILE: 'test', TEST_PLATFORM: platform, INCLUDE_LINUX: 'true', INCLUDE_MAC_X64: 'true',
     SIGN: sign, NOTARIZE: 'false',
   });
   assert.deepEqual(single('windows'), [{ runner: 'windows-2025', arch: 'x64', certum: false }]);
-  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'macos-15', arch: 'arm64' }]);
+  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' }]);
   assert.deepEqual(single('linux'), [{ runner: 'ubuntu-24.04', arch: 'x64' }]);
   assert.throws(() => single('mac-arm64', 'false'));
   assert.throws(() => single('mac-x64'));
@@ -133,7 +142,7 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
   assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
 });
 
-test('only the hosted, signed main production matrix can mint attestations', () => {
+test('only the approved runners for the signed main production matrix can mint attestations', () => {
   const gate = validate.outputs.attest.slice(3, -2);
   const allow = (override = {}, {
     ref = 'refs/heads/main', signer = 'ssign', repo = 'nexu-io/opendesign-tv', ready = 'true', channel = 'stable',
@@ -143,7 +152,7 @@ test('only the hosted, signed main production matrix can mint attestations', () 
       github: { repository: repo, ref, event_name: event },
       inputs: {
         profile: 'release', api_env: 'prod', sign: true, notarize: true, include_mac_x64: true,
-        mac_arm64_runner: 'macos-15', ...override,
+        mac_arm64_runner: workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default, ...override,
       },
       vars: { WINDOWS_SIGNER: signer },
       steps: { signing: { outputs: { ready } }, channel: { outputs: { channel } } },
@@ -157,13 +166,15 @@ test('only the hosted, signed main production matrix can mint attestations', () 
   }
   assert.equal(allow({}, { channel: 'test' }), 'false');
   assert.equal(allow({}, { channel: 'none' }), 'false');
-  assert.equal(allow({ mac_arm64_runner: 'macos-26' }), 'true');
+  for (const mac_arm64_runner of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
+    assert.equal(allow({ mac_arm64_runner }), 'true', mac_arm64_runner);
+  }
   assert.equal(allow({}, { ref: 'refs/heads/topic' }), 'false');
   assert.equal(allow({}, { signer: 'none' }), 'false');
   assert.equal(allow({}, { repo: 'fork/opendesign-tv' }), 'false');
   for (const override of [
     { profile: 'test' }, { api_env: 'test' }, { sign: false }, { notarize: false }, { include_mac_x64: false },
-    { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'blacksmith-6vcpu-macos-15' },
+    { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'unknown' },
   ]) assert.equal(allow(override), 'false');
   const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
   assert.match(verify.run, /certificate leaf\[subject\.OU\].*APPLE_TEAM_ID/);
@@ -173,7 +184,7 @@ test('only the hosted, signed main production matrix can mint attestations', () 
 test('candidate guide matches the default Apple silicon runner and signing requirements', () => {
   const guide = readFileSync(new URL('../desktop/README.md', import.meta.url), 'utf8');
   const runner = workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default;
-  assert.ok(guide.includes("Apple silicon builds default to GitHub's `" + runner + "`"));
+  assert.ok(guide.includes("Apple silicon builds default to Blacksmith's `" + runner + "`"));
   const signed = guide.split('\n').find(line => line.startsWith('| true | false |'));
   assert.ok(signed?.includes('`APPLE_TEAM_ID`'));
 });
