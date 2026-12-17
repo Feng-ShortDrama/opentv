@@ -183,6 +183,9 @@ describe('formatUserError', () => {
         '项目压缩包格式无效或超出大小限制，请重新导出后再导入',
       );
     }
+    const multiple = 'Invalid OpenDesign TV archive: found 2 project folders; import one project at a time';
+    assert.equal(formatUserError(multiple, 'zh-CN'), '压缩包里有多个项目文件夹，请每次只导入一个项目');
+    assert.equal(formatUserError(multiple, 'en-US'), 'This archive contains more than one project folder. Import one project at a time.');
     const sanitized = formatUserError('OpenDesign task failed: {"code":"internal_oops","trace":"xyz"}', 'zh-CN', {
       context: 'node',
     });

@@ -2,6 +2,7 @@ import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
+import { multipleProjectsMessage } from '../i18n/archive-import.ts';
 
 // Defer the brand pattern so mounted builds can drop this module from the store entry.
 function archivePattern() {
@@ -419,7 +420,10 @@ export function formatUserError(
   }
 
   // 19. Archive / Upload / Project / Canvas / Template / 3D / WebGL
-  if ((invalidArchive ??= archivePattern()).test(raw) || /archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|missing\s+zip\s+file/i.test(raw)) {
+  if (/Invalid OpenDesign TV archive: found \d+ project folders/.test(raw)) {
+    return multipleProjectsMessage(locale);
+  }
+  if (/archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|invalid\s+(?:opentv|opendesign\s+tv)\s+archive|missing\s+zip\s+file/i.test(raw)) {
     return isZh
       ? '项目压缩包格式无效或超出大小限制，请重新导出后再导入'
       : 'Project archive is invalid or too large. Export it again and retry.';

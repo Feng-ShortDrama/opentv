@@ -79,9 +79,10 @@ export async function archiveEntries(zip: ZipFile) {
 function projectPrefix(entries: Entry[]) {
   if (entries.some(e => e.fileName === 'project.json')) return '';
   const folders = [...new Set(entries.filter(e => /^[^/]+\/project\.json$/.test(e.fileName))
-    .map(e => e.fileName.slice(0, -'project.json'.length)))].sort();
+    .map(e => e.fileName.slice(0, -'project.json'.length)))];
   if (folders.length > 1) {
-    throw new Error('Invalid OpenDesign TV archive: multiple project folders (' + folders.join(', ') + '); import one project at a time');
+    // Folder names stay out: they are unbounded and could match other UI error rules.
+    throw new Error(`Invalid OpenDesign TV archive: found ${folders.length} project folders; import one project at a time`);
   }
   return folders[0] ?? entries[0].fileName.split('/')[0] + '/';
 }
