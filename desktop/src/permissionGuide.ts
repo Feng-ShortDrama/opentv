@@ -1,9 +1,11 @@
 // Native macOS permission status, real .app bundle drag-and-drop (webContents.startDrag),
 // and always-on-top floating System Settings drag guide window (Freefall-style onboarding).
 
+import { app, BrowserWindow, desktopCapturer, nativeImage, screen, shell, systemPreferences } from 'electron';
 import type {
   BrowserWindow as ElectronBrowserWindow,
   BrowserWindowConstructorOptions,
+  IpcMainInvokeEvent,
   NativeImage,
   Screen,
   Shell,
@@ -444,4 +446,65 @@ export async function openPermissionGuideWindow(options: {
   });
 
   return readNativeMacPermissions(systemPreferences);
+}
+
+export interface PermissionIpcHost {
+  mainWindow: () => ElectronBrowserWindow | null;
+  // Whether the sender is the verified app main frame on the current UI origin.
+  fromMain: (event: PermissionIpcEvent) => unknown;
+  preloadPath: string;
+  iconPath: () => string | undefined;
+  focusMain: (win: ElectronBrowserWindow) => void;
+}
+
+export type PermissionIpcEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
+
+// Native permission status, the floating System Settings guide and the .app
+// drag. Only the verified app main frame may call these; the guide window may
+// call everything except the status read, as before.
+export function handlePermissionIpc(host: PermissionIpcHost, channel: string, event: PermissionIpcEvent, args: unknown[]) {
+  if (!host.fromMain(event) && (channel === 'get-native-permissions' || !isPermissionGuideSender(event.sender))) return;
+  switch (channel) {
+    case 'get-native-permissions':
+      return readNativeMacPermissions(systemPreferences);
+    case 'open-permission-guide': {
+      const [pane, locale] = args as [PermissionPane | undefined, string | undefined];
+      return openPermissionGuideWindow({
+        pane: pane === 'screen' ? 'screen' : 'accessibility',
+        locale,
+        preloadPath: host.preloadPath,
+        electronApi: { BrowserWindow, nativeImage, screen, shell, systemPreferences },
+        iconPath: host.iconPath(),
+        onBothGranted: () => {
+          const main = host.mainWindow();
+          if (main && !main.isDestroyed()) host.focusMain(main);
+        },
+      });
+    }
+    case 'close-permission-guide':
+      return closePermissionGuideWindow();
+    case 'start-app-drag':
+      startAppBundleDrag(event.sender, nativeImage, host.iconPath());
+      return;
+    case 'relaunch-app':
+      closePermissionGuideWindow();
+      app.relaunch();
+      app.exit(0);
+  }
+}
+
+// Called only for requests secureWindow already accepted from the trusted main frame.
+export function answerMediaPermission(permission: 'media' | 'display-capture', callback: (granted: boolean) => void) {
+  if (process.platform === 'darwin' && permission === 'media') {
+    systemPreferences.askForMediaAccess('microphone').then(callback, () => callback(false));
+    return;
+  }
+  callback(true);
+}
+
+export function pickDisplaySource(callback: (streams: { video?: unknown }) => void) {
+  desktopCapturer.getSources({ types: ['window', 'screen'] }).then(sources => {
+    const chosen = sources.find(s => /OpenDesign TV|OpenTV/i.test(s.name)) || sources[0];
+    callback(chosen ? { video: chosen } : {});
+  }, () => callback({}));
 }
