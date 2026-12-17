@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       notes_path:
-        description: Optional release notes file in the workflow revision
+        description: Release notes file in the workflow revision (required for stable publish_and_sync; drafts get generated notes)
         type: string
       staging_percentage:
         description: Initial rollout percentage (1-100). Blank starts stable releases at 10% (100 for full) and test builds at full.
@@ -118,7 +118,7 @@ jobs:
             fi
           done
           notes=()
-          if [[ -n "$NOTES_PATH" || "$PRERELEASE" == false ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          if [[ -s "$RUNNER_TEMP/notes.md" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           # With assets, gh creates a draft, uploads, then publishes by ID unless --draft is set.
           draft=(--draft)
           if [[ "$PUBLISH_AND_SYNC" == true ]]; then draft=(); fi

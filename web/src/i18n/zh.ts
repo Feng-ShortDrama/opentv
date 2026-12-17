@@ -4,8 +4,8 @@ import { zhExportTask } from './export-task.ts';
 import { openskydiveZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
-  exportTask: zhExportTask,
-  editorSave: zhEditorSave,
+  review: { captions: '字幕', version: '版本', download: '下载' },
+  exportTask: zhExportTask, editorSave: zhEditorSave,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',

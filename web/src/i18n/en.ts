@@ -4,8 +4,8 @@ import { enExportTask } from './export-task.ts';
 import { openskydiveEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
-  exportTask: enExportTask,
-  editorSave: enEditorSave,
+  review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
+  exportTask: enExportTask, editorSave: enEditorSave,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',

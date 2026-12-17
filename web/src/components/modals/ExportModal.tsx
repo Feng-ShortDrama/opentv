@@ -31,6 +31,7 @@ import {
   exportSizes,
   fileStem,
   resolveDefaultExportAspectRatio,
+  sourceVideoVersions,
   type ExportAspectRatio,
 } from './exportPlan';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
@@ -160,6 +161,10 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const finished = videos.filter(a => a.category === 'final' || a.role === 'final');
   const originals = videos.filter(a => a.category !== 'final' && a.role !== 'final');
+  const groups = [
+    finished.map(asset => ({ asset, download: asset.name, version: undefined })),
+    sourceVideoVersions(originals),
+  ];
   const canvasCount = project.canvases?.length ?? (canvas ? 1 : 0);
   const bundleStem = fileStem(project.name) || project.id;
   const bundleFilename = `${bundleStem}.opendesign-tv.zip`;
@@ -505,13 +510,20 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   <PopoverContent container={portalContainer} positionerClassName="otv-od-positioner"
                     className="otv-export-files" placement="top-start" arrow={false}>
                     <PopoverTitle>{zh ? '项目视频' : 'Project videos'}</PopoverTitle>
-                    {[finished, originals].map((group, i) => group.length > 0 && (
+                    {groups.map((group, i) => group.length > 0 && (
                       <div key={i}>
                         <strong>{i ? (zh ? '视频素材' : 'Source videos') : (zh ? '历史成片' : 'Previous exports')}</strong>
-                        {group.map(a => <div className="otv-form-row" key={a.id}>
-                          <span className="otv-tab-label" title={a.name}>{a.name}</span>
-                          <a href={url(a)} download={a.name} aria-label={`${zh ? '下载' : 'Download'} ${a.name}`}>{zh ? '下载' : 'Download'}</a>
-                        </div>)}
+                        {group.map(({ asset, version, download }) => {
+                          const badge = version ? `${t.review.version} ${version}` : '';
+                          const title = [asset.name, badge].filter(Boolean).join(' · ');
+                          return (
+                            <div className="otv-form-row" key={asset.id}>
+                              <span className="otv-tab-label" title={title}>{asset.name}</span>
+                              {badge && <span className="otv-export-version">{badge}</span>}
+                              <a href={url(asset)} download={download} aria-label={`${t.review.download} ${title}`}>{t.review.download}</a>
+                            </div>
+                          );
+                        })}
                       </div>
                     ))}
                   </PopoverContent>

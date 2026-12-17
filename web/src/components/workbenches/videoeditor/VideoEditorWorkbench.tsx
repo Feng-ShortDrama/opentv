@@ -903,7 +903,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               icon={<RiPlayLine size={13} aria-hidden="true" />}
               onClick={() =>
                 openMediaLightbox({
-                  kind: 'video',
+                  kind: 'video', reviewCaptions: true,
                   url: latestDownloadUrl,
                   title: nodeTitle,
                   subtitle: `${timeline.aspectRatio} · ${timeline.resolution.toUpperCase()}`,

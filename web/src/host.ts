@@ -34,6 +34,7 @@ export interface NativeCursorOverlayPayload {
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
+  canvasDrafts?: import('../../shared/canvas-drafts.ts').DesktopDrafts;
   storage?: StorageAction;
   selectFolder?: SelectFolder;
   saveMedia?: (source: string, title: string) => Promise<string | null | false>;
@@ -66,6 +67,10 @@ interface HostWindow {
   __OPENTV_DESKTOP__?: Preload;
   opentvDesktop?: { selectFolder?: SelectFolder };
   navigator?: Pick<Navigator, 'platform' | 'userAgent'>;
+}
+
+export function desktopCanvasDrafts() {
+  return typeof window !== 'undefined' ? (window as HostWindow).__OPENTV_DESKTOP__?.canvasDrafts : undefined;
 }
 
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.

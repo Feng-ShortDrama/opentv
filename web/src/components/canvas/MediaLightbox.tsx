@@ -1,3 +1,4 @@
+import { ReviewCaptions } from './ReviewCaptions';
 import { useAppStore } from '@/store/useAppStore';
 import React, { useEffect, useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
@@ -112,7 +113,9 @@ export const MediaLightbox: React.FC = () => {
 
         <div className="otv-lightbox-stage">
           {payload.kind === 'video' ? (
-            <video src={payload.url} controls autoPlay playsInline className="otv-lightbox-media" />
+            <video key={payload.url} src={payload.url} controls autoPlay playsInline className="otv-lightbox-media">
+              {payload.reviewCaptions && <ReviewCaptions src={payload.url} />}
+            </video>
           ) : (
             <img src={payload.url} alt={payload.title ?? 'Preview'} className="otv-lightbox-media" />
           )}
