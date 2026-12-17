@@ -29,6 +29,8 @@ export async function runNode(
   ctx: WorkflowActionContext,
   nodeId: string,
   overrides?: Record<string, unknown>,
+  /** The user chose one new order while this unconfirmed order still exists. */
+  supersedeOrderId?: string,
 ): Promise<void> {
   const {
     store,
@@ -58,9 +60,21 @@ export async function runNode(
 
   // An accepted task can be retrieved even if the current draft or catalog
   // no longer passes the preflight for a new paid generation.
-  const lastOrder = targetNode?.type === 'video' ? get().getActiveProject()?.videoOrders?.findLast(
+  const activeProject = get().getActiveProject();
+  const lastOrder = targetNode?.type === 'video' ? activeProject?.videoOrders?.findLast(
     o => o.canvasId === activeCanvasId && o.nodeId === nodeId) : undefined;
-  if (lastOrder?.waitTimedOut && (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
+  // Changed model or video settings: the server checks the original order first
+  // and submits nothing new unless it failed or the user confirmed one new order.
+  const { videoOrderInputsChanged } = await import('@shared/video-order-inputs');
+  const changed = Boolean(lastOrder && targetNode && activeProject && currentCanvas &&
+    videoOrderInputsChanged(lastOrder, activeProject, currentCanvas, applyNodeOverrides(targetNode, overrides)));
+  // If the order or settings changed since the choice, this is an ordinary run.
+  const supersede = Boolean(supersedeOrderId && changed && lastOrder?.id === supersedeOrderId && lastOrder.status === 'pending');
+  if (supersede) {
+    const { videoOrders } = await import('../i18n/video-orders');
+    if (!await get().requestConfirmation(videoOrders[locale].confirmNewOnceWarning(lastOrder!.taskId))) return;
+  }
+  if (lastOrder?.waitTimedOut && !changed && (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
     return get().recoverVideoOrder(lastOrder.id);
   }
 
@@ -160,14 +174,19 @@ export async function runNode(
   if (!stillOnCanvas(currentCanvas)) return;
   // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+  if (!revision || (!needsReview && !supersede && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
   const confirmation = needsReview && currentCanvas
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
         expectedVideoSpecs, currentCanvas, { nodeIds: [nodeId] }, revision) : undefined;
   if (needsReview && !confirmation) return;
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
-  if (lastOrder?.waitTimedOut) {
+  if (supersede) {
+    confirmations[1] = lastOrder!.id;
+  } else if (lastOrder?.waitTimedOut && !(changed && lastOrder.status !== 'saved')) {
+    // With changed settings the server first checks an open order and places
+    // none while it is unconfirmed. A failed order is final and needs no reorder
+    // confirmation.
     if (!await confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
     confirmations[1] = lastOrder.id;
   }

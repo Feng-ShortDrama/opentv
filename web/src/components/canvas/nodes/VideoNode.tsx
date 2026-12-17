@@ -11,6 +11,7 @@ import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeVideoMode } from '@shared/node-validation';
+import { videoOrderInputsChanged } from '@shared/video-order-inputs';
 import type { CanvasNodeData } from '@shared/types';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { GenerationModeIcon } from '../GenerationModeIcon';
@@ -20,7 +21,7 @@ import {
   resolveNodeModeSwitchPatch,
 } from '@/components/canvas/nodeModeSelection';
 import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
-import { useAppStore } from '@/store/useAppStore';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
   formatShortModelName,
@@ -114,7 +115,19 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const order = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
     o.canvasId === s.activeCanvasId && o.nodeId === id && o.waitTimedOut &&
     (o.status === 'pending' || o.status === 'succeeded')));
+  // An unconfirmed order for other settings: nothing was submitted for the current ones.
+  const switchedOrder = useAppStore(s => {
+    const project = s.getActiveProject();
+    if (!project || !s.activeCanvasId) return undefined;
+    const open = project.videoOrders?.findLast(o => o.canvasId === s.activeCanvasId && o.nodeId === id &&
+      !o.supersededBy && (o.status === 'pending' || o.status === 'succeeded'));
+    if (open?.status !== 'pending') return undefined;
+    const canvas = s.canvases[canvasKey(project.id, s.activeCanvasId)];
+    const node = canvas?.nodes.find(n => n.id === id);
+    return node && videoOrderInputsChanged(open, project, canvas, node) ? open : undefined;
+  });
   const recoverVideoOrder = useAppStore(s => s.recoverVideoOrder);
+  const runNode = useAppStore(s => s.runNode);
   const [checking, setChecking] = useState(false);
   const copy = videoOrders[locale];
   const take = activeVisualTake(nodeData);
@@ -251,10 +264,36 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       eyebrowRight={eyebrowRight}
       layoutSignature={`${width}:${cssAspect}`}
     >
-      {order && nodeData.status !== 'running' && (
+      {switchedOrder && nodeData.status !== 'running' && nodeData.status !== 'queued' ? (
+        <div role="status" className="nodrag" data-testid="video-order-switched"
+          style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+          <div>{copy.switchedPending(switchedOrder.taskId)}</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-8)', marginTop: 'var(--od-space-8)' }}>
+            <Button type="button" size="sm" variant="secondary" disabled={checking}
+              data-testid="check-original-video-order"
+              onClick={async e => {
+                e.stopPropagation();
+                setChecking(true);
+                try { await recoverVideoOrder(switchedOrder.id); } finally { setChecking(false); }
+              }}>
+              {copy.checkOriginal}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={checking}
+              data-testid="confirm-new-video-order"
+              onClick={async e => {
+                e.stopPropagation();
+                setChecking(true);
+                try { await runNode(id, undefined, switchedOrder.id); } finally { setChecking(false); }
+              }}>
+              {copy.confirmNewOnce}
+            </Button>
+          </div>
+        </div>
+      ) : order && nodeData.status !== 'running' && (
         <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
           <div>{order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
           <div className="otv-muted">{order.taskId}</div>
+          {order.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
           <Button type="button" size="sm" variant="secondary" disabled={checking}
             data-testid="check-video-task"
             onClick={async e => {
