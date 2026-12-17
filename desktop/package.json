@@ -41,6 +41,10 @@
   },
   "homepage": "https://github.com/nexu-io/opentv",
   "overrides": {
-    "undici": "8.14.1"
+    "undici": "8.14.1",
+    "minimatch@>=9 <11": "11.0.12",
+    "node-gyp@^12.2.0": "13.2.0",
+    "semver@>=7 <7.8.6": "7.8.6",
+    "tar@^7.5.7": "8.1.7"
   }
 }
