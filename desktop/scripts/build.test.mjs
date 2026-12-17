@@ -527,10 +527,18 @@ test('the cache credit excludes links and uses allocation for sparse or compress
   assert.ok(hook.includes('!insertmacro allocatedFileKiB "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}" $6'));
 });
 
+test('hard links get no credit in either the old install or its cached setup', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const credit = hook.split('!macro allocatedFileKiB')[1].split('!macroend')[0];
+  assert.match(credit, /CreateFileW[\s\S]*GetFileInformationByHandleEx[\s\S]*\(l,l,i .R8\)[\s\S]*\$R8 == 1[\s\S]*GetCompressedFileSizeW/);
+  assert.match(credit, /System::Free[\s\S]*CloseHandle/);
+  assert.match(hook, /Function measureInstalledFiles[\s\S]*!insertmacro allocatedFileKiB "\$9"/);
+});
+
 test('damaged installations cannot claim the full registered size or follow directory links', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   const measure = hook.split('Function measureInstalledFiles')[1]?.split('FunctionEnd')[0] ?? '';
-  assert.match(measure, /GetFileAttributesW[\s\S]*0x400[\s\S]*GetCompressedFileSizeW/);
+  assert.match(measure, /GetFileAttributesW[\s\S]*0x400[\s\S]*!insertmacro allocatedFileKiB/);
   assert.match(hook, /EstimatedSize[\s\S]*Call measureInstalledFiles\s+\$\{If\} \$R4 < \$6\s+StrCpy \$6 \$R4/);
 });
 

@@ -112,17 +112,34 @@
   IntOp ${size} ${size} >>> 10
 !macroend
 
-# The old setup may be sparse, compressed or a link. The replacement
-# needs its full length, but only allocated bytes can be reclaimed.
+# Credit only allocated bytes in regular files, both in the old tree and cache.
 !macro allocatedFileKiB file size
   StrCpy ${size} 0
   StrCpy $9 "${file}"
   System::Call 'kernel32::GetFileAttributesW(w r9) i.r7'
   IntOp $7 $7 & 0x410
   ${If} $7 == 0
-    System::Call 'kernel32::GetCompressedFileSizeW(w r9, p 0) i.r7'
+    # Query FILE_STANDARD_INFO with a metadata-only, shared handle.
+    # NumberOfLinks follows two LARGE_INTEGER fields. Don't count files
+    # whose other names could survive the upgrade, or ambiguous results.
+    System::Call 'kernel32::CreateFileW(w r9, i 0, i 7, p 0, i 3, i 0x00200000, p 0) p.r7'
     ${If} $7 != -1
-      IntOp ${size} $7 >>> 10
+      System::Alloc 24
+      Pop $8
+      ${If} $8 != 0
+        System::Call 'kernel32::GetFileInformationByHandleEx(p r7, i 1, p r8, i 24) i.R8'
+        ${If} $R8 != 0
+          System::Call '*$8(l,l,i .R8)'
+          ${If} $R8 == 1
+            System::Call 'kernel32::GetCompressedFileSizeW(w r9, p 0) i.R8'
+            ${If} $R8 != -1
+              IntOp ${size} $R8 >>> 10
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        System::Free $8
+      ${EndIf}
+      System::Call 'kernel32::CloseHandle(p r7)'
     ${EndIf}
   ${EndIf}
 !macroend
@@ -168,11 +185,8 @@
               Call measureInstalledFiles
               Pop $R5
             ${Else}
-              System::Call 'kernel32::GetCompressedFileSizeW(w r9, p 0) i.r7'
-              ${If} $7 != -1
-                IntOp $7 $7 >>> 10
-                IntOp $R4 $R4 + $7
-              ${EndIf}
+              !insertmacro allocatedFileKiB "$9" $R9
+              IntOp $R4 $R4 + $R9
             ${EndIf}
           ${EndIf}
         ${EndIf}
