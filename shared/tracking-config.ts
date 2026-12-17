@@ -48,6 +48,7 @@ export const OPENTV_TRACKING_PAGES = [
   'projects',
   'canvas',
   'storyboard',
+  'interactive',
   'featured',
   'remake',
   'academy',
@@ -461,6 +462,7 @@ export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPag
       const view = segments[i + 2]?.toLowerCase();
       if (view === 'canvas') return 'canvas';
       if (view === 'storyboard') return 'storyboard';
+      if (view === 'interactive') return 'interactive';
       if (segments.length === i + 1) return 'projects';
       return 'canvas';
     }
@@ -469,6 +471,7 @@ export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPag
     if (
       seg === 'featured' ||
       seg === 'remake' ||
+      seg === 'interactive' ||
       seg === 'academy' ||
       seg === 'challenge' ||
       seg === 'skills' ||

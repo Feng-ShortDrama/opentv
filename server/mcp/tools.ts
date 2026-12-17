@@ -44,6 +44,7 @@ import { downloadVideo } from '../remake/url-ingest.ts';
 import type { AdaptService } from '../remake/adapt.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { createAdaptMcpTools } from './adapt-tools.ts';
+import { createInteractiveMcpTools } from './interactive-tools.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
@@ -3548,6 +3549,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     validateExternalMediaPath,
     videoExtensions: VIDEO_EXTENSIONS,
   }),
+  ...createInteractiveMcpTools(),
 ];
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
@@ -3592,6 +3594,14 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_export_project: 'export',
   opentv_list_templates: 'export',
   opentv_instantiate_template: 'export',
+  opentv_interactive_list: 'project',
+  opentv_interactive_get: 'project',
+  opentv_interactive_create: 'project',
+  opentv_interactive_import_canvas: 'canvas',
+  opentv_interactive_save: 'canvas',
+  opentv_interactive_validate: 'execution',
+  opentv_interactive_simulate: 'execution',
+  opentv_interactive_export: 'export',
 };
 
 export interface McpToolCatalogEntry {

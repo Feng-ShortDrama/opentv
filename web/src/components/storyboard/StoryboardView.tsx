@@ -219,6 +219,13 @@ export const StoryboardView: React.FC = () => {
     }
   };
 
+  const openInteractiveView = () => {
+    setViewMode('interactive');
+    if (activeProjectId) {
+      void navigate(buildWorkspacePath(activeProjectId, 'interactive', activeCanvasId));
+    }
+  };
+
   const locateNodeOnCanvas = (nodeId: string) => {
     selectNode(nodeId);
     setViewMode('canvas');
@@ -754,16 +761,29 @@ export const StoryboardView: React.FC = () => {
   }, [selectedItem?.id, selectedTakes.length, selectedTakeIndex]);
 
   const backToCanvasButton = (
-    <Button
-      type="button"
-      variant="secondary"
-      size="sm"
-      className="otv-sb-back-pill gap-1"
-      icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
-      onClick={returnToCanvas}
-    >
-      <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
-    </Button>
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="otv-sb-back-pill gap-1"
+        icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
+        onClick={returnToCanvas}
+      >
+        <span>{isZh ? '返回节点画布' : 'Back to Canvas'}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="otv-sb-back-pill gap-1"
+        data-testid="storyboard-open-interactive-btn"
+        icon={<RiGitBranchLine size={13} aria-hidden="true" />}
+        onClick={openInteractiveView}
+      >
+        <span>{isZh ? '互动影游' : 'Interactive Film'}</span>
+      </Button>
+    </div>
   );
 
   return (

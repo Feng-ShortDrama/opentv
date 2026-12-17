@@ -7,6 +7,7 @@ import RiCursorLine from 'open-design-ui/icons/cursor-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiHand from 'open-design-ui/icons/hand';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
@@ -233,16 +234,34 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               variant="ghost"
               size="xs"
               className="otv-bar-icon-trigger otv-editor-toggle"
-              title={viewMode === 'storyboard' ? (isZh ? '当前：故事板视图（点击切换）' : 'Storyboard View') : isZh ? '当前：节点画布（点击切换）' : 'Node Canvas'}
-              aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+              title={
+                viewMode === 'storyboard'
+                  ? (isZh ? '当前：故事板视图（点击切换）' : 'Storyboard View')
+                  : viewMode === 'interactive'
+                    ? (isZh ? '当前：互动影游视图（点击切换）' : 'Interactive Film View')
+                    : isZh ? '当前：节点画布（点击切换）' : 'Node Canvas'
+              }
+              aria-label={
+                viewMode === 'storyboard'
+                  ? (isZh ? '故事板' : 'Storyboard')
+                  : viewMode === 'interactive'
+                    ? (isZh ? '互动影游' : 'Interactive Film')
+                    : isZh ? '节点画布' : 'Node Canvas'
+              }
             >
               {viewMode === 'storyboard' ? (
                 <RiClapperboardLine size={14} aria-hidden="true" />
+              ) : viewMode === 'interactive' ? (
+                <RiGitBranchLine size={14} aria-hidden="true" />
               ) : (
                 <RiFlowChart size={14} aria-hidden="true" />
               )}
               <span className="otv-bar-view-label otv-sr-only">
-                {viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
+                {viewMode === 'storyboard'
+                  ? (isZh ? '故事板' : 'Storyboard')
+                  : viewMode === 'interactive'
+                    ? (isZh ? '互动影游' : 'Interactive Film')
+                    : isZh ? '节点画布' : 'Node Canvas'}
               </span>
             </Button>
           }
@@ -285,6 +304,19 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               {isZh ? '故事板' : 'Storyboard'}
             </span>
             {viewMode === 'storyboard' && <RiCheckLine size={13} aria-hidden="true" />}
+          </Button>
+          <Button
+            type="button"
+            variant="plain"
+            className={cn('otv-mention-item', viewMode === 'interactive' && 'active')}
+            data-testid="switch-view-interactive"
+            onClick={() => handleSwitchViewMode('interactive')}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+              <RiGitBranchLine size={14} aria-hidden="true" />
+              {isZh ? '互动影游' : 'Interactive Film'}
+            </span>
+            {viewMode === 'interactive' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
         </PopoverContent>
       </Popover>

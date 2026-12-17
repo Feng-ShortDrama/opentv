@@ -356,7 +356,7 @@ export function WorkspaceLayout() {
       ) {
         setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
         if (!canvasId && state.activeCanvasId) {
-          void navigate(buildWorkspacePath(projectId, viewMode, state.activeCanvasId), {
+          void navigate(`${buildWorkspacePath(projectId, viewMode, state.activeCanvasId)}${location.search}`, {
             replace: true,
           });
         }
@@ -382,7 +382,7 @@ export function WorkspaceLayout() {
         if (projRes.ok) {
           setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
           if (projRes.canvasId) {
-            void navigate(buildWorkspacePath(projectId, viewMode, projRes.canvasId), {
+            void navigate(`${buildWorkspacePath(projectId, viewMode, projRes.canvasId)}${location.search}`, {
               replace: true,
             });
           }
@@ -411,7 +411,7 @@ export function WorkspaceLayout() {
       setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
 
       if (res.canvasId && res.canvasId !== canvasId) {
-        void navigate(buildWorkspacePath(projectId, viewMode, res.canvasId), {
+        void navigate(`${buildWorkspacePath(projectId, viewMode, res.canvasId)}${location.search}`, {
           replace: true,
         });
       }
@@ -422,7 +422,7 @@ export function WorkspaceLayout() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, canvasId, viewMode, openProject, openCanvas, syncWorkspaceView, navigate]);
+  }, [projectId, canvasId, viewMode, location.search, openProject, openCanvas, syncWorkspaceView, navigate]);
 
   // Valid index route `/projects/:projectId` redirects immediately via child <Outlet />
   if (parsed && parsed.viewMode === null) {
@@ -515,10 +515,10 @@ export function WorkspaceLayout() {
         data-drawer-pinned={drawerPinned ? 'true' : 'false'}
         data-resizing={isResizing ? 'true' : undefined}
       >
-        {viewMode !== 'storyboard' && <LeftToolRail />}
+        {viewMode !== 'storyboard' && viewMode !== 'interactive' && <LeftToolRail />}
         <div className="otv-canvas-stage" data-agent-launcher={showAgentLauncher || undefined}>
           <LazyBoundary
-            variant={viewMode === 'storyboard' ? 'storyboard' : 'canvas'}
+            variant={viewMode === 'storyboard' || viewMode === 'interactive' ? 'storyboard' : 'canvas'}
             resetKey={`${projectId ?? ''}:${canvasId ?? ''}:${viewMode ?? ''}`}
             onGoHome={() => void navigate('/')}
           >

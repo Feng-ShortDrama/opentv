@@ -2873,10 +2873,19 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(resolveTrackingPage('/projects'), 'projects');
     assert.equal(resolveTrackingPage('/skills'), 'skills');
     assert.equal(resolveTrackingPage('/remake'), 'remake');
+    assert.equal(resolveTrackingPage('/interactive'), 'interactive');
     assert.equal(resolveTrackingPage('/mcp'), 'mcp');
     assert.equal(resolveTrackingPage('/settings/providers'), 'settings');
     assert.equal(resolveTrackingPage('/projects/proj-12345678/canvas/c1'), 'canvas');
     assert.equal(resolveTrackingPage('/opentv/projects/proj-12345678/storyboard/c1'), 'storyboard');
+    assert.equal(resolveTrackingPage('/projects/proj-12345678/interactive/c1'), 'interactive');
+    assert.ok(UI_CLICK_REGISTRY.interactive.create_story.tier === 'core');
+    assert.ok(UI_CLICK_REGISTRY.interactive.import_canvas.tier === 'core');
+    assert.ok(UI_CLICK_REGISTRY.interactive.switch_mode.tier === 'navigation');
+    assert.ok(UI_CLICK_REGISTRY.interactive.play_story.tier === 'core');
+    assert.ok(UI_CLICK_REGISTRY.interactive.swap_media.tier === 'core');
+    assert.ok(UI_CLICK_REGISTRY.interactive.run_simulation.tier === 'core');
+    assert.ok(UI_CLICK_REGISTRY.interactive.export_story.tier === 'core');
     assert.equal(resolveTrackingPage('/unknown/secret/path'), 'other');
 
     // Scene & route work_id derivation (auto-enriches page_view & UI events)

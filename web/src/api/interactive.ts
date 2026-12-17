@@ -1,0 +1,128 @@
+import { buildAssetUrl } from '@shared/asset-urls';
+import type {
+  InteractiveExportOptions, InteractiveExportSummary, InteractiveStoryDocument, InteractiveStorySummary,
+  InteractiveTemplateMeta, MediaSwapReport, SimulationRequest, SimulationResult, StoryAspectRatio,
+  StoryMediaSnapshot, StoryVideoRenderResult, ValidationReport,
+} from '@shared/interactive-types';
+import { apiFetch, apiUrl } from './transport';
+
+export type StoryMutationResponse = { story: InteractiveStoryDocument; validation: ValidationReport };
+type StoryList = { stories: InteractiveStorySummary[] };
+type ImportOptions = { canvasId?: string; title?: string; aspectRatio?: StoryAspectRatio };
+type CreateOptions = {
+  mode: 'template' | 'blank' | 'script';
+  templateId?: string;
+  title?: string;
+  aspectRatio?: StoryAspectRatio;
+  scriptText?: string;
+  sourceCanvasId?: string;
+};
+
+export class InteractiveExportBlockedError extends Error {
+  readonly validation: ValidationReport;
+
+  constructor(validation: ValidationReport, message = 'Export blocked by story validation') {
+    super(message);
+    this.name = 'InteractiveExportBlockedError';
+    this.validation = validation;
+  }
+}
+
+export function storyMediaUrl(projectId: string, path?: string, url?: string) {
+  return buildAssetUrl(projectId, { relativePath: path || '', url }, apiUrl());
+}
+
+function collection(projectId: string) {
+  return `/projects/${encodeURIComponent(projectId)}/interactive`;
+}
+
+function item(projectId: string, storyId: string) {
+  return `${collection(projectId)}/${encodeURIComponent(storyId)}`;
+}
+
+async function request(path: string, method: string, body?: unknown) {
+  const response = await apiFetch(path, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (response.ok) return response;
+  const failure = await response.json().catch(() => null);
+  const message = typeof failure?.error === 'string' ? failure.error
+    : failure?.error?.message || failure?.message || `HTTP ${response.status}`;
+  if (response.status === 422 && failure?.validation && path.endsWith('/export')) {
+    throw new InteractiveExportBlockedError(failure.validation, message);
+  }
+  throw new Error(message);
+}
+
+async function json<Result>(path: string, method = 'GET', body?: unknown): Promise<Result> {
+  return (await request(path, method, body)).json();
+}
+
+function exportSummary(header: string | null): InteractiveExportSummary | null {
+  if (!header) return null;
+  try {
+    const text = header.startsWith('{') ? header : header.startsWith('%') ? decodeURIComponent(header)
+      : new TextDecoder().decode(Uint8Array.from(atob(header), char => char.charCodeAt(0)));
+    const summary = JSON.parse(text);
+    return summary?.validation && Array.isArray(summary.validation.issues) ? summary : null;
+  } catch {
+    return null;
+  }
+}
+
+function attachmentName(header: string, fallback: string) {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  let name = /filename="?([^";]+)/i.exec(header)?.[1] || fallback;
+  if (encoded) {
+    try {
+      name = decodeURIComponent(encoded);
+    } catch {
+      return fallback;
+    }
+  }
+  return name.split(/[\\/]/).pop() || fallback;
+}
+
+export function renderInteractiveVideos(projectId: string, storyId: string, opts: {
+  nodeIds?: string[]; force?: boolean;
+} = {}): Promise<StoryVideoRenderResult> {
+  return json(`${item(projectId, storyId)}/render-videos`, 'POST', opts);
+}
+
+export function importInteractiveManifest(projectId: string, input: {
+  manifest: unknown; title?: string; previewDurationCapMs?: number;
+}): Promise<StoryMutationResponse> {
+  return json(`${collection(projectId)}/import-manifest`, 'POST', input);
+}
+
+export const interactiveApi = {
+  renderInteractiveVideos,
+  importInteractiveManifest,
+  listTemplates: () => json<{ templates: InteractiveTemplateMeta[] }>('/interactive/templates'),
+  listAllStories: () => json<StoryList>('/interactive/stories'),
+  listProjectStories: (projectId: string) => json<StoryList>(collection(projectId)),
+  createStory: (projectId: string, body: CreateOptions) => json<StoryMutationResponse>(collection(projectId), 'POST', body),
+  importFromCanvas: (projectId: string, body: ImportOptions = {}) =>
+    json<StoryMutationResponse & { importedNodes: number }>(`${collection(projectId)}/import-canvas`, 'POST', body),
+  getStory: (projectId: string, storyId: string) => json<StoryMutationResponse>(item(projectId, storyId)),
+  saveStory: (projectId: string, storyId: string, story: InteractiveStoryDocument) =>
+    json<StoryMutationResponse>(item(projectId, storyId), 'PUT', { story }),
+  deleteStory: (projectId: string, storyId: string) => json<{ ok: true }>(item(projectId, storyId), 'DELETE'),
+  swapNodeMedia: (projectId: string, storyId: string, nodeId: string, media: StoryMediaSnapshot) =>
+    json<StoryMutationResponse & { report: MediaSwapReport }>(`${item(projectId, storyId)}/swap-media`, 'POST', { nodeId, media }),
+  revertNodeMedia: (projectId: string, storyId: string, nodeId: string) =>
+    json<StoryMutationResponse & { reverted: boolean }>(`${item(projectId, storyId)}/revert-media`, 'POST', { nodeId }),
+  fixNodeTiming: (projectId: string, storyId: string, nodeId: string) =>
+    json<StoryMutationResponse & { fixedCount: number }>(`${item(projectId, storyId)}/fix-timing`, 'POST', { nodeId }),
+  validateStory: (projectId: string, storyId: string, opts: { strictMedia?: boolean; maxStatesBudget?: number } = {}) =>
+    json<{ validation: ValidationReport }>(`${item(projectId, storyId)}/validate`, 'POST', opts),
+  simulateStory: (projectId: string, storyId: string, req: SimulationRequest = {}) =>
+    json<{ simulation: SimulationResult }>(`${item(projectId, storyId)}/simulate`, 'POST', req),
+  async exportStory(projectId: string, storyId: string, opts: InteractiveExportOptions) {
+    const response = await request(`${item(projectId, storyId)}/export`, 'POST', opts);
+    const summary = exportSummary(response.headers.get('X-Interactive-Export-Summary'));
+    const filename = attachmentName(response.headers.get('Content-Disposition') || '', summary?.filename || `${storyId}.${opts.format}`);
+    return { blob: await response.blob(), filename, summary };
+  },
+};

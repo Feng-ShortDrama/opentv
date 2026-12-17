@@ -171,6 +171,7 @@ import {
   parseUiPreferenceSource,
 } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
+import { registerInteractiveRoutes } from './interactive/routes.ts';
 import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
@@ -587,6 +588,8 @@ export async function createServer(
     api.on('GET', ['/projects', '/assets', '/analytics/usage', '/agent/tasks'], scopeProjects);
     api.on('POST', ['/projects', '/projects/link', '/projects/import', '/projects/from-template'], scopeProjects);
     app.use('/api/remake/*', scopeProjects);
+    app.use(`${standaloneApiPrefix}/interactive/*`, scopeProjects);
+    app.use(`${hostedApiPrefix}/interactive/*`, scopeProjects);
   }
   api.use('/projects/:id/*', async (c, next) => {
     // Hono also matches creation endpoints as :id. Neither has an existing project.
@@ -3694,6 +3697,11 @@ export async function createServer(
   });
 
   mountLazyRemake(app, remake);
+
+  registerInteractiveRoutes(app, {
+    store,
+    canAccessProject: options.canAccessProject ? (c, id) => canReadProject(c, id) : undefined,
+  });
 
   registerExamplePreviews(app);
 

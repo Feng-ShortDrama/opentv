@@ -193,7 +193,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       setPendingDelete(null);
       setDeleteError(null);
       if (target.canvasId === activeCanvasId && result.activeCanvasId) {
-        void navigate(buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId), {
+        const suffix = currentViewMode === 'interactive' ? location.search : '';
+        void navigate(`${buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId)}${suffix}`, {
           replace: true,
         });
       }
@@ -399,7 +400,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             setCreatingCanvas(true);
             try {
               const created = await createCanvas(project.id);
-              if (created) void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+              if (created) {
+                const suffix = currentViewMode === 'interactive' ? location.search : '';
+                void navigate(`${buildWorkspacePath(project.id, viewMode, created.id)}${suffix}`);
+              }
             } finally {
               setCreatingCanvas(false);
             }
@@ -470,7 +474,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                           trigger: 'switcher_menu',
                         });
                       }
-                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
+                      const suffix = currentViewMode === 'interactive' ? location.search : '';
+                      void navigate(`${buildWorkspacePath(project.id, viewMode, c.id)}${suffix}`);
                     }}
                   >
                     <span className="otv-canvas-switcher-name-group">

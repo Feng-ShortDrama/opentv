@@ -297,6 +297,15 @@ export const UI_CLICK_REGISTRY = {
   storyboard: {
     stitch_all: { tier: 'core', navTarget: 'none' },
   },
+  interactive: {
+    create_story: { tier: 'core', navTarget: 'interactive' },
+    import_canvas: { tier: 'core', navTarget: 'interactive' },
+    switch_mode: { tier: 'navigation', navTarget: 'none' },
+    play_story: { tier: 'core', navTarget: 'none' },
+    swap_media: { tier: 'core', navTarget: 'none' },
+    run_simulation: { tier: 'core', navTarget: 'none' },
+    export_story: { tier: 'core', navTarget: 'none' },
+  },
   workspace_chrome: {
     switch_view_mode: { tier: 'navigation' },
   },
