@@ -1485,18 +1485,18 @@ export class ProviderService {
     const epoch = this.modelCatalogEpoch;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      let deferred = false;
+      let incomplete = false;
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
-        kind => { if (kind === 'openai-compatible' && opts.retry === 'background') deferred = true; });
+        kind => { if (kind === 'openai-compatible') incomplete = true; });
       for (const provider of providers) {
         if (provider.credentialError) result.warnings.push({
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
         });
       }
-      // A slower hidden lookup must not overwrite a foreground recovery.
-      if (deferred && this.modelCatalogCache.get(cacheKey) !== cached) return result;
+      // A slower partial lookup must not overwrite a recovered catalog.
+      if (incomplete && this.modelCatalogCache.get(cacheKey) !== cached) return result;
       if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result, deferred });
+        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result, deferred: incomplete && opts.retry === 'background' });
       }
       return result;
     })();
