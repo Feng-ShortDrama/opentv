@@ -726,3 +726,23 @@ test('a proxy IPC disconnect is reported without exposing the route or throwing'
   assert.equal(warnings.mock.callCount(), 1);
   assert.doesNotMatch(JSON.stringify(warnings.mock.calls[0].arguments), /private|sensitive/);
 });
+
+test('startup retries only unfinished PAC decisions and preserves a successful HTTPS route', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  const calls: string[] = [];
+  const network = prepareNetwork({}, async url => {
+    const tls = url.startsWith('https:');
+    calls.push(tls ? 'https' : 'http');
+    if (calls.filter(protocol => protocol === 'https').length > 1 || (!tls && calls.length === 1)) {
+      return new Promise<string>(() => {});
+    }
+    return tls ? 'PROXY secure.invalid:8443' : 'PROXY plain.invalid:8080';
+  }, { timeoutMs: 20, readSystem: noSettings });
+  const delivered = Promise.withResolvers<NodeJS.ProcessEnv>();
+  network.connect(delivered.resolve);
+  const result = await delivered.promise;
+  assert.equal(result.HTTPS_PROXY, 'http://secure.invalid:8443');
+  assert.equal(result.HTTP_PROXY, 'http://plain.invalid:8080');
+  assert.deepEqual(calls, ['http', 'https', 'http']);
+});

@@ -47,18 +47,26 @@ async function proxyEnvironment(
   readSystem = resolveSystemProxyEnv,
   timeoutMs = 2000,
   keepLast = false,
+  initial = false,
 ) {
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
-    const deadline = Date.now() + timeoutMs;
-    // Start each comparison as soon as its API route is known. A stalled
-    // lookup for the other protocol must not exhaust the shared deadline.
+    // Each protocol gets one startup retry. Only repeat the unanswered
+    // question, preserving a working route even if the other protocol stalls.
     const routes = async (protocol: 'http' | 'https') => {
-      const url = endpoints.api.replace(/^https:/, protocol + ':');
-      const route = resolveProxy && await resolveRoute(url, resolveProxy, timeoutMs);
-      const remaining = deadline - Date.now();
-      const sample = route === null && resolveProxy && remaining > 0
-        ? await resolveRoute(protocol + '://api.openai.com', resolveProxy, remaining) : undefined;
+      let deadline = Date.now() + timeoutMs;
+      let retry = initial;
+      async function query(url: string) {
+        if (!resolveProxy) return;
+        const remaining = deadline - Date.now();
+        const answer = remaining > 0 ? await resolveRoute(url, resolveProxy, remaining) : undefined;
+        if (answer !== undefined || !retry) return answer;
+        retry = false;
+        deadline = Date.now() + timeoutMs;
+        return resolveRoute(url, resolveProxy, timeoutMs);
+      }
+      const route = await query(endpoints.api.replace(/^https:/, protocol + ':'));
+      const sample = route === null ? await query(protocol + '://api.openai.com') : undefined;
       return { route, sample };
     };
     const [fixed, httpRoutes, httpsRoutes] = await Promise.all([readSystem(), routes('http'), routes('https')]);
@@ -150,10 +158,7 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
     if (!enabled) return;
     const current = ++generation;
     if (ready) await ready;
-    let result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, true);
-    // Retry an incomplete first lookup immediately, before any account or
-    // catalog failure can be cached. Only the second timeout uses fallback.
-    if (!result && initial && !latest) result = await proxyEnvironment(env, enabled, read, timeoutMs);
+    const result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, !initial, initial);
     // A newer failed probe must not invalidate an earlier working answer.
     if (result && current > applied) {
       applied = current;
