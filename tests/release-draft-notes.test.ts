@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { rulesetCases } from './helpers/release-rules.ts';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
 import { checkNotes, collectChanges, draftMarker, draftNotes, kindOf, mergedChanges, previousTag, releaseNotes, type Api } from '../scripts/release/draft-notes.ts';
 import { inspectRelease } from '../scripts/release/manifest.ts';
@@ -48,7 +49,7 @@ test('pull request titles are sorted into features, fixes and internal changes',
   assert.equal(kindOf('Fixtures for the gallery'), 'feature');
 });
 
-test('the previous tag is the newest earlier publication in the same or a more stable channel', () => {
+test('the previous tag is the newest earlier publication in the same channel only', () => {
   const releases = [
     { tag_name: 'v0.1.0', prerelease: false, draft: false },
     { tag_name: 'v0.1.1', prerelease: false, draft: false },
@@ -56,6 +57,7 @@ test('the previous tag is the newest earlier publication in the same or a more s
     { tag_name: 'v0.1.3-test.1', prerelease: true, draft: false },
     { tag_name: 'v0.1.3-test.3', prerelease: true, draft: false },
     { tag_name: 'v0.1.3', prerelease: false, draft: true },
+    { tag_name: 'v0.1.3-test.4', prerelease: true, draft: true },
     { tag_name: 'v0.1.5', prerelease: false, draft: false },
     { tag_name: 'not-a-tag', prerelease: false, draft: false },
   ];
@@ -64,6 +66,8 @@ test('the previous tag is the newest earlier publication in the same or a more s
   assert.equal(previousTag('0.1.4-test.1', releases), 'v0.1.3-test.3');
   assert.equal(previousTag('v0.1.3-test.2', releases), 'v0.1.3-test.1');
   assert.equal(previousTag('v0.1.0', releases), undefined);
+  const newerStable = [...releases, { tag_name: 'v0.1.3', prerelease: false, draft: false }];
+  assert.equal(previousTag('v0.1.4-test.0', newerStable), 'v0.1.3-test.3');
   // A test-channel release without a version suffix still compares against the newest test build.
   assert.equal(previousTag('v0.1.4', releases, true), 'v0.1.3-test.3');
   assert.equal(previousTag('v0.1.4', releases, false), 'v0.1.2');
@@ -179,24 +183,26 @@ test('draft releases fall back to generated notes and only attach a non-empty fi
   assert.match(workflow, /if \[\[ -s "\$RUNNER_TEMP\/notes\.md" \]\]; then notes=\(--notes-file "\$RUNNER_TEMP\/notes\.md"\); fi/);
 });
 
-test('prepare-draft writes generated notes for drafts and stops stable publication without notes before downloading', t => {
+test('test publication lists same-channel changes and rejects a substituted tag or commit before downloading', t => {
   const dir = mkdtempSync(join(tmpdir(), 'opentv-notes-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = 'nexu-io/opentv';
   const sha = 'a'.repeat(40);
   const run = {
-    id: 123, path: '.github/workflows/desktop-candidate.yml', event: 'workflow_dispatch', head_branch: 'main',
+    id: 123, path: '.github/workflows/desktop-candidate.yml', event: 'workflow_dispatch', head_branch: 'v0.1.4-test.1',
     head_sha: sha, status: 'completed', conclusion: 'success', head_repository: { full_name: repo },
   };
-  const pkg = { content: Buffer.from(JSON.stringify({ version: '0.1.4-test.1' })).toString('base64') };
+  const mac = { conclusion: 'success', steps: [{ name: 'Sign and notarize macOS app and DMG', conclusion: 'success' }] };
+  const win = { conclusion: 'success', steps: [{ name: 'Verify NSIS installer and every installed Windows executable and DLL', conclusion: 'success' }] };
   const log = join(dir, 'calls.log');
   // Stop at the candidate download, which runs after the notes are prepared.
   writeFileSync(join(dir, 'gh'), `#!/bin/sh
 echo "$*" >> '${log}'
 case "$*" in
-  *"/runs/123/jobs"*) echo '{"jobs":[]}' ;;
+  ${rulesetCases}
+  *"/runs/123/jobs"*) echo '${JSON.stringify({ jobs: [mac, mac, win] })}' ;;
   *"/runs/123") echo '${JSON.stringify(run)}' ;;
-  *"contents/desktop/package.json"*) echo '${JSON.stringify(pkg)}' ;;
+  *"/git/ref/tags/v0.1.4-test.1"*) echo '{"object":{"sha":"${sha}","type":"commit"}}' ;;
   *"--paginate repos/${repo}/releases"*) echo '{"tag_name":"v0.1.3-test.3","prerelease":true,"draft":false}' ;;
   *"--paginate repos/${repo}/compare/v0.1.3-test.3...${sha}"*) echo '"Show a restart notice (#459)"' ;;
   *) exit 42 ;;
@@ -205,7 +211,7 @@ esac
   const prepare = (env: Record<string, string>) => spawnSync(process.execPath, ['scripts/release/prepare-draft.ts'], {
     encoding: 'utf8', env: {
       PATH: `${dir}:/usr/bin:/bin`, RUNNER_TEMP: dir, CANDIDATE_RUN_ID: '123', GITHUB_REPOSITORY: repo,
-      GITHUB_REF: 'refs/heads/main', RELEASE_TAG: 'v0.1.4-test.1', PRERELEASE: 'true', PUBLISH_AND_SYNC: 'false',
+      GITHUB_REF: 'refs/tags/v0.1.4-test.1', GITHUB_SHA: sha, GITHUB_REF_PROTECTED: 'true', RELEASE_TAG: 'v0.1.4-test.1', PRERELEASE: 'true',
       DRY_RUN: 'true', ...env,
     },
   });
@@ -213,14 +219,15 @@ esac
   assert.notEqual(draft.status, 0);
   assert.match(readFileSync(log, 'utf8'), /run download 123/);
   const notes = readFileSync(join(dir, 'notes.md'), 'utf8');
-  assert.ok(notes.startsWith(draftMarker));
+  assert.ok(!notes.includes(draftMarker));
   assert.match(notes, /^- Show a restart notice \(#459\)$/m);
 
   rmSync(join(dir, 'notes.md'));
   writeFileSync(log, '');
-  // Stable publication fails on the missing notes before any GitHub call.
-  const stable = prepare({ RELEASE_TAG: 'v0.1.4', PRERELEASE: 'false', PUBLISH_AND_SYNC: 'true' });
+  assert.match(prepare({ GITHUB_SHA: 'b'.repeat(40) }).stderr, /Candidate commit/);
+  writeFileSync(log, '');
+  const stable = prepare({ RELEASE_TAG: 'v0.1.4', PRERELEASE: 'false' });
   assert.notEqual(stable.status, 0);
-  assert.match(stable.stderr, /requires notes_path/);
+  assert.match(stable.stderr, /channel or protection mismatch/);
   assert.equal(readFileSync(log, 'utf8'), '');
 });

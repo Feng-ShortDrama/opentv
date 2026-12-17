@@ -160,7 +160,7 @@ test('release verification pins both the signing workflow and source ref for all
   assert.equal(commands.length, 3);
   for (const command of commands) {
     assert.ok(command.includes('--signer-workflow "$repo/.github/workflows/desktop-candidate.yml"'));
-    assert.ok(command.includes('--source-ref refs/heads/main'));
+    assert.ok(command.includes('--source-ref "refs/tags/$tag"'));
     assert.ok(command.includes('--deny-self-hosted-runners'));
   }
   assert.ok(commands.some(command => command.includes('--predicate-type https://cyclonedx.org/bom')));
