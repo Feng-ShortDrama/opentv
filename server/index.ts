@@ -3674,7 +3674,7 @@ export async function createServer(
 
   mountLazyRemake(app, remake);
   mountLazyInteractive(app, lazyInteractive({
-    store, providers, canAccessProject: options.canAccessProject ? canReadProject : undefined,
+    store, providers, templateStore, canAccessProject: options.canAccessProject ? canReadProject : undefined,
   }));
   registerExamplePreviews(app);
 

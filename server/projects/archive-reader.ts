@@ -1,6 +1,7 @@
 import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { Transform } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
@@ -9,6 +10,14 @@ import { fromBufferPromise, openPromise, type Entry, type ZipFile } from 'yauzl'
 
 export { MAX_ARCHIVE_BYTES };
 const MAX_METADATA_BYTES = 32 * 1024 * 1024;
+
+export function isSafeArchiveRelativePath(rel: string): boolean {
+  if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
+    return false;
+  }
+  const parts = rel.split('/');
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..');
+}
 
 export async function withArchive<T>(source: Buffer | string, read: (zip: ZipFile) => Promise<T>) {
   const size = typeof source === 'string' ? (await stat(source)).size : source.length;

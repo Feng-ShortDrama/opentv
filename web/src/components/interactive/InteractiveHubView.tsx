@@ -11,8 +11,9 @@ import RiPlayFill from 'open-design-ui/icons/play-fill';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiUploadLine from 'open-design-ui/icons/upload-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
+import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { INTERACTIVE_TEMPLATES } from '@shared/interactive-templates';
-import type { InteractiveStorySummary } from '@shared/interactive-types';
+import type { InteractiveStorySummary, InteractiveTemplateMeta } from '@shared/interactive-types';
 import { interactiveApi } from '@/api/interactive';
 import { productMediaUrl } from '@/api/transport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
@@ -86,14 +87,22 @@ export function ScriptImport({ zh, busy, onImport }: {
   );
 }
 
-function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; onCreate: (id: string) => void }) {
+function TemplateLibrary({ zh, busy, creatingTemplateId, templates: catalog, refreshing, onRefresh, onCreate }: {
+  zh: boolean;
+  busy: boolean;
+  creatingTemplateId: string | null;
+  templates: InteractiveTemplateMeta[];
+  refreshing: boolean;
+  onRefresh: () => void;
+  onCreate: (id: string) => void;
+}) {
   const { hub } = getInteractiveStudioCopy(zh);
   const [kind, setKind] = useState('');
   const [category, setCategory] = useState('');
   const [difficulty, setDifficulty] = useState('');
   const [ratio, setRatio] = useState('');
-  const categories = new Set(INTERACTIVE_TEMPLATES.flatMap(item => item.category ? [item.category] : []));
-  const templates = INTERACTIVE_TEMPLATES.filter(item =>
+  const categories = new Set(catalog.flatMap(item => item.category ? [item.category] : []));
+  const templates = catalog.filter(item =>
     (!kind || kind === (item.kind ?? 'playable')) && (!category || category === item.category)
     && (!difficulty || difficulty === (item.difficulty ?? 'beginner')) && (!ratio || ratio === item.aspectRatio));
   const all = hub.all;
@@ -106,7 +115,13 @@ function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; o
     </div>;
   }
   return <section className="otv-ig-stack">
-    <h2>{hub.templates}</h2>
+    <div style={{ ...row, justifyContent: 'space-between' }}>
+      <h2>{hub.templates}</h2>
+      <Button size="sm" variant="ghost" icon={<RiRefreshLine />} data-testid="interactive-refresh-templates"
+        disabled={refreshing || busy} onClick={onRefresh}>
+        {hub.refreshTemplates}
+      </Button>
+    </div>
     <div style={{ ...row, justifyContent: 'space-between' }}>
       {pills(hub.type, { '': all, playable: hub.samples, skeleton: hub.skeletons }, kind, setKind)}
       <div style={row}>
@@ -124,35 +139,43 @@ function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; o
       </Button>
     </div>}
     <div className="otv-ig-templates" style={{ ...grid, gridTemplateColumns: 'repeat(auto-fill,minmax(min(320px,100%),1fr))' }}>
-      {templates.map(template => (
-        <article key={template.id} className="otv-ig-card" style={{ ...panel, padding: 'var(--od-space-16)' }}>
-          <TemplateTopologyPreview template={template} zh={zh} />
-          <div style={row}>
-            <h3>{template.title}</h3>
-            {template.category && <span className="otv-ig-chip">{template.category}</span>}
-          </div>
-          <p>{template.description}</p>
-          <div className="otv-ig-stack">
-            <span>{hub.templateStats(template)}</span>
-            <small>{template.tags.join(' · ')}</small>
-          </div>
-          <Button variant="secondary" data-testid={`interactive-template-${template.id}`} disabled={busy} onClick={() => onCreate(template.id)}>
-            {template.kind === 'skeleton' ? hub.useTemplate : hub.trySample}
-          </Button>
-        </article>
-      ))}
+      {templates.map(template => {
+        const isLoadingThis = creatingTemplateId === template.id && template.hasRealVideo;
+        return (
+          <article key={template.id} className="otv-ig-card" style={{ ...panel, padding: 'var(--od-space-16)' }}>
+            <TemplateTopologyPreview template={template} zh={zh} />
+            <div style={row}>
+              <h3>{template.title}</h3>
+              {template.category && <span className="otv-ig-chip">{template.category}</span>}
+            </div>
+            <p>{template.description}</p>
+            <div className="otv-ig-stack">
+              <span>{hub.templateStats(template)}</span>
+              <small>{template.tags.join(' · ')}</small>
+            </div>
+            <Button variant="secondary" data-testid={`interactive-template-${template.id}`} disabled={busy} onClick={() => onCreate(template.id)}>
+              {isLoadingThis ? hub.downloadingTemplate : template.kind === 'skeleton' ? hub.useTemplate : hub.trySample}
+            </Button>
+          </article>
+        );
+      })}
     </div>
   </section>;
 }
 
 export function InteractiveHubView() {
-  const { hub, isZh: zh } = getInteractiveStudioCopy(useAppStore(state => state.locale));
+  const locale = useAppStore(state => state.locale);
+  const { hub, isZh: zh } = getInteractiveStudioCopy(locale);
   const projects = useAppStore(state => state.projects);
   const activeProjectId = useAppStore(state => state.activeProjectId);
   const createProject = useAppStore(state => state.createProject);
+  const deleteProject = useAppStore(state => state.deleteProject);
   const pushToast = useAppStore(state => state.pushToast);
   const navigate = useNavigate();
   const [stories, setStories] = useState<InteractiveStorySummary[]>();
+  const [templates, setTemplates] = useState<InteractiveTemplateMeta[]>(INTERACTIVE_TEMPLATES);
+  const [refreshingTemplates, setRefreshingTemplates] = useState(false);
+  const [creatingTemplateId, setCreatingTemplateId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -160,9 +183,15 @@ export function InteractiveHubView() {
   const [canvasId, setCanvasId] = useState('');
   const canvasPanel = useRef<HTMLElement>(null);
   const scriptPanel = useRef<HTMLElement>(null);
+  const templateReqSeq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const project = projects.find(item => item.id === projectId) ?? projects[0];
   const canvas = project?.canvases.find(item => item.id === (canvasId || project.activeCanvasId)) ?? project?.canvases[0];
-  const featured = INTERACTIVE_TEMPLATES.find(template => template.featured) ?? INTERACTIVE_TEMPLATES[0];
+  const featured = templates.find(template => template.featured) ?? templates[0];
   const latestStory = stories?.[0];
   useEffect(() => {
     let cancelled = false;
@@ -172,6 +201,34 @@ export function InteractiveHubView() {
     }).catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
   }, [reload]);
+
+  useEffect(() => {
+    const reqId = ++templateReqSeq.current;
+    interactiveApi.listTemplates({ locale }).then(result => {
+      if (mounted.current && reqId === templateReqSeq.current && result.templates.length > 0) {
+        setTemplates(result.templates);
+      }
+    }).catch(() => {
+      // fail-open: keep bundled built-in interactive templates if catalog fetch fails.
+      return undefined;
+    });
+  }, [locale]);
+
+  function refreshTemplates() {
+    if (refreshingTemplates) return;
+    const reqId = ++templateReqSeq.current;
+    setRefreshingTemplates(true);
+    interactiveApi.listTemplates({ locale, refresh: true }).then(result => {
+      if (!mounted.current || reqId !== templateReqSeq.current) return;
+      if (result.templates.length > 0) setTemplates(result.templates);
+      if (result.syncError) pushToast(result.syncError, 'error');
+    }).catch(error => {
+      if (!mounted.current || reqId !== templateReqSeq.current) return;
+      pushToast(error instanceof Error ? error.message : hub.operationFailed, 'error');
+    }).finally(() => {
+      if (mounted.current) setRefreshingTemplates(false);
+    });
+  }
 
   function open(owner: string, id: string, play = false, targetCanvasId?: string) {
     const params = new URLSearchParams({ story: id });
@@ -195,13 +252,29 @@ export function InteractiveHubView() {
   function create(body: Parameters<typeof interactiveApi.createStory>[1]) {
     trackUiClick('interactive', 'create_story', { option_value: body.mode, trigger: 'hub' });
     void run(async () => {
-      const template = INTERACTIVE_TEMPLATES.find(item => item.id === body.templateId);
-      const owner = await createProject({
-        name: template?.title ?? body.title ?? hub.untitled,
-        aspectRatio: template?.aspectRatio ?? '16:9', launchAgent: false,
-      });
-      const { story } = await interactiveApi.createStory(owner.id, body);
-      open(owner.id, story.id);
+      setCreatingTemplateId(body.templateId ?? null);
+      let ownerId: string | null = null;
+      try {
+        const template = templates.find(item => item.id === body.templateId);
+        const owner = await createProject({
+          name: template?.title ?? body.title ?? hub.untitled,
+          aspectRatio: template?.aspectRatio ?? '16:9', launchAgent: false,
+        });
+        ownerId = owner.id;
+        const { story } = await interactiveApi.createStory(owner.id, body);
+        ownerId = null;
+        open(owner.id, story.id);
+      } catch (error) {
+        if (ownerId) {
+          await deleteProject(ownerId).catch(() => {
+            // fail-open: preserve original creation failure if empty-project rollback fails.
+            return false;
+          });
+        }
+        throw error;
+      } finally {
+        setCreatingTemplateId(null);
+      }
     });
   }
   const myStoriesSection = (loadError || (stories && stories.length > 0)) && (
@@ -273,7 +346,7 @@ export function InteractiveHubView() {
           )}
           <Button variant={latestStory ? 'secondary' : 'primary'} icon={<RiPlayFill />} data-testid="interactive-create-featured"
             disabled={busy} onClick={() => create({ mode: 'template', templateId: featured.id })}>
-            {hub.tryFeatured}
+            {hub.tryFeatured(featured.title)}
           </Button>
           <Button variant="secondary" icon={<RiAddLine />} data-testid="interactive-create-blank"
             disabled={busy} onClick={() => create({ mode: 'blank' })}>{hub.newBlank}</Button>
@@ -287,7 +360,9 @@ export function InteractiveHubView() {
       </header>
       <div className="otv-ig-hub-body">
         {myStoriesSection}
-        <TemplateLibrary zh={zh} busy={busy} onCreate={templateId => create({ mode: 'template', templateId })} />
+        <TemplateLibrary zh={zh} busy={busy} creatingTemplateId={creatingTemplateId} templates={templates}
+          refreshing={refreshingTemplates} onRefresh={refreshTemplates}
+          onCreate={templateId => create({ mode: 'template', templateId })} />
         <Divider />
         <div style={grid}>
           <section ref={canvasPanel} className="otv-ig-card" style={panel}>

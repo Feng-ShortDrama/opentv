@@ -41,7 +41,8 @@ OPENTV_PRISM_ENV=off npm run dev
 
 Additional optional overrides (also listed in `.env.example`):
 
-- `OPENTV_PRISM_RESOURCE_ID`: override the Prism Resource UUID (defaults to `59e8f943-a7b5-4279-a93e-63230b575004`).
+- `OPENTV_PRISM_RESOURCE_ID`: override the Prism Resource UUID for canvas workflow templates (defaults to `59e8f943-a7b5-4279-a93e-63230b575004`).
+- `OPENTV_PRISM_INTERACTIVE_RESOURCE_ID`: override the dedicated Prism Resource UUID for Interactive Film-Game templates (`pageId: templates.interactive`, defaults to `3a3b8c12-219a-47b7-a7e3-1f992e7beca8`), physically isolated from `templates.opentv` so legacy clients and the canvas template wall are unaffected. Set to empty string (or `OPENTV_PRISM_ENV=off`) to disable remote interactive CMS lookup and use built-in offline templates only.
 - `OPENTV_TEMPLATE_CACHE_DIR`: override local snapshot and `.opentv.zip` bundle cache directory (defaults to `~/.opentv/cache`).
 
 Inspect live sync status or force a refresh while the server is running:

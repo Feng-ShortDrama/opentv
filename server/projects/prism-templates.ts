@@ -8,11 +8,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   allowedTemplateMediaOrigins,
+  DEFAULT_PRISM_INTERACTIVE_RESOURCE_ID,
   DEFAULT_PRISM_OPENTV_RESOURCE_ID,
   isTrustedHttpsUrl,
   mapPrismPublicationToTemplates,
   MAX_TEMPLATE_BUNDLE_BYTES,
   MAX_TEMPLATE_CREATION_PROMPT_CHARS,
+  OPENTV_PRISM_PAGE_ID,
   parsePrismTemplatePublication,
   prismChannelBaseUrl,
   r2TemplateBundleUrl,
@@ -55,6 +57,12 @@ export interface PrismTemplateCatalogOptions {
   extraAllowedOrigins?: string[];
   /** Override manifest/main base URL for deterministic local tests. */
   channelBaseUrlOverride?: string;
+  /** Accepted Prism pageId values for this resource (defaults to ['templates.opentv']). */
+  allowedPageIds?: readonly string[];
+  /** Optional dedicated Interactive Film-Game Prism catalog or options (isolated from templates.opentv). */
+  interactive?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
+  /** Optional environment map override for deterministic testing. */
+  envVars?: Record<string, string | undefined>;
 }
 
 function defaultRepoRoot(): string {
@@ -68,9 +76,16 @@ function defaultCacheDir(): string {
   );
 }
 
-function resolvePrismMode(override?: 'prod' | 'dev' | 'off'): 'prod' | 'dev' | 'off' {
-  const raw = (override ?? process.env.OPENTV_PRISM_ENV ?? 'prod').trim().toLowerCase();
+function resolvePrismMode(
+  override: 'prod' | 'dev' | 'off' | undefined,
+  envVars: Record<string, string | undefined>,
+  hasCustomFetcher = false,
+): 'prod' | 'dev' | 'off' {
+  const raw = (override ?? envVars.OPENTV_PRISM_ENV ?? '').trim().toLowerCase();
   if (raw === 'off' || raw === '0' || raw === 'false' || raw === 'disabled') return 'off';
+  if (!override && !raw && !hasCustomFetcher && (envVars.OPENTV_TEST_MODE === '1' || Boolean(envVars.NODE_TEST_CONTEXT))) {
+    return 'off';
+  }
   if (API_ENV === 'test' || raw === 'dev') return 'dev';
   return 'prod';
 }
@@ -239,10 +254,17 @@ export class PrismTemplateCatalog {
   readonly mode: 'prod' | 'dev' | 'off';
   readonly resourceId: string;
   readonly repoRoot: string;
+  readonly rawCacheDir: string;
   readonly cacheDir: string;
+  readonly hasChannelBaseUrlOverride: boolean;
+  readonly customFetcher?: typeof fetch;
+  readonly customEnvVars?: Record<string, string | undefined>;
+  readonly interactiveResourceId: string;
+  readonly interactiveOverride?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
   private readonly fetcher: typeof fetch;
   private readonly extraAllowedOrigins: string[];
   private readonly channelBaseUrl?: string;
+  private readonly allowedPageIds: readonly string[];
 
   private publication: PrismTemplatePublicationDoc | null = null;
   private lastCheckedAt = 0;
@@ -255,21 +277,33 @@ export class PrismTemplateCatalog {
   private repoTemplatesCache: WorkflowTemplate[] | null = null;
 
   constructor(options: PrismTemplateCatalogOptions = {}) {
-    this.mode = resolvePrismMode(options.env);
+    const runtimeEnv = options.envVars ?? process.env;
+    this.customEnvVars = options.envVars;
+    this.customFetcher = options.fetcher;
+    this.hasChannelBaseUrlOverride = Boolean(options.channelBaseUrlOverride);
+    this.mode = resolvePrismMode(options.env, runtimeEnv, Boolean(options.fetcher));
     this.resourceId = (
       options.resourceId ??
-      process.env.OPENTV_PRISM_RESOURCE_ID ??
+      runtimeEnv.OPENTV_PRISM_RESOURCE_ID ??
       DEFAULT_PRISM_OPENTV_RESOURCE_ID
     ).trim();
+    this.interactiveOverride = options.interactive;
+    this.interactiveResourceId = (
+      (options.interactive && !(options.interactive instanceof PrismTemplateCatalog) ? options.interactive.resourceId : undefined) ??
+      runtimeEnv.OPENTV_PRISM_INTERACTIVE_RESOURCE_ID ??
+      DEFAULT_PRISM_INTERACTIVE_RESOURCE_ID
+    ).trim();
     this.repoRoot = path.resolve(options.repoRoot ?? defaultRepoRoot());
-    this.cacheDir = path.resolve(options.cacheDir ?? defaultCacheDir(), API_ENV === 'test' ? 'test' : '.');
+    this.rawCacheDir = path.resolve(options.cacheDir ?? defaultCacheDir());
+    this.cacheDir = path.resolve(this.rawCacheDir, API_ENV === 'test' ? 'test' : '.');
     this.fetcher = options.fetcher ?? globalThis.fetch;
     this.extraAllowedOrigins = [...(options.extraAllowedOrigins ?? [])];
+    this.allowedPageIds = options.allowedPageIds?.length ? [...options.allowedPageIds] : [OPENTV_PRISM_PAGE_ID];
     if (options.channelBaseUrlOverride) {
       this.channelBaseUrl = options.channelBaseUrlOverride.replace(/\/+$/, '') + '/';
       this.extraAllowedOrigins.push(this.channelBaseUrl);
     } else if (this.mode === 'dev') {
-      const raw = API_ENV === 'test' ? endpoints.prism : process.env.OPENTV_PRISM_DEV_ORIGIN?.trim();
+      const raw = API_ENV === 'test' ? endpoints.prism : runtimeEnv.OPENTV_PRISM_DEV_ORIGIN?.trim();
       const url = raw && URL.canParse(raw) ? new URL(raw) : undefined;
       if (url?.protocol === 'https:' && url.href === `${url.origin}/`) {
         this.channelBaseUrl = prismChannelBaseUrl(url.origin, this.resourceId);
@@ -294,7 +328,7 @@ export class PrismTemplateCatalog {
     if (!existsSync(snapFile)) return null;
     try {
       const raw = JSON.parse(await readFile(snapFile, 'utf8'));
-      return parsePrismTemplatePublication(raw, this.mode, this.resourceId);
+      return parsePrismTemplatePublication(raw, this.mode, this.resourceId, this.allowedPageIds);
     } catch {
       return null;
     }
@@ -395,6 +429,7 @@ export class PrismTemplateCatalog {
           JSON.parse(mainBuf.toString('utf8')),
           env,
           this.resourceId,
+          this.allowedPageIds,
         );
         if (manifestPubId && parsed.publicationId !== manifestPubId) {
           throw new Error(`Prism publicationId mismatch (${parsed.publicationId} !== ${manifestPubId})`);
