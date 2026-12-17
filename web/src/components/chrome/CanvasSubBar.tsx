@@ -709,7 +709,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
                 <div>
                   {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}
-                  {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
+                  {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}{order.supersededBy && ` · ${videoCopy.superseded}`}
                 </div>
                 <Button
                   type="button"

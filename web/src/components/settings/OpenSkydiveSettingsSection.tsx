@@ -2,7 +2,6 @@ import { BRAND } from '@shared/brand';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
@@ -14,6 +13,7 @@ import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSna
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
+import { OpenSkydiveLocalModelLibrary, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
 import {
   observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
@@ -25,28 +25,7 @@ import {
   type VisionModelOption,
 } from '../voice/openSkydivePrefs';
 
-interface LocalModelEntry {
-  id: string;
-  name: string;
-  role: string;
-  tier: 'core' | 'optional' | 'global';
-  format: string;
-  expectedMb: number;
-  installedMb: number;
-  installed: boolean;
-  partial: boolean;
-  running: boolean;
-  starting?: boolean;
-  canStart?: boolean;
-  runtimeReady?: boolean;
-  deletable: boolean;
-  canDownload: boolean;
-  downloadState: 'idle' | 'downloading' | 'paused' | 'error';
-  downloadPercent: number;
-  speedMbPerSec: number;
-  mirrorLabel?: string;
-  downloadError?: string;
-}
+// LocalModelEntry is defined and exported by OpenSkydiveLocalModelLibrary.
 
 function formatSize(mb: number): string {
   if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
@@ -768,124 +747,22 @@ export function OpenSkydiveSettingsSection() {
           </div>
         </section>
 
-        {/* 4. Local Offline Model Library */}
-        <section className="otv-sc-card">
-          <div className="otv-sc-card-head">
-            <div>
-              <h2 className="otv-sc-card-title">{isZh ? '本地模型库' : 'Local Models'}</h2>
-              <p className="otv-sc-row-desc otv-sk-set-subdesc">
-                {isZh
-                  ? `自动测速切换国内镜像 / HuggingFace，全部支持断点续传 · 本机已占 ${formatSize(totalMb)}`
-                  : `Auto-selects fastest mirror with resumable downloads · ${formatSize(totalMb)} used`}
-              </p>
-            </div>
-            <Button type="button" variant="ghost" size="sm" icon={<RiRefreshLine size={13} />} onClick={() => void fetchStatus()}>
-              {isZh ? '刷新' : 'Refresh'}
-            </Button>
-          </div>
-
-          {loading && localModels.length === 0 ? (
-            <div className="otv-sc-empty">{isZh ? '正在读取本机模型状态...' : 'Loading local models...'}</div>
-          ) : (
-            localModels.map((m) => {
-              const isDownloading = m.downloadState === 'downloading';
-              const isPaused = m.downloadState === 'paused' || m.partial;
-              const isBusy = busyId === m.id;
-              return (
-                <div key={m.id} className="otv-sc-row otv-sk-set-model-row">
-                  <div className="otv-sc-row-info">
-                    <div className="otv-sk-set-inline">
-                      <strong className="otv-sc-row-label">{m.name}</strong>
-                      <span className="otv-sc-pill">{m.format}</span>
-                      {m.running && <span className="otv-sc-pill otv-sc-pill--success">{isZh ? '运行中' : 'Running'}</span>}
-                      {!m.running && m.starting && <span className="otv-sc-pill">{isZh ? '加载中' : 'Starting'}</span>}
-                      {!m.running && !m.starting && m.installed && (
-                        <span className="otv-sc-pill">{isZh ? '已下载' : 'Installed'}</span>
-                      )}
-                    </div>
-                    <div className="otv-sc-row-desc">{m.role}</div>
-                    {(isDownloading || isPaused) && (
-                      <div className="otv-sk-set-progress">
-                        <div className="otv-sk-progress-track">
-                          <div
-                            className={`otv-sk-progress-fill ${isDownloading ? 'is-active' : ''}`}
-                            style={{ width: `${m.downloadPercent}%` }}
-                          />
-                        </div>
-                        <div className="otv-sc-row-desc otv-sk-set-progress-meta">
-                          {m.mirrorLabel ? `${m.mirrorLabel} · ` : ''}
-                          {isDownloading && m.speedMbPerSec > 0 ? `${m.speedMbPerSec.toFixed(1)} MB/s · ` : ''}
-                          {formatSize(m.installedMb)} / {formatSize(m.expectedMb)} ({m.downloadPercent}%)
-                        </div>
-                      </div>
-                    )}
-                    {m.downloadError && (
-                      <div className="otv-sc-row-desc otv-sk-set-error">{m.downloadError}</div>
-                    )}
-                  </div>
-
-                  <div className="otv-sk-set-actions">
-                    <span className="otv-sc-row-desc otv-sk-set-size">
-                      {m.installed ? formatSize(m.installedMb) : formatSize(m.expectedMb)}
-                    </span>
-                    {m.canStart && m.installed && !m.running && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        icon={<RiPlayLine size={13} />}
-                        disabled={vlmStarting || Boolean(m.starting)}
-                        onClick={() => void handleStartLocalVlm()}
-                      >
-                        {m.starting || vlmStarting ? (isZh ? '启动中' : 'Starting') : (isZh ? '启动' : 'Start')}
-                      </Button>
-                    )}
-                    {m.canStart && m.installed && m.running && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        icon={<RiStopLine size={13} />}
-                        disabled={isBusy}
-                        onClick={() => void handleStopLocalVlm()}
-                      >
-                        {isZh ? '停止' : 'Stop'}
-                      </Button>
-                    )}
-                    {isDownloading ? (
-                      <Button type="button" variant="secondary" size="sm" disabled={isBusy} onClick={() => void handlePauseModel(m.id)}>
-                        {isZh ? '暂停' : 'Pause'}
-                      </Button>
-                    ) : !m.installed ? (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        icon={<RiDownload2Line size={13} />}
-                        disabled={isBusy}
-                        onClick={() => void handleDownloadModel(m.id)}
-                      >
-                        {isPaused ? (isZh ? '继续下载' : 'Resume') : (isZh ? '下载' : 'Download')}
-                      </Button>
-                    ) : null}
-                    {m.deletable && (m.installed || isPaused) && !isDownloading && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        icon={<RiDeleteBinLine size={13} />}
-                        disabled={isBusy}
-                        onClick={() => void handleDeleteModel(m)}
-                      >
-                        {isZh ? '删除' : 'Delete'}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </section>
+        {/* 4. Local Offline Model Library (grouped by role with clear pick-one / optional guidance) */}
+        <OpenSkydiveLocalModelLibrary
+          locale={locale}
+          localModels={localModels}
+          totalMb={totalMb}
+          loading={loading}
+          busyId={busyId}
+          vlmStarting={vlmStarting}
+          formatSize={formatSize}
+          onRefresh={() => void fetchStatus()}
+          onStartLocalVlm={() => void handleStartLocalVlm()}
+          onStopLocalVlm={() => void handleStopLocalVlm()}
+          onPauseModel={(id) => void handlePauseModel(id)}
+          onDownloadModel={(id) => void handleDownloadModel(id)}
+          onDeleteModel={(m) => void handleDeleteModel(m)}
+        />
       </div>
     </div>
   );

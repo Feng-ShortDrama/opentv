@@ -1,6 +1,7 @@
 import { BRAND } from '../shared/brand.ts';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
+import { probeAmphionLiveStatus } from './amphion-live.ts';
 import { runCommand as execFileAsync } from './child-processes.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import type { ProviderService } from './providers/store.ts';
@@ -1180,40 +1181,33 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       const res = await fetch(`${origin}/`, { signal: AbortSignal.timeout(800) });
       whisperReady = res.ok;
     } catch {
+      // fail-open: optional local Whisper server is offline.
       whisperReady = false;
     }
     try {
       const res = await fetch(`${LIVEKIT_EOU_URL}/`, { signal: AbortSignal.timeout(800) });
       livekitEouReady = res.ok;
     } catch {
+      // fail-open: optional local LiveKit EOU server is offline.
       livekitEouReady = false;
     }
     try {
       const res = await fetch(`${DEXTER_URL}/`, { signal: AbortSignal.timeout(800) });
       dexterReady = res.ok;
     } catch {
+      // fail-open: optional local Dexter server is offline.
       dexterReady = false;
     }
     const locale = c.req.query('locale');
     const localMlxReady = await isLocalMlxAvailable();
     const amrReady = Boolean(resolveVoiceAmrConfig());
     const visionModels = await listAvailableVisionModels(amrReady, providers, locale);
-    const defaultVisionModel = pickDefaultVisionModelSpec(visionModels);
+    const amphion = await probeAmphionLiveStatus();
     return c.json({
-      streamingAsrReady,
-      streamingAsrWsUrl: STREAMING_ASR_WS_URL,
-      sensevoiceReady,
-      whisperReady,
-      livekitEouReady,
-      dexterReady,
+      streamingAsrReady, streamingAsrWsUrl: STREAMING_ASR_WS_URL, sensevoiceReady, whisperReady, livekitEouReady, dexterReady,
       localSttName: streamingAsrReady ? '流式Zipformer' : sensevoiceReady ? 'SenseVoice' : whisperReady ? 'Whisper' : 'none',
-      localMlxReady,
-      localMlxModel: LOCAL_MLX_MODEL,
-      amrReady,
-      model: AMR_MODEL,
-      visionModels,
-      defaultVisionModel,
-      platform: process.platform,
+      localMlxReady, localMlxModel: LOCAL_MLX_MODEL, amrReady, model: AMR_MODEL, visionModels,
+      defaultVisionModel: pickDefaultVisionModelSpec(visionModels), platform: process.platform, ...amphion,
     });
   });
 
@@ -1773,11 +1767,11 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       if ((kind === 'accessibility' || kind === 'both') && !parsed.accessibility) {
         await execFileAsync('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'], {
           timeout: 3000,
-        }).catch(() => undefined);
+        }).catch(() => { /* fail-open: System Settings deep-link is best-effort */ });
       } else if (kind === 'screen' && !parsed.screenCapture) {
         await execFileAsync('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'], {
           timeout: 3000,
-        }).catch(() => undefined);
+        }).catch(() => { /* fail-open: System Settings deep-link is best-effort */ });
       }
       return c.json(parsed);
     } catch (err) {
@@ -1787,7 +1781,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
 
   // Freefall-style 1-click macOS System Settings privacy pane deep-link (strict allowlist).
   routes.post('/open-permission-pane', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { pane?: string };
+    const body = (await c.req.json().catch(() => { /* fail-open: empty body defaults to Accessibility pane */ return {}; })) as { pane?: string };
     const allowedPanes = new Set([
       'Privacy_Accessibility',
       'Privacy_ScreenCapture',

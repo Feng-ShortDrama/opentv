@@ -26,7 +26,10 @@ import { NodeValidationError, type JobRetention, type WorkflowExecutor } from '.
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
   if (error instanceof VideoPendingError) {
-    return { status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut };
+    return {
+      status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut,
+      ...(error.inputsChanged ? { inputsChanged: true, orderId: error.orderId, nodeId: error.nodeId } : {}),
+    };
   }
   if (error instanceof VideoRecoveryAccessError) return { status: error.status, code: 'video_recovery_access' };
   if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
@@ -290,7 +293,7 @@ export class HttpJobs {
       }
       const value = await withJobSignal(controller.signal, () => work({ jobId: id, signal: controller.signal, progress }));
       controller.signal.throwIfAborted();
-      const job = this.executor.getJob(id)!;
+      const job = this.executor.settledJob(id)!;
       const completed: WorkflowJob = {
         ...job, status: 'completed', progress: 100, message: '已完成', finishedAt: new Date().toISOString(),
       };
@@ -306,8 +309,12 @@ export class HttpJobs {
       const message = error instanceof Error ? error.message : String(error);
       const failure = operationFailure(error);
       if (failure || exportOptions) this.save(queued, { ...failure, ...(exportOptions && { exportOptions }) }, true);
+      // Start from the executor's final state. A pending order ends the local job:
+      // it no longer waits for a video slot, and nothing else is in progress.
+      const pending = error instanceof VideoPendingError && !controller.signal.aborted;
       this.executor.finishJob({
-        ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
+        ...this.executor.settledJob(id)!, status: controller.signal.aborted ? 'cancelled' : pending ? 'waiting' : 'error',
+        queueReason: undefined, queueAhead: undefined, ...(pending ? { progress: 100 } : {}),
         message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),
       });
     } finally {
