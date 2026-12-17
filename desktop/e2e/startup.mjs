@@ -2,14 +2,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { checkBudgets } from '../scripts/budgets.cjs';
 
-export async function checkLoopbackConnections(page) {
-  // Hold more than Chromium's default HTTP/1.1 pool while making an API call.
-  const status = await page.evaluate(async () => {
+// The public 0.1.2 installer predates layout.json and the larger Chromium pool.
+// Candidate rehearsals always exercise the full contract, even at the same version.
+export function packagedChecks(version, publicVersion) {
+  return version === '0.1.2' && publicVersion === version
+    ? { streams: 1, layout: false }
+    : { streams: 8, layout: true };
+}
+
+export async function checkLoopbackConnections(page, streams = 8) {
+  const status = await page.evaluate(async count => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     const { signal } = controller;
     try {
-      const streams = await Promise.all(Array.from({ length: 8 }, async () => {
+      const streams = await Promise.all(Array.from({ length: count }, async () => {
         const response = await fetch('/api/events', { signal });
         if (!response.ok || !response.body) throw new Error('Expected an event stream');
         const reader = response.body.getReader();
@@ -23,7 +30,7 @@ export async function checkLoopbackConnections(page) {
       clearTimeout(timer);
       controller.abort();
     }
-  });
+  }, streams);
   assert.equal(status, 200);
 }
 

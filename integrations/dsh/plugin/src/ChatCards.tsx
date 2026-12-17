@@ -79,9 +79,7 @@ export function parseToolBlock(callId?: string, block?: DshToolBlockLike): Parse
   const parts: string[] = [];
   if (done && Array.isArray(safeBlock.content)) {
     for (const item of safeBlock.content) {
-      if (item?.type === 'text' && typeof item.text === 'string') {
-        parts.push(item.text);
-      }
+      if (item?.type === 'text' && typeof item.text === 'string') parts.push(item.text);
     }
   }
   const rawText = parts.join('\n').trim();

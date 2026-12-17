@@ -3,10 +3,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { mediaType, trustedSource, type Peer } from '../request-guard.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import {
-  buildCursorMcpDeeplink,
-  buildVsCodeMcpDeeplink,
-} from '../../shared/external-urls.ts';
+import { buildCursorMcpDeeplink, buildVsCodeMcpDeeplink } from '../../shared/external-urls.ts';
 import { closeEventStreamOnAbort } from '../events.ts';
 import { mcpArgs } from '../paths.ts';
 import type { AgentRuntime } from '../agents/runtime.ts';

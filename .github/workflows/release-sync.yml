@@ -54,7 +54,7 @@ on:
         description: Windows percentage (0-100)
         type: string
       staging_percentage:
-        description: Updater rollout percentage (1-100). Leave empty for full availability.
+        description: Updater rollout percentage (1-100). Empty starts new stable releases at 10% (100 for full); test builds and feeds_only promotions default to full.
         type: string
       feeds_only:
         description: Adjust active rollout or promote both feeds and all download links at 100%
@@ -78,6 +78,7 @@ on:
         type: boolean
 
 permissions:
+  actions: read
   contents: write
 
 # CopyObject cannot conditionally replace a destination. Serialize all writers,
@@ -182,11 +183,11 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && steps.verify.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.pointers_updated == 'true' && steps.verify.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
           OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
           SYNCED: ${{ steps.upload.outputs.synced }}
-          FULL: ${{ steps.upload.outputs.full }}
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
           SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}

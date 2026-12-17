@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { createServer as createHttpServer, type Server } from 'node:http';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { pricingAmount, pricingContext } from '../web/src/tracking/pricing.ts';
+import { startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { startupTiming } from '../desktop/src/startup.ts';
 import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
@@ -72,129 +72,6 @@ const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-
-interface MockCollectorBatch {
-  schema_version: number;
-  spmA: string | number;
-  batch: Array<{
-    id: string;
-    type: string;
-    event?: string;
-    identity?: {
-      anonymous_id?: string | null;
-      user_id?: string | null;
-      session_id?: string | null;
-      device_id?: string | null;
-    };
-    context?: {
-      environment?: string;
-      app_version?: string;
-      sdk?: { name?: string; version?: string };
-      page?: { path?: string; url?: string };
-      attribution?: Record<string, unknown>;
-    };
-    properties?: Record<string, unknown>;
-  }>;
-}
-
-interface MockCollectorHandle {
-  url: string;
-  batches: MockCollectorBatch[];
-  events: MockCollectorBatch['batch'];
-  reset: () => void;
-  close: () => Promise<void>;
-}
-
-async function startMockCollector(): Promise<MockCollectorHandle> {
-  const batches: MockCollectorBatch[] = [];
-  const events: MockCollectorBatch['batch'] = [];
-
-  const server: Server = createHttpServer((req, res) => {
-    const origin = req.headers.origin;
-    const corsHeaders: Record<string, string> = origin
-      ? {
-          'Access-Control-Allow-Origin': origin,
-          'Access-Control-Allow-Methods': 'POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-          Vary: 'Origin',
-        }
-      : {};
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, corsHeaders);
-      res.end();
-      return;
-    }
-
-    if (req.method !== 'POST' || req.url !== '/t/events') {
-      res.writeHead(404, { 'Content-Type': 'application/json', ...corsHeaders });
-      res.end(JSON.stringify({ error: 'Not found' }));
-      return;
-    }
-
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        const payload = JSON.parse(raw) as MockCollectorBatch;
-        batches.push(payload);
-        const batchList = Array.isArray(payload.batch) ? payload.batch : [];
-        events.push(...batchList);
-
-        res.writeHead(200, { 'Content-Type': 'application/json', ...corsHeaders });
-        res.end(
-          JSON.stringify({
-            schema_version: 1,
-            request_id: randomUUID(),
-            results: batchList.map((item, index) => ({
-              index,
-              id: item.id,
-              status: 'accepted',
-            })),
-          }),
-        );
-      } catch {
-        res.writeHead(400, { 'Content-Type': 'application/json', ...corsHeaders });
-        res.end(JSON.stringify({ error: 'Invalid JSON' }));
-      }
-    });
-  });
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const addr = server.address() as AddressInfo;
-
-  return {
-    url: `http://127.0.0.1:${addr.port}/t/events`,
-    batches,
-    events,
-    reset: () => {
-      batches.length = 0;
-      events.length = 0;
-    },
-    close: async () => {
-      server.closeAllConnections?.();
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      });
-    },
-  };
-}
-
-async function waitForCondition(
-  predicate: () => boolean,
-  timeoutMs = 8_000,
-  intervalMs = 50,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  assert.ok(predicate(), `Condition not met within ${timeoutMs}ms`);
-}
 
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
@@ -906,6 +783,19 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       telemetryEnabled: true,
     });
     assert.ok(Number.isFinite(Date.parse(invalidDateLink.entryAt)));
+  });
+
+  it('keeps Pricing segments bounded and omits wallet identity and raw custom values', () => {
+    const wallet = { firstTopUp: false, balanceCents: 3456, workspaceName: 'private', workspaceId: 'internal' };
+    assert.deepEqual(pricingContext(true, wallet), { signed_in: true, recharge_kind: 'repeat', balance_band: '10_to_99' });
+    assert.deepEqual(pricingContext(false), { signed_in: false, recharge_kind: 'unknown', balance_band: 'unknown' });
+    assert.equal(pricingContext(true, { balanceCents: 0 }).recharge_kind, 'unknown');
+    assert.deepEqual(pricingAmount('custom', 1000, 50000), { amount_kind: 'custom', amount_band: '1000_plus' });
+    assert.deepEqual(pricingAmount('custom', Number.NaN), {});
+    assert.deepEqual(pricingAmount('preset', 20, 1000), { amount_kind: 'preset', amount_usd: 20, estimated_bonus_cents: 1000 });
+    assert.equal(UI_VIEW_REGISTRY.pricing.recharge_blocked.tier, 'core');
+    assert.equal(UI_CLICK_REGISTRY.pricing.contact_sales.navTarget, 'external');
+    assert.equal(UI_CLICK_REGISTRY.pricing.refresh_balance.tier, 'utility');
   });
 
   it('preserves the original pricing click event for each page entry', async () => {

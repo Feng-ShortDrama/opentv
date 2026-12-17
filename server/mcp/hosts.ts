@@ -24,9 +24,7 @@ function readDefaultAppVersion(): string {
   try {
     const raw = readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as { version?: unknown };
-    if (typeof parsed.version === 'string' && parsed.version.trim()) {
-      return parsed.version.trim();
-    }
+    if (typeof parsed.version === 'string' && parsed.version.trim()) return parsed.version.trim();
   } catch {
     // Packaged app-server bundles may omit package.json and supply OPENTV_APP_VERSION.
   }

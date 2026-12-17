@@ -1,15 +1,17 @@
+import { ExportCancel, downloadExport, exportStage } from '../../common/ExportJobActions';
+import { useI18n } from '../../../store/useI18n';
+import { PortalContainer } from '@/productRoot';
 import { BRAND } from '@shared/brand';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiCheckLine from 'open-design-ui/icons/check-line';
+import { EditorSaveStatus, useEditorSave } from './EditorSaveStatus';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
-import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
@@ -19,14 +21,7 @@ import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
-import type {
-  AssetItem,
-  AssetRef,
-  CanvasNode,
-  EditorTimelineClip,
-  EditorTimelineState,
-  EditorTrackKind,
-} from '@shared/types';
+import type { AssetItem, AssetRef, CanvasNode, EditorTimelineClip, EditorTimelineState, EditorTrackKind } from '@shared/types';
 import { api } from '@/api/client';
 import { getHost, titleBar } from '@/host';
 import { useAppStore } from '@/store/useAppStore';
@@ -54,7 +49,6 @@ import {
   roundSec,
   sortNodesLeftToRight,
   splitClipAtTime,
-  type SubtitleStyleKind,
 } from './timelineUtils';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import videoEditorCss from './video-editor.css?inline';
@@ -93,6 +87,7 @@ function computeExportSignature(t: EditorTimelineState): string {
     fps: t.fps,
     keepClipAudio: t.keepClipAudio,
     burnSubtitles: t.burnSubtitles,
+    defaultSubtitleStyle: t.defaultSubtitleStyle,
     clips: t.clips.map((c) => ({
       id: c.id,
       track: c.track,
@@ -127,23 +122,13 @@ function sanitizeDownloadFilename(label: string, fallback?: string): string {
   return /\.mp4$/i.test(base) ? base : `${base}.mp4`;
 }
 
-function triggerFileDownload(url: string, filename: string): void {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-}
-
 export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ nodeId }) => {
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const projectAssets = useAppStore((s) => s.projectAssets);
-  const jobs = useAppStore((s) => s.jobs);
+  const { exportTask } = useI18n();
   const updateNode = useAppStore((s) => s.updateNode);
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
   const uploadAsset = useAppStore((s) => s.uploadAsset);
@@ -193,18 +178,19 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const [timelineHeight, setTimelineHeight] = useState(296);
   const [mediaTab, setMediaTab] = useState<MediaBinTab>('canvas');
   const [mediaTarget, setMediaTarget] = useState<MediaTarget | null>(null);
-  const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
+  const save = useEditorSave(activeProjectId, canvas?.id, modal, closeModal);
+  const { requestClose, showRecovery } = save;
   const [uploading, setUploading] = useState(false);
   const [checkingSources, setCheckingSources] = useState(false);
-  const [rendering, setRendering] = useState(false);
-  const [renderProgress, setRenderProgress] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [jobId, setJobId] = useState<string>();
+  const renderJob = useAppStore(s => s.jobs.find(j => j.projectId === activeProjectId && j.canvasId === canvas?.id &&
+    j.kind === 'stitch' && j.nodeId === effectiveNodeId && !j.finishedAt && (!submitting || j.id === jobId)));
+  const rendering = submitting || Boolean(renderJob);
   const [latestRender, setLatestRender] = useState<AssetItem | null>(null);
-  const [subtitleStyles, setSubtitleStyles] = useState<Record<string, SubtitleStyleKind>>({});
-  const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyleKind>('classic');
 
-  const editorRef = useRef<HTMLDivElement>(null);
+  const [editorRoot, setEditorRoot] = useState<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const persistTimerRef = useRef<number | null>(null);
   const lastRenderedSignatureRef = useRef<string | null>(null);
 
   // Hydrate assets when opening
@@ -216,27 +202,11 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   // Persist timeline edits to EditorNode in canvas store
   const persistTimelineToNode = useCallback(
-    (next: EditorTimelineState, immediate = false) => {
+    (next: EditorTimelineState) => {
       if (!effectiveNodeId) return;
-      setSaveState('saving');
-      if (persistTimerRef.current !== null) {
-        window.clearTimeout(persistTimerRef.current);
-        persistTimerRef.current = null;
-      }
-      const commit = () => {
-        updateNode(effectiveNodeId, {
-          editorTimeline: next,
-          aspectRatio: next.aspectRatio,
-          resolution: next.resolution,
-          fps: next.fps,
-        });
-        setSaveState('saved');
-      };
-      if (immediate) {
-        commit();
-      } else {
-        persistTimerRef.current = window.setTimeout(commit, 160);
-      }
+      updateNode(effectiveNodeId, {
+        editorTimeline: next, aspectRatio: next.aspectRatio, resolution: next.resolution, fps: next.fps,
+      });
     },
     [effectiveNodeId, updateNode],
   );
@@ -301,7 +271,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       const next = { ...latest, clips };
       timelineRef.current = next;
       setTimeline(next);
-      persistTimelineToNode(next, true);
+      persistTimelineToNode(next);
     })();
     return () => {
       cancelled = true;
@@ -314,17 +284,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     if (didInitialSaveRef.current || !effectiveNodeId) return;
     didInitialSaveRef.current = true;
     if (!editorNode?.data.editorTimeline) {
-      persistTimelineToNode(timeline, true);
+      persistTimelineToNode(timeline);
     }
   }, [effectiveNodeId, editorNode?.data.editorTimeline, persistTimelineToNode, timeline]);
-
-  useEffect(() => {
-    return () => {
-      if (persistTimerRef.current !== null) {
-        window.clearTimeout(persistTimerRef.current);
-      }
-    };
-  }, []);
 
   const handleChangeTimeline = useCallback(
     (next: EditorTimelineState, recordHistory = true) => {
@@ -336,7 +298,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       }
       timelineRef.current = next;
       setTimeline(next);
-      persistTimelineToNode(next, recordHistory);
+      persistTimelineToNode(next);
     },
     [durations, persistTimelineToNode],
   );
@@ -348,36 +310,32 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       setTimeline(finalTimeline);
       setPastHistory((prev) => [...prev.slice(-39), snapshotBeforeDrag]);
       setFutureHistory([]);
-      persistTimelineToNode(finalTimeline, true);
+      persistTimelineToNode(finalTimeline);
     },
     [persistTimelineToNode],
   );
 
   const handleUndo = useCallback(() => {
-    setPastHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const previous = prev[prev.length - 1];
-      const current = timelineRef.current;
-      setFutureHistory((fut) => [current, ...fut.slice(0, 39)]);
-      timelineRef.current = previous;
-      setTimeline(previous);
-      persistTimelineToNode(previous, true);
-      return prev.slice(0, -1);
-    });
-  }, [persistTimelineToNode]);
+    const previous = pastHistory.at(-1);
+    if (!previous) return;
+    const current = timelineRef.current;
+    setPastHistory(prev => prev.slice(0, -1));
+    setFutureHistory(fut => [current, ...fut.slice(0, 39)]);
+    timelineRef.current = previous;
+    setTimeline(previous);
+    persistTimelineToNode(previous);
+  }, [pastHistory, persistTimelineToNode]);
 
   const handleRedo = useCallback(() => {
-    setFutureHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev[0];
-      const current = timelineRef.current;
-      setPastHistory((past) => [...past.slice(-39), current]);
-      timelineRef.current = next;
-      setTimeline(next);
-      persistTimelineToNode(next, true);
-      return prev.slice(1);
-    });
-  }, [persistTimelineToNode]);
+    const next = futureHistory[0];
+    if (!next) return;
+    const current = timelineRef.current;
+    setFutureHistory(prev => prev.slice(1));
+    setPastHistory(past => [...past.slice(-39), current]);
+    timelineRef.current = next;
+    setTimeline(next);
+    persistTimelineToNode(next);
+  }, [futureHistory, persistTimelineToNode]);
 
   const handleResolveClipSourceDuration = useCallback(
     (clipId: string, durationSec: number) => {
@@ -396,7 +354,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       const nextTimeline = { ...latest, clips: nextClips };
       timelineRef.current = nextTimeline;
       setTimeline(nextTimeline);
-      persistTimelineToNode(nextTimeline, false);
+      persistTimelineToNode(nextTimeline);
     },
     [durations, persistTimelineToNode, sourceKey],
   );
@@ -422,42 +380,16 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     [timelineHeight],
   );
 
-  // Animate render progress while stitch request is in-flight
-  const activeStitchJob = useMemo(
-    () =>
-      jobs.find(
-        (j) =>
-          j.kind === 'stitch' &&
-          j.nodeId === effectiveNodeId &&
-          (j.status === 'running' || j.status === 'queued'),
-      ),
-    [jobs, effectiveNodeId],
-  );
-
-  useEffect(() => {
-    if (!rendering) return;
-    const id = window.setInterval(() => {
-      setRenderProgress((prev) => {
-        if (activeStitchJob && activeStitchJob.progress > prev) {
-          return Math.min(96, activeStitchJob.progress);
-        }
-        return prev >= 92 ? 92 : Math.min(92, prev + Math.max(2, (92 - prev) * 0.14));
-      });
-    }, 240);
-    return () => window.clearInterval(id);
-  }, [rendering, activeStitchJob]);
-
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showRecovery) return;
       // Focus may still be on the trigger while the portaled menu is opening.
-      if (editorRef.current?.querySelector('.otv-select-trigger[aria-expanded="true"]')) return;
+      if (editorRoot?.querySelector('.otv-select-trigger[aria-expanded="true"]')) return;
       if (e.composedPath().some(el => el instanceof Element && el.matches('[role="menu"], [role="listbox"]'))) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
-        if (!rendering) {
-          closeModal();
-        }
+        requestClose();
         return;
       }
 
@@ -542,13 +474,14 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
-    closeModal,
+    editorRoot,
+    requestClose,
+    showRecovery,
     handleChangeTimeline,
     handleRedo,
     handleUndo,
     playing,
     playheadSec,
-    rendering,
     selection,
     timeline,
   ]);
@@ -816,7 +749,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     setCheckingSources(true);
     let affected: EditorTimelineClip[];
     try {
-      affected = await checkSources();
+      const checked = await checkTimelineSources(activeProjectId, timeline, AbortSignal.timeout(60_000));
+      affected = checked.affected;
+      setMissingSources(checked.missing);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         pushToast(isZh ? '无法检查素材文件，请重试' : 'Could not check source files. Please retry.', 'error');
@@ -825,6 +760,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     } finally {
       setCheckingSources(false);
     }
+    const target = useAppStore.getState();
+    if (target.activeProjectId !== activeProjectId || target.activeCanvasId !== canvas?.id) return;
     if (affected.length) {
       const first = affected[0];
       setSelection({ kind: 'clip', id: first.id });
@@ -833,13 +770,13 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       return;
     }
     if (lastRenderedSignatureRef.current === currentSignature && latestDownloadUrl && latestAssetRef) {
-      triggerFileDownload(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
+      downloadExport(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
       pushToast(isZh ? '已开始下载成片' : 'Download started', 'success');
       return;
     }
 
-    setRendering(true);
-    setRenderProgress(10);
+    setJobId(undefined);
+    setSubmitting(true);
     try {
       const exportTimeline = buildExportTimeline(timeline);
       const asset = await stitchCanvas({
@@ -850,24 +787,24 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         fps: timeline.fps,
         keepClipAudio: timeline.keepClipAudio,
         burnSubtitles: exportTimeline.burnSubtitles,
-        silentToast: true,
-      });
+        silentToast: true, downloadName: sanitizeDownloadFilename(nodeTitle),
+      }, j => setJobId(j.id));
 
       if (asset) {
-        lastRenderedSignatureRef.current = currentSignature;
-        setRenderProgress(100);
-        setLatestRender(asset);
-        const updatedTimeline: EditorTimelineState = {
-          ...timelineRef.current,
-          lastRenderedAssetPath: asset.relativePath,
-        };
-        timelineRef.current = updatedTimeline;
-        setTimeline(updatedTimeline);
-        persistTimelineToNode(updatedTimeline, true);
+        // A background export may finish after another workbench or canvas was opened.
+        const current = useAppStore.getState();
+        if (current.modal === modal && current.activeProjectId === activeProjectId && current.activeCanvasId === canvas?.id) {
+          lastRenderedSignatureRef.current = currentSignature;
+          setLatestRender(asset);
+          const updatedTimeline = { ...timelineRef.current, lastRenderedAssetPath: asset.relativePath };
+          timelineRef.current = updatedTimeline;
+          setTimeline(updatedTimeline);
+          persistTimelineToNode(updatedTimeline);
+        }
 
         if (activeProjectId) {
           const downloadUrl = api.getAssetFileUrl(activeProjectId, asset);
-          triggerFileDownload(downloadUrl, sanitizeDownloadFilename(nodeTitle, asset.name));
+          downloadExport(downloadUrl, sanitizeDownloadFilename(nodeTitle, asset.name));
           pushToast(
             isZh ? '成片导出完成，已开始下载' : 'Video exported — download started',
             'success',
@@ -875,16 +812,13 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         }
       }
     } finally {
-      window.setTimeout(() => {
-        setRendering(false);
-        setRenderProgress(0);
-      }, 450);
+      setSubmitting(false);
     }
   };
 
   return (
     <div
-      ref={editorRef}
+      ref={setEditorRoot}
       className="otv-ve-overlay"
       role="dialog"
       aria-modal="true"
@@ -903,12 +837,11 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             type="button"
             variant="ghost"
             size="sm"
-            disabled={rendering}
             icon={<RiCloseLine size={15} aria-hidden="true" />}
-            onClick={closeModal}
+            onClick={requestClose}
             data-testid="close-video-editor-btn"
           >
-            <span>{isZh ? '剪辑工作台' : 'Video Editor'}</span>
+            <span>{rendering || checkingSources ? exportTask.background : isZh ? '剪辑工作台' : 'Video Editor'}</span>
           </Button>
 
           <span className="otv-ve-header-sep" aria-hidden="true" />
@@ -958,22 +891,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         </div>
 
         <div className="otv-ve-header-right">
-          <span className="otv-ve-save-pill" data-saving={saveState === 'saving' ? 'true' : 'false'}>
-            {saveState === 'saving' ? (
-              <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
-            ) : (
-              <RiCheckLine size={12} aria-hidden="true" />
-            )}
-            <span>
-              {saveState === 'saving'
-                ? isZh
-                  ? '保存中…'
-                  : 'Saving…'
-                : isZh
-                  ? '已自动保存'
-                  : 'Saved'}
-            </span>
-          </span>
+          <PortalContainer value={editorRoot ?? undefined}>
+            <EditorSaveStatus save={save} />
+          </PortalContainer>
 
           {latestDownloadUrl && (
             <Button
@@ -994,6 +914,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             </Button>
           )}
 
+          <ExportCancel job={renderJob} />
           <Button
             type="button"
             variant="primary"
@@ -1006,9 +927,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           >
             <span>
               {rendering
-                ? isZh
-                  ? `渲染导出中 ${Math.round(renderProgress)}%`
-                  : `Exporting ${Math.round(renderProgress)}%`
+                ? exportStage(renderJob, exportTask)
                 : isZh
                   ? '下载成片'
                   : 'Download Video'}
@@ -1016,15 +935,6 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           </Button>
         </div>
       </header>
-
-      {rendering && (
-        <div className="otv-ve-render-progress" aria-live="polite">
-          <div
-            className="otv-ve-render-progress-bar"
-            style={{ width: `${Math.max(6, Math.min(100, renderProgress))}%` }}
-          />
-        </div>
-      )}
 
       {/* Main Studio Workspace: Media Bin | Preview Monitor | Inspector */}
       <div className="otv-ve-main">
@@ -1356,8 +1266,6 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             playing={playing}
             muted={muted}
             isZh={isZh}
-            subtitleStyles={subtitleStyles}
-            defaultSubtitleStyle={defaultSubtitleStyle}
             onPlayheadChange={setPlayheadSec}
             onPlayingChange={setPlaying}
             onToggleMute={() => setMuted((m) => !m)}
@@ -1372,13 +1280,12 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             selection={selection}
             playheadSec={playheadSec}
             isZh={isZh}
-            subtitleStyles={subtitleStyles}
-            defaultSubtitleStyle={defaultSubtitleStyle}
             onChangeTimeline={handleChangeTimeline}
-            onChangeSubtitleStyle={(subId, st) =>
-              setSubtitleStyles((prev) => ({ ...prev, [subId]: st }))
-            }
-            onChangeDefaultSubtitleStyle={setDefaultSubtitleStyle}
+            onApplyStyleToAll={style => {
+              const next = { ...timeline, defaultSubtitleStyle: style,
+                subtitles: timeline.subtitles.map(cue => ({ ...cue, style })) };
+              handleChangeTimeline(next);
+            }}
             onSelect={setSelection}
           />
         </aside>

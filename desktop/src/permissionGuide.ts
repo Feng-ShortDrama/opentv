@@ -13,6 +13,7 @@ import type {
   WebContents,
 } from 'electron';
 import { execFile } from 'node:child_process';
+import type { CursorOverlayPayload } from './cursorOverlay.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -127,29 +128,36 @@ export async function openMacPrivacySettings(
       execFile('open', ['-a', 'System Settings', url], { timeout: 3000 }, () => resolve());
     });
   } catch {
-    await shell.openExternal(url).catch(() => undefined);
+    await shell.openExternal(url).catch(() => { /* fail-open: System Settings fallback is best-effort */ });
   }
 }
 
 function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale?: string): string {
   const isZh = !locale || locale.toLowerCase().startsWith('zh');
+  const zhTabAx = '辅助功能';
+  const zhTabSc = '屏幕录制';
+  const zhBack = '返回客户端';
+  const zhDone = '已开启 ✓';
+  const zhReturning = ` · 正在${zhBack}`;
+  const zhAxDone = `${zhTabAx}${zhDone}`;
+  const zhScDone = `${zhTabSc}${zhDone}`;
   const copy = isZh
     ? {
         lang: 'zh-CN',
         title: '拖拽图标完成系统授权',
-        closeTitle: '关闭',
-        tabAx: '辅助功能',
-        tabSc: '屏幕录制',
+        closeTitle: '×',
+        tabAx: zhTabAx,
+        tabSc: zhTabSc,
         dragTitle: '按住直接拖进系统设置列表',
         arrow: '按住左侧图标 →',
         hintHtml: '直接拖到<strong>系统设置</strong>的权限列表里，勾开开关即可生效。',
         relaunch: '重启生效',
-        backToApp: '返回客户端',
-        stBoth: '权限已开启 ✓ · 正在返回客户端',
-        stAxDone: '辅助功能已开启 ✓',
-        stAxReturning: '辅助功能已开启 ✓ · 正在返回客户端',
-        stScDone: '屏幕录制已开启 ✓',
-        stScReturning: '屏幕录制已开启 ✓ · 正在返回客户端',
+        backToApp: zhBack,
+        stBoth: `${zhTabAx}/${zhTabSc}${zhDone}${zhReturning}`,
+        stAxDone: zhAxDone,
+        stAxReturning: `${zhAxDone}${zhReturning}`,
+        stScDone: zhScDone,
+        stScReturning: `${zhScDone}${zhReturning}`,
         stScWait: '勾选录屏开关后，点「重启生效」即可',
         stDefault: '拖进列表并打开开关后会自动识别并返回',
         stStaleHint: '未识别？请选中列表旧项点左下角「−」删掉后再拖',
@@ -502,7 +510,12 @@ export async function openPermissionGuideWindow(options: {
 
   try {
     win.setAlwaysOnTop(true, 'floating');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // CRITICAL on macOS: keep the app in Foreground mode so opening the floating
+    // permission guide never hides the Dock icon or drops the main window behind other apps.
+    win.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true,
+      skipTransformProcessType: true,
+    });
   } catch {
     // Ignore on unsupported OS states.
   }
@@ -564,14 +577,74 @@ export interface PermissionIpcHost {
 
 export type PermissionIpcEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
 
+export async function captureWindowJpeg(win: ElectronBrowserWindow | null): Promise<string | null> {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    let img = await win.webContents.capturePage();
+    if (!img || img.isEmpty()) return null;
+    const size = img.getSize();
+    if (size.width > 1280) {
+      img = img.resize({ width: 1280, quality: 'good' });
+    }
+    const buf = img.toJPEG(82);
+    if (!buf || buf.length === 0) return null;
+    return `data:image/jpeg;base64,${buf.toString('base64')}`;
+  } catch {
+    // fail-open: capturePage may fail if window is hidden or closing; caller falls back gracefully.
+    return null;
+  }
+}
+
+function sanitizeCursorOverlayPayload(raw: unknown): CursorOverlayPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const action = obj.action;
+  if (action !== 'move' && action !== 'click' && action !== 'guide' && action !== 'hide') return null;
+  const payload: CursorOverlayPayload = { action };
+  if (obj.space === 'viewport' || obj.space === 'screen') payload.space = obj.space;
+  if (typeof obj.x === 'number' && Number.isFinite(obj.x)) payload.x = obj.x;
+  if (typeof obj.y === 'number' && Number.isFinite(obj.y)) payload.y = obj.y;
+  if (typeof obj.label === 'string') payload.label = obj.label.slice(0, 80);
+  if (obj.mode === 'drive' || obj.mode === 'guide' || obj.mode === 'dry-run') payload.mode = obj.mode;
+  if (typeof obj.autoHideMs === 'number' && Number.isFinite(obj.autoHideMs) && obj.autoHideMs >= 0) {
+    payload.autoHideMs = Math.min(obj.autoHideMs, 30_000);
+  }
+  if (obj.rect && typeof obj.rect === 'object') {
+    const r = obj.rect as Record<string, unknown>;
+    if (
+      typeof r.x === 'number' && Number.isFinite(r.x) &&
+      typeof r.y === 'number' && Number.isFinite(r.y) &&
+      typeof r.width === 'number' && Number.isFinite(r.width) && r.width > 0 &&
+      typeof r.height === 'number' && Number.isFinite(r.height) && r.height > 0
+    ) {
+      payload.rect = { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+  }
+  return payload;
+}
+
+const MAIN_ONLY_PERMISSION_CHANNELS = new Set(['get-native-permissions', 'capture-window', 'cursor-overlay']);
+
 // Native permission status, the floating System Settings guide and the .app
 // drag. Only the verified app main frame may call these; the guide window may
-// call everything except the status read, as before.
-export function handlePermissionIpc(host: PermissionIpcHost, channel: string, event: PermissionIpcEvent, args: unknown[]) {
-  if (!host.fromMain(event) && (channel === 'get-native-permissions' || !isPermissionGuideSender(event.sender))) return;
+// call everything except the status read, capture and cursor overlay.
+export function handlePermissionIpc(
+  host: PermissionIpcHost,
+  channel: string,
+  event: PermissionIpcEvent,
+  args: unknown[],
+): unknown {
+  if (!host.fromMain(event) && (MAIN_ONLY_PERMISSION_CHANNELS.has(channel) || !isPermissionGuideSender(event.sender))) return;
   switch (channel) {
     case 'get-native-permissions':
       return readNativeMacPermissions(systemPreferences);
+    case 'capture-window':
+      return captureWindowJpeg(host.mainWindow());
+    case 'cursor-overlay': {
+      const payload = sanitizeCursorOverlayPayload(args[0]);
+      if (!payload) return;
+      return import('./cursorOverlay.ts').then(mod => mod.updateSystemCursorOverlay(payload, host.mainWindow()));
+    }
     case 'open-permission-guide': {
       const [pane, locale] = args as [PermissionPane | undefined, string | undefined];
       return openPermissionGuideWindow({

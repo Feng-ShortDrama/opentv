@@ -253,3 +253,22 @@ test('OPEND-7395 review: updateJob retains all active queued/running jobs beyond
   assert.equal(active.length, 34, 'all 34 active queued/running jobs must stay visible');
   assert.equal(finished.length, 30, 'finished history stays capped at 30');
 });
+
+test('confirming discard never removes an edit made after the prompt opened', async () => {
+  const saves = createCanvasSaves();
+  saves.enqueue('p:a', async () => { throw new Error('offline'); });
+  const opened = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<boolean>();
+  const leaving = saves.canLeave(() => {
+    opened.resolve();
+    return answer.promise;
+  });
+  await opened.promise;
+  let saved = false;
+  saves.enqueue('p:a', async () => { saved = true; });
+  answer.resolve(true);
+  assert.equal(await leaving, false);
+  assert.ok(saves.hasUnsavedChanges('p:a'));
+  await saves.flushAll();
+  assert.ok(saved);
+});

@@ -122,9 +122,7 @@ export interface MountedSkillContextResult {
   enforcePlanOnly: boolean;
 }
 
-function sha256Hex(bytes: Buffer): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
+function sha256Hex(bytes: Buffer): string { return createHash('sha256').update(bytes).digest('hex'); }
 
 function isInsideDir(candidate: string, baseDir: string): boolean {
   const normCandidate = path.resolve(candidate);

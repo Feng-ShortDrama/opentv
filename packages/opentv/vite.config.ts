@@ -1,7 +1,7 @@
 import { BRAND, BRAND_HOST, BRAND_KEYWORDS, DISPLAY_NAMES, LEGACY_STORAGE_PREFIXES, MAC_APP_NAME, brandViteDefine } from '../../shared/brand.ts';
 import { resolve } from 'node:path';
 import { esmExternalRequirePlugin } from 'rolldown/plugins';
-import { defineConfig, normalizePath } from 'vite';
+import { defineConfig, loadEnv, normalizePath } from 'vite';
 
 const peers = [/^react(?:-dom|-router)?(?:\/|$)/, /^@opendesignai\/(?:shell-sdk|contracts)(?:\/|$)/];
 const storeReact = (id: string, importer?: string) =>
@@ -10,12 +10,14 @@ const storeReact = (id: string, importer?: string) =>
 export default defineConfig({
   base: './',
   publicDir: false,
-  define: { ...brandViteDefine(process.env), __OPENTV_MOUNTED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
+  define: { ...brandViteDefine(loadEnv('production', import.meta.dirname, 'GITHUB_REPOSITORY')), __OPENTV_MOUNTED__: 'true', 'process.env.NODE_ENV': JSON.stringify('production') },
   resolve: {
     alias: {
-      // Library mode bundles static CSS into the entry. Keep settings & voice companion in their lazy chunks.
+      // Library mode bundles static CSS into the entry. Keep settings, voice companion & home toast in their lazy chunks.
       '@/components/settings/settingsStyles': resolve(import.meta.dirname, '../../web/src/components/settings/settings-center.css') + '?inline',
       '@/components/voice/voiceStyles': resolve(import.meta.dirname, '../../web/src/components/voice/voice-companion.css') + '?inline',
+      '@/components/home/homeToastStyles': resolve(import.meta.dirname, '../../web/src/components/home/home-toast.css') + '?inline',
+      '@/components/home/homeMotionStyles': resolve(import.meta.dirname, '../../web/src/components/home/home-motion.css') + '?inline',
       '@shared': resolve(import.meta.dirname, '../../shared'),
       '@': resolve(import.meta.dirname, '../../web/src'),
     },

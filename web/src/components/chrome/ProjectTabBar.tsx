@@ -28,6 +28,7 @@ import {
   STARS_REFRESH_MS,
 } from '../../utils/githubRepository';
 import { canOpenPricingPage } from '../billing/Billing';
+import { CommunityChat } from '../common/CommunityChat';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { GlobalAccountMenu } from './GlobalAccountMenu';
 import { useProjectActions } from './ProjectActions';
@@ -62,7 +63,7 @@ function GitHubStarLink() {
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
-      className="otv-github-stars"
+      className="otv-header-pill otv-github-stars"
       data-odui-component="link-button"
       data-icon-tooltip-side="bottom"
       data-testid="github-stars-link"
@@ -281,7 +282,12 @@ export function ProjectTabBar() {
       </div>
 
       <div className="otv-row1-right">
-        {isHome && <GitHubStarLink />}
+        {isHome && (
+          <>
+            <CommunityChat header />
+            <GitHubStarLink />
+          </>
+        )}
 
         {parsedWorkspace && (
           <>

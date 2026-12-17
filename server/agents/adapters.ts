@@ -29,12 +29,7 @@ import {
   matchSupportedReasoning,
   normalizeOpenTvToolName,
 } from '../../shared/agent-utils.ts';
-import {
-  adoptAgentProcess,
-  agentInvocation,
-  resolveCliBinary,
-  type BuiltinAgentDef,
-} from './discovery.ts';
+import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 const STALE_SESSION_RE =

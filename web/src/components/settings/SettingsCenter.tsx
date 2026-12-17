@@ -5,6 +5,7 @@ import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
 import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
+import { CommunityChat } from '../common/CommunityChat';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
@@ -29,11 +30,7 @@ import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import {
-  getTrackingRuntimeStatus,
-  subscribeTrackingStatus,
-  trackUiClick,
-} from '../../tracking/tracert';
+import { getTrackingRuntimeStatus, subscribeTrackingStatus, trackUiClick } from '../../tracking/tracert';
 import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
@@ -1507,37 +1504,33 @@ export function SettingsCenter() {
             </div>
 
             <div className="otv-sc-card">
-              <a
-                href={`${OPENTV_GITHUB_REPOSITORY}#readme`}
-                target="_blank"
-                rel="noreferrer"
-                className="otv-sc-row"
-                style={{ textDecoration: 'none', color: 'inherit' }}
-              >
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? `${BRAND.displayName} 使用指南与案例` : `${BRAND.displayName} Guide & Examples`}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.'}
+              {[
+                {
+                  href: `${OPENTV_GITHUB_REPOSITORY}#readme`,
+                  label: isZh ? `${BRAND.displayName} 使用指南与案例` : `${BRAND.displayName} Guide & Examples`,
+                  description: isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.',
+                },
+                {
+                  href: `${OPENTV_GITHUB_REPOSITORY}/issues`,
+                  label: isZh ? '提交 Issue / 反馈建议' : 'Report an issue',
+                  description: isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.',
+                },
+              ].map(({ href, label, description }) => (
+                <a key={href} href={href} target="_blank" rel="noreferrer"
+                  className="otv-sc-row"
+                  style={{ textDecoration: 'none', color: 'inherit' }}
+                >
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{label}</div>
+                    <div className="otv-sc-row-desc">{description}</div>
                   </div>
-                </div>
-                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
-              </a>
-
-              <a
-                href={`${OPENTV_GITHUB_REPOSITORY}/issues`}
-                target="_blank"
-                rel="noreferrer"
-                className="otv-sc-row"
-                style={{ textDecoration: 'none', color: 'inherit' }}
-              >
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '提交 Issue / 反馈建议' : 'Report an issue'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.'}
-                  </div>
-                </div>
-                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
-              </a>
+                  <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
+                </a>
+              ))}
+              <div className="otv-sc-row">
+                <span className="otv-sc-row-label">{t.app.community}</span>
+                <CommunityChat />
+              </div>
 
               {host.surface === 'desktop' && host.available(diagnostics) && (
                 <div className="otv-sc-row">
@@ -1685,10 +1678,8 @@ export function SettingsCenter() {
       {/* Main Content Area */}
       <main className="otv-sc-main">
         {keychainLocked && (
-          <div className="otv-sc-row" role="alert">
-            <span>{isZh
-              ? '无法读取已保存的凭据。请解锁系统钥匙串，Linux 用户请先启用 GNOME Keyring 或 KWallet，然后重试。'
-              : 'Saved credentials are unavailable. Unlock your system keychain or enable GNOME Keyring or KWallet on Linux, then retry.'}</span>
+          <div className="otv-sc-row otv-sc-keychain-alert" role="alert">
+            <span>{t.settings.credentialStore[host.platform]}</span>
             <Button variant="secondary" size="sm" type="button"
               onClick={() => void Promise.all([refreshProviders(), refreshAccount(true)])}>
               <span>{isZh ? '重试' : 'Retry'}</span>

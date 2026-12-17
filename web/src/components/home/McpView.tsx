@@ -23,13 +23,7 @@ import { OverwriteConfigIcon } from '@/components/common/ToolIcons';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import {
-  ApiError,
-  api,
-  type McpCheckResponse,
-  type McpClientConfig,
-  type McpToolCategory,
-} from '../../api/client';
+import { ApiError, api, type McpCheckResponse, type McpClientConfig, type McpToolCategory } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { normalizeTrackingHostId } from '@shared/tracking-config';

@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isWorkflowSource } from '../../shared/node-validation.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import type {
   AspectRatio,
@@ -18,11 +19,7 @@ import type {
 } from '../../shared/types.ts';
 import { storedNodes } from './asset-paths.ts';
 import { importCanvasFromZip, importProjectZip } from './archive.ts';
-import {
-  PrismTemplateCatalog,
-  type PrismTemplateCatalogOptions,
-  type PrismTemplateCatalogStatus,
-} from './prism-templates.ts';
+import { PrismTemplateCatalog, type PrismTemplateCatalogOptions, type PrismTemplateCatalogStatus } from './prism-templates.ts';
 import { ProjectStore, writeJsonAtomic } from './store.ts';
 
 export const BUILTIN_WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
@@ -482,7 +479,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     const newId = `node-${randomUUID().slice(0, 8)}`;
     idMap.set(node.id, newId);
     const clonedData = structuredClone(node.data);
-    clonedData.status = 'idle';
+    if (!isWorkflowSource(template, node)) clonedData.status = 'idle';
     delete clonedData.lastJobId;
     delete clonedData.errorMessage;
     // A/B comparisons need distinct video families even when only one alternative exists.
@@ -752,21 +749,8 @@ export class TemplateStore {
         if (routing) {
           for (const ref of project.canvases) {
             const doc = ref.id === canvas.id ? canvas : await projectStore.getCanvas(project.id, ref.id);
-            let changed = false;
-            const nextNodes = doc.nodes.map((node) => {
-              if (node.type !== 'image' && node.type !== 'video') return node;
-              const cloned = structuredClone(node.data);
-              const beforeModel = cloned.model;
-              const beforeProvider = cloned.providerId;
-              routing.bind(node.type, cloned, true, true);
-              if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
-                changed = true;
-                return { ...node, data: cloned };
-              }
-              return node;
-            });
-            if (changed) {
-              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: nextNodes });
+            if (routing.bindTemplate(doc)) {
+              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: doc.nodes });
               if (ref.id === canvas.id) canvas = saved;
             }
           }
@@ -825,23 +809,8 @@ export class TemplateStore {
       });
       if (opts.providers) {
         const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
-        if (routing) {
-          let changed = false;
-          const nextNodes = canvas.nodes.map((node) => {
-            if (node.type !== 'image' && node.type !== 'video') return node;
-            const cloned = structuredClone(node.data);
-            const beforeModel = cloned.model;
-            const beforeProvider = cloned.providerId;
-            routing.bind(node.type, cloned, true, true);
-            if (cloned.model !== beforeModel || cloned.providerId !== beforeProvider) {
-              changed = true;
-              return { ...node, data: cloned };
-            }
-            return node;
-          });
-          if (changed) {
-            canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: nextNodes });
-          }
+        if (routing?.bindTemplate(canvas)) {
+          canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: canvas.nodes });
         }
       }
       return { canvas, template };

@@ -251,10 +251,9 @@ test('OPEND-7331: sidebar account card uses a single non-overlapping menu trigge
     await page.keyboard.press('Escape');
     await page.waitForSelector('.otv-user-popover', { hidden: true });
 
-    // 4. Dedicated "Credits & Cost" nav entry still navigates to /usage
-    await page.click('[data-testid="nav-usage"]');
-    await page.waitForSelector('[data-testid="usage-view"]', { visible: true });
-    assert.equal(await page.evaluate(() => window.location.pathname), '/usage');
+    // The balance stays in the account trigger, without a separate Usage link.
+    assert.equal(await page.$('[data-testid="nav-usage"]'), null);
+    assert.equal(await page.$('.otv-sidebar-footer a[href="/usage"]'), null);
 
     await page.close();
   }

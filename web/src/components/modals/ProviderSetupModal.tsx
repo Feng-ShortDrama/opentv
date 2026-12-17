@@ -413,7 +413,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     variant="secondary"
                     size="md"
                     disabled={resuming}
-                    onClick={() => void useAppStore.getState().refreshModels({ refresh: true })}
+                    onClick={() => void useAppStore.getState().refreshModels({ refresh: true, manual: true })}
                     data-testid="provider-setup-reload-btn"
                   >
                     {t.agentFeedback.reloadModels}

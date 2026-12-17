@@ -17,9 +17,10 @@ const isTest = process.env.OPENTV_TEST_MODE === '1' || !!process.env.NODE_TEST_C
 const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
 const apiOrigin = `http://127.0.0.1:${apiPort}`;
 
+const buildEnv = process.env;
 export default defineConfig({
   root: rootDir,
-  define: { ...testEndpointDefine(process.env), ...brandViteDefine(process.env) },
+  define: { ...testEndpointDefine(buildEnv), ...brandViteDefine(buildEnv) },
   base: '/',
   plugins: [
     react(),

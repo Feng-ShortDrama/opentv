@@ -121,12 +121,10 @@ import {
 } from './discovery.ts';
 import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from './turn-decisions.ts';
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
+import { nativeModelSummary, portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
-import {
-  resolveTrackingBillingRoute,
-  type TrackingBillingRoute,
-} from '../../shared/tracking-config.ts';
+import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
 function parseAgentModelTracking(rawModelId?: string): {
@@ -496,6 +494,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string', enum: ['auto', '16:9', '9:16', '1:1', '4:3', '3:4'] },
           durationSec: { type: 'number' },
+          generateAudio: { type: 'boolean' },
           resolution: { type: 'string', enum: NODE_RESOLUTIONS },
         },
         required: ['type', 'title'],
@@ -523,6 +522,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
           audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
           aspectRatio: { type: 'string' },
           durationSec: { type: 'number' },
+          generateAudio: { type: 'boolean' },
           resolution: { type: 'string' },
         },
         required: ['nodeId'],
@@ -625,6 +625,7 @@ export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
                 aspectRatio: { type: 'string' },
                 resolution: { type: 'string' },
                 durationSec: { type: 'number' },
+                generateAudio: { type: 'boolean' },
                 voiceId: { type: 'string', description: 'Preserve existing voices. Only omit for a new shot with a declared default. Ask before changing a voice.' },
                 speakerVoice: { type: 'string' },
                 position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
@@ -969,21 +970,6 @@ function looksLikePendingUserQuestion(text: string): boolean {
 function voiceFields(args: Record<string, unknown>): Partial<CanvasNode['data']> {
   const voice = args.voiceId ?? args.speakerVoice;
   return typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {};
-}
-
-function summarizeNode(node: CanvasNode): Record<string, unknown> {
-  return {
-    id: node.id,
-    type: node.type,
-    label: node.data.label,
-    status: node.data.status,
-    model: node.data.model,
-    providerId: node.data.providerId,
-    mode: node.data.mode,
-    prompt: node.data.prompt?.slice(0, 240),
-    outputCount: node.data.outputAssets?.length ?? 0,
-    outputs: node.data.outputAssets?.map((a) => ({ id: a.id, relativePath: a.relativePath, kind: a.kind })),
-  };
 }
 
 function dimensionsForAspectRatio(aspectRatio?: AspectRatio): { width: number; height: number } {
@@ -2526,6 +2512,7 @@ ${choiceHint}
         await normalizeCanvasMedia(this.providers, canvas.nodes);
         return {
           result: {
+            ...portraitChecks(canvas),
             project,
             canvas,
             projectDir,
@@ -2589,6 +2576,8 @@ ${choiceHint}
           aspectRatio: requestedAspectRatio,
           resolution: requestedResolution,
           durationSec: requestedDurationSec,
+          generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+          imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
           label: String(args.title || `${type.toUpperCase()} 节点`),
@@ -2603,6 +2592,7 @@ ${choiceHint}
             : {}),
           aspectRatio: requestedAspectRatio,
           durationSec: requestedDurationSec,
+          generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
           resolution: requestedResolution,
         };
         if (binding.clearModel) {
@@ -2680,6 +2670,8 @@ ${choiceHint}
         if (role === 'voiceover' || role === 'bgm' || role === 'sfx') patch.audioTrackKind = role;
         if (typeof args.aspectRatio === 'string') patch.aspectRatio = args.aspectRatio as AspectRatio;
         if (typeof args.durationSec === 'number') patch.durationSec = args.durationSec;
+        const generateAudio = args.generateAudio ?? nested.generateAudio;
+        if (typeof generateAudio === 'boolean') patch.generateAudio = generateAudio;
         if (typeof args.resolution === 'string') {
           patch.resolution = args.resolution as CanvasNode['data']['resolution'];
         }
@@ -2696,6 +2688,7 @@ ${choiceHint}
             aspectRatio: patch.aspectRatio ?? target.data.aspectRatio,
             resolution: patch.resolution ?? target.data.resolution,
             durationSec: patch.durationSec ?? target.data.durationSec,
+            generateAudio: patch.generateAudio ?? target.data.generateAudio,
           });
           if (binding.clearModel) {
             patch.model = undefined;
@@ -2721,7 +2714,7 @@ ${choiceHint}
         );
         if (name === 'update_node') {
           emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
-          return { result: { updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
+          return { result: { ...portraitChecks(updatedCanvas, node.id), updatedNode: summarizeNode(node), canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision }, nodeId: node.id };
         }
         emitEvent({
           type: 'canvas:updated',
@@ -2731,7 +2724,7 @@ ${choiceHint}
           payload: { reason: 'agent-update-node', node },
         });
         return {
-          result: { nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
+          result: { ...portraitChecks(updatedCanvas, node.id), nodeId: node.id, title: node.data.label, model: node.data.model, providerId: node.data.providerId, updated: true, canvasId: updatedCanvas.id, canvasRevision: updatedCanvas.revision },
           nodeId: node.id,
         };
       }
@@ -2749,7 +2742,7 @@ ${choiceHint}
           canvasId: defaultCanvasId,
           payload: { reason: 'agent-connect-nodes', edge },
         });
-        return { result: { edgeId: edge.id, edge, connected: true, canvasRevision: canvas.revision }, nodeId: edge.target };
+        return { result: { ...portraitChecks(canvas, edge.target), edgeId: edge.id, edge, connected: true, canvasRevision: canvas.revision }, nodeId: edge.target };
       }
       case 'create_story_entity': {
         const entity: StoryEntity = {
@@ -2983,22 +2976,7 @@ ${choiceHint}
           return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
         }
         return {
-          result: models.slice(0, 30).map((m) => ({
-            id: m.id,
-            displayName: m.displayName,
-            modality: m.modality,
-            providerId: m.providerId,
-            available: true,
-            costTier: m.costTier,
-            priceLabel: m.priceLabel,
-            categories: m.categories,
-            ...(m.modality === 'video' ? {
-              durations: m.capabilities?.durations,
-              supportedModes: m.supportedModes,
-              supportsAudioOutput: m.supportsAudioOutput,
-            } : {}),
-            ...(m.capabilities?.voices?.length || m.capabilities?.defaultVoice || m.capabilities?.voiceRequired ? { capabilities: m.capabilities } : {}),
-          })),
+          result: models.slice(0, 30).map(nativeModelSummary),
         };
       }
       case 'get_canvas': {
@@ -3009,6 +2987,7 @@ ${choiceHint}
             id: canvas.id,
             name: canvas.name,
             revision: canvas.revision,
+            ...portraitChecks(canvas),
             nodes: canvas.nodes.map(summarizeNode),
             edges: canvas.edges,
           },
@@ -3027,6 +3006,8 @@ ${choiceHint}
           aspectRatio: typeof args.aspectRatio === 'string' ? (args.aspectRatio as AspectRatio) : undefined,
           resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
           durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+          generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+          imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
           ...(typeof args.label === 'string' ? { label: args.label } : {}),
@@ -3041,6 +3022,7 @@ ${choiceHint}
           ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio as AspectRatio } : {}),
           ...(typeof args.resolution === 'string' ? { resolution: args.resolution as any } : {}),
           ...(typeof args.durationSec === 'number' ? { durationSec: args.durationSec } : {}),
+          ...(typeof args.generateAudio === 'boolean' ? { generateAudio: args.generateAudio } : {}),
           ...(nodeType === 'audio' ? voiceFields(args) : {}),
         };
         if (binding.clearModel) {
@@ -3121,6 +3103,7 @@ ${choiceHint}
             }
           }
         }
+        const imageInputCounts = new Map<string, number>();
         const legacyImgCount = new Map<string, number>();
         const explicitFirstFrame = new Set<string>();
         const explicitLastFrame = new Set<string>();
@@ -3133,6 +3116,7 @@ ${choiceHint}
           const srcType = aliasTypeMap.get(src);
           const tgtHandle = typeof edge?.targetHandle === 'string' ? edge.targetHandle : '';
           if (srcType === 'image') {
+            imageInputCounts.set(tgt, (imageInputCounts.get(tgt) ?? 0) + 1);
             if (tgtHandle === 'first_frame' || tgtHandle === 'start_frame') {
               explicitFirstFrame.add(tgt);
             } else if (tgtHandle === 'last_frame' || tgtHandle === 'end_frame') {
@@ -3170,6 +3154,7 @@ ${choiceHint}
               providerId: typeof item.providerId === 'string' ? item.providerId : undefined,
               mode: typeof item.mode === 'string' ? item.mode : undefined,
               audioTrackKind: audioTrackForBinding(item),
+              imageInputCount: aliases.reduce((sum, a) => sum + (imageInputCounts.get(a) ?? 0), 0),
               hasFirstFrame: hasFirst,
               hasLastFrame: hasLast,
               hasReferenceImages: hasRef,
@@ -3177,6 +3162,7 @@ ${choiceHint}
               aspectRatio: typeof item.aspectRatio === 'string' ? (item.aspectRatio as AspectRatio) : undefined,
               resolution: typeof item.resolution === 'string' ? item.resolution : undefined,
               durationSec: typeof item.durationSec === 'number' ? item.durationSec : undefined,
+              generateAudio: typeof item.generateAudio === 'boolean' ? item.generateAudio : undefined,
             });
           }),
         );
@@ -3219,6 +3205,7 @@ ${choiceHint}
                 ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
                 ...(item.resolution ? { resolution: item.resolution } : {}),
                 ...(item.durationSec ? { durationSec: item.durationSec } : {}),
+                ...(typeof item.generateAudio === 'boolean' ? { generateAudio: item.generateAudio } : {}),
                 ...(nodeType === 'audio' ? voiceFields(item) : {}),
               };
               if (binding?.clearModel) {
@@ -3285,6 +3272,7 @@ ${choiceHint}
         emitEvent({ type: 'canvas:updated', projectId, canvasId: updatedCanvas.id, payload: { canvas: updatedCanvas } });
         return {
           result: {
+            ...portraitChecks(updatedCanvas),
             ...routing?.report(updatedCanvas.nodes.filter(n => meta.createdIds.includes(n.id))),
             createdNodeIds: meta.createdIds,
             refIdMap: Object.fromEntries(meta.refMap.entries()),
@@ -3496,6 +3484,7 @@ ${choiceHint}
         if (!node) return { result: { error: `Node not found: ${nodeId}` } };
         return {
           result: {
+            ...portraitChecks(canvas, nodeId),
             node,
             incomingEdges: canvas.edges.filter((e) => e.target === nodeId),
             outgoingEdges: canvas.edges.filter((e) => e.source === nodeId),

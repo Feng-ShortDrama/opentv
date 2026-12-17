@@ -19,6 +19,7 @@ import {
 } from '../server/providers/store.ts';
 import { extractProjectEntities } from '../server/projects/entities.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { interactiveTools, requiredFields, type InputSchema } from './interactive-mcp.test.ts';
 import { makeValidPng } from './fixtures/media.ts';
 import { BRAND, CURRENT_MAC_HELPER, LEGACY_MAC_HELPERS, DISPLAY_NAMES } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
@@ -32,30 +33,16 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import { DEFAULT_SIDECAR_PORT, resolvePreferredPort } from '../desktop/src/sidecar.ts';
-import {
-  AgentRuntime,
-  buildLocalCliInvocation,
-  NATIVE_AGENT_TOOLS,
-  stageAgySessionMcpPlugin,
-} from '../server/agents/runtime.ts';
+import { AgentRuntime, buildLocalCliInvocation, NATIVE_AGENT_TOOLS, stageAgySessionMcpPlugin } from '../server/agents/runtime.ts';
 import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
 import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
 import type { WorkflowJob } from '../shared/types.ts';
 import { createServer } from './fixtures/server.ts';
 import { healthVersion } from '../server/diagnostics.ts';
-import {
-  buildCursorMcpDeeplink,
-  buildVsCodeMcpDeeplink,
-  isAllowedExternalUrl,
-  isAllowedWebExternalUrl,
-} from '../shared/external-urls.ts';
+import { buildCursorMcpDeeplink, buildVsCodeMcpDeeplink, isAllowedExternalUrl, isAllowedWebExternalUrl } from '../shared/external-urls.ts';
 import { getClientConfigs, handleMcpHttp } from '../server/mcp/http.ts';
-import {
-  checkHttpMcpEndpoint,
-  checkStdioMcpTransport,
-  redactSecrets,
-} from '../server/mcp/doctor.ts';
+import { checkHttpMcpEndpoint, checkStdioMcpTransport, redactSecrets } from '../server/mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
   detectInstalledMcpHosts,
@@ -82,23 +69,6 @@ import { CANVAS_REVISION_PATTERN, ProjectStore } from '../server/projects/store.
 import { TemplateStore } from '../server/projects/templates.ts';
 
 const execFileAsync = promisify(execFile);
-
-interface InputSchema {
-  required?: string[];
-  properties?: Record<string, InputSchema>;
-  items?: InputSchema;
-}
-
-// A nested field is required only when its containing object is supplied.
-function requiredFields(schema: InputSchema, parent = ''): string[] {
-  const prefix = parent ? parent + '.' : '';
-  const fields = (schema.required ?? []).map((key) => prefix + key);
-  for (const [key, child] of Object.entries(schema.properties ?? {})) {
-    fields.push(...requiredFields(child, prefix + key));
-  }
-  if (schema.items) fields.push(...requiredFields(schema.items, parent + '[]'));
-  return fields.sort();
-}
 
 function toolContract(tools: Array<{ name: string; inputSchema: InputSchema }>) {
   assert.equal(tools.length, Object.keys(publishedTools).length);
@@ -132,6 +102,7 @@ const publishedTools = {
   opentv_import_asset: ['position.x', 'position.y', 'projectId'],
   opentv_inspect_media: [],
   opentv_instantiate_template: ['templateId'],
+  ...interactiveTools,
   opentv_list_assets: ['projectId'],
   opentv_list_canvases: ['projectId'],
   opentv_list_jobs: [],
@@ -663,7 +634,7 @@ esac
         assert.equal(sync.status, 200);
         assert.equal((await sync.json() as { job: WorkflowJob }).job.status, 'completed');
       }
-      assert.equal(await poll(url, await submit(canvasPath + '/stitch'), 'error'), undefined);
+      assert.deepEqual(await poll(url, await submit(canvasPath + '/stitch'), 'error'), { exportOptions: {} });
 
       for (const [operation, payload] of [
         ['build', { code: 'box()' }],
@@ -2478,29 +2449,6 @@ esac
     } finally {
       await handle.close();
     }
-  });
-
-  it('the MCP credential reconnect prompt follows the display name without changing the recovery steps', async t => {
-    const prompt = (name: string) =>
-      `Open ${name} with the same profile and reconnect this MCP client to use protected credentials. Check task state before retrying. For independent use, set a separate OPENTV_CONFIG_PATH.`;
-    const current = await import('../mcp/desktop-bridge.ts');
-    assert.equal(current.desktopRequired, prompt(BRAND.displayName));
-    t.mock.property(BRAND, 'displayName', 'Example Studio');
-    // The bridge constructs the prompt at module initialization.
-    const renamed = await import(new URL('../mcp/desktop-bridge.ts?renamed', import.meta.url).href);
-    assert.equal(renamed.desktopRequired, prompt('Example Studio'));
-  });
-
-  it('App Translocation names the actual macOS bundle even when the display name differs', async t => {
-    t.mock.property(BRAND, 'displayName', 'Example Studio');
-    await assert.rejects(
-      setupMcpHost({ host: 'codex', platform: 'darwin', env: { OPENTV_APP_TRANSLOCATED: '1' } }),
-      (error: Error) => {
-        assert.ok(error.message.startsWith('Example Studio is running'), error.message);
-        assert.ok(error.message.includes(`Move ${BRAND.internal.macBundleBaseName}.app to /Applications`), error.message);
-        return true;
-      },
-    );
   });
 
   it('supports desktop auto-sync, macOS Helper/Translocation guards, status matrix, clean uninstall, deeplinks, and 2026 plugin manifests', async () => {

@@ -57,6 +57,8 @@ export async function archiveEntries(zip: ZipFile) {
         target.split('/').some(p => !p || /[. ]$/.test(p))) {
       throw new Error('Unsafe path in archive: ' + name);
     }
+    // Only this project may populate its URL-keyed cache, never an imported bundle.
+    if (/^assets\/\.template-media(?:\/|$)/i.test(target)) continue;
     files.set(name, entry);
   }
   return files;

@@ -18,10 +18,7 @@ import {
   type SidebarRightTabsServiceLike,
   type StudioDeepLink,
 } from './editing.tsx';
-import {
-  TemplateRecommendationCard,
-  type TemplateRecommendationItem,
-} from './TemplateRecommendationCard.tsx';
+import { TemplateRecommendationCard, type TemplateRecommendationItem } from './TemplateRecommendationCard.tsx';
 import {
   OpenTv3DResultCard,
   OpenTvMediaResultCard,
@@ -503,7 +500,7 @@ export function OpenTvDashboard({
           <div className="opentv-dsh-director-head">
             <span className="opentv-dsh-director-label">🎬 一句话开拍短漫剧</span>
             <span className="opentv-dsh-director-hint">
-              启动 DSH 1214 会话并自动在右屏打开 {BRAND.displayName} 无限画布
+              {`启动 DSH 1214 会话并自动在右屏打开 ${BRAND.displayName} 无限画布`}
             </span>
           </div>
           <form
@@ -612,7 +609,7 @@ export function OpenTvDashboard({
         <section className="opentv-dsh-section">
           <div className="opentv-dsh-section-head">
             <div>
-              <h2 className="opentv-dsh-section-title">本地 {BRAND.displayName} 项目</h2>
+              <h2 className="opentv-dsh-section-title">{`本地 ${BRAND.displayName} 项目`}</h2>
               <p className="opentv-dsh-section-sub">
                 点击任意项目即刻进入对话并在右屏打开对应无限画布（实时同步本地 `{state.studioOrigin}`）
               </p>
@@ -621,7 +618,7 @@ export function OpenTvDashboard({
           </div>
 
           {projectsLoading ? (
-            <div className="opentv-dsh-empty">正在读取本地 {BRAND.displayName} 项目列表...</div>
+            <div className="opentv-dsh-empty">{`正在读取本地 ${BRAND.displayName} 项目列表...`}</div>
           ) : projectsError ? (
             <div className="opentv-dsh-empty">
               <span>{projectsError}</span>
@@ -669,7 +666,7 @@ export function OpenTvDashboard({
           <div>
             <strong>OpenGame + {BRAND.displayName} 双分屏联动</strong>
             <span>
-              在同一 DSH 对话右侧栏同时开启 OpenGame 实机预览 Tab 与 {BRAND.displayName} 无限画布 Tab，直接把游戏立绘与实机录屏做成买量短视频。
+              {`在同一 DSH 对话右侧栏同时开启 OpenGame 实机预览 Tab 与 ${BRAND.displayName} 无限画布 Tab，直接把游戏立绘与实机录屏做成买量短视频。`}
             </span>
           </div>
           <button

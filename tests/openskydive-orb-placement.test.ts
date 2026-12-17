@@ -7,23 +7,13 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'puppeteer-core';
-import { launchBrowser } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { computeOrbOffset, type OrbRect } from '../web/src/components/voice/orbPlacement.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 
-function resolveChromePath(): string | null {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter((p): p is string => Boolean(p));
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
-}
 
 const rect = (left: number, top: number, width: number, height: number): OrbRect => ({
   left, top, right: left + width, bottom: top + height,
@@ -61,7 +51,7 @@ describe('OpenSkydive compact orb default placement', () => {
     });
 
     it('never covers the Agent composer or other controls across pages and window sizes', async (t) => {
-      const chromePath = resolveChromePath();
+      const chromePath = resolveChromeBinary();
       if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromePath) {
         t.skip('Requires built web/dist and local Chrome binary');
         return;
@@ -93,7 +83,15 @@ describe('OpenSkydive compact orb default placement', () => {
       const page = await browser.newPage();
       const pageErrors: string[] = [];
       page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
-      await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'zh-CN'));
+      const session = await page.createCDPSession();
+      const storageId = { securityOrigin: new URL(url).origin, isLocalStorage: true };
+      await session.send('DOMStorage.enable');
+      await page.goto(url);
+      await session.send('DOMStorage.setDOMStorageItem', { storageId, key: 'opentv.locale', value: 'zh-CN' });
+      const savedPosition = async () => {
+        const { entries } = await session.send('DOMStorage.getDOMStorageItems', { storageId });
+        return entries.find(([key]) => key === 'otv_openskydive_pos')?.[1];
+      };
 
       // Wait until the orb has settled and report any control it overlaps.
       const overlaps = async (ctx: string) => {
@@ -139,8 +137,7 @@ describe('OpenSkydive compact orb default placement', () => {
       const panel = `aside[aria-label="${BRAND.displayName} Agent"]`;
       const textarea = panel + ' textarea';
       const composerVisible = (p: Page) =>
-        p.$eval(textarea, (el) => el.getBoundingClientRect().width > 0)
-          .catch(() => false);
+        p.evaluate(selector => Boolean(document.querySelector(selector)?.getBoundingClientRect().width), textarea);
 
       const sizes = [[1280, 800], [1440, 920], [1920, 1080]] as const;
       for (const [width, height] of sizes) {
@@ -185,11 +182,11 @@ describe('OpenSkydive compact orb default placement', () => {
       await page.mouse.down();
       await page.mouse.move(start.x - 200, start.y - 300, { steps: 8 });
       await page.mouse.up();
-      const saved = await page.evaluate(() => localStorage.getItem('otv_openskydive_pos'));
+      const saved = await savedPosition();
       assert.ok(saved, 'drag should persist the position');
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.otv-vc-root.is-custom-pos .otv-sk-mini-orb', { timeout: 20_000 });
-      assert.deepEqual(await page.evaluate(() => localStorage.getItem('otv_openskydive_pos')), saved);
+      assert.deepEqual(await savedPosition(), saved);
       assert.equal(await page.$eval('.otv-vc-root', (el) => el.getAttribute('data-orb-offset')), null);
 
       assert.deepEqual(pageErrors, []);

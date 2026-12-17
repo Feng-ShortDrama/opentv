@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: bash scripts/local-h3/start-h3.sh [--mirror default|cn] [--engine auto|freevideo|comfyui|h3c] [--dir ~/.opentv/local-h3] [--port 8188]"
+      echo "Usage: bash scripts/local-h3/start-h3.sh [--mirror default|cn] [--engine auto|freevideo|comfyui|h3c|h3-ncnn] [--dir ~/.opentv/local-h3] [--port 8188]"
       exit 0
       ;;
     *)
@@ -115,6 +115,10 @@ for candidate in "${INSTALL_DIR}/h3.c/h3" "${HOME}/h3.c/h3" "$(command -v h3 2>/
     break
   fi
 done
+
+if [[ "$ENGINE" == "h3-ncnn" ]]; then
+  exec bash "$SCRIPT_DIR/setup-h3.sh" --engine h3-ncnn --mirror "$MIRROR" --dir "$INSTALL_DIR" --port "$PORT"
+fi
 
 if [[ "$ENGINE" == "h3c" ]] || [[ "$ENGINE" == "auto" && "$PLATFORM" == "Darwin" ]] || [[ "$ENGINE" == "auto" && -n "$H3C_BIN" && ! -d "${INSTALL_DIR}/FreeVideo" ]]; then
   exec bash "$SCRIPT_DIR/setup-h3.sh" --engine h3c --mirror "$MIRROR" --dir "$INSTALL_DIR" --port "$PORT"

@@ -32,9 +32,7 @@ async function loadDshMcpClient(): Promise<{
       }
     }
     for (const candidate of candidates) {
-      if (existsSync(candidate)) {
-        return (await import(pathToFileURL(candidate).href)) as any;
-      }
+      if (existsSync(candidate)) return (await import(pathToFileURL(candidate).href)) as any;
     }
     throw new Error(
       'Unable to resolve @deepseek-ai/dsh-mcp-client from DSH host runtime.',

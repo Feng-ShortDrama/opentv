@@ -65,10 +65,7 @@ import type {
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { api } from '@/api/client';
 import { GenerationModelMentions } from './GenerationModelMentions';
-import {
-  ComposerAttachmentTray,
-  FileKindIcon,
-} from '@/components/common/ComposerAttachmentTray';
+import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
@@ -645,7 +642,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   }) => {
     if (!activeProjectId || !activeCanvasId || updating || sending) return;
     if (patch.mode === 'auto' && currentMode !== 'auto' && createdByAgent &&
-      !window.confirm(isZh
+      !await useAppStore.getState().requestConfirmation(isZh
         ? `允许在「${canvas?.name}」生成媒体？整图运行仍需另行选择。`
         : `Allow media generation in ${canvas?.name}? Running the whole canvas still requires a separate choice.`)) return;
     const values = { ...choices };

@@ -39,10 +39,7 @@ import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiToolsLine from 'open-design-ui/icons/tools-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { buildAssetUrl } from '@shared/asset-urls';
-import {
-  ComposerAttachmentTray,
-  FileKindIcon,
-} from '@/components/common/ComposerAttachmentTray';
+import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/ComposerAttachmentTray';
 import type {
   AgentApproval,
   AgentFileOperation,
