@@ -4,6 +4,7 @@
 //
 // The draft lists raw pull request titles for a maintainer to rewrite. It
 // starts with a marker that blocks direct publication until someone edits it.
+import { BRAND } from '../../shared/brand.ts';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -165,7 +166,7 @@ export function githubApi(repo: string): Api {
 if (import.meta.main) {
   const { positionals: [tag], values } = parseArgs({
     allowPositionals: true,
-    options: { prerelease: { type: 'boolean', default: false }, from: { type: 'string' }, to: { type: 'string', default: 'main' }, repo: { type: 'string', default: 'nexu-io/opentv' }, out: { type: 'string' } },
+    options: { prerelease: { type: 'boolean', default: false }, from: { type: 'string' }, to: { type: 'string', default: 'main' }, repo: { type: 'string', default: BRAND.repositorySlug }, out: { type: 'string' } },
   });
   if (!tag) throw new Error('Usage: draft-notes.ts <tag> [--prerelease] [--to ref] [--from tag] [--repo owner/name] [--out file]');
   const { from, changes } = collectChanges(tag, values.to!, githubApi(values.repo!), values.from, values.prerelease);
