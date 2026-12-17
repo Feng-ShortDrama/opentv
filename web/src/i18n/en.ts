@@ -1,3 +1,4 @@
+import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { openskydiveEn } from './openskydive.ts';
@@ -348,6 +349,7 @@ export const en = {
     },
   },
   settings: {
+    ...credentialsEn,
     personal: 'Personal',
     general: 'General',
     notifications: 'Notifications',

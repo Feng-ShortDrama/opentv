@@ -635,7 +635,7 @@ export type ProviderKind =
   | 'local-agent';
 
 export interface ProviderConfig {
-  credentialError?: 'KEYCHAIN_UNAVAILABLE';
+  credentialError?: 'KEYCHAIN_UNAVAILABLE' | 'API_KEY_UNREADABLE';
   id: string;
   kind: ProviderKind;
   name: string;
@@ -757,7 +757,7 @@ export interface ModelCatalogWarning {
   providerId: string;
   modality?: ModelModality;
   recheckAccount?: boolean;
-  code: 'KEYCHAIN_UNAVAILABLE' | 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
+  code: 'KEYCHAIN_UNAVAILABLE' | 'API_KEY_UNREADABLE' | 'missing_runtime_key' | 'text_catalog_failed' | 'media_catalog_failed' | 'provider_catalog_failed';
   message: string;
 }
 

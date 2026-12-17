@@ -1,3 +1,4 @@
+import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
 import { openskydiveZh } from './openskydive.ts';
@@ -348,6 +349,7 @@ export const zh = {
     },
   },
   settings: {
+    ...credentialsZh,
     personal: '个人',
     general: '通用',
     notifications: '通知',
