@@ -372,3 +372,18 @@ test('unchanged: status polls without a 401 stay signed in', { skip }, async t =
   assert.equal((await f.login('settings_account_signin')).signedIn, true);
   assert.ok(await getAgentLinkProfile());
 });
+
+test('official Link text keeps the native fetch path when a BYOK proxy is configured', { skip }, async t => {
+  const { configureCompatibleProxy } = await import('../server/providers/compatible.ts');
+  const fixture = await setup(t);
+  fixture.acceptOriginal();
+  configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:1' });
+  const fetch = globalThis.fetch;
+  const dispatchers: boolean[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/chat/completions')) dispatchers.push(!!init && 'dispatcher' in init);
+    return fetch(input, init);
+  });
+  assert.equal((await fixture.generate()).content, 'ok');
+  assert.deepEqual(dispatchers, [false]);
+});

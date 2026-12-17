@@ -13,6 +13,7 @@ import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts
 import { stopLocalModelProcesses } from './local-models.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { catalogQuery } from './providers/catalog-query.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
 import { rendererPolicy } from './renderer-policy.ts';
 import { createAdaptorServer } from '@hono/node-server';
@@ -173,6 +174,7 @@ import {
   parseUiPreferenceSource,
 } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
+import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
 import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
@@ -589,6 +591,8 @@ export async function createServer(
     api.on('GET', ['/projects', '/assets', '/analytics/usage', '/agent/tasks'], scopeProjects);
     api.on('POST', ['/projects', '/projects/link', '/projects/import', '/projects/from-template'], scopeProjects);
     app.use('/api/remake/*', scopeProjects);
+    app.use(`${standaloneApiPrefix}/interactive/*`, scopeProjects);
+    app.use(`${hostedApiPrefix}/interactive/*`, scopeProjects);
   }
   api.use('/projects/:id/*', async (c, next) => {
     // Hono also matches creation endpoints as :id. Neither has an existing project.
@@ -2530,11 +2534,7 @@ export async function createServer(
   });
 
   api.get('/models', async (c) => {
-    const modality = (c.req.query('modality') as ModelModality | undefined) || undefined;
-    const providerId = c.req.query('providerId') || undefined;
-    const query = c.req.query('q') || undefined;
-    const refresh = c.req.query('refresh') === 'true';
-    const { models, warnings } = await providers.listModelsWithWarnings({ modality, providerId, query, refresh });
+    const { models, warnings } = await providers.listModelsWithWarnings(catalogQuery(c.req));
     return c.json({ models, ...(warnings.length > 0 ? { warnings } : {}) });
   });
 
@@ -3673,20 +3673,16 @@ export async function createServer(
       peer: peerSocket(c),
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
-      store,
-      executor,
-      providers,
-      templateStore,
-      adaptService,
+      store, executor, providers, templateStore, adaptService,
       onProjectCreated: watchCreatedProject,
-      skillStore,
-      agentRuntime,
-      tracker,
+      skillStore, agentRuntime, tracker,
     });
   });
 
   mountLazyRemake(app, remake);
-
+  mountLazyInteractive(app, lazyInteractive({
+    store, providers, canAccessProject: options.canAccessProject ? canReadProject : undefined,
+  }));
   registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================

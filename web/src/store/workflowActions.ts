@@ -587,7 +587,7 @@ export async function recoverVideoOrder(
       void get().refreshProjectAssets(project.id);
     }
     if (result.status === 'pending') {
-      get().pushToast(copy.processing, 'info');
+      get().pushToast(result.waitTimedOut === 'needs_reconciliation' ? copy.reconciling : copy.processing, 'info');
     } else if (result.status === 'failed') {
       get().pushToast(copy.failed, 'warning');
     } else {

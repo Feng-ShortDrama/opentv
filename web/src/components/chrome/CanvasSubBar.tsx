@@ -1,7 +1,8 @@
 import { ExportJobActions, exportStage } from '../common/ExportJobActions';
+import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { mediaLimitMessage } from '@shared/media-limit';
 import type { WorkflowJob } from '@shared/types';
-import { formatQueuedReason, queueCopy, videoOrders } from '../../i18n/video-orders';
+import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '../../i18n/video-orders';
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
@@ -88,7 +89,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
-  const saveFailed = t.editorSave.failed;
+  const { chrome: copy, isZh } = getInteractiveStudioCopy(locale);
   const allJobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
@@ -161,6 +162,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   // otherwise keep saying "waiting" after the video was recovered.
   const jobs = allJobs.filter(job => job.projectId === project.id && job.status !== 'waiting');
   const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
+  const suffix = currentViewMode === 'interactive' ? location.search : '';
   const canvasNameCounts = new Map<string, number>();
   for (const c of canvases) {
     canvasNameCounts.set(c.name, (canvasNameCounts.get(c.name) ?? 0) + 1);
@@ -180,9 +182,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     setDeleteError(null);
     const target = pendingDelete;
     try {
-      const result = await deleteCanvas(target.projectId, target.canvasId, {
-        silentError: true,
-      });
+      const result = await deleteCanvas(target.projectId, target.canvasId, { silentError: true });
       if (result.cancelled) {
         setPendingDelete(null);
         return;
@@ -199,9 +199,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       setPendingDelete(null);
       setDeleteError(null);
       if (target.canvasId === activeCanvasId && result.activeCanvasId) {
-        void navigate(buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId), {
-          replace: true,
-        });
+        const path = buildWorkspacePath(target.projectId, currentViewMode, result.activeCanvasId);
+        void navigate(path + suffix, { replace: true });
       }
     } finally {
       deletingRef.current = false;
@@ -222,8 +221,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
     && !activeJobs.some(job => job.id === (o.jobId ?? o.id))) ?? [];
   const totalRunningCount = activeJobCount + activeAgentTasks.length;
 
-  const isZh = locale === 'zh-CN';
-  const exportHint = isZh ? '请先在画布中添加节点' : 'Add a node to the canvas first';
+  const exportHint = t.workspace.addNodeBeforeExport;
   const qCopy = queueCopy[locale];
   const localizeJobKind = (kind: WorkflowJob['kind']): string => qCopy.jobKind[kind] ?? kind;
   const getJobTitle = (j: WorkflowJob): string => {
@@ -337,7 +335,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               style={{ maxWidth: 180 }}
               menuStyle={{ maxWidth: 260 }}
               value={project.id}
-              ariaLabel={locale === 'zh-CN' ? '切换项目' : 'Switch project'}
+              ariaLabel={copy.switchProject}
               onValueChange={(nextId) => {
                 trackUiClick('project_tab_bar', 'switch_project_tab', {
                   work_id: nextId,
@@ -351,20 +349,18 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               type="button"
               variant="ghost"
               size="xs"
-              title={locale === 'zh-CN' ? '新建项目' : 'New project'}
-              aria-label={locale === 'zh-CN' ? '新建项目' : 'New project'}
+              title={copy.newProject}
+              aria-label={copy.newProject}
               icon={<RiAddLine size={13} aria-hidden="true" />}
               onClick={async () => {
                 if (!await confirmCanvasLeave()) return;
                 trackUiClick('project_create', 'create_blank', { trigger: 'host_subbar' });
                 const created = await createProject({
-                  name: locale === 'zh-CN' ? `短剧画布 ${projects.length + 1}` : `Drama Canvas ${projects.length + 1}`,
+                  name: copy.projectName(projects.length + 1),
                   kind: 'short-drama',
                   aspectRatio: '9:16',
                 });
-                if (created) {
-                  void navigate(buildWorkspacePath(created.id, viewMode, created.activeCanvasId));
-                }
+                if (created) void navigate(buildWorkspacePath(created.id, viewMode, created.activeCanvasId));
               }}
             />
           </div>
@@ -394,7 +390,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             setCreatingCanvas(true);
             try {
               const created = await createCanvas(project.id);
-              if (created) void navigate(buildWorkspacePath(project.id, viewMode, created.id));
+              if (created) void navigate(buildWorkspacePath(project.id, viewMode, created.id) + suffix);
             } finally {
               setCreatingCanvas(false);
             }
@@ -417,8 +413,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 variant="plain"
                 size="xs"
                 className="otv-canvas-action"
-                aria-label={isZh ? '切换画布' : 'Switch canvas'}
-                data-icon-tooltip={isZh ? `全部画布 (${canvases.length})` : `All canvases (${canvases.length})`}
+                aria-label={copy.switchCanvas}
+                data-icon-tooltip={copy.canvasCount(canvases.length)}
                 data-canvas-count={canvases.length}
                 icon={<RiListUnordered size={16} aria-hidden="true" />}
                 data-testid="canvas-switcher-btn"
@@ -435,7 +431,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             data-testid="canvas-switcher-popover"
           >
             <PopoverTitle className="otv-canvas-switcher-title">
-              {isZh ? '全部画布' : 'All canvases'}
+              {copy.allCanvases}
             </PopoverTitle>
             {canvases.map((c, idx) => {
               const isActive = c.id === activeCanvasId;
@@ -465,7 +461,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                           trigger: 'switcher_menu',
                         });
                       }
-                      void navigate(buildWorkspacePath(project.id, viewMode, c.id));
+                      void navigate(buildWorkspacePath(project.id, viewMode, c.id) + suffix);
                     }}
                   >
                     <span className="otv-canvas-switcher-name-group">
@@ -481,8 +477,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     type="button"
                     variant="ghost"
                     size="xs"
-                    title={locale === 'zh-CN' ? '重命名画布' : 'Rename canvas'}
-                    aria-label={locale === 'zh-CN' ? `重命名画布 ${positionIndex} · ${c.name}` : `Rename canvas ${positionIndex} · ${c.name}`}
+                    title={copy.renameCanvas}
+                    aria-label={copy.renameLabel(positionIndex, c.name)}
                     data-testid={`rename-canvas-btn-${c.id}`}
                     icon={<RiPencilLine size={13} aria-hidden="true" />}
                     onClick={() => {
@@ -565,7 +561,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               void flushCanvasSaves();
             }}
           >
-            {saveFailed} · {locale === 'zh-CN' ? '重试' : 'Retry'}
+            {copy.saveFailed} · {copy.retry}
           </Button>
         ) : (
           <span
@@ -644,7 +640,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             {agentTasks.length > 0 && (
               <>
                 <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
-                  {locale === 'zh-CN' ? 'Agent 任务' : 'Agent Tasks'}
+                  {copy.agentTasks}
                 </PopoverTitle>
                 {agentTasks.slice(0, 5).map((task) => (
                   <div
@@ -700,8 +696,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         variant="ghost"
                         size="sm"
                         onClick={() => void stopAgentSession(task.projectId, task.id)}
-                        title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
-                        aria-label={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
+                        title={copy.stopTask}
+                        aria-label={copy.stopTask}
                         icon={<RiStopFill size={14} aria-hidden="true" />}
                       />
                     )}
@@ -711,13 +707,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             )}
 
             <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>
-              {locale === 'zh-CN' ? '生成与渲染队列' : 'Render Jobs'}
+              {copy.renderJobs}
             </PopoverTitle>
             {recoverable.map(order => (
               <div key={order.id} style={{ overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
                 <div>{order.workspaceId || videoCopy.original} · {order.taskId}</div>
                 <div>
-                  {order.status === 'pending' ? order.waitTimedOut ? videoCopy.timedOut : videoCopy.pending : videoCopy.ready}
+                  {order.status === 'pending' ? pendingOrderNotice(videoCopy, order.waitTimedOut) : videoCopy.ready}
                   {order.actualCostUsd !== undefined && ` · $${order.actualCostUsd}`}
                 </div>
                 <Button
@@ -904,13 +900,13 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               className="otv-input"
               value={templateName}
               onChange={(e) => setTemplateName(e.target.value)}
-              placeholder={locale === 'zh-CN' ? '模板名称' : 'Template name'}
+              placeholder={copy.templateName}
             />
             <input
               className="otv-input"
               value={templateDesc}
               onChange={(e) => setTemplateDesc(e.target.value)}
-              placeholder={locale === 'zh-CN' ? '简短描述（可选）' : 'Short description (optional)'}
+              placeholder={copy.description}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
               <Button
@@ -986,7 +982,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
-          {hostChrome ? (isZh ? '导出' : 'Export') : t.workspace.exportSettings}
+          {hostChrome ? copy.export : t.workspace.exportSettings}
         </Button>
 
         <Dropdown
@@ -1099,7 +1095,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                   work_id: project.id,
                   trigger: 'more_menu',
                 });
-                setTemplateName(`${project.name} 模板`);
+                setTemplateName(copy.defaultTemplateName(project.name));
                 setTemplateDesc(project.description ?? '');
                 setSaveTemplateOpen(true);
               }}
@@ -1147,7 +1143,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       {renameTarget && project.id === renameTarget.projectId && (
         <RenameCanvasDialog
           {...renameTarget}
-          isZh={locale === 'zh-CN'}
+          isZh={isZh}
           onClose={() => setRenameTarget(null)}
           returnFocus={switcherBtnRef}
         />

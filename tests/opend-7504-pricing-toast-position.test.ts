@@ -221,14 +221,14 @@ describe('OPEND-7504 Pricing & HomeShell toast safe-zone positioning', () => {
         };
       });
 
-    const triggerSecondErrorToast = async (page: Page) => {
+    const triggerImportError = async (page: Page, count: number) => {
       await page.evaluate(() => {
         const app = document.querySelector('.otv-app')!;
         const dt = new DataTransfer();
         dt.items.add(new File(['not-a-valid-zip'], 'broken.opendesign-tv.zip', { type: 'application/zip' }));
         app.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
       });
-      await page.waitForFunction(() => document.querySelectorAll('.otv-toast').length >= 2, { timeout: 8_000 });
+      await page.waitForFunction(n => document.querySelectorAll('.otv-toast').length === n, { timeout: 8_000 }, count);
     };
 
     for (const theme of ['dark', 'light'] as const) {
@@ -238,8 +238,13 @@ describe('OPEND-7504 Pricing & HomeShell toast safe-zone positioning', () => {
       page.setDefaultTimeout(10_000);
       page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
 
+      let imports = 0;
       const onRequest = (req: Parameters<Parameters<Page['on']>[1]>[0]) => {
-        const request = req as { url(): string; continue(): Promise<void>; abort(): Promise<void> };
+        const request = req as { url(): string; continue(): Promise<void>; abort(reason?: 'failed'): Promise<void> };
+        // Identical errors are deduplicated. Combine a broken archive and a network failure.
+        if (new URL(request.url()).pathname === '/api/projects/import' && ++imports === 2) {
+          return void request.abort('failed');
+        }
         const action =
           request.url().startsWith(url) || request.url().startsWith('data:')
             ? request.continue()
@@ -260,21 +265,27 @@ describe('OPEND-7504 Pricing & HomeShell toast safe-zone positioning', () => {
           });
         });
 
-        // 1. /pricing at 1280x800: real checkout 503 error toast
+        // 1. /pricing at 1280x800: checkout errors stay with the selected amount
         await page.setViewport({ width: 1280, height: 800 });
         await page.goto(`${url}/pricing?lang=en&theme=${theme}`, { waitUntil: 'networkidle2' });
         await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)', { visible: true });
         await page.waitForSelector('.otv-sk-mini-orb', { visible: true });
         await page.click('.tv-packs .tv-pay');
-        await page.waitForSelector('.otv-toast[data-variant="error"]', { visible: true });
+        const inline = '.tv-packs article:first-child .tv-checkout-error';
+        await page.waitForSelector(inline, { visible: true });
+        assert.match(await page.$eval(inline, el => el.textContent), /Top-up is temporarily unavailable/);
+        assert.equal(await page.$('.otv-toast'), null);
+        await page.click(inline + ' button');
+        await page.waitForSelector(inline, { hidden: true });
+
+        // Import failures still use the shared HomeShell toast stack.
+        await triggerImportError(page, 1);
 
         const single = await measurePricingGeometry(page);
         assert.equal(single.theme, theme);
         assert.equal(single.toasts.length, 1, `${theme}: expected 1 error toast`);
-        assert.equal(
-          single.toasts[0]!.text,
-          'Cloud model service is temporarily busy. Please try again later (not charged).',
-        );
+        assert.equal(single.toasts[0]!.variant, 'error');
+        assert.ok(single.toasts[0]!.text.trim());
         assert.ok(insideViewport(single.stackRect, single.viewport), `${theme}: toast stack clipped outside viewport`);
         assert.ok(insideViewport(single.toasts[0]!.rect, single.viewport), `${theme}: error toast clipped outside viewport`);
         assert.equal(single.stackOverflowX, false, `${theme}: toast stack must not overflow horizontally`);
@@ -301,7 +312,7 @@ describe('OPEND-7504 Pricing & HomeShell toast safe-zone positioning', () => {
         assert.equal(rectsOverlap(single.stackRect, single.orbRect), false, `${theme}: toast overlaps OpenSkydive orb`);
 
         // 2. Multi-toast stacking on /pricing at 1280x800
-        await triggerSecondErrorToast(page);
+        await triggerImportError(page, 2);
         const stacked = await measurePricingGeometry(page);
         assert.equal(stacked.toasts.length, 2, `${theme}: expected 2 stacked toasts`);
         assert.ok(insideViewport(stacked.stackRect, stacked.viewport), `${theme}: stacked toasts clipped`);

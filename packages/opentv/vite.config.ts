@@ -16,6 +16,7 @@ export default defineConfig({
       '@/components/settings/settingsStyles': resolve(import.meta.dirname, '../../web/src/components/settings/settings-center.css') + '?inline',
       '@/components/voice/voiceStyles': resolve(import.meta.dirname, '../../web/src/components/voice/voice-companion.css') + '?inline',
       '@/components/home/homeToastStyles': resolve(import.meta.dirname, '../../web/src/components/home/home-toast.css') + '?inline',
+      '@/components/home/homeMotionStyles': resolve(import.meta.dirname, '../../web/src/components/home/home-motion.css') + '?inline',
       '@shared': resolve(import.meta.dirname, '../../shared'),
       '@': resolve(import.meta.dirname, '../../web/src'),
     },

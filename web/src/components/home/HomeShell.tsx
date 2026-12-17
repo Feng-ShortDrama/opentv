@@ -5,7 +5,6 @@ import RiAwardLine from 'open-design-ui/icons/award-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
 import RiChat3Line from 'open-design-ui/icons/chat-3-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
-import RiCoinsLine from 'open-design-ui/icons/coins-line';
 import RiEditBoxLine from 'open-design-ui/icons/edit-box-line';
 import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
@@ -22,6 +21,7 @@ import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
@@ -41,7 +41,7 @@ import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
 import { LazyStyle } from '../common/LazyStyle';
 import homeToastCss from '@/components/home/homeToastStyles';
-import './home-motion.css';
+import homeMotionCss from '@/components/home/homeMotionStyles';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   const tier = plan?.trim();
@@ -124,6 +124,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
     { id: 'home', label: t.app.home, icon: RiEditBoxLine },
     { id: 'remake', label: t.app.adaptDrama, icon: RiFilmLine },
+    { id: 'interactive', label: t.app.interactiveFilm, icon: RiGitBranchLine },
     { id: 'projects', label: t.app.projects, icon: RiKanbanView },
     { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
     { id: 'mcp', label: t.app.mcp, icon: RiPlugLine },
@@ -159,6 +160,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   return (
     <div className="otv-home-shell" data-testid="home-shell">
       {homeToastCss && <LazyStyle id="otv-home-toast" css={homeToastCss} />}
+      {homeMotionCss && <LazyStyle id="otv-home-motion" css={homeMotionCss} />}
       {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-sidebar-scroll">
@@ -212,22 +214,6 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
-          <NavLink
-            to={homeTabToPath('usage')}
-            className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
-            data-testid="nav-usage"
-            onMouseEnter={() => void preloadHomeTab('usage')}
-            onFocus={() => void preloadHomeTab('usage')}
-            onClick={() =>
-              trackUiClick('sidebar', 'nav_item', {
-                option_value: 'usage',
-                nav_target: 'usage',
-              })
-            }
-          >
-            <RiCoinsLine size={15} />
-            <span>{t.app.creditsCost}</span>
-          </NavLink>
           {(!standalone || pricing) && (showWallet ? (
             <NavLink
               to={homeTabToPath('pricing')}

@@ -998,10 +998,10 @@ export interface AppState extends ConfirmationState {
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
-  refreshModels: (opts?: { modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
+  refreshModels: (opts?: { manual?: true | string; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
-  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
+  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string; inlineError?: boolean }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
@@ -3865,7 +3865,7 @@ function createAppStore(
     }
     let result: Awaited<ReturnType<NonNullable<Capabilities['models']>['listModels']>>;
     try {
-      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh });
+      result = await capabilities.models.listModels({ kind: opts?.modality, refresh: opts?.refresh }, opts?.manual);
     } catch {
       if (request === modelRequest) set({ modelsStatus: 'error' });
       return false;
@@ -4018,8 +4018,8 @@ function createAppStore(
     if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
-      if (localLogin) set({ loginNotice: 'network_error' });
-      else reportCapabilityError(result.error);
+      if (localLogin) set({ loginNotice: opts?.inlineError ? undefined : 'network_error' });
+      else if (!opts?.inlineError) reportCapabilityError(result.error);
       return false;
     }
     const { account, started } = result.data;

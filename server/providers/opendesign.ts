@@ -6,7 +6,7 @@ import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
-import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
+import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { execFileSync, type ChildProcess } from 'node:child_process';
@@ -2628,7 +2628,7 @@ export class OpenDesignMediaError extends Error {
     retryAfterMs?: number,
   ) {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
-    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
+    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|input[_ -]?policy|sensitive[_ -]?content|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
     const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
     const requiredCredits = status === 402 ? /required\s+credits\s*[:=]\s*(\d+)/i.exec(errText)?.[1] : undefined;
     const baseMessage = mediaLimitMessage(code, false);
@@ -2724,11 +2724,12 @@ function formatElapsedZh(elapsedMs: number): string {
   return rem > 0 ? `${min} 分 ${rem} 秒` : `${min} 分钟`;
 }
 
-function resolveUpstreamPollProgress(
+export function resolveUpstreamPollProgress(
   task: Record<string, any>,
   elapsedMs: number,
   pollCount: number,
-): { progress: number; message: string } {
+): { progress: number; message: string } | undefined {
+  if (isUnconfirmedVideoTask(task)) return undefined; // Unconfirmed: no real progress, so no time-based estimate.
   const rawStatus = String(task.status ?? '').toLowerCase();
   const stageLabel =
     rawStatus === 'queued' || rawStatus === 'pending' || rawStatus === 'submitted'
@@ -2764,10 +2765,10 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
-  videoTaskId?: string,
+  videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
-  let lastRunningMs: number | undefined;
+  let live: VideoPollState = {};
   const pollHeaders = {
     Authorization: `Bearer ${token}`,
     ...buildOpenDesignWorkspaceHeaders(workspaceId),
@@ -2775,7 +2776,7 @@ async function pollOpenDesignTask(
   let pollCount = 0;
   while (true) {
     signal?.throwIfAborted();
-    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, lastRunningMs);
+    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, live.lastRunningMs, recoverable ? live.unconfirmedPolls : 0);
     if (!wait) break;
     await delay(wait, undefined, { signal });
     pollCount += 1;
@@ -2824,13 +2825,11 @@ async function pollOpenDesignTask(
       const ref = id && /^[A-Za-z0-9_-]{6,120}$/.test(id) ? ' (task_id=' + id + ')' : '';
       throw createOpenDesignTaskFailureError(modality, String(task.status), task.error, ref);
     }
-    if (videoTaskId) {
-      lastRunningMs = isActiveVideoTaskStatus(task.status) ? Date.now() - startedAt : undefined;
-    }
-    const { progress, message } = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
-    onProgress?.(progress, message);
+    if (videoTaskId) live = videoPollState(live, task, Date.now() - startedAt);
+    const shown = resolveUpstreamPollProgress(task, Date.now() - startedAt, pollCount);
+    if (shown) onProgress?.(shown.progress, shown.message);
   }
-  if (videoTaskId) throw new VideoPendingError(videoTaskId, true);
+  if (videoTaskId) throw new VideoPendingError(videoTaskId, live.unconfirmedPolls ? NEEDS_RECONCILIATION : true);
   throw new Error('OpenDesign media generation timed out');
 }
 
@@ -3190,7 +3189,7 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
 
 export async function recoverOpenDesignVideo(
   order: VideoOrder, scope: GetAccountStatusOptions,
-  update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>,
+  update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>,
 ) {
   const auth = await getOpenDesignBearer(scope);
   if (!auth) throw new VideoRecoveryAccessError(401);
@@ -3216,7 +3215,7 @@ export async function recoverOpenDesignVideo(
       await update('failed');
       return;
     }
-    if (task.status !== 'succeeded') return;
+    if (task.status !== 'succeeded') return markPendingVideoOrder(order, task, update);
     invalidateOpenDesignStatusCache();
     await update('succeeded', videoCost(task));
   }
@@ -3250,6 +3249,7 @@ export async function generateOpenDesignVideo(opts: {
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
   onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
+  recoverableOrder?: boolean; // onReceipt is persisted as an order; recovery also needs the account identity.
   onProgress?: (progress: number, message?: string) => void;
   model: string;
   mode?: string;
@@ -3560,11 +3560,11 @@ export async function generateOpenDesignVideo(opts: {
         'video',
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
-        submittedTaskId,
+        submittedTaskId, Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {
-        await opts.onReceipt?.({ ...receipt, status: 'pending', waitTimedOut: true }, activeSpec!);
+        await opts.onReceipt?.({ ...receipt, status: 'pending', waitTimedOut: err.timedOut || true }, activeSpec!);
       }
       opts.onTerminalError?.(err);
       if (recoveredFromUnknown409 && !opts.signal?.aborted && err instanceof Error && /timed out/i.test(err.message)) {

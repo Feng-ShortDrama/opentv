@@ -1822,9 +1822,9 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.waitForSelector('.otv-user-popover', { visible: true });
   await page.keyboard.press('Escape');
   await page.waitForSelector('.otv-user-popover', { hidden: true });
-  await page.click('[data-testid="nav-usage"]');
+  assert.equal(await page.$('[data-testid="nav-usage"]'), null);
+  await page.goto(`${url}/usage`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="usage-view"]');
-
   // 3. Canvas Header: Row 1 account pill shows `$42.58` (NOT unlabeled `$0.0000`) and Popover shows workspace `nexu`, cloud balance & local project spend.
   await page.goto(`${url}/projects/${created.project.id}/canvas/${created.project.activeCanvasId}`, {
     waitUntil: 'domcontentloaded',

@@ -6,9 +6,42 @@ export function isActiveVideoTaskStatus(status: unknown): boolean {
   return ACTIVE_VIDEO_TASK_STATUSES.has(String(status ?? '').toLowerCase());
 }
 
+// AMR reports `status: running, phase: needs_reconciliation` when it could not confirm
+// the submission. The task may still finish later, but it is not live progress.
+export const NEEDS_RECONCILIATION = 'needs_reconciliation';
+export function isUnconfirmedVideoTask(task: Record<string, unknown> | null | undefined): boolean {
+  return String(task?.phase ?? '').toLowerCase() === NEEDS_RECONCILIATION;
+}
+
+// Consecutive unconfirmed polls before the local wait stops and the video slot is released.
+export const UNCONFIRMED_VIDEO_TASK_POLLS = 3;
+
+export interface VideoPollState { lastRunningMs?: number; unconfirmedPolls?: number }
+
+// Count consecutive unconfirmed polls. Callers with a recoverable order stop on them
+// (see mediaPollDelay); callers without one keep the original running-based wait.
+export function videoPollState(previous: VideoPollState, task: Record<string, unknown>, elapsedMs: number): VideoPollState {
+  const unconfirmedPolls = isUnconfirmedVideoTask(task) ? (previous.unconfirmedPolls ?? 0) + 1 : undefined;
+  return { ...(isActiveVideoTaskStatus(task.status) ? { lastRunningMs: elapsedMs } : {}), ...(unconfirmedPolls ? { unconfirmedPolls } : {}) };
+}
+
+// Keep the original order when recovery finds it still pending. Record only
+// whether its submission result is unconfirmed; never re-submit the generation.
+export async function markPendingVideoOrder(
+  order: { waitTimedOut?: boolean | typeof NEEDS_RECONCILIATION }, task: Record<string, unknown>,
+  update: (status: 'pending') => Promise<void>,
+): Promise<undefined> {
+  const unconfirmed = isUnconfirmedVideoTask(task);
+  if (unconfirmed === (order.waitTimedOut === NEEDS_RECONCILIATION)) return;
+  order.waitTimedOut = unconfirmed ? NEEDS_RECONCILIATION : true;
+  await update('pending');
+}
+
 // Only a recent, explicit running state can extend the wait for a video.
 // Do not spend the extra time on an ambiguous submission or a dead connection.
-export function mediaPollDelay(elapsedMs: number, timeoutMs: number, lastRunningMs?: number) {
+// An unconfirmed task stops the local wait after a short confirmation.
+export function mediaPollDelay(elapsedMs: number, timeoutMs: number, lastRunningMs?: number, unconfirmedPolls = 0) {
+  if (unconfirmedPolls >= UNCONFIRMED_VIDEO_TASK_POLLS) return 0;
   if (elapsedMs < timeoutMs) return 2500;
   if (lastRunningMs === undefined || elapsedMs - lastRunningMs >= 90_000 || elapsedMs >= 30 * 60_000) return 0;
   return 15_000;

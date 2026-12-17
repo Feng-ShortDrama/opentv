@@ -12,7 +12,7 @@ import type { selectTextModels as SelectTextModelsFn } from '../platform/models'
 import type { ExpectedVideoSpecs, WorkflowScope } from '@shared/workflow-scope';
 import type { AppState } from './useAppStore';
 import { ApiError, type api } from '../api/client';
-import { videoOrders } from '../i18n/video-orders';
+import { pendingOrderNotice, videoOrders } from '../i18n/video-orders';
 
 // Load the checks together on the first run, before validating the active canvas.
 export { applyNodeOverrides, validateCanvasNodeInputs, workflowInputIssues } from '@shared/node-validation';
@@ -91,13 +91,13 @@ export function videoOrderChecks(
 ) {
   function handlePendingVideo(err: unknown, projectId: string, canvasId: string) {
     if (!(err instanceof ApiError)) return false;
-    const detail = err.body as { code?: string; taskId?: string; timedOut?: boolean } | undefined;
+    const detail = err.body as { code?: string; taskId?: string; timedOut?: boolean | 'needs_reconciliation' } | undefined;
     if (detail?.code !== 'video_pending') return false;
     const state = store.getState();
     const copy = videoOrders[state.locale];
     refreshRemoteCanvas(projectId, canvasId);
     void state.refreshProjects();
-    state.pushToast(`${detail.timedOut ? copy.timedOut : copy.pending} ${detail.taskId}`, 'warning');
+    state.pushToast(`${pendingOrderNotice(copy, detail.timedOut)} ${detail.taskId}`, 'warning');
     return true;
   }
 

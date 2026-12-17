@@ -1825,11 +1825,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Restored community & commercialization entries must render in sidebar and user popover
+      // Usage remains directly routable, but only Pricing belongs in the billing navigation.
+      assert.equal(await page.$('.otv-sidebar-footer a[href="/usage"]'), null);
       for (const restoredTestId of [
         'nav-academy',
         'nav-challenge',
-        'nav-usage',
         'nav-pricing',
       ]) {
         assert.ok(

@@ -432,7 +432,7 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
         <Button type="button" variant="secondary" size="xs" loading={refreshing}
           onClick={async () => {
             setRefreshing(true);
-            try { await useAppStore.getState().refreshModels({ refresh: true }); }
+            try { await useAppStore.getState().refreshModels({ refresh: true, manual: true }); }
             finally { setRefreshing(false); }
           }}>
           {isZh ? '重新加载音色' : 'Reload voices'}
@@ -3516,7 +3516,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 data-testid="dock-catalog-retry-btn"
                 onClick={() => {
                   if (accountStatus?.error) void refreshAccount(true);
-                  else void refreshModels({ refresh: true });
+                  else void refreshModels({ refresh: true, manual: true });
                 }}
               >
                 {isZh ? '重新加载目录' : 'Retry catalog'}

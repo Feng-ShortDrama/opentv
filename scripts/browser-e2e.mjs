@@ -245,7 +245,7 @@ async function main() {
     assert.match(await page.$eval('[data-testid="nav-home"]', el => el.innerText.trim()), /^(创作|Create)$/);
     assert.equal(await page.$('[data-testid="tab-switcher-btn"]'), null);
     const accountUsage = '.otv-sidebar-account [data-testid="account-usage"]';
-    assert.equal((await page.$$('[data-testid="nav-usage"]')).length, 1);
+    assert.equal(await page.$('[data-testid="nav-usage"]'), null);
     assert.equal(await page.$('.otv-sidebar-usage-summary'), null);
     await page.hover(accountUsage);
     assert.equal(await page.$eval(accountUsage, el => getComputedStyle(el).textDecorationLine), 'none');
@@ -286,9 +286,9 @@ async function main() {
     }
 
     // Usage & Cost Analytics view
-    await page.click('[data-testid="nav-usage"]');
+    await page.goto(new URL('/usage', baseUrl).href, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
-    assert.ok(await page.$('[data-testid="nav-usage"][aria-current="page"]'));
+    assert.equal(new URL(page.url()).pathname, '/usage');
     assert.equal(await page.$eval(accountUsage, el => getComputedStyle(el).textDecorationLine), 'none');
     assert.equal(await page.$('.otv-user-popover'), null);
     await checkPageTitle();
@@ -852,7 +852,7 @@ async function main() {
     await page.setViewport({ width: 540, height: 780, deviceScaleFactor: 2 });
     await sleep(350);
     await assertNoHorizontalOverflow(page, 'Home Narrow 540px');
-    await page.click('[data-testid="nav-usage"]');
+    await page.goto(new URL('/usage', baseUrl).href, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="usage-view"]', { timeout: 10_000 });
     await sleep(300);
     await assertNoHorizontalOverflow(page, 'Usage Narrow 540px');
