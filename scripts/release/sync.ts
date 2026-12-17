@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
+import { channelObjects, compatPayloadPairs, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
 import { recordSyncAction, syncActionTime, withReleaseFacts } from './feishu-release-facts.ts';
@@ -57,7 +57,14 @@ function json(value: unknown) {
   return JSON.stringify(value, null, 2) + '\n';
 }
 
+function showVersionedCopies(manifest: Manifest) {
+  for (const { sourceKey, compatKey, size } of compatPayloadPairs(manifest)) {
+    summary(`- Copy ${sourceKey} → ${compatKey} (immutable, ${size} bytes) and verify public HEAD`);
+  }
+}
+
 function showPlan(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>, feedsOnly: boolean) {
+  if (process.argv[2] === 'prepare') showVersionedCopies(manifest);
   if (!feedsOnly) {
     summary(`### After public HEAD checks\n\n- ${latestKey(manifest)}\n` +
       copies.map(c => `- Copy ${c.source} → ${c.key} (${c.headers.cacheControl}, ${c.headers.contentDisposition})`).join('\n'));
@@ -158,6 +165,7 @@ switch (process.argv[2]) {
       }
       showPlan(manifest, { copies, feeds }, staged);
     } else {
+      showVersionedCopies(manifest);
       summary('Skipping channel pointers because GitHub has a newer release.');
     }
     summary('Keep every GitHub asset for existing clients.');

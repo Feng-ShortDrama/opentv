@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parse } from 'yaml';
+import { compatFeedAssetName, compatPayloadPairs, downloadPrefixes, latestAliasPrefixes } from './channel.ts';
 import { platforms, type Manifest } from './manifest.ts';
 
 type Options = {
@@ -10,6 +11,7 @@ type Options = {
   readFeed: (name: string) => string;
   request?: typeof fetch;
   backoff?: number[];
+  brandPrefix?: string;
 };
 
 // A 200 in response to a Range request may be the entire installer. Never
@@ -42,9 +44,11 @@ export async function retryPublic(label: string, backoff: number[], run: () => P
 }
 
 export async function verifyPublic(manifest: Manifest, {
-  pointersUpdated, full, readFeed, request = fetch, backoff = [5_000, 15_000, 45_000, 90_000, 150_000],
+  pointersUpdated, full, readFeed, brandPrefix,
+  request = fetch, backoff = [5_000, 15_000, 45_000, 90_000, 150_000],
 }: Options) {
   const { channel, version, files } = manifest;
+  const aliases = latestAliasPrefixes(brandPrefix ?? downloadPrefixes(manifest));
   const root = new URL('../', files[0].url);
   const checks: (() => Promise<void>)[] = [];
 
@@ -77,7 +81,7 @@ export async function verifyPublic(manifest: Manifest, {
     for (const [name, payloads] of [['latest-mac.yml', mac], ['latest.yml', [windows.name]]] as const) {
       const expected = readFeed(name);
       const yaml = parse(expected, { maxAliasCount: 0 });
-      const urls = payloads.map(file => `${version}/${file}`);
+      const urls = payloads.map(file => `${version}/${compatFeedAssetName(file, version, brandPrefix)}`);
       if (yaml?.version !== version || yaml.path !== urls[0] || !Array.isArray(yaml.files) ||
           yaml.files.length !== urls.length || urls.some((url, i) => yaml.files[i]?.url !== url)) {
         throw new Error(`Invalid version, path or URL order in ${name}`);
@@ -99,21 +103,33 @@ export async function verifyPublic(manifest: Manifest, {
     if (pointersUpdated && full) {
       // v0.1.0-test.2 shipped OpenTV-0.1.0-* installers without the tag suffix.
       const legacy = installersOnly && version.startsWith('0.1.0-') && file.name === 'OpenTV-0.1.0' + suffix;
-      check(new URL('latest/OpenDesign-TV' + suffix, root).href, { method: 'HEAD' }, 200, ({ headers }) => {
-        if (headers.get('content-disposition') !== `attachment; filename="${file.name}"` ||
-            (!legacy && !file.name.includes(`-${version}-`)) || Number(headers.get('content-length')) !== file.size) {
-          throw new Error(`expected Content-Disposition for ${file.name} and ${file.size} bytes`);
-        }
-      });
+      for (const prefix of aliases) {
+        check(new URL('latest/' + prefix + suffix, root).href, { method: 'HEAD' }, 200, ({ headers }) => {
+          if (headers.get('content-disposition') !== `attachment; filename="${file.name}"` ||
+              (!legacy && !file.name.includes(`-${version}-`)) || Number(headers.get('content-length')) !== file.size) {
+            throw new Error(`expected Content-Disposition for ${file.name} and ${file.size} bytes`);
+          }
+        });
+      }
     }
   }
-  for (const zip of zips) {
-    check(zip.url, { headers: { Range: 'bytes=0-0' } }, 206, async response => {
-      if (response.headers.get('content-range') !== `bytes 0-0/${zip.size}` ||
+  function checkRange(url: string, size: number) {
+    check(url, { headers: { Range: 'bytes=0-0' } }, 206, async response => {
+      if (response.headers.get('content-range') !== `bytes 0-0/${size}` ||
           (await readBounded(response, 1)).length !== 1) {
-        throw new Error(`expected Content-Range: bytes 0-0/${zip.size} and one byte`);
+        throw new Error(`expected Content-Range: bytes 0-0/${size} and one byte`);
       }
     });
+  }
+  for (const zip of zips) checkRange(zip.url, zip.size);
+  for (const { compatUrl, size } of compatPayloadPairs(manifest, brandPrefix)) {
+    if (compatUrl.endsWith('.blockmap')) {
+      check(compatUrl, { method: 'HEAD' }, 200, ({ headers }) => {
+        if (Number(headers.get('content-length')) !== size) throw new Error(`expected ${size} bytes`);
+      });
+    } else {
+      checkRange(compatUrl, size);
+    }
   }
   const results = await Promise.allSettled(checks.map(run => run()));
   const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason.message] : []);

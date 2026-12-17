@@ -3,7 +3,7 @@ import { copyFileSync, createReadStream, lstatSync, mkdirSync, readFileSync, rea
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { checkInstalledClients } from './compatibility.ts';
-import { plan, sha256, sums, versionOf } from './manifest.ts';
+import { plan, releaseArtifactPrefix, sha256, sums, versionOf } from './manifest.ts';
 
 type UpdateFile = { url: string; sha512: string; size: number };
 type Update = { version: string; files: UpdateFile[]; path: string; sha512: string; releaseDate: string };
@@ -38,7 +38,7 @@ type Options = { tag: string; prerelease: boolean; dryRun: boolean };
 export async function assemble(source: string, output: string, { tag, prerelease, dryRun }: Options) {
   const version = versionOf(tag);
   if (!prerelease && version.includes('-')) throw new Error('Prerelease versions require the test channel');
-  const prefix = `OpenDesign-TV-${version}-`;
+  let candidatePrefix: string | undefined;
   // Keep the two latest-mac.yml files in their respective artifact directories until verified.
   const mac = new Map<string, Awaited<ReturnType<typeof checkUpdate>>>();
   const assets = new Map<string, string>();
@@ -73,6 +73,13 @@ export async function assemble(source: string, output: string, { tag, prerelease
     } else if (!dryRun) {
       throw new Error('Missing candidate-update-channel.txt in ' + artifact);
     }
+
+    // The candidate may have been built before the workflow checkout changed
+    // brand. Require a single known name across all platforms and SBOMs.
+    const product = releaseArtifactPrefix([...files].map(name => ({ name })));
+    candidatePrefix ??= product;
+    if (candidatePrefix !== product) throw new Error('Expected a single known artifact prefix per candidate');
+    const prefix = `${product}-${version}-`;
 
     function add(name: string) {
       if (!files.delete(name)) throw new Error(`Missing ${name} in ${artifact}`);
