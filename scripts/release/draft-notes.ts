@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { compareVersions } from './channel.ts';
+import { compareVersions } from '../../shared/desktop-version.ts';
 import { channelOf, releaseTag, versionOf } from './manifest.ts';
 
 const copy: Record<string, string> = JSON.parse(readFileSync(new URL('./release-copy.json', import.meta.url), 'utf8')).notes;
@@ -64,14 +64,13 @@ function headline(title: string) {
 }
 
 /**
- * The newest earlier publication a user could be upgrading from. Stable notes
- * cover everything since the previous stable release, not since a test build.
+ * Compare only published tags in the same channel. Failed builds have no release.
  */
 export function previousTag(tag: string, releases: Published[], prerelease = false) {
-  const stable = channelOf({ tag_name: tag, prerelease }) === 'stable';
+  const channel = channelOf({ tag_name: tag, prerelease });
   return releases
     .filter(r => !r.draft && releaseTag.test(r.tag_name) && compareVersions(r.tag_name, tag) < 0 &&
-      (!stable || channelOf(r) === 'stable'))
+      channelOf(r) === channel)
     .sort((a, b) => compareVersions(b.tag_name, a.tag_name))[0]?.tag_name;
 }
 
@@ -83,6 +82,13 @@ export function collectChanges(tag: string, to: string, api: Api, from?: string,
   if (!base) throw new Error(`No earlier release before ${tag}`);
   const messages: string[] = lines(api(`compare/${base}...${to}?per_page=100`, '.commits[].commit.message | tojson'));
   return { from: base, changes: mergedChanges(messages) };
+}
+
+export function publishedNotes(tag: string, sha: string, api: Api, notes?: string) {
+  const { from, changes } = collectChanges(tag, sha, api);
+  const list = changes.map(change => `- ${literal(change.title)} (#${change.number})`);
+  return [notes?.trim(), `### Merged pull requests (\`${from}..${tag}\`)`, list.join('\n') || 'No merged pull requests.']
+    .filter(Boolean).join('\n\n') + '\n';
 }
 
 export function draftNotes(tag: string, changes: Change[], range: { from: string; to: string }) {

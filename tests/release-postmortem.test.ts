@@ -31,6 +31,6 @@ test('the runbook documents generated release notes and the stable notes require
   const runbook = read('docs/releasing-desktop.md');
   assert.match(runbook, /scripts\/release\/draft-notes\.ts/);
   assert.match(runbook, /<!-- release-notes-draft -->/);
-  assert.match(runbook, /必须传 `notes_path`/);
+  assert.match(runbook, /必须包含有效的 `feishu-summary`/);
   assert.match(runbook, /推送范围.*审批人.*北京时间/);
 });
