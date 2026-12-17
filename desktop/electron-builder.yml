@@ -79,7 +79,6 @@ mac:
     - Contents/Resources/app-server/media/ffprobe
     - Contents/Resources/app-server/connector/vela
     - Contents/Resources/app-server/h3/h3
-    - Contents/Resources/app-server/launch-ca.node
   gatekeeperAssess: false
   target:
     - target: dmg
