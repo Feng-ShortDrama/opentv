@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../../shared/api-environment.ts';
 import { storageGroups, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
+import { archivedLogFiles, sidecarRotations } from './logger.ts';
 
 interface Paths {
   home: string;
@@ -68,7 +69,7 @@ function managed(group: StorageGroup, relative: string, index: number) {
     case 'templates':
     case 'vision': return managedNames[group].test(relative);
     case 'logs': return index === 0
-      ? /^(?:main|renderer|sidecar|electron_debug|chrome_debug|latest|previous)\.log(?:\.1)?$/.test(relative)
+      ? archivedLogFiles.includes(relative)
       : /^local-h3\.log(?:\.1)?$/.test(relative);
     case 'crashes': return /^(?:(?:reports|completed|pending)\/)?[a-f0-9-]{36}\.dmp$/i.test(relative);
   }
@@ -179,17 +180,25 @@ export function createInventory(paths: Paths) {
         // remove a directory or touch files created while waiting for consent.
         const verified = await inspect(paths, group, true);
         const current = new Map(verified.files.map(entry => [entry.file, entry]));
-        for (const entry of files) {
+        const rotates = (entry: Entry) => group === 'logs' && sidecarRotations.includes(path.basename(entry.file));
+        const confirmed = files.filter(entry => {
           const next = current.get(entry.file);
+          // A sidecar rollover can replace both archives during the prompt.
+          if (next && rotates(entry) && next.ino !== entry.ino) return false;
           if (!next || next.ino !== entry.ino || next.dev !== entry.dev ||
               next.size !== entry.size || next.mtimeMs !== entry.mtimeMs) throw new Error('Storage changed');
-        }
-        for (const entry of files) {
+          return true;
+        });
+        for (const entry of confirmed) {
           if (!await directorySafe(path.dirname(entry.file), paths)) throw new Error('Unsafe directory');
-          const stat = await lstat(entry.file);
+          // Do not yield to DesktopLogger between checking and unlinking a rotation.
+          const rotation = rotates(entry);
+          const stat = rotation ? lstatSync(entry.file) : await lstat(entry.file);
+          if (rotation && stat.ino !== entry.ino) continue;
           if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== entry.dev || stat.ino !== entry.ino ||
               stat.size !== entry.size || stat.mtimeMs !== entry.mtimeMs) throw new Error('Storage changed');
-          await unlink(entry.file);
+          if (rotation) unlinkSync(entry.file);
+          else await unlink(entry.file);
         }
       } finally {
         await release?.();
