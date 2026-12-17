@@ -138,7 +138,7 @@ test('OPEND-7230: synchronous and polled exports reject a missing video before d
     const snapshot = await (await app.request(jobUrl + '?projectId=' + project.id)).json();
     if (!['queued', 'running'].includes(snapshot.job.status)) {
       assert.equal(snapshot.job.status, 'error');
-      assert.deepEqual(snapshot.result, { status: 409, code: body.code, missingAssets: [missing] });
+      assert.deepEqual(snapshot.result, { status: 409, code: body.code, missingAssets: [missing], exportOptions: {} });
       break;
     }
     await delay(10, undefined, { signal: deadline });
