@@ -308,7 +308,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          MEDIA_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts restore \
             --channel release \
@@ -384,7 +384,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
-          MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          MEDIA_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts save \
             --channel release \
@@ -410,7 +410,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          ELECTRON_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+          ELECTRON_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
         run: |
           case "$RUNNER_OS" in
             Linux)   base_dir="$HOME/.cache" ;;
@@ -804,7 +804,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
-          ELECTRON_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+          ELECTRON_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
         run: |
           case "$RUNNER_OS" in
             Linux)

@@ -340,3 +340,17 @@ test('signed candidates never use the persistent Mac mini and it cannot write re
     assert.match(step.if, /matrix\.host != 'opentv-macos-arm64'/, name);
   }
 });
+
+test('release cache readers and writers share keys that exclude entries written by the Mac mini', () => {
+  const keys: Record<string, Set<string>> = { MEDIA_KEY: new Set(), ELECTRON_KEY: new Set() };
+  for (const file of ['cache-maintenance.yml', 'desktop-candidate.yml']) {
+    for (const [name, value] of read(workflows + file).matchAll(/^\s+(MEDIA_KEY|ELECTRON_KEY): (.+)$/gm).map(m => [m[1], m[2]])) {
+      keys[name].add(value);
+    }
+  }
+  for (const [name, values] of Object.entries(keys)) {
+    assert.equal(values.size, 1, name);
+    // Bumped once when the Mac mini stopped writing release/media; older entries are never read.
+    assert.match([...values][0], /^v2-\$\{\{ matrix\.runner \}\}-\$\{\{ matrix\.arch \}\}-/, name);
+  }
+});
