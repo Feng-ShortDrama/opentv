@@ -15,7 +15,7 @@ declare global {
   }
 }
 
-async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 'fail'>) {
+async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 'fail'>, failLauncher = false) {
   const result = await build({
     configFile: false, logLevel: 'error',
     resolve: { alias: { '@': path.resolve('web/src'), '@shared': path.resolve('shared') } },
@@ -43,6 +43,7 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const name = new URL(request.url()).pathname;
+    if (failLauncher && name.includes('/VoiceLauncher-')) return request.respond({ status: 503, body: 'offline' });
     if (name === '/' + engine.fileName) {
       engineRequests.push(name);
       if (await delayEngine?.() === 'fail') return request.respond({ status: 503, body: 'offline' });
@@ -54,6 +55,11 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 
     return body ? request.respond({ contentType: 'text/javascript', body }) : request.abort();
   });
   await page.goto('http://127.0.0.1/');
+  if (failLauncher) {
+    await page.waitForSelector('[data-testid="voice-retry"]');
+    failLauncher = false;
+    await page.click('[data-testid="voice-retry"]');
+  }
   assert.deepEqual(errors, []);
   await page.waitForSelector('.otv-sk-mini-orb');
   assert.deepEqual(engineRequests, [], 'idle orb must not fetch the voice engine');
@@ -61,6 +67,12 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 
 }
 
 const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
+
+test('a failed voice launcher can retry without navigating away', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t, undefined, true);
+  assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation').length), 1);
+  assert.deepEqual(errors, []);
+});
 
 test('voice chunk failure keeps the workspace, restores the orb and allows retry', browserOptions, async t => {
   const requested = Promise.withResolvers<void>();

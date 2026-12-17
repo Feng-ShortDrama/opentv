@@ -58,6 +58,7 @@ export const zh = {
   app: {
     mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: BRAND.displayName,
+    retryVoice: '重新加载 OpenSkydive',
     voiceLoadFailed: 'OpenSkydive 加载失败，请重试。',
     expandVoice: '展开 OpenSkydive',
     voiceOrbTip: '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话',

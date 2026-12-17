@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { bindHost, createStandaloneHost } from '@/host';
 import { initializeStore, useAppStore } from '@/store/useAppStore';
-import VoiceLauncher from '@/components/voice/VoiceLauncher';
+import { VoiceEntry } from '@/components/voice/VoiceEntry';
 import { OpenSkydiveSettingsSection } from '@/components/settings/OpenSkydiveSettingsSection';
 import { readOpenSkydivePrefs, writeOpenSkydivePrefs } from '@/components/voice/openSkydivePrefs';
 
@@ -30,7 +30,7 @@ const root = createRoot(document.querySelector('main')!);
 function render(settings = false) {
   flushSync(() => root.render(
     <MemoryRouter>
-      <VoiceLauncher />
+      <VoiceEntry />
       {settings && <OpenSkydiveSettingsSection />}
     </MemoryRouter>,
   ));
