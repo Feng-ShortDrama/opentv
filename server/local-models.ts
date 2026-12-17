@@ -12,7 +12,7 @@ import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.
 import { buildExternalAgentEnv } from './agents/environment.ts';
 import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
-import { downloadModel, expectedBytes, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
+import { downloadModel, expectedBytes, modelAvailable, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
 const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
@@ -290,7 +290,7 @@ export async function listLocalModels(locale?: string): Promise<{
         speedMbPerSec = dl.speedMbPerSec;
       }
 
-      const installed = !isDownloading && await verifiedModel(spec);
+      const installed = !isDownloading && await modelAvailable(spec);
       const installedMbExact = (installed ? expectedBytes(spec) : bytes) / (1024 * 1024);
       const partial = !isDownloading && !installed && diskBytes > 0;
 
@@ -654,7 +654,7 @@ export async function getLocalVlmStatus(): Promise<{
 }> {
   const spec = MODEL_SPECS.find((m) => m.id === BUILTIN_LOCAL_VLM_MODEL_ID)!;
   const [installed, running] = await Promise.all([
-    activeDownloads.get(spec.id)?.state !== 'downloading' && verifiedModel(spec),
+    activeDownloads.get(spec.id)?.state !== 'downloading' && modelAvailable(spec),
     isHealthy(`${BUILTIN_LOCAL_VLM_BASE_URL}/v1/models`),
   ]);
   if (running) {

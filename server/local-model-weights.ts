@@ -1,4 +1,5 @@
 import { lstat, mkdir, rm } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import lockfile from 'proper-lockfile';
 import path from 'node:path';
 import os from 'node:os';
@@ -100,7 +101,12 @@ async function removeLocked(model: ModelLocation, signal: AbortSignal) {
 
 // Rehash legacy installations once per process and again after any change.
 // Concurrent settings polls share the same read of a multi-GB shard.
-const checks = new Map<string, { fingerprint: string; result: Promise<boolean> }>();
+interface Check { fingerprint: string; result: Promise<boolean>; changed: boolean; valid?: boolean }
+const checks = new Map<string, Check>();
+const fingerprintOf = (sha256: string, stat: Stats) =>
+  [sha256, stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs].join(':');
+const queued = new Set<string>();
+let background = Promise.resolve();
 let verification = new AbortController();
 
 // Only service shutdown cancels reads shared by inventory and startup.
@@ -108,6 +114,63 @@ export function stopModelVerification() {
   verification.abort();
   verification = new AbortController();
   checks.clear();
+  queued.clear();
+}
+
+// Inventory and voice polls only stat the pinned files. Validate complete
+// installations in the background, one model at a time, after startup settles.
+function queueVerification(model: ModelLocation) {
+  if (queued.has(model.localPath)) return;
+  const { signal } = verification;
+  queued.add(model.localPath);
+  background = background.then(async () => {
+    if (signal.aborted) return;
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(done, 1000);
+      timer.unref();
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      }
+      signal.addEventListener('abort', done, { once: true });
+    });
+    if (signal.aborted) return;
+    await verifiedModel(model);
+    if (!signal.aborted) queued.delete(model.localPath);
+  });
+}
+
+export async function modelAvailable(model: ModelLocation) {
+  const { signal } = verification;
+  let unknown = false;
+  let changed = false;
+  try {
+    for (const item of pins[model.id].files) {
+      const target = await targetPath(model, item.path, false);
+      const stat = await regularFile(target);
+      if (signal.aborted || stat?.size !== item.size) return false;
+      const check = checks.get(target);
+      if (check?.fingerprint !== fingerprintOf(item.sha256, stat)) {
+        unknown = true;
+        if (check) changed = true;
+      } else if (check.valid === false) return false;
+      else if (check.valid === undefined) {
+        unknown = true;
+        if (check.changed) changed = true;
+      }
+    }
+    if (!unknown) return true;
+    // The old downloader's completion marker only recorded a byte count.
+    // Do not trust that marker, or files changed since verification, until rechecked.
+    const legacy = await regularFile(path.join(model.localPath, '.opendive-manifest.json'));
+    if (signal.aborted) return false;
+    queueVerification(model);
+    return !changed && !legacy;
+  } catch {
+    // fail-open: an inaccessible or redirected path is never reported as installed.
+    return false;
+  }
 }
 
 export async function verifiedModel(model: ModelLocation) {
@@ -117,14 +180,15 @@ export async function verifiedModel(model: ModelLocation) {
       const target = await targetPath(model, item.path, false);
       const stat = await regularFile(target);
       if (signal.aborted || stat?.size !== item.size) return false;
-      const fingerprint = [item.sha256, stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs].join(':');
+      const fingerprint = fingerprintOf(item.sha256, stat);
       let check = checks.get(target);
       if (check?.fingerprint !== fingerprint) {
-        check = { fingerprint, result: matchesArtifact(target, item, signal) };
+        check = { fingerprint, changed: !!check, result: matchesArtifact(target, item, signal) };
         checks.set(target, check);
       }
       try {
-        if (!await check.result) return false;
+        check.valid = await check.result;
+        if (!check.valid) return false;
       } catch (error) {
         if (checks.get(target) === check) checks.delete(target);
         throw error;

@@ -235,6 +235,51 @@ test('all six repositories pin commits and SHA-256 for every runtime file', asyn
   }
 });
 
+test('cold voice and inventory status never read model contents and a failed background digest requires repair', async t => {
+  const { default: amphion } = await import('../server/amphion-live-files.json', { with: { type: 'json' } });
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { AMPHION_LIVE_MODEL_SPEC: spec } = await import('../server/amphion-live.ts');
+  const { stopModelVerification } = await import('../server/local-model-weights.ts');
+  stopModelVerification();
+  const sample = [{ path: 'test.bin', size: 4, sha256: createHash('sha256').update('good').digest('hex') }];
+  const local = pins['whisper-base-global'];
+  t.mock.property(amphion, 'files', sample);
+  t.mock.property(local, 'files', sample);
+  const dirs = [spec.localPath, path.join(home, local.folder)];
+  for (const dir of dirs) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'test.bin'), 'evil');
+  }
+  t.after(async () => {
+    stopModelVerification();
+    for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  });
+  const routes = voiceCompanionRoutes();
+  const reader = t.mock.method(fs, 'createReadStream');
+  syncBuiltinESMExports();
+  try {
+    const started = performance.now();
+    const [status, inventory] = await Promise.all([routes.request('/status'), routes.request('/local-models')]);
+    assert.equal((await status.json() as { amphionLiveCached: boolean }).amphionLiveCached, true);
+    const { models } = await inventory.json() as Awaited<ReturnType<typeof listLocalModels>>;
+    assert.equal(models.find(m => m.id === 'whisper-base-global')?.installed, true);
+    assert.equal(reader.mock.callCount(), 0);
+    assert.ok(performance.now() - started < 2000, 'metadata checks must not wait for hashing');
+    await waitFor(async () => reader.mock.callCount() >= 2 ? true : undefined, 'background verification');
+    await waitFor(async () => {
+      const { models } = await listLocalModels();
+      return [spec.id, 'whisper-base-global'].every(id => models.some(m => m.id === id && !m.installed && m.partial))
+        ? true : undefined;
+    }, 'repair state');
+    const after = await routes.request('/status');
+    assert.equal((await after.json() as { amphionLiveCached: boolean }).amphionLiveCached, false);
+    assert.equal(reader.mock.callCount(), 2);
+  } finally {
+    reader.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test('AmphionLive verifies the complete pinned legacy cache and repairs only corrupt files', async t => {
   const { default: pin } = await import('../server/amphion-live-files.json', { with: { type: 'json' } });
   const { AMPHION_LIVE_MODEL_SPEC: spec, hasCachedAmphionLiveWeights } = await import('../server/amphion-live.ts');

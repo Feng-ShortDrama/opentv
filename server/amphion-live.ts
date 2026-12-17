@@ -1,4 +1,4 @@
-import { AMPHION_LIVE_MODEL_ID, verifiedModel } from './local-model-weights.ts';
+import { AMPHION_LIVE_MODEL_ID, modelAvailable } from './local-model-weights.ts';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -32,7 +32,7 @@ export const AMPHION_LIVE_MODEL_SPEC = {
 } as const;
 
 export function hasCachedAmphionLiveWeights(): Promise<boolean> {
-  return verifiedModel(AMPHION_LIVE_MODEL_SPEC);
+  return modelAvailable(AMPHION_LIVE_MODEL_SPEC);
 }
 
 function checkLoopbackHealthz(): Promise<boolean> {
