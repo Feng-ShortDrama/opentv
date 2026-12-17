@@ -218,7 +218,16 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 - **统一错误分类 `error_category`**：由 [`classifyTrackingError`](../shared/tracking-config.ts) 优先解析结构化错误对象（`billing.code`、`authExpired`、`status`、`statusCode`、`linkStatus`、`code`），闭集枚举为：
   `insufficient_balance | tier_limit_exceeded | auth_expired | cancelled | timeout | auth | rate_limit | server_error | media_tool | not_found | validation | network | runtime | unknown`（绝不传原始异常文本或 stderr）。
-  HTTP 500–599（含消息中的 `HTTP 503`、`status 502`）和 `Bad Gateway`、`Service Unavailable`、`Gateway Timeout` 等网关错误归为 `server_error`。HTTP 429 仍归为 `rate_limit`，普通请求超时仍归为 `timeout`。
+  消息中的显式状态码（如 `HTTP 503`、`status 502`、`AtlasCloud error (500)`）优先于网关报错字样和请求编号。没有显式状态码时，`Bad Gateway`、`Service Unavailable`、`Gateway Timeout` 等上游错误归为 `server_error`。HTTP 429 仍归为 `rate_limit`，普通请求超时仍归为 `timeout`。
+
+- **自 0.1.4 起的口径变更**：以下上游 HTTP 5xx 统一改记为 `server_error`。跨版本对比 `rate_limit`、`timeout`、`network`、`runtime` 的趋势时，请以 0.1.4 为分界，按版本拆分查看，避免把分类变化误读为故障减少。
+
+  | 0.1.4 之前的分类 | 自 0.1.4 起改记为 `server_error` 的错误 |
+  | --- | --- |
+  | `runtime` | 数值状态码或消息文本中的 HTTP 500–599 |
+  | `rate_limit` | `AgentTurnError` 中 `linkStatus=503` 的错误 |
+  | `timeout` | `Gateway Timeout` |
+  | `network` | 含 `fetch` 的 5xx，如 `fal result fetch HTTP 503`、`Failed to fetch reference image (502)` |
 
 - **`account_sign_in_result`**
   - `source_product`: 固定 `'opentv'`；`source_detail`: 固定 `'opentv_studio_login'`

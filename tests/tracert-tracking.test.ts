@@ -2976,6 +2976,29 @@ exec sleep 30`);
     }
   });
 
+  it('uses explicit provider statuses before gateway wording and unrelated numbers', () => {
+    for (const [message, category] of [
+      ['HTTP 401: Service Unavailable', 'auth_expired'],
+      ['HTTP 402: Internal Server Error', 'insufficient_balance'],
+      ['HTTP 403: Bad Gateway', 'auth'],
+      ['status 429: Service Unavailable', 'rate_limit'],
+      ['HTTP 429: Gateway Timeout', 'rate_limit'],
+      ['HTTP 404: Bad Gateway', 'runtime'],
+      ['HTTP 401: request id 402', 'auth_expired'],
+      ['HTTP 503: request id 429', 'server_error'],
+      ['status code 502: request id 401', 'server_error'],
+      ['HTTP/1.1 429: upstream status 503', 'rate_limit'],
+      ['AtlasCloud error (500): prediction failed', 'server_error'],
+      ['AtlasCloud error (503): request id 429', 'server_error'],
+      ['AtlasCloud error (429): Bad Gateway', 'rate_limit'],
+      ['AtlasCloud error (500): upstream status 429', 'server_error'],
+      ['Bad Gateway: request id 429', 'server_error'],
+    ]) {
+      assert.equal(classifyTrackingError(message), category, message);
+      assert.equal(classifyTrackingError(new Error(message)), category, message);
+    }
+  });
+
   it('preserves rate limits and non-HTTP failures, including unrelated numbers', () => {
     assert.equal(classifyTrackingError(Object.assign(new Error('Bad Gateway'), { status: 429 })), 'rate_limit');
     assert.equal(classifyTrackingError({ statusCode: 429 }), 'rate_limit');
