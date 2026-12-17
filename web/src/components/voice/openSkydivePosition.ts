@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { parseOpenSkydivePosition, type OpenSkydivePosition } from '@shared/openskydive-position';
 import { api } from '../../api/client';
-import { localPreferences } from '../../store/preferences';
 import { useAppStore } from '../../store/useAppStore';
 
 type Position = OpenSkydivePosition | null;
@@ -14,7 +13,7 @@ let profileValue: Position | undefined;
 
 function readPending(): { value: Position; base: unknown } | undefined {
   try {
-    const raw = localPreferences().get(PENDING);
+    const raw = useAppStore.getState().preferences.get(PENDING);
     if (!raw) return undefined;
     const { value, base } = JSON.parse(raw) as { value?: unknown; base?: unknown };
     const parsed = value === null ? null : parseOpenSkydivePosition(value);
@@ -27,7 +26,7 @@ function readPending(): { value: Position; base: unknown } | undefined {
 
 function writePending(value: string, only?: string) {
   try {
-    const preferences = localPreferences();
+    const { preferences } = useAppStore.getState();
     if (only === undefined || preferences.get(PENDING) === only) preferences.set(PENDING, value);
   } catch {
     // fail-open: without storage the save below is simply not retried.

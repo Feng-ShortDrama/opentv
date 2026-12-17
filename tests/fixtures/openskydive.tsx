@@ -2,12 +2,14 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { bindHost, createStandaloneHost } from '@/host';
+import { localPreferences } from '@/store/preferences';
 import { initializeStore, useAppStore } from '@/store/useAppStore';
 import { VoiceEntry } from '@/components/voice/VoiceEntry';
 import { OpenSkydiveSettingsSection } from '@/components/settings/OpenSkydiveSettingsSection';
 import { readOpenSkydivePrefs, writeOpenSkydivePrefs } from '@/components/voice/openSkydivePrefs';
 
-initializeStore({ get: () => null, set() {} });
+// Origin-scoped storage, so retry markers survive a reload on the same port.
+initializeStore(localPreferences());
 const stops: string[][] = [];
 useAppStore.setState({
   activeProjectId: 'project',
