@@ -49,7 +49,8 @@ test('weekly Dependabot checks cover all npm projects with grouped updates and a
 
 test('macOS installer pins both identities before removing quarantine', () => {
   const script = read('scripts/release/install-test-mac.sh');
-  assert.match(script, /identifier "io\.opentv\.desktop"/);
+  assert.ok(script.indexOf('case "$BUNDLE_ID"') > script.indexOf('CFBundleIdentifier'));
+  assert.ok(script.indexOf('DEV_ID_REQUIREMENT=') > script.indexOf('case "$BUNDLE_ID"'));
   assert.match(script, /certificate leaf\[subject\.OU\] = "[^"]+"/);
   const check = script.indexOf('codesign --verify --deep --strict -R="$DEV_ID_REQUIREMENT"');
   assert.ok(check > 0 && check < script.indexOf('xattr -dr'));
@@ -164,7 +165,7 @@ test('SBOM generation rejects a stale desktop lockfile before attestation', asyn
   }
 });
 
-test('a mismatched signature aborts installation without touching quarantine, even with URL overrides', {
+test('rendered installer validates the bundle and signature before removing quarantine, even with URL overrides', {
   skip: process.platform === 'win32',
 }, t => {
   for (const id of [undefined, '', 'ABCDE', 'ABCDE"1234']) assert.throws(() => renderTestInstaller(id), /APPLE_TEAM_ID/);
@@ -177,20 +178,42 @@ test('a mismatched signature aborts installation without touching quarantine, ev
     osascript() { printf '0.1.3\\tOpenDesign-TV-0.1.3-mac-arm64.zip\\thttps://qa.example.invalid/test.zip\\t%064d\\n' 0; }
     shasum() { printf '%064d  archive\\n' 0; }
     ditto() { mkdir -p "$3/OpenDesign TV.app"; }
-    codesign() { echo "$*"; return 42; }
-    xattr() { echo 'unexpected quarantine removal'; }
+    plutil() { [[ "$2" == CFBundleIdentifier ]] && echo "$PLIST_ID"; }
+    codesign() { echo "$*"; return "$SIGNATURE_STATUS"; }
+    xattr() { echo "$*"; }
   `;
-  const result = spawnSync('bash', ['-s', '--', '--latest-url', 'https://qa.example.invalid/latest.json',
-    '--mirror', '--arch', 'arm64', '--install-dir', dir, '--no-launch'], {
-    input: mocks + script, encoding: 'utf8',
-    env: {
-      PATH: process.env.PATH, TMPDIR: dir, APPLE_TEAM_ID: 'ZZZZ999999',
-      OPENTV_TEST_MIRROR_URL: 'https://mirror.example.invalid/test/',
-    },
-  });
-  assert.equal(result.status, 42, result.stderr);
-  assert.ok(result.stdout.includes('https://mirror.example.invalid/test/0.1.3/OpenDesign-TV-0.1.3-mac-arm64.zip'));
-  assert.match(result.stdout, /identifier "io\.opentv\.desktop".*certificate leaf\[subject\.OU\] = "ABCD123456"/);
-  assert.doesNotMatch(result.stdout, /ZZZZ999999|unexpected quarantine removal/);
-  assert.deepEqual(readdirSync(dir), []);
+  function install(id: string, signatureStatus = 0) {
+    return spawnSync('bash', ['-s', '--', '--latest-url', 'https://qa.example.invalid/latest.json',
+      '--mirror', '--arch', 'arm64', '--install-dir', dir, '--no-launch'], {
+      input: mocks + script, encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH, TMPDIR: dir, APPLE_TEAM_ID: 'ZZZZ999999',
+        OPENTV_TEST_MIRROR_URL: 'https://mirror.example.invalid/test/',
+        PLIST_ID: id, SIGNATURE_STATUS: String(signatureStatus),
+      },
+    });
+  }
+  for (const id of ['', 'io.opentv.desktop.other', 'io.opentv.desktop" or true']) {
+    const result = install(id);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Unexpected application identifier/);
+    assert.doesNotMatch(result.stdout, /--verify|com\.apple\.quarantine/);
+  }
+  for (const id of ['io.opentv.desktop.candidate', 'io.opentv.desktop']) {
+    const rejected = install(id, 42);
+    assert.equal(rejected.status, 42, rejected.stderr);
+    assert.ok(rejected.stdout.includes('https://mirror.example.invalid/test/0.1.3/OpenDesign-TV-0.1.3-mac-arm64.zip'));
+    assert.doesNotMatch(rejected.stdout, /ZZZZ999999|com\.apple\.quarantine/);
+    assert.deepEqual(readdirSync(dir), []);
+  }
+  for (const [id, name] of [
+    ['io.opentv.desktop.candidate', 'OpenDesign TV Candidate.app'], ['io.opentv.desktop', 'OpenDesign TV.app'],
+  ]) {
+    const result = install(id);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes('--verify --deep --strict -R=identifier "' + id + '" and anchor apple generic'));
+    assert.match(result.stdout, /certificate leaf\[subject\.OU\] = "ABCD123456"/);
+    assert.ok(result.stdout.indexOf('com.apple.quarantine') > result.stdout.indexOf('--verify'));
+    assert.ok(readdirSync(dir).includes(name));
+  }
 });

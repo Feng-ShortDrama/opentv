@@ -8,7 +8,6 @@ DEFAULT_LATEST_URL="https://releases.open-design.ai/opentv/desktop/test/latest.j
 # Rendered by release sync. Never accept the signing identity from the caller.
 PINNED_TEAM_ID="__APPLE_TEAM_ID__"
 MIRROR_ORIGIN="${OPENTV_TEST_MIRROR_URL:-}"
-DEV_ID_REQUIREMENT='identifier "io.opentv.desktop" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "'$PINNED_TEAM_ID'"'
 
 LATEST_URL="${OPENTV_LATEST_URL:-$DEFAULT_LATEST_URL}"
 INSTALL_DIR="${OPENTV_INSTALL_DIR:-/Applications}"
@@ -207,6 +206,14 @@ if [[ ! -d "$EXTRACTED_APP" || -L "$EXTRACTED_APP" ]]; then
   exit 1
 fi
 
+BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$EXTRACTED_APP/Contents/Info.plist")"
+case "$BUNDLE_ID" in
+  io.opentv.desktop.candidate) APP_NAME="OpenDesign TV Candidate.app" ;;
+  io.opentv.desktop) ;; # Earlier test archives used the release identifier.
+  *) echo "Unexpected application identifier" >&2; exit 1 ;;
+esac
+DEV_ID_REQUIREMENT='identifier "'$BUNDLE_ID'" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "'$PINNED_TEAM_ID'"'
+
 echo "==> Verifying Apple Developer ID signature..."
 codesign --verify --deep --strict -R="$DEV_ID_REQUIREMENT" "$EXTRACTED_APP"
 
@@ -219,12 +226,6 @@ if [[ ! -w "$INSTALL_DIR" ]]; then
   exit 1
 fi
 
-BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXTRACTED_APP/Contents/Info.plist")"
-case "$BUNDLE_ID" in
-  io.opentv.desktop.candidate) APP_NAME="OpenDesign TV Candidate.app" ;;
-  io.opentv.desktop) ;; # Earlier test archives used the release identifier.
-  *) echo "Unexpected application identifier" >&2; exit 1 ;;
-esac
 TARGET_APP="$INSTALL_DIR/$APP_NAME"
 if [[ "$INSTALL_DIR" == "/Applications" ]]; then
   osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true

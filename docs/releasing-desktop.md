@@ -21,7 +21,9 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 构建测试环境包前，管理员需按 [测试端点说明](../desktop/README.md#api-environment) 配置 Actions secret `OPENTV_TEST_ENDPOINTS`。地址会打进测试包，不能含凭据。正式版不注入测试地址。
 
-macOS 验签和测试渠道同步都需要已有的 `APPLE_TEAM_ID`。同步时将这个公开签名身份写入 `install.sh`。脚本只在 SHA-256、Apple Developer ID、Team ID、`io.opentv.desktop` 全部通过后才移除隔离属性。手动测试可传 `--install-dir "$HOME/Applications" --no-launch`。使用 `--mirror` 时，需由测试人员设置 `OPENTV_TEST_MIRROR_URL` 为包含测试渠道的 HTTPS 根地址，否则使用清单中的下载地址。
+macOS 验签和测试渠道同步都需要已有的 `APPLE_TEAM_ID`。构建时按 `desktop/scripts/channel.cjs` 校验 Info.plist 和签名中的 Bundle ID。使用测试 API 或测试更新渠道时必须为 `io.opentv.desktop.candidate`，正式版必须为 `io.opentv.desktop`。
+
+同步时将 Team ID 写入 `install.sh`。测试渠道安装脚本接受候选 ID，也兼容使用 `io.opentv.desktop` 的旧测试包。只有 SHA-256、Apple Developer ID、固定的 Team ID 和签名中的 Bundle ID 均与预期一致后，脚本才会移除隔离属性。手动测试可传 `--install-dir "$HOME/Applications" --no-launch`。使用 `--mirror` 时，需由测试人员设置 `OPENTV_TEST_MIRROR_URL` 为包含测试渠道的 HTTPS 根地址，否则使用清单中的下载地址。
 
 飞书通知可选配 Actions secret `OPENTV_MIRROR_URL`，值为不含渠道的 HTTPS 根地址。通知按渠道追加 `stable` 或 `prerelease`、版本号和文件名。未配置时省略镜像链接。公开预览始终省略镜像链接。
 
