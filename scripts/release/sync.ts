@@ -7,6 +7,7 @@ import { buildCard, send } from './feishu-release-card.ts';
 import { recordSyncAction, syncActionTime, withReleaseFacts } from './feishu-release-facts.ts';
 import { liveRollout, loadStartRollout, stableStartPercentage, startRollout } from './default-rollout.ts';
 import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, updateNotes, type Release } from './github.ts';
+import { releaseTarget } from './tag.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { checkPromotion, pendingPromotion } from './prepare-draft.ts';
 import { updatePointers } from './pointers.ts';
@@ -124,6 +125,9 @@ switch (process.argv[2]) {
     versionOf(tag);
     const release: Release = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' }));
     if (release.tag_name !== tag) throw new Error('Release tag mismatch');
+    if (env.GITHUB_REF_TYPE === 'tag' && !dryRun && releaseTarget(tag).prerelease !== release.prerelease) {
+      throw new Error('Published channel does not match the release tag');
+    }
     inspectRelease(release, env.PUBLIC_ORIGIN || undefined);
     execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--dir', files], { stdio: 'inherit' });
     const manifest = await completeRelease(release, files, env.PUBLIC_ORIGIN || undefined);

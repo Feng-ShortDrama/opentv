@@ -582,7 +582,7 @@ test('manual backfills are silent by default and previews use the requested comm
   assert.equal(inputs.dry_run.default, true);
   assert.equal(workflow.concurrency.queue, 'max');
   const steps = workflow.jobs.sync.steps;
-  assert.match(steps[0].with.ref, /inputs.dry_run && github.sha \|\| 'main'/);
+  assert.match(steps[0].with.ref, /inputs.dry_run .*github.ref_type == 'tag'.* && github.sha \|\| 'main'/);
   assert.match(steps.at(-1).if, /env.DRY_RUN == 'false' && \(github.event_name == 'release' \|\| inputs.notify/);
 });
 
@@ -926,7 +926,7 @@ test('sync has no replacement mode and checks the upload result before cleanup o
 test('repository gates use the immutable repository ID so a rename cannot skip release sync', () => {
   const gate = `github.repository_id == '${BRAND.repositoryId}'`;
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
-  assert.equal(workflow.jobs.sync.if, gate);
+  assert.ok(workflow.jobs.sync.if.startsWith(gate + ' &&'));
   const dir = new URL('../.github/workflows/', import.meta.url);
   for (const name of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
     const text = readFileSync(new URL(name, dir), 'utf8');

@@ -433,7 +433,8 @@ The optional portable target has its own filename and only prompts for updates.
 
 ## Manual candidate workflow
 
-Desktop candidates runs only via workflow_dispatch. It creates Actions
+Protected release tags dispatch Desktop candidates at the tagged commit.
+Previews and nightlies call the same workflow with a pinned preview SHA. It creates Actions
 artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 `include_mac_x64` for Intel Macs or `include_linux` for the Linux x64
 AppImage. Both options default to false. The workflow never tags or
@@ -447,7 +448,7 @@ Blacksmith's `blacksmith-6vcpu-macos-15` and the persistent
 `opentv-macos-arm64` Mac minis remain available for candidates but never
 mint public attestations. Persistent minis reject signed builds and never write the R2 release cache. PR previews keep
 GitHub's `macos-15`. [Verify release attestations](../docs/releasing-desktop.md#验证安装包来源和-sbom)
-against the candidate workflow and the main branch.
+against the candidate workflow and the protected release tag.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 
@@ -494,8 +495,8 @@ or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
 signing, configure these settings in order.
 
 1. Create the GitHub environment `windows-signing` with required reviewers
-   and allow the `main` branch only. Review the selected commit before
-   approval. Release sync only copies published files and needs no tag access.
+   and allow protected `v*` tags for release builds. Review the selected commit before
+   approval. The publication and sync environment must also allow those tags.
 2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
    TOTP seed, never a one-time code. Check the authenticator URI. A bare
    Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.

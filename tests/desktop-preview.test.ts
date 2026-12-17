@@ -132,7 +132,7 @@ test('preview workflow isolates signing, comment permissions and optional test-c
   assert.equal(jobs.build.uses, './.github/workflows/desktop-candidate.yml');
   assert.equal(jobs.build.with.preview_sha, '${{ needs.request.outputs.sha }}');
   assert.deepEqual(candidate.jobs.package.permissions, { contents: 'read' });
-  assert.deepEqual(candidate.jobs.validate.permissions, { actions: 'read' });
+  assert.deepEqual(candidate.jobs.validate.permissions, { contents: 'read', actions: 'read' });
   assert.equal(candidate.on.workflow_call.inputs.profile.default, 'test');
   assert.equal(candidate.on.workflow_call.inputs.api_env.default, 'test');
   assert.equal(candidate.on.workflow_call.inputs.mac_arm64_runner.default, 'macos-15');
