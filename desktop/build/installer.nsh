@@ -112,6 +112,21 @@
   IntOp ${size} ${size} >>> 10
 !macroend
 
+# The old setup may be sparse, compressed or a link. The replacement
+# needs its full length, but only allocated bytes can be reclaimed.
+!macro allocatedFileKiB file size
+  StrCpy ${size} 0
+  StrCpy $9 "${file}"
+  System::Call 'kernel32::GetFileAttributesW(w r9) i.r7'
+  IntOp $7 $7 & 0x410
+  ${If} $7 == 0
+    System::Call 'kernel32::GetCompressedFileSizeW(w r9, p 0) i.r7'
+    ${If} $7 != -1
+      IntOp ${size} $7 >>> 10
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 # The assisted installer appends APP_FILENAME to a selected directory.
 # An earlier silent /D install can have any name. Keep its recorded path
 # when the user accepts it, and use the normal guard for new destinations.
@@ -180,7 +195,7 @@
     SetShellVarContext current
     # The updater's own directory may be an NTFS mount below LocalAppData.
     !insertmacro resolveVolume "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $2 $R2
-    !insertmacro fileSizeKiB "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $6
+    !insertmacro allocatedFileKiB "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $6
     ${If} $installMode == "all"
       SetShellVarContext all
     ${EndIf}

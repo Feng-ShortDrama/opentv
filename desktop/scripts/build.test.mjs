@@ -517,7 +517,14 @@ test('NSIS discounts only an in-place replacement and the existing cached setup 
   const body = hook.split('Function checkInstallSpace')[1].split('FunctionEnd')[0];
   assert.match(body, /ReadRegStr .* InstallLocation[\s\S]*== \$INSTDIR[\s\S]*UninstallString[\s\S]*ReadRegDWORD .* EstimatedSize/);
   assert.match(body, /IntOp \$5 \$4 \+ \$3[\s\S]*IntOp \$4 \$4 - \$[0-9][\s\S]*\$R2 == \$R0/);
-  assert.match(body, /fileSizeKiB "\$LOCALAPPDATA\\\$\{APP_INSTALLER_STORE_FILE\}"[\s\S]*IntOp \$3 \$3 - \$[0-9][\s\S]*\$R2 == \$R0/);
+  assert.match(body, /allocatedFileKiB "\$LOCALAPPDATA\\\$\{APP_INSTALLER_STORE_FILE\}"[\s\S]*IntOp \$3 \$3 - \$[0-9][\s\S]*\$R2 == \$R0/);
+});
+
+test('the cache credit excludes links and uses allocation for sparse or compressed setup files', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const credit = hook.split('!macro allocatedFileKiB')[1]?.split('!macroend')[0] ?? '';
+  assert.match(credit, /GetFileAttributesW[\s\S]*0x410[\s\S]*GetCompressedFileSizeW/);
+  assert.ok(hook.includes('!insertmacro allocatedFileKiB "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}" $6'));
 });
 
 test('damaged installations cannot claim the full registered size or follow directory links', async () => {

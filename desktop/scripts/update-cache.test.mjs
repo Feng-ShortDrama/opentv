@@ -21,6 +21,21 @@ export function testUpdateCache(nsisFixture) {
     assert.equal(updates.staged.updater.autoInstallOnAppQuit, true);
   });
 
+  test('manual intent is visible while waiting for cleanup and clears when the check finishes', async t => {
+    const { updates, checks } = await nsisFixture(t);
+    const release = updates.reserveCache();
+    const waiting = updates.check('manual');
+    try {
+      assert.equal(updates.manual, true);
+      assert.deepEqual(checks, []);
+    } finally {
+      release();
+      await waiting;
+    }
+    assert.equal(updates.manual, false);
+    assert.deepEqual(checks, ['1.2.3']);
+  });
+
   test('an in-flight update prevents cleanup even before the installer is staged', async t => {
     const { updates } = await nsisFixture(t);
     const check = updates.check('manual');

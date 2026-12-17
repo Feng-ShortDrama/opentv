@@ -492,10 +492,10 @@ export function createDesktopUpdates({
   }
 
   function check(source: UpdateTrigger): Promise<void> {
-    if (cleaning) return cleaning.then(() => check(source));
     // A click can join a background check, including its download and prompt.
     clearTimeout(startup);
     if (source === 'manual') manual = true;
+    if (cleaning) return cleaning.then(() => check(source));
     if (pending) return pending;
     clearTimeout(retry);
     pending = run(source)
