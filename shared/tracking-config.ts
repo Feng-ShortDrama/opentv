@@ -5,6 +5,13 @@
 
 import { API_ENDPOINTS, endpoints } from './api-environment.ts';
 import { safeRechargeUrl } from './link-billing.ts';
+export {
+  isAutomatedTestRuntime,
+  isAutomatedUserAgent,
+  isDevModeTelemetryDisabled,
+  isLocalDevPortHost,
+  isTelemetryForceDisabled,
+} from './tracking-guards.ts';
 
 export const OPENTV_PRODUCT = 'opentv' as const;
 export const DEFAULT_TRACERT_ENDPOINT = API_ENDPOINTS.prod.tracert;
@@ -177,6 +184,7 @@ export interface BrowserTrackingRuntimeConfig {
   readonly locked: boolean;
   readonly reason: TrackingLockReason;
   readonly tracert: BrowserTracertConfig | null;
+  readonly deviceId?: string | null;
   readonly installUtm?: UtmTouch | null;
 }
 
@@ -410,43 +418,6 @@ export function normalizeTracertEnvironment(raw: unknown): TracertEnvironment | 
   if (!value || value === 'prod' || value === 'production') return 'prod';
   if (value === 'test') return 'test';
   return null;
-}
-
-export function isTelemetryForceDisabled(
-  env: Readonly<Record<string, string | undefined>>,
-): boolean {
-  const rawTelemetry = env.OPENTV_TELEMETRY?.trim().toLowerCase();
-  if (rawTelemetry === '0' || rawTelemetry === 'false' || rawTelemetry === 'off') {
-    return true;
-  }
-  const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
-  if (dnt === '1' || dnt === 'true') {
-    return true;
-  }
-  return false;
-}
-
-export function isAutomatedTestRuntime(
-  env: Readonly<Record<string, string | undefined>>,
-  execArgv: readonly string[] = [],
-): boolean {
-  if (env.NODE_ENV?.trim().toLowerCase() === 'test') return true;
-  if (env.NODE_TEST_CONTEXT) return true;
-  if (env.JEST_WORKER_ID) return true;
-  if (env.VITEST) return true;
-  const ci = env.CI?.trim().toLowerCase();
-  if (ci === '1' || ci === 'true') return true;
-  return execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-'));
-}
-
-export function isDevModeTelemetryDisabled(
-  env: Readonly<Record<string, string | undefined>>,
-  argv: readonly string[] = [],
-): boolean {
-  if (env.OPENTV_TRACERT_ENV?.trim()) return false;
-  const rawDev = env.OPENTV_DEV_MODE?.trim().toLowerCase();
-  if (rawDev === '1' || rawDev === 'true') return true;
-  return argv.includes('--dev');
 }
 
 export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPage {
@@ -839,6 +810,7 @@ export function parseBrowserTrackingRuntimeConfig(
     });
   }
 
+  const deviceId = parseTrackingUuid(record.deviceId);
   const installUtm = sanitizeUtmTouch(record.installUtm);
   return Object.freeze({
     enabled: true,
@@ -850,6 +822,7 @@ export function parseBrowserTrackingRuntimeConfig(
       environment,
       appVersion,
     }),
+    ...(deviceId ? { deviceId } : {}),
     ...(installUtm ? { installUtm } : {}),
   });
 }

@@ -1,29 +1,32 @@
 import { AUTH_STAGES, LOGIN_ERRORS, type AuthStage, type LoginError } from '../shared/account-login.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  linkSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { TracertNode, type FlushResult } from '@powerformer/lens/plugins/tracert/node';
 import packageJson from '../package.json' with { type: 'json' };
 import defaultTrackingConfig from '../shared/tracking-config.json' with { type: 'json' };
-import { REPO_ROOT } from './paths.ts';
+import { resolveMachineDeviceId } from './machine-id.ts';
+import {
+  identityToUtmTouch,
+  loadOrCreateTrackingIdentity,
+  readTrackingIdentitySync,
+  replaceIdentityFileAtomic,
+  resolveStartupInstallUtm,
+  serializeIdentityPayload,
+  writeIdentityFileExclusive,
+  type TrackingIdentity,
+} from './tracking-identity.ts';
+export { readTrackingIdentitySync, type TrackingIdentity } from './tracking-identity.ts';
 import {
   buildUtmContextAttribution,
   buildUtmEventProperties,
   classifyTrackingError,
-  hasUtmParams,
   isAutomatedTestRuntime,
+  isAutomatedUserAgent,
   isDevModeTelemetryDisabled,
+  isLocalDevPortHost,
   isTelemetryForceDisabled,
   normalizeFeedbackReasons,
   normalizeTracertEnvironment,
@@ -41,7 +44,6 @@ import {
   parseTracertSpmA,
   parseTrackingUuid,
   parseUtmParamValue,
-  parseUtmSource,
   sanitizeTrackingProperties,
   sanitizeUtmTouch,
   toTrackingWorkId,
@@ -64,24 +66,13 @@ import {
 const DEFAULT_TRACKING_CONFIG: TrackingConfigFile = defaultTrackingConfig;
 const MAX_HEADER_ID_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export interface TrackingIdentity {
-  readonly installation_id: string;
-  readonly utm_source: string | null;
-  readonly utm_medium?: string | null;
-  readonly utm_campaign?: string | null;
-  readonly utm_content?: string | null;
-  readonly utm_term?: string | null;
-  readonly ref?: string | null;
-  readonly created_at: string;
-}
 
 export interface SaveInstallationAttributionOptions {
   readonly configFilePath?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execArgv?: readonly string[];
   readonly forceAllowInTests?: boolean;
+  readonly readMachineId?: () => string | null;
 }
 
 export interface RequestTrackingContext {
@@ -90,9 +81,15 @@ export interface RequestTrackingContext {
   readonly userId?: string | null;
   readonly surface?: TrackingSurface;
   readonly dnt?: boolean;
+  readonly automatedClient?: boolean;
   readonly firstTouch?: UtmTouch | null;
   readonly utm?: UtmTouch | null;
   readonly utmScope?: UtmHeaderScope;
+}
+
+export interface BrowserRuntimeConfigOptions {
+  readonly includeDeviceId?: boolean;
+  readonly request?: Request;
 }
 
 export interface OpenTvTrackerOptions {
@@ -112,6 +109,7 @@ export interface OpenTvTrackerOptions {
   readonly sdkName?: string;
   readonly initialTelemetryEnabled?: boolean;
   readonly getUserId?: () => string | null;
+  readonly readMachineId?: () => string | null;
 }
 
 interface ResolvedTrackerRuntime {
@@ -123,15 +121,6 @@ interface ResolvedTrackerRuntime {
   readonly locked: boolean;
   readonly reason: TrackingLockReason;
   readonly configured: boolean;
-}
-
-function readJsonFileSafe<T>(filePath: string): T | null {
-  try {
-    if (!existsSync(filePath)) return null;
-    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return null;
-  }
 }
 
 function readPackageVersion(): string {
@@ -149,191 +138,6 @@ function defaultTrackingConfigDir(
   const cfgDir = env.OPENTV_CONFIG_DIR?.trim();
   if (cfgDir) return path.resolve(cfgDir);
   return path.join(os.homedir(), '.opentv');
-}
-
-function normalizeStoredIdentity(raw: unknown): TrackingIdentity | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  if (typeof record.installation_id !== 'string' || !UUID_RE.test(record.installation_id)) {
-    return null;
-  }
-  const utmSource =
-    record.utm_source === undefined || record.utm_source === null
-      ? null
-      : parseUtmSource(record.utm_source);
-  if (record.utm_source !== undefined && record.utm_source !== null && utmSource === null) {
-    return null;
-  }
-  const createdAt =
-    typeof record.created_at === 'string' && Number.isFinite(Date.parse(record.created_at))
-      ? record.created_at
-      : new Date().toISOString();
-  const optionalUtm = sanitizeUtmTouch({
-    utm_medium: record.utm_medium,
-    utm_campaign: record.utm_campaign,
-    utm_content: record.utm_content,
-    utm_term: record.utm_term,
-    ref: record.ref,
-  });
-  return Object.freeze({
-    installation_id: record.installation_id,
-    utm_source: utmSource,
-    ...(optionalUtm?.utm_medium ? { utm_medium: optionalUtm.utm_medium } : {}),
-    ...(optionalUtm?.utm_campaign ? { utm_campaign: optionalUtm.utm_campaign } : {}),
-    ...(optionalUtm?.utm_content ? { utm_content: optionalUtm.utm_content } : {}),
-    ...(optionalUtm?.utm_term ? { utm_term: optionalUtm.utm_term } : {}),
-    ...(optionalUtm?.ref ? { ref: optionalUtm.ref } : {}),
-    created_at: createdAt,
-  });
-}
-
-function identityToUtmTouch(identity: TrackingIdentity | null | undefined): UtmTouch | null {
-  if (!identity) return null;
-  return sanitizeUtmTouch({
-    utm_source: identity.utm_source ?? undefined,
-    utm_medium: identity.utm_medium ?? undefined,
-    utm_campaign: identity.utm_campaign ?? undefined,
-    utm_content: identity.utm_content ?? undefined,
-    utm_term: identity.utm_term ?? undefined,
-    ref: identity.ref ?? undefined,
-    captured_at: identity.created_at,
-  });
-}
-
-function resolveStartupInstallUtm(
-  configDir: string,
-  env: Readonly<Record<string, string | undefined>>,
-): UtmTouch | null {
-  const fromEnv = sanitizeUtmTouch({
-    utm_source: env.OPENTV_UTM_SOURCE,
-    utm_medium: env.OPENTV_UTM_MEDIUM,
-    utm_campaign: env.OPENTV_UTM_CAMPAIGN,
-    utm_content: env.OPENTV_UTM_CONTENT,
-    utm_term: env.OPENTV_UTM_TERM,
-    ref: env.OPENTV_UTM_REF,
-  });
-  if (hasUtmParams(fromEnv)) return fromEnv;
-
-  const markerCandidates = [
-    env.OPENTV_INSTALL_ATTRIBUTION_FILE?.trim(),
-    path.join(configDir, 'install-attribution.json'),
-    path.join(REPO_ROOT, 'shared', 'install-attribution.json'),
-  ].filter((p): p is string => Boolean(p));
-
-  for (const markerPath of markerCandidates) {
-    const parsed = readJsonFileSafe<Record<string, unknown>>(markerPath);
-    if (!parsed) continue;
-    const fromMarker = sanitizeUtmTouch({
-      utm_source: parsed.utm_source,
-      utm_medium: parsed.utm_medium,
-      utm_campaign: parsed.utm_campaign,
-      utm_content: parsed.utm_content,
-      utm_term: parsed.utm_term,
-      ref: parsed.ref,
-    });
-    if (hasUtmParams(fromMarker)) return fromMarker;
-  }
-
-  return null;
-}
-
-export function readTrackingIdentitySync(configDir: string): TrackingIdentity | null {
-  const filePath = path.join(configDir, 'tracking-identity.json');
-  const parsed = readJsonFileSafe<unknown>(filePath);
-  return normalizeStoredIdentity(parsed);
-}
-
-function serializeIdentityPayload(identity: TrackingIdentity): string {
-  return JSON.stringify(
-    {
-      installation_id: identity.installation_id,
-      utm_source: identity.utm_source,
-      ...(identity.utm_medium ? { utm_medium: identity.utm_medium } : {}),
-      ...(identity.utm_campaign ? { utm_campaign: identity.utm_campaign } : {}),
-      ...(identity.utm_content ? { utm_content: identity.utm_content } : {}),
-      ...(identity.utm_term ? { utm_term: identity.utm_term } : {}),
-      ...(identity.ref ? { ref: identity.ref } : {}),
-      created_at: identity.created_at,
-    },
-    null,
-    2,
-  );
-}
-
-function writeIdentityFileExclusive(filePath: string, identity: TrackingIdentity): TrackingIdentity {
-  const configDir = path.dirname(filePath);
-  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    writeFileSync(tmpPath, serializeIdentityPayload(identity), { mode: 0o600, flag: 'wx' });
-    try {
-      // Publish exclusively so concurrent processes keep the winning first-touch identity.
-      linkSync(tmpPath, filePath);
-      return identity;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EEXIST') {
-        const winner = readTrackingIdentitySync(configDir);
-        if (winner) return winner;
-      }
-      // Fall back to atomic rename when hard links are unsupported or existing file was corrupt.
-      renameSync(tmpPath, filePath);
-      return identity;
-    }
-  } catch {
-    return identity;
-  } finally {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore cleanup failures.
-    }
-  }
-}
-
-function replaceIdentityFileAtomic(filePath: string, identity: TrackingIdentity): boolean {
-  const configDir = path.dirname(filePath);
-  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    writeFileSync(tmpPath, serializeIdentityPayload(identity), { mode: 0o600, flag: 'wx' });
-    renameSync(tmpPath, filePath);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore cleanup failures.
-    }
-  }
-}
-
-/**
- * Ordinary startup identity loader (aligned with OpenGame/OpenMotion):
- * - Preserves an existing valid tracking-identity.json verbatim (never overwrites first-touch utm_source).
- * - On first creation only, stamps startup utm_source / optional UTM dimensions if provided.
- */
-function loadOrCreateTrackingIdentity(
-  configDir: string,
-  startupUtm: UtmTouch | null,
-): TrackingIdentity {
-  const existing = readTrackingIdentitySync(configDir);
-  if (existing) return existing;
-
-  const filePath = path.join(configDir, 'tracking-identity.json');
-  const created: TrackingIdentity = Object.freeze({
-    installation_id: randomUUID(),
-    utm_source: startupUtm?.utm_source ?? null,
-    ...(startupUtm?.utm_medium ? { utm_medium: startupUtm.utm_medium } : {}),
-    ...(startupUtm?.utm_campaign ? { utm_campaign: startupUtm.utm_campaign } : {}),
-    ...(startupUtm?.utm_content ? { utm_content: startupUtm.utm_content } : {}),
-    ...(startupUtm?.utm_term ? { utm_term: startupUtm.utm_term } : {}),
-    ...(startupUtm?.ref ? { ref: startupUtm.ref } : {}),
-    created_at: new Date().toISOString(),
-  });
-  return writeIdentityFileExclusive(filePath, created);
 }
 
 /**
@@ -367,10 +171,15 @@ export function saveInstallationAttribution(
     return existing;
   }
 
+  const machineDeviceId = resolveMachineDeviceId({
+    env,
+    readRaw: options.readMachineId,
+    bypassCache: options.env !== undefined,
+  });
   const filePath = path.join(configDir, 'tracking-identity.json');
   if (!existing) {
     const created: TrackingIdentity = Object.freeze({
-      installation_id: randomUUID(),
+      installation_id: machineDeviceId ?? randomUUID(),
       utm_source: safeUtm.utm_source,
       ...(safeUtm.utm_medium ? { utm_medium: safeUtm.utm_medium } : {}),
       ...(safeUtm.utm_campaign ? { utm_campaign: safeUtm.utm_campaign } : {}),
@@ -383,7 +192,7 @@ export function saveInstallationAttribution(
   }
 
   const updated: TrackingIdentity = Object.freeze({
-    installation_id: existing.installation_id,
+    installation_id: machineDeviceId ?? existing.installation_id,
     utm_source: safeUtm.utm_source,
     ...(safeUtm.utm_medium ? { utm_medium: safeUtm.utm_medium } : {}),
     ...(safeUtm.utm_campaign ? { utm_campaign: safeUtm.utm_campaign } : {}),
@@ -425,6 +234,24 @@ function extractRequestUtmFromHeaderMap(
   return Object.keys(raw).length > 0 ? sanitizeUtmTouch(raw) : null;
 }
 
+function isRequestDnt(req: Request): boolean {
+  return (
+    req.headers.get('dnt')?.trim() === '1' ||
+    req.headers.get('sec-gpc')?.trim() === '1' ||
+    req.headers.get('x-opentv-dnt')?.trim() === '1'
+  );
+}
+
+function isAutomatedOrLocalDevRequest(req: Request): boolean {
+  return (
+    isAutomatedUserAgent(req.headers.get('user-agent')) ||
+    isLocalDevPortHost(req.headers.get('origin')) ||
+    isLocalDevPortHost(req.headers.get('referer')) ||
+    isLocalDevPortHost(req.headers.get('x-opentv-dev-origin')) ||
+    isLocalDevPortHost(req.headers.get('host'))
+  );
+}
+
 export function extractRequestTrackingContext(
   req: Request,
   fallbackSurface: TrackingSurface = 'web',
@@ -436,10 +263,8 @@ export function extractRequestTrackingContext(
     rawSurface === 'desktop' || rawSurface === 'web' || rawSurface === 'external_mcp'
       ? rawSurface
       : fallbackSurface;
-  const dnt =
-    req.headers.get('dnt')?.trim() === '1' ||
-    req.headers.get('sec-gpc')?.trim() === '1' ||
-    req.headers.get('x-opentv-dnt')?.trim() === '1';
+  const dnt = isRequestDnt(req);
+  const automatedClient = isAutomatedOrLocalDevRequest(req);
   const headerFirstTouch = extractRequestUtmFromHeaderMap(
     req,
     OPENTV_FIRST_UTM_HEADERS,
@@ -464,6 +289,7 @@ export function extractRequestTrackingContext(
     ...(anonymousId ? { anonymousId } : {}),
     surface,
     ...(dnt ? { dnt: true } : {}),
+    ...(automatedClient ? { automatedClient: true } : {}),
     ...(firstTouch ? { firstTouch } : {}),
     ...(sessionUtm ? { utm: sessionUtm } : {}),
     ...(utmScope ? { utmScope } : {}),
@@ -598,6 +424,8 @@ function readTelemetryPreferenceFileSync(configFilePath: string): {
 // Desktop needs capture and lifecycle support, but never emits server business events.
 export class OpenTvTrackingClient {
   private readonly runtime: ResolvedTrackerRuntime;
+  private readonly env: Readonly<Record<string, string | undefined>>;
+  private readonly hasCustomEnv: boolean;
   private readonly configDir: string;
   private readonly configFilePath?: string;
   private readonly processSessionId: string;
@@ -606,7 +434,10 @@ export class OpenTvTrackingClient {
   private readonly flushIntervalMs?: number;
   private readonly batchSize?: number;
   private readonly getUserId?: () => string | null;
+  private readonly readMachineId?: () => string | null;
   private readonly startupUtm: UtmTouch | null;
+  private machineDeviceIdResolved = false;
+  private machineDeviceId: string | null = null;
   private identity: TrackingIdentity | null = null;
   private telemetryEnabled: boolean;
   private lastConfigVersion: string | null = null;
@@ -615,20 +446,24 @@ export class OpenTvTrackingClient {
   private closed = false;
 
   constructor(options: OpenTvTrackerOptions = {}) {
-    this.runtime = resolveRuntime(options);
+    const env = options.env ?? process.env;
+    this.env = env;
+    this.hasCustomEnv = options.env !== undefined;
+    this.runtime = resolveRuntime({ ...options, env });
     this.configFilePath = options.configFilePath;
     this.configDir =
       options.configDir ??
       (options.configFilePath
         ? path.dirname(options.configFilePath)
-        : defaultTrackingConfigDir(options.env ?? process.env));
-    this.startupUtm = resolveStartupInstallUtm(this.configDir, options.env ?? process.env);
+        : defaultTrackingConfigDir(env));
+    this.startupUtm = resolveStartupInstallUtm(this.configDir, env);
     this.processSessionId = randomUUID();
     this.sdkName = options.sdkName ?? 'tracert-node';
     this.fetchImpl = options.fetch;
     this.flushIntervalMs = options.flushIntervalMs;
     this.batchSize = options.batchSize;
     this.getUserId = options.getUserId;
+    this.readMachineId = options.readMachineId;
     if (options.initialTelemetryEnabled !== undefined) {
       this.telemetryEnabled = Boolean(options.initialTelemetryEnabled);
     } else if (this.configFilePath) {
@@ -653,15 +488,43 @@ export class OpenTvTrackingClient {
     }
   }
 
+  private resolveMachineDeviceIdOnce(): string | null {
+    if (!this.machineDeviceIdResolved) {
+      this.machineDeviceIdResolved = true;
+      this.machineDeviceId = resolveMachineDeviceId({
+        env: this.env,
+        readRaw: this.readMachineId,
+        bypassCache: this.hasCustomEnv,
+      });
+    }
+    return this.machineDeviceId;
+  }
+
   getTrackingIdentity(): TrackingIdentity {
     if (!this.identity) {
-      this.identity = loadOrCreateTrackingIdentity(this.configDir, this.startupUtm);
+      this.identity = loadOrCreateTrackingIdentity(
+        this.configDir,
+        this.startupUtm,
+        this.resolveMachineDeviceIdOnce(),
+      );
     }
     return this.identity;
   }
 
   getInstallationId(): string {
     return this.getTrackingIdentity().installation_id;
+  }
+
+  /**
+   * Read-only effective device ID for local loopback browser unification.
+   * Never writes tracking-identity.json and never probes OS machine ID when inactive.
+   */
+  getDeviceIdReadOnly(): string | null {
+    if (!this.isActive()) return null;
+    const machineId = this.resolveMachineDeviceIdOnce();
+    if (machineId) return machineId;
+    const existing = this.identity ?? readTrackingIdentitySync(this.configDir);
+    return existing?.installation_id ?? null;
   }
 
   /** Read-only effective installation UTM (never writes tracking-identity.json). */
@@ -710,7 +573,9 @@ export class OpenTvTrackingClient {
     }
   }
 
-  getBrowserRuntimeConfig(): BrowserTrackingRuntimeConfig {
+  getBrowserRuntimeConfig(
+    options?: BrowserRuntimeConfigOptions,
+  ): BrowserTrackingRuntimeConfig {
     if (
       !this.runtime.configured ||
       this.runtime.locked ||
@@ -725,7 +590,22 @@ export class OpenTvTrackingClient {
         tracert: null,
       });
     }
-    const installUtm = this.isActive() ? this.getInstallUtmReadOnly() : null;
+    if (
+      this.runtime.environment === 'prod' &&
+      options?.request &&
+      isAutomatedOrLocalDevRequest(options.request)
+    ) {
+      return Object.freeze({
+        enabled: false,
+        locked: false,
+        reason: 'dev_mode',
+        tracert: null,
+      });
+    }
+    const requestDnt = Boolean(options?.request && isRequestDnt(options.request));
+    const active = !requestDnt && this.isActive();
+    const installUtm = active ? this.getInstallUtmReadOnly() : null;
+    const deviceId = active && options?.includeDeviceId ? this.getDeviceIdReadOnly() : null;
     return Object.freeze({
       enabled: true,
       locked: false,
@@ -736,6 +616,7 @@ export class OpenTvTrackingClient {
         environment: this.runtime.environment,
         appVersion: this.runtime.appVersion,
       }),
+      ...(deviceId ? { deviceId } : {}),
       ...(installUtm ? { installUtm } : {}),
     });
   }
@@ -792,6 +673,7 @@ export class OpenTvTrackingClient {
     ctx?: RequestTrackingContext,
   ): void {
     if (ctx?.dnt) return;
+    if (ctx?.automatedClient && this.runtime.environment === 'prod') return;
     try {
       const client = this.ensureClient();
       if (!client) return;

@@ -22,7 +22,7 @@
 | `OPENTV_TRACERT_SPM_A` | Tracert 站点标识（正整数或 1–256 字符非空串）；非空时覆盖 `shared/tracking-config.json`（默认 `9`）。留空沿用默认配置；如需停用请设 `OPENTV_TELEMETRY=0` 或 `DO_NOT_TRACK=1` | 留空（走默认 `9`） | 同左 |
 | `OPENTV_TRACERT_ENV` | 上报环境标签（`prod` / `production` 归一为 `prod`，`test` 为测试） | `prod` | `test`（必填，显式放行本地开发联调并隔离生产数仓） |
 | `OPENTV_TRACERT_ENDPOINT` | 可选，覆盖采集地址（服务端仅允许绝对 `https://` 或 loopback `http://`；浏览器额外允许同源相对路径如 `/t/events`） | 留空（走默认地址） | 留空或指向本地 Mock Collector |
-| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅在**未显式设置 `OPENTV_TRACERT_ENV`** 时关闭上报，防止研发本地启动污染 `prod` 数仓；浏览器端叠加 `import.meta.env.DEV && environment === 'prod'` 防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
+| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅在**未显式设置 `OPENTV_TRACERT_ENV`** 时关闭上报，防止研发本地启动污染 `prod` 数仓；浏览器端与服务端同时叠加 `import.meta.env.DEV`、本地 Vite 开发/预览端口（`5173–5199` / `4173`）与无头/自动化浏览器（`navigator.webdriver` / `HeadlessChrome` 等）在 `environment === 'prod'` 下的防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
 | `OPENTV_APP_VERSION` | 可选，覆盖上报 `context.app_version`（默认回退 `package.json` 版本，上限 128 字符） | Electron 桌面端或发版脚本注入 | 留空 |
 | `OPENTV_TELEMETRY` | 设为 `0` / `false` / `off` 时强制关闭全部端上报，锁定设置页隐私开关，且禁止一切 UTM 落盘 | 留空 | 留空 |
 | `DO_NOT_TRACK` | 设为 `1` / `true` 时同 `OPENTV_TELEMETRY=0`，强制关闭并锁定开关 | 留空 | 留空 |
@@ -41,14 +41,15 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 | 端 | `surface` | `anonymous_id` / `device_id` | `session_id` | `user_id` | 持久化 / 队列 |
 | --- | --- | --- | --- | --- | --- |
-| Web 浏览器 | `web` | Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
-| Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上 | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
-| Electron 主进程（原生更新、会话健康与性能） | `desktop` | 与服务端共用安装 ID | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
-| Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`；缺省回退 `~/.opentv/tracking-identity.json` 惰性生成的 `installation_id` | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
+| Web 浏览器 | `web` | 独立本地回环访问复用本机统一设备 ID（OS 机器 ID 单向加盐 `HMAC-SHA256` 派生 UUID，见 [`server/machine-id.ts`](../server/machine-id.ts)，不可用时回退 `~/.opentv/tracking-identity.json` 的 `installation_id`）；远端/托管访问回退 Tracert 浏览器匿名 ID | Tracert 浏览器 30 分钟跨 Tab 会话 | 登录 OpenDesign Go 后通过 `identify(userId)` 绑定，登出 `reset()` | `identity: localStorage`、`queueStorage: sessionStorage` |
+| Electron 桌面壳 | `desktop`（检测到 `window.__OPENTV_DESKTOP__`） | 同上（与浏览器/主进程/服务端/MCP 统一设备 ID） | 同上 | 同上 | `identity: localStorage`、`queueStorage: localStorage`（支持关窗重开补报） |
+| Electron 主进程（原生更新、会话健康与性能） | `desktop` | 本机统一设备 ID（OS 机器 ID 单向哈希，回退 `installation_id`） | 进程会话 UUID | 无 | 现有 `OpenTvTracker` 内存队列，退出和安装报错时限时排空 |
+| Node 服务端 API | `web` / `desktop`（读取 `X-OpenTV-Surface`） / `server` | 优先复用请求头 `X-Tracert-Anonymous-Id`（本地客户端自动附带统一设备 ID）；缺省回退本机统一设备 ID（OS 机器 ID 单向哈希，回退 `installation_id`） | 优先复用请求头 `X-Tracert-Session-Id`；缺省回退进程会话 UUID | 同步读取 `getCachedAccountUserId()` | 内存队列；`server.close()` 优雅 `shutdown(3000)` 排空 |
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
-| 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
+| 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退本机统一设备 ID；Stdio 用本机统一设备 ID | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
-- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一会话与归因链路。
+- **本机统一设备 ID（OS 机器 ID 单向哈希）**：实现见 [`server/machine-id.ts`](../server/machine-id.ts)。仅在遥测激活且允许采集、且请求未携带 `DNT`/`Sec-GPC`/`X-OpenTV-DNT` 时惰性读取系统级机器标识（macOS `IOPlatformUUID` / Windows `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` / Linux `/etc/machine-id` 等候选路径），在本地使用固定应用域盐做单向 `HMAC-SHA256` 并格式化为确定性 RFC-4122 UUID（**绝不上报、不落盘、不下发原始硬件/系统 ID**）。仅独立本地直连回环请求（`localStudio` 且无 `X-Forwarded-For`/`X-Forwarded-Host`/`Forwarded` 反向代理头）通过 HTML 注入与 `GET /api/tracking/config` 只读下发 `deviceId`，使同一物理机上切换任意浏览器、无痕窗口、本地端口、重装或多目录配置都收敛为同一设备；远端/托管部署（`canAccessProject`、配置 `OPENTV_PUBLIC_ORIGIN` 或经反向代理）绝不下发服务端 `deviceId`。系统标识不可读取或为全零/`uninitialized` 等占位值时自动跳过并回退至 `~/.opentv/tracking-identity.json` 持久化的随机 UUID；关闭遥测、开启 DNT 或处于静默模式时完全不探测系统 ID，在设置页由关转开时前端会强制刷新 `/api/tracking/config` 补齐 `deviceId` 与 `installUtm`。
+- 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id`；独立本地模式由 [`web/src/api/client.ts`](../web/src/api/client.ts) 与 [`web/src/api/remake.ts`](../web/src/api/remake.ts) 附带统一设备 ID（`X-Tracert-Anonymous-Id`）及 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一设备、会话与归因链路。
 
 ### 隐私开关、防污染门禁与标识符脱敏
 
@@ -57,9 +58,10 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
    - 服务端用文件标识、大小、修改时间和状态变更时间共同判断配置是否变化。连续写入的修改时间相同时，也要识别文件替换和配置损坏。
    - 若启动期拉取 `/api/settings` 失败或本地 `config.json` 损坏，均 **fail-closed（不采集、不写 `localStorage`/`sessionStorage`/`tracking-identity.json`、不覆写已有 `denied` 决定）**。
 2. **DNT / GPC 联动**：浏览器检测到 `navigator.doNotTrack === '1'` 或 `navigator.globalPrivacyControl === true` 时暂停前端采集、清除/禁写 UTM 存储、退化出站链接为干净 URL、锁定设置页开关，并向 API 附带 `X-OpenTV-DNT: 1`；服务端识别 `DNT: 1`、`Sec-GPC: 1`、`X-OpenTV-DNT: 1` 并跳过对应请求的上报。
-3. **测试、CI 与本地开发静默隔离**：
-   - 检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。
-   - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在未显式设置 `OPENTV_TRACERT_ENV` 时自动静默（`lockReason: 'dev_mode'`），前端额外拦截 `import.meta.env.DEV && environment === 'prod'`；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
+3. **测试、CI、无头浏览器与本地开发静默隔离**：
+   - 检测到 `NODE_ENV=test`、`OPENTV_TEST_MODE=1`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、`PLAYWRIGHT_TEST`、`PLAYWRIGHT_WORKER_INDEX`、`PW_TEST_SOURCE_TRANSFORM`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会读取系统机器 ID，也不会向磁盘写入 `tracking-identity.json`**。
+   - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在未显式设置 `OPENTV_TRACERT_ENV` 时自动静默（`lockReason: 'dev_mode'`）；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
+   - **生产环境无头/自动化浏览器与本地开发端口双端拦截**：当 `environment === 'prod'` 时，前端（[`web/src/tracking/browser-guards.ts`](../web/src/tracking/browser-guards.ts)）与服务端（[`shared/tracking-guards.ts`](../shared/tracking-guards.ts)、[`server/tracking.ts`](../server/tracking.ts)）同时拦截 `navigator.webdriver === true`、自动化 UA（`HeadlessChrome` / `Playwright` / `Puppeteer` / `PhantomJS` / `Selenium` / `Cypress`）、自动化全局标记、Vite `import.meta.env.DEV` 及回环开发/预览端口（`127.0.0.1` / `localhost` / `[::1]` 的 `5173–5199` 与 `4173`）——不加载 `vendor-tracking`、不写存储、出站链接退化干净 URL、前端请求附带 `X-OpenTV-DNT: 1`，且服务端同步丢弃对应业务事件。`environment === 'test'` 仍正常放行以支持无头浏览器自动化回归验收。
    - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
 4. **字段脱敏与自由命名白名单红线**：
    - 前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：
@@ -378,7 +380,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 npm run typecheck
 npm run lint:ui
 npm run build
-node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts
+node --experimental-strip-types --test --test-reporter=spec tests/tracert-tracking.test.ts tests/tracking-device-and-guards.test.ts
 npm --prefix desktop run test:updates
 ```
 
