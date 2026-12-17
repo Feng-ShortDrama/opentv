@@ -53,6 +53,6 @@ export function useMembership(enabled = true) {
   const grants = activeGrants(data?.grants ?? [], now);
   const date = (time: string) => new Date(time).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const text = tvMembership[locale];
-  return { data, locale, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
+  return { data, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
     error: state?.key === key && state?.error, reload: () => refresh(n => n + 1) };
 }

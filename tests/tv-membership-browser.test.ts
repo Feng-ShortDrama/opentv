@@ -94,9 +94,7 @@ test('Membership compares the same caps with monthly and annual durations, indep
   assert.equal(await page.$('.otv-announcement-copy'), null);
   assert.deepEqual(await page.$$eval('.tm-grid article > a', els => els.map(e => e.textContent?.trim())), ['订阅', '订阅', '订阅']);
   assert.equal((await page.$$('.tm-benefit')).length, 3);
-  assert.equal((await page.$$('.tm-features li')).length, 9);
-  assert.match(await page.$eval('.tm-features', el => el.textContent ?? ''), /图像、视频和音频.*多镜头.*本地自配密钥/);
-  assert.doesNotMatch(await page.$eval('.tm-grid', el => el.textContent ?? ''), /Coding Plan|Claude|DeepSeek/);
+  assert.equal(await page.$('.tm-features, .tm-rate small'), null);
   const rates = () => page.$$eval('.tm-rate b', els => els.map(el => el.textContent));
   assert.deepEqual(await rates(), ['$0.1507/秒', '$0.1004/秒', '$0.0861/秒']);
   assert.equal(await page.$eval('.tm-best b', el => el.textContent), '$0.0861/秒');
@@ -111,7 +109,7 @@ test('Membership compares the same caps with monthly and annual durations, indep
   const normal = await output();
   assert.deepEqual(normal.slice(0, 3), ['199 秒', '497 秒', '1,161 秒']);
   assert.equal(normal[15], '3,571 张');
-  assert.match(await page.$eval('.tm-grid article:nth-child(2) .tm-rate small', el => el.textContent ?? ''), /497 秒.*995 秒/);
+  assert.doesNotMatch(await page.$eval('.tm-grid', el => el.textContent ?? ''), /常规|优惠期内|免配密钥/);
   const checkBanner = async () => {
     await page.waitForSelector('.tm-banner time');
     assert.equal(await page.$('.tm-banner :is(a, button, [role=button])'), null);

@@ -1,12 +1,11 @@
 import { useViewingMembership } from '../../store/useViewingMembership';
-import { membership } from '../../i18n/membership';
 import { useLayoutEffect, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import RiFlashlightFill from 'open-design-ui/icons/flashlight-fill';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
-import { campaignRate, outputCount, type Interval, type MediaGrant } from '@shared/tv-membership';
+import { activePeriod, campaignRate, outputCount, type Interval, type MediaGrant } from '@shared/tv-membership';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
 import { useMembership } from './useMembership';
 
@@ -34,7 +33,7 @@ function Plans({ view }: { view: View }) {
     useViewingMembership.setState(true);
     return () => useViewingMembership.setState(false);
   }, []);
-  const copy = membership[view.locale];
+  const [expanded, setExpanded] = useState(false);
   const [period, setPeriod] = useState<Interval>('year');
   if (!data?.config) return null;
   const { config, current } = data;
@@ -103,11 +102,18 @@ function Plans({ view }: { view: View }) {
         const { name, tier, tone, offer, terms } = plan;
         const estimate = rates[index];
         const selected = current?.tier === tier && current.interval === period;
-        const unlimited = terms.flatMap(({ model, unlimited: cap }) => cap
-          ? [{ model, spec: cap.resolution + '·' + cap.durationSeconds + 's', month: cap.month, year: cap.year }] : []);
+        const existing = config.planPerks && activePeriod(config.planPerks, now)
+          ? config.planPerks.plans.find(p => p.tier === tier) : undefined;
+        const launches = terms.flatMap(({ model, unlimited: cap }) => {
+          const item = models.find(m => m.id === model);
+          return cap && item ? [{ model, name: item.name, spec: cap.resolution + '·' + cap.durationSeconds + 's',
+            month: cap.month, year: cap.year, isNew: item.isNew }] : [];
+        });
+        const other = (existing?.unlimited ?? []).filter(row =>
+          !campaign?.models.includes(row.model) && !launches.some(m => m.name === row.name));
+        const unlimited = [...launches, ...other.map(row => ({ ...row, isNew: false }))];
+        const remaining = unlimited.length - 7;
         const amount = offer && offer.dueUsd / (period === 'year' ? 12 : 1);
-        const promoSeconds = quote && estimate && outputCount(offer?.mediaUsd, Math.round(quote.memberPerSecondUsd * 1e6));
-        const regularSeconds = quote && estimate && outputCount(offer?.mediaUsd, Math.round(quote.officialPerSecondUsd * 1e6));
         const canChoose = offer && ['upgrade', 'switch_to_yearly', 'purchase'].includes(offer.action);
         return <article key={tier} data-tone={tone}>
           <h2>{name}</h2>
@@ -134,29 +140,26 @@ function Plans({ view }: { view: View }) {
             <div><b>{dollars(estimate.rate, 4)}{t.second}</b>
               {estimate.savings > 0 && <span>{t.save(estimate.savings)}</span>}
             </div>
-            {regularSeconds != null && promoSeconds != null && <small>
-              {t.regular} {regularSeconds.toLocaleString()}{t.secs} → {t.during} {promoSeconds.toLocaleString()}{t.secs}
-            </small>}
           </div>}
           {canChoose && !selected ? <AttributedOutboundLink
             targetKind="billing_plan" hookId="pricing_modal_upgrade" area="pricing_modal" element="open_upgrade"
             recommendedPlan={tier.split('_')[0]} variant="primary" size="md">{t.choose}</AttributedOutboundLink>
             : (selected || offer?.action === 'current') && <Button type="button" variant="secondary" disabled>{t.current}</Button>}
           {unlimited.length > 0 && <div className="tm-benefits">
-            <strong>{t.unlimited} · {t[plan.queue]}</strong>
-            {unlimited.map(row => {
-              const model = config.models.find(m => m.id === row.model)!;
-              return <div key={row.model} className="tm-benefit">
-                <span><RiCheckLine size={14} aria-hidden="true" />{model.name}
-                  <small>{row.spec}</small>{model.isNew && <em>{t.new}</em>}</span>
+            <strong>{t.perkCount(unlimited.length)} · {t[plan.queue]}</strong>
+            {unlimited.slice(0, expanded ? unlimited.length : 7).map(row =>
+              <div key={row.model} className="tm-benefit">
+                <span><RiCheckLine size={14} aria-hidden="true" />{row.name}
+                  {row.spec && <small>{row.spec}</small>}{row.isNew && <em>{t.new}</em>}</span>
                 <b>{plan.queue === 'fast' && <RiFlashlightFill size={14} aria-hidden="true" />}{t.days(row[period])} {t.unlimited}</b>
-              </div>;
-            })}
+              </div>)}
+            {existing?.series && existing.discount != null && <div className="tm-benefit">
+              <span><RiCheckLine size={14} aria-hidden="true" />{existing.series}</span>
+              <b>{typeof existing.discount === 'number' ? t.off(existing.discount) : existing.discount}</b>
+            </div>}
+            {remaining > 0 && <Button variant="plain" size="sm" aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}>{expanded ? t.less : t.more(remaining)}</Button>}
           </div>}
-          <ul className="tm-features">
-            {[copy.hosted, copy.batch, copy.mixed].map(label =>
-              <li key={label}><RiCheckLine size={14} aria-hidden="true" />{label}</li>)}
-          </ul>
         </article>;
       })}
     </div>

@@ -54,3 +54,24 @@ test('Monthly output uses the regular unit rate, never the effective cash cost',
   assert.equal(outputCount(undefined, 602640), undefined);
   assert.equal(outputCount(300, 0), undefined);
 });
+
+test('Shared plan perks keep exact variant durations and specs, ordering media before text', async () => {
+  const { readPlanPerks } = await import('../server/plan-perks.ts');
+  const models = ['text', 'image', 'video'].map(kind => ({ id: kind, kind, name: kind }));
+  const variants = [90, 365].map((yearlyUnlimitedDays, i) => ({
+    id: 'ultra_' + (i ? 400 : 200), yearlyUnlimitedDays, monthlyUnlimitedDays: i ? 30 : 14,
+    seriesDiscountPct: i ? 35 : 25, imageSpec: i ? '4K' : '2K', videoSpec: i ? '1080p·45s' : '1080p·20s',
+  }));
+  const campaign = { enabled: true, startsAt: fixture.campaign.startsAt, endsAt: fixture.campaign.endsBefore,
+    unlimitedPerks: { highlightModelIds: ['text', 'image', 'video', 'video', 'unknown'] } };
+  const access = models.map(m => ({ modelId: m.id, available: true, perk: 'unlimited',
+    ultraSpecBind: m.kind === 'image' ? 'imgSpec' : m.kind === 'video' ? 'happywanSpec' : undefined }));
+  const sample = { models, campaign, plans: [{ id: 'ultra', variants, campaignPerks: { eligible: true },
+    modelGroups: [{ models: access }] }] };
+  const perks = readPlanPerks(sample)!;
+  assert.deepEqual(perks.plans[0].unlimited.map(row => row.spec), ['1080p·20s', '2K', undefined]);
+  assert.deepEqual(perks.plans.map(p => [p.tier, p.discount, p.unlimited[0].month, p.unlimited[0].year]),
+    [['ultra_200', 25, 14, 90], ['ultra_400', 35, 30, 365]]);
+  assert.equal(readPlanPerks({ ...sample, campaign: { ...campaign, enabled: false } }), undefined);
+  assert.equal(readPlanPerks({}), undefined);
+});

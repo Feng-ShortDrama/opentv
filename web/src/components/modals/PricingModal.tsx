@@ -239,11 +239,11 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
                   </li>
                   <li>
                     <RiCheckLine size={14} className="otv-plan-perk-icon" />
-                    <span>{copy.batch}</span>
+                    <span>{isZh ? '更高并发队列，适合多镜头短漫剧批量连跑' : 'Higher concurrency for multi-shot short drama batches'}</span>
                   </li>
                   <li>
                     <RiCheckLine size={14} className="otv-plan-perk-icon" />
-                    <span>{copy.mixed}</span>
+                    <span>{isZh ? '云端算力与本地自配密钥随时无缝混用切换' : 'Mix cloud models with your local keys anytime'}</span>
                   </li>
                 </ul>
               </div>

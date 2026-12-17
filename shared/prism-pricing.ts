@@ -1,4 +1,5 @@
 import { API_ENV, desktopEnvironment } from './api-environment.ts';
+import type { PlanPerks } from './tv-membership.ts';
 import { z } from 'zod';
 
 /**
@@ -51,6 +52,7 @@ export interface OpenTvPricingCmsConfig {
   environment: PricingPrismEnv;
   locale: string;
   membershipResourceId?: string;
+  planPerks?: PlanPerks;
   presetsUsd: number[];
   minCustomUsd: number;
   largeAmountThresholdUsd: number;

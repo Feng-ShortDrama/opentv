@@ -40,7 +40,17 @@ export const membershipConfig = z.object({
       campaign.terms.every(t => tiers.has(t.tier) && campaign.models.includes(t.model)) &&
       new Set(campaign.terms.map(t => JSON.stringify([t.tier, t.model]))).size === campaign.terms.length));
 });
-export type MembershipConfig = z.infer<typeof membershipConfig>;
+export interface PlanPerks {
+  startsAt: string;
+  endsBefore: string;
+  plans: Array<{
+    tier: string;
+    unlimited: Array<{ model: string; name: string; spec?: string; month: number; year: number }>;
+    series?: string;
+    discount?: number | string;
+  }>;
+}
+export type MembershipConfig = z.infer<typeof membershipConfig> & { planPerks?: PlanPerks };
 export type Interval = 'month' | 'year';
 export const mediaGrant = period.and(z.object({
   model: id, campaignId: id,

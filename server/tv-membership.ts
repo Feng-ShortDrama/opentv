@@ -120,8 +120,9 @@ export async function loadMembership(config: MembershipConfig, auth?: Workspace)
 export function membershipRoutes(
   providers: ProviderService, report: (error: unknown) => void,
   readConfig: (locale: string) => Promise<MembershipConfig | null> = async locale => {
-    const { membershipResourceId } = await getOpenTvPricingConfig({ locale, onFailure: report });
-    return readMembershipConfig(locale, membershipResourceId);
+    const { membershipResourceId, planPerks } = await getOpenTvPricingConfig({ locale, onFailure: report });
+    const membership = await readMembershipConfig(locale, membershipResourceId);
+    return membership && { ...membership, planPerks };
   },
 ) {
   return new Hono().get('/membership', async c => {
