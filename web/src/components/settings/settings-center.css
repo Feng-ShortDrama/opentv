@@ -468,6 +468,11 @@
   color: var(--otv-warning);
 }
 
+.otv-sc-pill--danger {
+  background: var(--otv-danger-soft);
+  color: var(--otv-danger);
+}
+
 .otv-sc-pill--accent {
   background: var(--otv-accent-soft);
   color: var(--otv-accent-text);
@@ -484,6 +489,18 @@
   border-radius: 50%;
   background: var(--otv-success);
   flex-shrink: 0;
+}
+
+.otv-sc-dot--unchecked {
+  background: var(--otv-text-3);
+}
+
+.otv-sc-dot--warning {
+  background: var(--otv-warning);
+}
+
+.otv-sc-dot--danger {
+  background: var(--otv-danger);
 }
 
 /* ==================== 3-COLUMN MASTER-DETAIL (PROVIDERS & LOCAL AGENTS) ==================== */

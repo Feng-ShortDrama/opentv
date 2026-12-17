@@ -13,7 +13,7 @@ import RiRadarLine from 'open-design-ui/icons/radar-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { resolveAgentBrandId } from '@shared/brand-icons';
-import { formatReasoningLabel, getAgentModelItems } from '@shared/agent-utils';
+import { formatReasoningLabel, getAgentModelItems, getLocalAgentProbeState } from '@shared/agent-utils';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { LocalAgentInfo } from '@shared/types';
@@ -32,6 +32,7 @@ export function LocalAgentsSection() {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const refreshAgents = useAppStore((s) => s.refreshAgents);
   const inspectLocalAgent = useAppStore((s) => s.inspectLocalAgent);
+  const cancelInspectLocalAgent = useAppStore((s) => s.cancelInspectLocalAgent);
   const addCustomAgent = useAppStore((s) => s.addCustomAgent);
   const deleteCustomAgent = useAppStore((s) => s.deleteCustomAgent);
   const setDefaultAgent = useAppStore((s) => s.setDefaultAgent);
@@ -52,7 +53,7 @@ export function LocalAgentsSection() {
   const [modelQuery, setModelQuery] = useState('');
   const [selectedModelByAgent, setSelectedModelByAgent] = useState<Record<string, string>>({});
   const [selectedReasoningByAgent, setSelectedReasoningByAgent] = useState<Record<string, string>>({});
-  const [inspecting, setInspecting] = useState(false);
+  const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [addingModel, setAddingModel] = useState(false);
   const [newModelId, setNewModelId] = useState('');
 
@@ -77,6 +78,7 @@ export function LocalAgentsSection() {
 
   const activeAgent =
     localAgents.find((a) => a.id === selectedId) ?? filteredAgents[0] ?? localAgents[0] ?? null;
+  const inspecting = Boolean(activeAgent && inspectingId === activeAgent.id);
 
   const goId = activeAgent?.id === 'agy' ? 'antigravity' : activeAgent?.id;
   const goSelected = goStatus?.enabled && selectedId === null;
@@ -112,19 +114,43 @@ export function LocalAgentsSection() {
 
   const handleInspectActive = async () => {
     if (!activeAgent) return;
-    setInspecting(true);
+    const targetId = activeAgent.id;
+    setInspectingId(targetId);
     try {
-      const updated = await inspectLocalAgent(activeAgent.id);
+      const updated = await inspectLocalAgent(targetId);
       if (updated) {
-        pushToast(
-          isZh
-            ? `已探测 ${updated.label}（识别 ${getAgentModelItems(updated).length} 个模型）`
-            : `Inspected ${updated.label} (${getAgentModelItems(updated).length} models)`,
-          'success',
-        );
+        const state = getLocalAgentProbeState(updated);
+        if (state === 'auth_required') {
+          pushToast(
+            isZh
+              ? `${updated.label} 需要先登录，完成后可手动重新检测`
+              : `${updated.label} requires sign-in. Retry manually after signing in.`,
+            'warning',
+          );
+        } else if (state === 'failed') {
+          pushToast(
+            updated.discoveryError ||
+              (isZh
+                ? `${updated.label} 检测失败，请手动重试`
+                : `Failed to inspect ${updated.label}. Retry manually.`),
+            'error',
+          );
+        } else if (!updated.installed) {
+          pushToast(
+            isZh ? `未在本机检测到 ${updated.label}` : `${updated.label} is not installed`,
+            'warning',
+          );
+        } else {
+          pushToast(
+            isZh
+              ? `已检测 ${updated.label}（识别 ${getAgentModelItems(updated).length} 个模型）`
+              : `Inspected ${updated.label} (${getAgentModelItems(updated).length} models)`,
+            'success',
+          );
+        }
       }
     } finally {
-      setInspecting(false);
+      setInspectingId((cur) => (cur === targetId ? null : cur));
     }
   };
 
@@ -132,7 +158,7 @@ export function LocalAgentsSection() {
     setRefreshing(true);
     try {
       await refreshAgents(true);
-      pushToast(isZh ? '已重新扫描本机 Agent' : 'Local Agents rescanned', 'success');
+      pushToast(isZh ? '已刷新本机 Agent 安装情况' : 'Local Agent installation list refreshed', 'success');
     } finally {
       setRefreshing(false);
     }
@@ -180,6 +206,9 @@ export function LocalAgentsSection() {
 
   const handleSetDefault = async () => {
     if (!activeAgent) return;
+    if (activeAgent.installed && getLocalAgentProbeState(activeAgent) === 'unchecked') {
+      void inspectLocalAgent(activeAgent.id);
+    }
     await setDefaultAgent(
       activeAgent.id,
       activeAgentSelectedModel || undefined,
@@ -193,6 +222,9 @@ export function LocalAgentsSection() {
 
   const handleUseInProject = async () => {
     if (!activeAgent) return;
+    if (activeAgent.installed && getLocalAgentProbeState(activeAgent) === 'unchecked') {
+      void inspectLocalAgent(activeAgent.id);
+    }
     if (!activeProjectId) {
       await handleSetDefault();
       return;
@@ -211,6 +243,7 @@ export function LocalAgentsSection() {
   };
 
   const isDefaultAgent = activeAgent && userSettings.defaultAgent?.agentId === activeAgent.id;
+  const activeProbeState = activeAgent ? getLocalAgentProbeState(activeAgent) : 'not_installed';
 
   return (
     <div className="otv-sc-split" data-testid="settings-agents-panel">
@@ -270,8 +303,9 @@ export function LocalAgentsSection() {
               type="button"
               variant="ghost"
               size="xs"
-              title={isZh ? '重新扫描' : 'Rescan'}
-              aria-label={isZh ? '重新扫描' : 'Rescan'}
+              data-testid="local-agents-rescan-btn"
+              title={isZh ? '重新扫描安装情况' : 'Rescan installed Agents'}
+              aria-label={isZh ? '重新扫描安装情况' : 'Rescan installed Agents'}
               icon={<RiRadarLine size={12} aria-hidden="true" />}
               onClick={() => void handleRefresh()}
             />
@@ -281,12 +315,39 @@ export function LocalAgentsSection() {
         <div className="otv-sc-list-scroll">
           {filteredAgents.map((agent) => {
             const active = !creating && !goSelected && activeAgent?.id === agent.id;
+            const probeState = getLocalAgentProbeState(agent);
+            const dotClass =
+              probeState === 'ready'
+                ? 'otv-sc-dot'
+                : probeState === 'auth_required'
+                  ? 'otv-sc-dot otv-sc-dot--warning'
+                  : probeState === 'failed'
+                    ? 'otv-sc-dot otv-sc-dot--danger'
+                    : 'otv-sc-dot otv-sc-dot--unchecked';
+            const dotTitle =
+              probeState === 'ready'
+                ? isZh
+                  ? '已就绪'
+                  : 'Ready'
+                : probeState === 'auth_required'
+                  ? isZh
+                    ? '需要登录'
+                    : 'Sign-in required'
+                  : probeState === 'failed'
+                    ? isZh
+                      ? '检测失败'
+                      : 'Check failed'
+                    : isZh
+                      ? '已安装 · 未检测'
+                      : 'Installed · Not checked';
             return (
               <Button
                 key={agent.id}
                 type="button"
                 variant="plain"
                 className="otv-sc-list-item"
+                data-testid={`local-agent-item-${agent.id}`}
+                data-probe-state={probeState}
                 data-active={active ? 'true' : 'false'}
                 onClick={() => {
                   setCreating(false);
@@ -297,7 +358,7 @@ export function LocalAgentsSection() {
               >
                 <AgentAvatar agent={agent} size="sm" />
                 <span className="otv-sc-list-item-name">{agent.label}</span>
-                {agent.installed && <span className="otv-sc-dot" title={isZh ? '已安装' : 'Installed'} />}
+                {agent.installed && <span className={dotClass} title={dotTitle} />}
               </Button>
             );
           })}
@@ -417,19 +478,37 @@ export function LocalAgentsSection() {
                 </div>
 
                 <span
+                  data-testid="local-agent-status-pill"
+                  data-probe-state={activeProbeState}
                   className={
-                    activeAgent.installed
+                    activeProbeState === 'ready'
                       ? 'otv-sc-pill otv-sc-pill--success'
-                      : 'otv-sc-pill'
+                      : activeProbeState === 'auth_required'
+                        ? 'otv-sc-pill otv-sc-pill--warning'
+                        : activeProbeState === 'failed'
+                          ? 'otv-sc-pill otv-sc-pill--danger'
+                          : 'otv-sc-pill'
                   }
                 >
-                  {activeAgent.installed
+                  {activeProbeState === 'ready'
                     ? isZh
-                      ? '已安装'
-                      : 'Installed'
-                    : isZh
-                      ? '未安装'
-                      : 'Not installed'}
+                      ? '已就绪'
+                      : 'Ready'
+                    : activeProbeState === 'unchecked'
+                      ? isZh
+                        ? '已安装 · 未检测'
+                        : 'Installed · Not checked'
+                      : activeProbeState === 'auth_required'
+                        ? isZh
+                          ? '需要登录'
+                          : 'Sign-in required'
+                        : activeProbeState === 'failed'
+                          ? isZh
+                            ? '检测失败'
+                            : 'Check failed'
+                          : isZh
+                            ? '未安装'
+                            : 'Not installed'}
                 </span>
               </div>
 
@@ -476,12 +555,25 @@ export function LocalAgentsSection() {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        loading={refreshing}
-                        icon={refreshing ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
-                        onClick={() => void handleRefresh()}
+                        data-testid="local-agent-recheck-btn"
+                        loading={inspecting}
+                        disabled={inspecting}
+                        icon={inspecting ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
+                        onClick={() => void handleInspectActive()}
                       >
                         <span>{isZh ? '重新检测' : 'Check again'}</span>
                       </Button>
+                      {inspecting && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          data-testid="local-agent-cancel-inspect-btn"
+                          onClick={() => cancelInspectLocalAgent(activeAgent.id)}
+                        >
+                          <span>{isZh ? '取消' : 'Cancel'}</span>
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -491,36 +583,81 @@ export function LocalAgentsSection() {
               <div className="otv-sc-card">
                 <div className="otv-sc-card-pad">
                   <div className="otv-sc-section-bar">
-                    <span className="otv-sc-card-title">{isZh ? '2 · 登录态' : '2 · Sign in'}</span>
+                    <span className="otv-sc-card-title">{isZh ? '2 · 登录态与检测' : '2 · Sign in & check'}</span>
                     <span
+                      data-testid="local-agent-auth-pill"
                       className={
-                        activeAgent.auth === 'ready'
+                        activeProbeState === 'ready'
                           ? 'otv-sc-pill otv-sc-pill--success'
-                          : 'otv-sc-pill'
+                          : activeProbeState === 'auth_required'
+                            ? 'otv-sc-pill otv-sc-pill--warning'
+                            : activeProbeState === 'failed'
+                              ? 'otv-sc-pill otv-sc-pill--danger'
+                              : 'otv-sc-pill'
                       }
                     >
-                      {activeAgent.auth === 'ready'
+                      {activeProbeState === 'ready'
                         ? isZh
-                          ? '已登录'
-                          : 'Signed in'
-                        : isZh
-                          ? '由 Agent 自行管理登录'
-                          : 'Sign-in managed by Agent'}
+                          ? '已就绪'
+                          : 'Ready'
+                        : activeProbeState === 'unchecked'
+                          ? isZh
+                            ? '未检测'
+                            : 'Not checked'
+                          : activeProbeState === 'auth_required'
+                            ? isZh
+                              ? '需要登录'
+                              : 'Sign-in required'
+                            : activeProbeState === 'failed'
+                              ? isZh
+                                ? '检测失败'
+                                : 'Check failed'
+                              : isZh
+                                ? '未安装'
+                                : 'Not installed'}
                     </span>
                   </div>
                   <div className="otv-sc-row-desc">
-                    {isZh
-                      ? '在 Agent 自己的终端或客户端完成登录。OpenDesign TV 不会复制或保存你的登录凭据。'
-                      : "Sign in inside the Agent's own terminal. OpenDesign TV never copies your login credentials."}
+                    {activeProbeState === 'failed' && activeAgent.discoveryError
+                      ? activeAgent.discoveryError
+                      : activeProbeState === 'unchecked'
+                        ? isZh
+                          ? '为避免后台无故启动第三方 CLI，OpenDesign TV 仅在你主动检测或选用此 Agent 时检查登录态与模型列表。'
+                          : 'To avoid spawning unused CLIs in the background, OpenDesign TV only checks sign-in and models when you inspect or select this Agent.'
+                        : isZh
+                          ? '在 Agent 自己的终端或客户端完成登录。OpenDesign TV 不会复制或保存你的登录凭据。'
+                          : "Sign in inside the Agent's own terminal. OpenDesign TV never copies your login credentials."}
                   </div>
-                  {activeAgent.loginHint && (
-                    <div className="otv-sc-row-actions">
+                  <div className="otv-sc-row-actions">
+                    {activeAgent.loginHint && (
                       <span className="otv-sc-kbd">
                         <RiTerminalBoxLine size={12} style={{ marginRight: 'var(--od-space-6)' }} />
                         {activeAgent.loginHint}
                       </span>
-                    </div>
-                  )}
+                    )}
+                    {activeAgent.installed && activeProbeState !== 'ready' && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid="local-agent-manual-check-btn"
+                        loading={inspecting}
+                        disabled={inspecting}
+                        icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
+                        onClick={() => void handleInspectActive()}
+                      >
+                        <span>
+                          {activeProbeState === 'unchecked'
+                            ? isZh
+                              ? '立即检测'
+                              : 'Check now'
+                            : isZh
+                              ? '手动重试'
+                              : 'Retry check'}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -535,6 +672,7 @@ export function LocalAgentsSection() {
                       type="button"
                       variant="secondary"
                       size="sm"
+                      data-testid="local-agent-inspect-btn"
                       loading={inspecting}
                       disabled={inspecting || !activeAgent.installed}
                       icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
@@ -550,7 +688,7 @@ export function LocalAgentsSection() {
                       icon={refreshing ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >
-                      <span>{isZh ? '扫描全部' : 'Rescan all'}</span>
+                      <span>{isZh ? '扫描安装' : 'Rescan installed'}</span>
                     </Button>
                     <IconButton
                       type="button"

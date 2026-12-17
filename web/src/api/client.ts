@@ -938,9 +938,10 @@ export const api = {
     await request(`/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
   },
 
-  async inspectAgent(agentId: string): Promise<LocalAgentInfo> {
+  async inspectAgent(agentId: string, signal?: AbortSignal): Promise<LocalAgentInfo> {
     const data = await request<unknown>(`/agents/${encodeURIComponent(agentId)}/inspect`, {
       method: 'POST',
+      ...(signal ? { signal } : {}),
     });
     return unwrap<LocalAgentInfo>(data, 'agent');
   },

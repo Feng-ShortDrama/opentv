@@ -829,6 +829,8 @@ export interface AccountStatus {
   checkedAt: string;
 }
 
+export type LocalAgentProbeState = 'unchecked' | 'ready' | 'auth_required' | 'failed';
+
 export interface LocalAgentInfo {
   id: string;
   label: string;
@@ -836,6 +838,7 @@ export interface LocalAgentInfo {
   installed: boolean;
   version?: string;
   auth?: 'ready' | 'missing' | 'unknown';
+  probeState?: LocalAgentProbeState;
   models: string[];
   modelItems?: AgentModelOption[];
   supportsMcp: boolean;

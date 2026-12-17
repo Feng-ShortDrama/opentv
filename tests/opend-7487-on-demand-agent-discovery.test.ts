@@ -1,0 +1,540 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { launchBrowser } from './helpers/browser.ts';
+import {
+  clearAgentDiscoveryCache,
+  discoverLocalAgents,
+  inspectLocalAgent,
+  saveCustomAgent,
+  waitForAgentDiscoveryIdle,
+} from '../server/agents/discovery.ts';
+import { createServer } from '../server/index.ts';
+import { getLocalAgentProbeState } from '../shared/agent-utils.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
+const POSIX_ONLY = { skip: process.platform === 'win32' };
+
+function resolveChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((v): v is string => Boolean(v));
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+async function readSpawnLog(logPath: string): Promise<string[]> {
+  try {
+    const raw = await readFile(logPath, 'utf8');
+    return raw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function writeSpyCli(
+  binDir: string,
+  name: string,
+  logPath: string,
+  bodyJs: string,
+): Promise<string> {
+  const binPath = path.join(binDir, name);
+  const script = `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ bin: ${JSON.stringify(name)}, args }) + '\\n');
+${bodyJs}
+`;
+  await writeFile(binPath, script, 'utf8');
+  await chmod(binPath, 0o755);
+  return binPath;
+}
+
+describe('OPEND-7487: On-demand local Agent inspection (zero unsolicited CLI spawns)', () => {
+  it(
+    'never spawns unused CLIs (including --version/--help) across no-cache, valid-cache, expired-cache, and rescan',
+    POSIX_ONLY,
+    async (t) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-static-'));
+      const binDir = path.join(root, 'bin');
+      const homeDir = path.join(root, 'isolated-home');
+      const configPath = path.join(homeDir, '.opentv', 'config.json');
+      const cachePath = path.join(homeDir, '.opentv', 'agent-discovery-cache.json');
+      const spawnLog = path.join(root, 'spawns.ndjson');
+      const originalEnv = process.env;
+
+      t.after(async () => {
+        await waitForAgentDiscoveryIdle();
+        process.env = originalEnv;
+        clearAgentDiscoveryCache();
+        await rm(root, { recursive: true, force: true });
+      });
+
+      await mkdir(binDir, { recursive: true });
+      await mkdir(path.dirname(configPath), { recursive: true });
+
+      const traeBin = await writeSpyCli(
+        binDir,
+        'traecli',
+        spawnLog,
+        `console.error('TRAE MUST NOT BE SPAWNED'); process.exit(1);`,
+      );
+      const codexBin = await writeSpyCli(
+        binDir,
+        'codex',
+        spawnLog,
+        `
+if (args[0] === '--version') { console.log('codex-cli 0.99.0'); process.exit(0); }
+if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in as test@example.com'); process.exit(0); }
+if (args[0] === '--help') { console.log('Usage: codex [--model] [--effort]'); process.exit(0); }
+if (args[0] === 'debug' && args[1] === 'models') { console.log(JSON.stringify({ models: [{ slug: 'gpt-5.4' }, { slug: 'gpt-5.3-codex' }] })); process.exit(0); }
+process.exit(0);
+`,
+      );
+      const customBin = await writeSpyCli(
+        binDir,
+        'my-custom-agent',
+        spawnLog,
+        `if (args[0] === '--version') { console.log('1.2.3'); process.exit(0); } process.exit(0);`,
+      );
+
+      process.env = {
+        ...originalEnv,
+        HOME: homeDir,
+        OPENTV_HOME: path.join(homeDir, '.opentv'),
+        OPENTV_CONFIG_PATH: configPath,
+        PATH: binDir,
+        OPENTV_TELEMETRY: '0',
+      };
+      clearAgentDiscoveryCache();
+
+      await saveCustomAgent({
+        id: 'my-custom',
+        label: 'My Custom CLI',
+        bin: customBin,
+        models: ['custom-model-1'],
+        supportsMcp: true,
+      });
+
+      // 1. No cache: cold start + rescan detect installed binaries with ZERO CLI spawns
+      clearAgentDiscoveryCache();
+      const noCacheAgents = await discoverLocalAgents({ refresh: false });
+      await waitForAgentDiscoveryIdle();
+      const noCacheRescan = await discoverLocalAgents({ refresh: true });
+      await waitForAgentDiscoveryIdle();
+
+      assert.deepEqual(await readSpawnLog(spawnLog), [], 'No-cache discovery & rescan must spawn 0 CLIs');
+      for (const list of [noCacheAgents, noCacheRescan]) {
+        const trae = list.find((a) => a.id === 'trae-cli');
+        const codex = list.find((a) => a.id === 'codex');
+        const custom = list.find((a) => a.id === 'my-custom');
+        assert.equal(trae?.installed, true);
+        assert.equal(trae?.bin, traeBin);
+        assert.equal(trae?.probeState, 'unchecked');
+        assert.equal(getLocalAgentProbeState(trae!), 'unchecked');
+        assert.equal(trae?.version, undefined);
+
+        assert.equal(codex?.installed, true);
+        assert.equal(codex?.bin, codexBin);
+        assert.equal(codex?.probeState, 'unchecked');
+
+        assert.equal(custom?.installed, true);
+        assert.equal(custom?.probeState, 'unchecked');
+        assert.equal(custom?.version, undefined);
+      }
+
+      // 2. Valid cache: restores cached version/models/state with ZERO CLI spawns
+      await writeFile(
+        cachePath,
+        JSON.stringify({
+          codex: {
+            bin: codexBin,
+            version: '0.99.0',
+            auth: 'ready',
+            probeState: 'ready',
+            modelItems: [{ id: 'gpt-5.4', label: 'gpt-5.4', source: 'cli' }],
+            checkedAt: new Date().toISOString(),
+            connectedAt: new Date().toISOString(),
+          },
+          'trae-cli': {
+            bin: traeBin,
+            version: '0.120.52',
+            auth: 'ready',
+            probeState: 'ready',
+            modelItems: [{ id: 'trae-pro', label: 'trae-pro', source: 'cli' }],
+            checkedAt: new Date().toISOString(),
+            connectedAt: new Date().toISOString(),
+          },
+        }),
+        'utf8',
+      );
+      clearAgentDiscoveryCache();
+      const validCacheAgents = await discoverLocalAgents({ refresh: true });
+      await waitForAgentDiscoveryIdle();
+      assert.deepEqual(await readSpawnLog(spawnLog), [], 'Valid-cache discovery must spawn 0 CLIs');
+      const cachedCodex = validCacheAgents.find((a) => a.id === 'codex');
+      assert.equal(cachedCodex?.probeState, 'ready');
+      assert.equal(cachedCodex?.version, '0.99.0');
+      assert.deepEqual(cachedCodex?.models, ['gpt-5.4']);
+
+      // 3. Expired cache (> 24h old): falls back to unchecked with ZERO CLI spawns
+      const expiredIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      await writeFile(
+        cachePath,
+        JSON.stringify({
+          codex: {
+            bin: codexBin,
+            version: '0.99.0',
+            auth: 'ready',
+            probeState: 'ready',
+            modelItems: [{ id: 'gpt-5.4', label: 'gpt-5.4', source: 'cli' }],
+            checkedAt: expiredIso,
+            connectedAt: expiredIso,
+          },
+          'trae-cli': {
+            bin: traeBin,
+            version: '0.120.52',
+            auth: 'ready',
+            probeState: 'ready',
+            modelItems: [{ id: 'trae-pro', label: 'trae-pro', source: 'cli' }],
+            checkedAt: expiredIso,
+            connectedAt: expiredIso,
+          },
+        }),
+        'utf8',
+      );
+      clearAgentDiscoveryCache();
+      const expiredAgents = await discoverLocalAgents({ refresh: true });
+      await waitForAgentDiscoveryIdle();
+      assert.deepEqual(await readSpawnLog(spawnLog), [], 'Expired-cache discovery must spawn 0 CLIs');
+      assert.equal(expiredAgents.find((a) => a.id === 'trae-cli')?.probeState, 'unchecked');
+      assert.equal(expiredAgents.find((a) => a.id === 'codex')?.probeState, 'unchecked');
+      assert.equal(expiredAgents.find((a) => a.id === 'codex')?.version, undefined);
+    },
+  );
+
+  it(
+    'deduplicates concurrent single-agent inspect and handles timeout, cancellation, and missing credentials without auto-retry',
+    POSIX_ONLY,
+    async (t) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-inspect-'));
+      const binDir = path.join(root, 'bin');
+      const homeDir = path.join(root, 'isolated-home');
+      const configPath = path.join(homeDir, '.opentv', 'config.json');
+      const spawnLog = path.join(root, 'spawns.ndjson');
+      const authStateFile = path.join(root, 'codex-auth-state.txt');
+      const originalEnv = process.env;
+
+      t.after(async () => {
+        await waitForAgentDiscoveryIdle();
+        process.env = originalEnv;
+        clearAgentDiscoveryCache();
+        await rm(root, { recursive: true, force: true });
+      });
+
+      await mkdir(binDir, { recursive: true });
+      await mkdir(path.dirname(configPath), { recursive: true });
+      await writeFile(authStateFile, 'missing', 'utf8');
+
+      // Trae CLI must never be spawned during Codex / Gemini inspection
+      await writeSpyCli(
+        binDir,
+        'traecli',
+        spawnLog,
+        `console.error('TRAE SHOULD NOT RUN'); process.exit(1);`,
+      );
+
+      // Codex CLI: first returns missing credentials, then becomes ready after manual sign-in
+      await writeSpyCli(
+        binDir,
+        'codex',
+        spawnLog,
+        `
+const state = fs.readFileSync(${JSON.stringify(authStateFile)}, 'utf8').trim();
+setTimeout(() => {
+  if (args[0] === '--version') { console.log('codex-cli 0.99.1'); process.exit(0); }
+  if (args[0] === 'login' && args[1] === 'status') {
+    if (state === 'missing') { console.error('Not logged in'); process.exit(1); }
+    console.log('Logged in');
+    process.exit(0);
+  }
+  if (args[0] === '--help') { console.log('Usage: codex [--model] [--effort]'); process.exit(0); }
+  if (args[0] === 'debug' && args[1] === 'models') {
+    if (state === 'missing') { process.exit(1); }
+    console.log(JSON.stringify({ models: [{ slug: 'gpt-5.4' }, { slug: 'gpt-5.3-codex' }] }));
+    process.exit(0);
+  }
+  process.exit(1);
+}, 120);
+`,
+      );
+
+      // Slow hanging CLI for timeout and cancellation tests
+      await writeSpyCli(
+        binDir,
+        'gemini',
+        spawnLog,
+        `setInterval(() => {}, 10_000);`,
+      );
+
+      process.env = {
+        ...originalEnv,
+        HOME: homeDir,
+        OPENTV_HOME: path.join(homeDir, '.opentv'),
+        OPENTV_CONFIG_PATH: configPath,
+        PATH: binDir,
+        OPENTV_TELEMETRY: '0',
+      };
+      clearAgentDiscoveryCache();
+
+      await discoverLocalAgents();
+      assert.deepEqual(await readSpawnLog(spawnLog), []);
+
+      // 1. Concurrent inspection of codex merges into one run & surfaces auth_required without touching traecli
+      const [c1, c2] = await Promise.all([inspectLocalAgent('codex'), inspectLocalAgent('codex')]);
+      assert.equal(c1.probeState, 'auth_required');
+      assert.equal(c2.probeState, 'auth_required');
+      assert.equal(c1.auth, 'missing');
+      const spawnsAfterAuth = (await readSpawnLog(spawnLog)).map((l) => JSON.parse(l) as { bin: string; args: string[] });
+      assert.equal(
+        spawnsAfterAuth.filter((s) => s.bin === 'traecli').length,
+        0,
+        'Inspecting codex must never spawn traecli',
+      );
+      assert.equal(
+        spawnsAfterAuth.filter((s) => s.bin === 'codex' && s.args[0] === '--version').length,
+        1,
+        'Concurrent codex inspections must deduplicate into one probe',
+      );
+
+      // Subsequent passive discoverLocalAgents must NOT auto-retry codex
+      const afterAuthDiscover = await discoverLocalAgents({ refresh: true });
+      assert.equal(afterAuthDiscover.find((a) => a.id === 'codex')?.probeState, 'auth_required');
+      assert.equal(
+        (await readSpawnLog(spawnLog)).length,
+        spawnsAfterAuth.length,
+        'auth_required must not auto-retry on refresh',
+      );
+
+      // 2. Timeout on gemini transitions to failed, stops auto-retry, and leaves codex & traecli untouched
+      const timedOut = await inspectLocalAgent('gemini', { timeoutMs: 250 });
+      assert.equal(timedOut.probeState, 'failed');
+      assert.match(timedOut.discoveryError ?? '', /timed out/i);
+      const countAfterTimeout = (await readSpawnLog(spawnLog)).length;
+      const afterTimeoutDiscover = await discoverLocalAgents({ refresh: true });
+      assert.equal(afterTimeoutDiscover.find((a) => a.id === 'gemini')?.probeState, 'failed');
+      assert.equal(
+        (await readSpawnLog(spawnLog)).length,
+        countAfterTimeout,
+        'Timed-out agent must not auto-retry',
+      );
+
+      // 3. User cancellation aborts promptly, transitions to failed, and does not auto-retry
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 80);
+      const cancelled = await inspectLocalAgent('gemini', { signal: controller.signal, timeoutMs: 5_000 });
+      assert.equal(cancelled.probeState, 'failed');
+      assert.match(cancelled.discoveryError ?? '', /cancelled/i);
+      const countAfterCancel = (await readSpawnLog(spawnLog)).length;
+      const afterCancelDiscover = await discoverLocalAgents({ refresh: true });
+      assert.equal(afterCancelDiscover.find((a) => a.id === 'gemini')?.probeState, 'failed');
+      assert.equal(
+        (await readSpawnLog(spawnLog)).length,
+        countAfterCancel,
+        'Cancelled agent must not auto-retry',
+      );
+
+      // 4. Manual retry on codex after credentials are available succeeds without touching traecli or gemini
+      await writeFile(authStateFile, 'ready', 'utf8');
+      const readyCodex = await inspectLocalAgent('codex');
+      assert.equal(readyCodex.probeState, 'ready');
+      assert.equal(readyCodex.auth, 'ready');
+      assert.ok(readyCodex.models.includes('gpt-5.4'));
+
+      const finalSpawns = (await readSpawnLog(spawnLog)).map((l) => JSON.parse(l) as { bin: string; args: string[] });
+      assert.equal(
+        finalSpawns.filter((s) => s.bin === 'traecli').length,
+        0,
+        'Unused traecli must have 0 spawns throughout entire lifecycle',
+      );
+    },
+  );
+
+  it(
+    'isolated HOME browser E2E: cold start, browsing picker, and rescan never spawn traecli; single recheck inspects only target agent',
+    POSIX_ONLY,
+    async (t) => {
+      const chrome = resolveChromeBinary();
+      if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+        t.skip('Chrome binary or web/dist not available');
+        return;
+      }
+
+      const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-e2e-'));
+      const binDir = path.join(root, 'bin');
+      const homeDir = path.join(root, 'isolated-home');
+      const configPath = path.join(homeDir, '.opentv', 'config.json');
+      const spawnLog = path.join(root, 'spawns.ndjson');
+      const originalEnv = process.env;
+
+      await mkdir(binDir, { recursive: true });
+      await mkdir(path.dirname(configPath), { recursive: true });
+
+      await writeSpyCli(
+        binDir,
+        'traecli',
+        spawnLog,
+        `console.error('TRAE MUST NOT RUN IN ISOLATED HOME'); process.exit(1);`,
+      );
+      await writeSpyCli(
+        binDir,
+        'claude',
+        spawnLog,
+        `console.error('CLAUDE MUST NOT RUN WHEN UNSELECTED'); process.exit(1);`,
+      );
+      await writeSpyCli(
+        binDir,
+        'codex',
+        spawnLog,
+        `
+if (args[0] === '--version') { console.log('codex-cli 0.99.2'); process.exit(0); }
+if (args[0] === 'login' && args[1] === 'status') { console.log('Logged in'); process.exit(0); }
+if (args[0] === '--help') { console.log('Usage: codex [--model] [--effort]'); process.exit(0); }
+if (args[0] === 'debug' && args[1] === 'models') { console.log(JSON.stringify({ models: [{ slug: 'gpt-5.4' }] })); process.exit(0); }
+process.exit(1);
+`,
+      );
+
+      process.env = {
+        ...originalEnv,
+        HOME: homeDir,
+        OPENTV_HOME: path.join(homeDir, '.opentv'),
+        OPENTV_CONFIG_PATH: configPath,
+        PATH: binDir,
+        OPENTV_TELEMETRY: '0',
+      };
+      clearAgentDiscoveryCache();
+
+      const handle = await createServer({
+        projectsDir: path.join(root, 'projects'),
+        configPath,
+        templatesPath: path.join(root, 'templates.json'),
+        webDistDir: WEB_DIST_DIR,
+        prismCatalog: { env: 'off' },
+        enableWatcher: false,
+        tracking: { spmA: null },
+      });
+      const addr = await handle.listen(0, '127.0.0.1');
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      const browser = await launchBrowser(t, {
+        executablePath: chrome,
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+      });
+
+      t.after(async () => {
+        await handle.close();
+        await waitForAgentDiscoveryIdle();
+        process.env = originalEnv;
+        clearAgentDiscoveryCache();
+        await rm(root, { recursive: true, force: true });
+      });
+
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 860 });
+
+      // 1. Cold start Home page (uses built-in model by default) + browse AgentModelPicker tabs
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="home-agent-picker"]', { timeout: 15_000 });
+      await page.click('[data-testid="home-agent-picker"]');
+      await page.waitForSelector('[data-picker-agent="trae-cli"]', { timeout: 10_000 });
+      await page.click('[data-picker-agent="trae-cli"]');
+      await page.waitForSelector('[data-testid="picker-agent-probe-pill"][data-tone="unchecked"]', { timeout: 5_000 });
+      await page.click('[data-picker-agent="codex"]');
+      await page.waitForSelector('[data-testid="picker-agent-probe-pill"][data-tone="unchecked"]', { timeout: 5_000 });
+      await new Promise((r) => setTimeout(r, 250));
+      assert.deepEqual(
+        await readSpawnLog(spawnLog),
+        [],
+        'Cold start and browsing AgentModelPicker tabs must spawn 0 third-party CLIs',
+      );
+
+      // 2. Open Settings -> Local Agents and rescan installation list
+      await page.goto(`${baseUrl}/settings/local`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await page.waitForSelector('[data-testid="local-agent-item-codex"]', { timeout: 15_000 });
+      await page.waitForSelector('[data-testid="local-agent-item-claude"]', { timeout: 15_000 });
+
+      const codexStateBefore = await page.$eval(
+        '[data-testid="local-agent-item-codex"]',
+        (el) => el.getAttribute('data-probe-state'),
+      );
+      const claudeStateBefore = await page.$eval(
+        '[data-testid="local-agent-item-claude"]',
+        (el) => el.getAttribute('data-probe-state'),
+      );
+      assert.equal(codexStateBefore, 'unchecked');
+      assert.equal(claudeStateBefore, 'unchecked');
+
+      // Click full list rescan button — must still NOT spawn any CLI
+      await page.click('[data-testid="local-agents-rescan-btn"]');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual(
+        await readSpawnLog(spawnLog),
+        [],
+        'Cold start + Settings Local Agents + Rescan must spawn 0 third-party CLIs',
+      );
+
+      // Select Claude just to view its details — must NOT spawn claude or traecli
+      await page.click('[data-testid="local-agent-item-claude"]');
+      const claudePillState = await page.$eval(
+        '[data-testid="local-agent-status-pill"]',
+        (el) => el.getAttribute('data-probe-state'),
+      );
+      assert.equal(claudePillState, 'unchecked');
+      assert.deepEqual(await readSpawnLog(spawnLog), [], 'Viewing agent details must spawn 0 CLIs');
+
+      // 3. Select Codex and click single-agent Check again — inspects ONLY codex, never claude or traecli
+      await page.click('[data-testid="local-agent-item-codex"]');
+      await page.click('[data-testid="local-agent-recheck-btn"]');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="local-agent-status-pill"]')?.getAttribute('data-probe-state') ===
+          'ready',
+        { timeout: 10_000 },
+      );
+
+      const spawns = (await readSpawnLog(spawnLog)).map((l) => JSON.parse(l) as { bin: string; args: string[] });
+      assert.ok(spawns.some((s) => s.bin === 'codex'), 'Expected codex to be inspected on demand');
+      assert.equal(
+        spawns.filter((s) => s.bin === 'traecli').length,
+        0,
+        'Single-agent recheck on codex must NEVER spawn traecli',
+      );
+      assert.equal(
+        spawns.filter((s) => s.bin === 'claude').length,
+        0,
+        'Single-agent recheck on codex must NEVER spawn claude',
+      );
+      const claudeStateAfter = await page.$eval(
+        '[data-testid="local-agent-item-claude"]',
+        (el) => el.getAttribute('data-probe-state'),
+      );
+      assert.equal(claudeStateAfter, 'unchecked');
+    },
+  );
+});

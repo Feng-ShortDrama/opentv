@@ -1029,6 +1029,7 @@ export interface AppState {
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
   rememberAgentSelection: (next: { agentId: string; modelId?: string; reasoning?: string }) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
+  cancelInspectLocalAgent: (agentId: string) => void;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
   setSettingsSection: (section: SettingsSection) => void;
@@ -4250,19 +4251,12 @@ function createAppStore(
   },
 
   inspectLocalAgent: async (agentId) => {
-    try {
-      const inspected = await api.inspectAgent(agentId);
-      set((state) => ({
-        localAgents: state.localAgents.map((a) => (a.id === inspected.id ? inspected : a)),
-        allLocalAgents: state.allLocalAgents.some((a) => a.id === inspected.id)
-          ? state.allLocalAgents.map((a) => (a.id === inspected.id ? inspected : a))
-          : [...state.allLocalAgents, inspected],
-      }));
-      return inspected;
-    } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : '检查 Agent 失败', 'error');
-      return null;
-    }
+    const { runAgentInspect } = await import('./agentInspect');
+    return runAgentInspect(store, agentId, { normalizeAgentId, selectableAgents });
+  },
+
+  cancelInspectLocalAgent: (agentId) => {
+    void import('./agentInspect').then(({ cancelAgentInspect }) => cancelAgentInspect(store, agentId, normalizeAgentId));
   },
 
   loadAgentTasks: async () => {
