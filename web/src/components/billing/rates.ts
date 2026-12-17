@@ -1,4 +1,14 @@
 // Reference estimates from the approved mockup. Never use for settlement.
+const durationSeconds = 10;
+export const seedance26 = {
+  name: 'Seedance 2.6', slug: 'dreamina-seedance-2-6', icon: 'seedance',
+  unit: 'clip',
+  settings: [{
+    label: `1080p · ${durationSeconds}s · 16:9 · 24 fps · no video input`,
+    durationSeconds, micros: 602640 * durationSeconds,
+  }],
+};
+
 const featured = [
   {
     name: 'GPT-6.3 Astra Codex', slug: 'gpt-6-3-astra', icon: 'openai',
@@ -7,6 +17,7 @@ const featured = [
       { label: 'Text reasoning', micros: null },
     ],
   },
+  seedance26,
   {
     name: 'Seedance 2.5', slug: 'doubao-seedance-2-5-260628', icon: 'seedance',
     unit: 'clip',

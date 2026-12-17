@@ -103,12 +103,14 @@ test('Membership compares the same caps with monthly and annual durations, indep
     ['较官价省 75%', '较官价省 83.3%', '较官价省 85.7%']);
   const labels = () => page.$$eval('.tm-grid article', cards => cards.map(card =>
     (card.querySelector('.tm-benefit small')?.textContent ?? '') + card.querySelector('.tm-benefit b')?.textContent));
-  assert.deepEqual(await labels(), ['480p·5s14 天 无限用', '720p·10s30 天 无限用', '1080p·20s90 天 无限用']);
+  assert.deepEqual(await labels(), ['720p·5s14 天 无限用', '720p·10s30 天 无限用', '1080p·20s90 天 无限用']);
   assert.equal(await page.$('.tv-packs'), null);
   assert.equal(await page.$('.tm-banner table'), null);
   const output = () => page.$$eval('.tm-output td', cells => cells.map(c => c.textContent));
   const normal = await output();
   assert.deepEqual(normal.slice(0, 3), ['199 秒', '497 秒', '1,161 秒']);
+  assert.deepEqual(await page.$$eval('.tm-regular strong', rows => rows.map(row => row.textContent)),
+    normal.slice(3, 6).map(value => '按量约 ' + value));
   assert.equal(normal[15], '3,571 张');
   assert.doesNotMatch(await page.$eval('.tm-grid', el => el.textContent ?? ''), /常规|优惠期内|免配密钥/);
   const checkBanner = async () => {
@@ -120,7 +122,7 @@ test('Membership compares the same caps with monthly and annual durations, indep
   await page.evaluate(() => document.fonts.ready);
   await page.locator('.tm-period [role="tab"]:first-of-type').click();
   await page.waitForFunction(() => document.querySelector('.tm-benefit b')?.textContent?.includes('7 天'));
-  assert.deepEqual(await labels(), ['480p·5s7 天 无限用', '720p·10s7 天 无限用', '1080p·20s14 天 无限用']);
+  assert.deepEqual(await labels(), ['720p·5s7 天 无限用', '720p·10s7 天 无限用', '1080p·20s14 天 无限用']);
   assert.deepEqual(await rates(), ['$0.2009/秒', '$0.1607/秒', '$0.1291/秒']);
   assert.equal(await page.$eval('.tm-best b', el => el.textContent), '$0.1291/秒');
   assert.deepEqual(await output(), normal);
@@ -130,6 +132,17 @@ test('Membership compares the same caps with monthly and annual durations, indep
   assert.equal(await page.$('.tm-grid'), null);
   assert.equal(await page.$('.tm-banner'), null);
   assert.equal(await page.$eval('.tv-wallet strong', el => el.textContent), 'API 钱包 · $0.00');
+  assert.equal(await page.$('.tv-estimates [data-unit="request"]'), null);
+  assert.doesNotMatch(await page.$eval('.tv-pricing', el => el.textContent ?? ''), /LLM|GPT-6.3 Astra/);
+  const firstClip = '.tv-estimates [data-unit="clip"]:first-child';
+  assert.deepEqual(await page.$$eval(firstClip + ' b', els => els.map(el => el.textContent)),
+    ['4 条', '9 条', '24 条', '49 条', '99 条']);
+  assert.match(await page.$eval(firstClip + ' .tv-info', el => el.getAttribute('aria-label') ?? ''),
+    /Seedance 2\.6.*1080p.*10秒.*无视频输入.*\$0\.60264.*\$6\.0264/);
+  assert.match(await page.$eval('.tv-examples', el => el.textContent ?? ''), /Seedance 2\.6/);
+  const reference = await page.$$eval('.tv-rates tbody tr', rows => rows.map(row => row.textContent ?? ''));
+  assert.match(reference[0], /Seedance 2\.6.*\$6\.0264/);
+  assert.equal(reference.filter(row => row.startsWith('Seedance 2.6')).length, 1);
   member = true;
   await handle.providers.getAccountStatus(true);
   await page.reload({ waitUntil: 'domcontentloaded' });

@@ -26,7 +26,7 @@ export const membershipConfig = z.object({
   // Regular monthly capacity is independent of promotional grants and API top-ups.
   outputExamples: z.array(z.object({
     name: id, specification: id, unit: z.enum(['second', 'image']),
-    microsPerUnit: z.number().int().positive(),
+    microsPerUnit: z.number().int().positive(), showOnCard: z.boolean().optional(),
   })).max(32).optional(),
   campaign: period.and(z.object({
     id, title: id, subtitle: id, models: z.array(id).min(1).max(32),
@@ -46,8 +46,6 @@ export interface PlanPerks {
   plans: Array<{
     tier: string;
     unlimited: Array<{ model: string; name: string; spec?: string; month: number; year: number }>;
-    series?: string;
-    discount?: number | string;
   }>;
 }
 export type MembershipConfig = z.infer<typeof membershipConfig> & { planPerks?: PlanPerks };

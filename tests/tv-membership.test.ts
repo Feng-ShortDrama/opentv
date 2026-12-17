@@ -10,7 +10,7 @@ test('Member campaign dates are half open and each tier shares one resolution ca
   for (const id of event.models) {
     const caps = event.terms.filter(t => t.model === id).map(t => t.unlimited!);
     assert.deepEqual(caps.map(c => [c.resolution, c.durationSeconds, c.month, c.year]), [
-      ['480p', 5, 7, 14], ['720p', 10, 7, 30], ['1080p', 20, 14, 90],
+      ['720p', 5, 7, 14], ['720p', 10, 7, 30], ['1080p', 20, 14, 90],
     ]);
   }
 });
@@ -52,10 +52,11 @@ test('Monthly output uses the regular unit rate, never the effective cash cost',
   assert.equal(outputCount(300, 301320), 995);
   assert.equal(outputCount(300, 33600), 8928);
   assert.equal(outputCount(undefined, 602640), undefined);
+  assert.equal(outputCount(0, 602640), undefined);
   assert.equal(outputCount(300, 0), undefined);
 });
 
-test('Shared plan perks keep exact variant durations and specs, ordering media before text', async () => {
+test('Shared plan perks keep exact variant durations and specs, excluding text models', async () => {
   const { readPlanPerks } = await import('../server/plan-perks.ts');
   const models = ['text', 'image', 'video'].map(kind => ({ id: kind, kind, name: kind }));
   const variants = [90, 365].map((yearlyUnlimitedDays, i) => ({
@@ -69,9 +70,9 @@ test('Shared plan perks keep exact variant durations and specs, ordering media b
   const sample = { models, campaign, plans: [{ id: 'ultra', variants, campaignPerks: { eligible: true },
     modelGroups: [{ models: access }] }] };
   const perks = readPlanPerks(sample)!;
-  assert.deepEqual(perks.plans[0].unlimited.map(row => row.spec), ['1080p·20s', '2K', undefined]);
-  assert.deepEqual(perks.plans.map(p => [p.tier, p.discount, p.unlimited[0].month, p.unlimited[0].year]),
-    [['ultra_200', 25, 14, 90], ['ultra_400', 35, 30, 365]]);
+  assert.deepEqual(perks.plans[0].unlimited.map(row => row.spec), ['1080p·20s', '2K']);
+  assert.deepEqual(perks.plans.map(p => [p.tier, p.unlimited[0].month, p.unlimited[0].year]),
+    [['ultra_200', 14, 90], ['ultra_400', 30, 365]]);
   assert.equal(readPlanPerks({ ...sample, campaign: { ...campaign, enabled: false } }), undefined);
   assert.equal(readPlanPerks({}), undefined);
 });

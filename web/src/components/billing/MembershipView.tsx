@@ -135,6 +135,13 @@ function Plans({ view, period }: { view: View; period: Interval }) {
               {estimate.savings > 0 && <span>{t.save(estimate.savings)}</span>}
             </div>
           </div>}
+          {config.outputExamples?.filter(row => row.showOnCard && row.unit === 'second').map(row => {
+            const count = outputCount(offer?.mediaUsd, row.microsPerUnit);
+            return count != null && <p className="tm-regular" key={row.name + row.specification}>
+              <span>{row.name} · {row.specification}</span>
+              <strong>{t.regular} {count.toLocaleString()}{t.secs}</strong>
+            </p>;
+          })}
           {canChoose && !selected ? <AttributedOutboundLink
             targetKind="billing_plan" hookId="pricing_modal_upgrade" area="pricing_modal" element="open_upgrade"
             recommendedPlan={tier.split('_')[0]} variant="primary" size="md">{t.choose}</AttributedOutboundLink>
@@ -147,10 +154,6 @@ function Plans({ view, period }: { view: View; period: Interval }) {
                   {row.spec && <small>{row.spec}</small>}{row.isNew && <em>{t.new}</em>}</span>
                 <b>{plan.queue === 'fast' && <RiFlashlightFill size={14} aria-hidden="true" />}{t.days(row[period])} {t.unlimited}</b>
               </div>)}
-            {existing?.series && existing.discount != null && <div className="tm-benefit">
-              <span><RiCheckLine size={14} aria-hidden="true" />{existing.series}</span>
-              <b>{typeof existing.discount === 'number' ? t.off(existing.discount) : existing.discount}</b>
-            </div>}
             {remaining > 0 && <Button variant="plain" size="sm" aria-expanded={expanded}
               onClick={() => setExpanded(!expanded)}>{expanded ? t.less : t.more(remaining)}</Button>}
           </div>}

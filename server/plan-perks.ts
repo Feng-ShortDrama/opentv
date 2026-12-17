@@ -6,7 +6,6 @@ const days = z.number().int().positive();
 const duration = { monthlyUnlimitedDays: days, yearlyUnlimitedDays: days };
 const variant = z.object({
   id: label, ...duration, imageSpec: label, videoSpec: label,
-  seriesDiscountPct: z.number().min(0).max(100),
 });
 const access = z.object({
   modelId: label, available: z.boolean(), perk: z.string().optional(),
@@ -15,12 +14,12 @@ const access = z.object({
 const catalog = z.object({
   campaign: z.object({
     enabled: z.literal(true), startsAt: z.string().datetime({ offset: true }), endsAt: z.string().datetime({ offset: true }),
-    unlimitedPerks: z.object({ highlightModelIds: z.array(label), seriesLabel: label.optional() }),
+    unlimitedPerks: z.object({ highlightModelIds: z.array(label) }),
   }),
   models: z.array(z.object({ id: label, name: label, kind: z.string().optional() })),
   plans: z.array(z.object({
     id: label, variants: z.array(variant).optional(),
-    campaignPerks: z.object({ eligible: z.boolean(), ...duration, seriesDiscountLabel: label.optional() }).partial().optional(),
+    campaignPerks: z.object({ eligible: z.boolean(), ...duration }).partial().optional(),
     modelGroups: z.array(z.object({ models: z.array(access) })),
   })),
 });
@@ -36,7 +35,9 @@ export function readPlanPerks(raw: unknown): PlanPerks | undefined {
     const kind = models.get(id)?.kind;
     return kind === 'video' ? 0 : kind === 'image' ? 1 : kind === 'audio' ? 2 : 3;
   };
-  const highlights = [...new Set(unlimitedPerks.highlightModelIds)].sort((a, b) => mediaFirst(a) - mediaFirst(b));
+  const highlights = [...new Set(unlimitedPerks.highlightModelIds)]
+    .filter(id => ['video', 'image', 'audio', '3d'].includes(models.get(id)?.kind ?? ''))
+    .sort((a, b) => mediaFirst(a) - mediaFirst(b));
   const plans: PlanPerks['plans'] = [];
   for (const plan of data.plans) {
     const perks = plan.campaignPerks;
@@ -54,8 +55,7 @@ export function readPlanPerks(raw: unknown): PlanPerks | undefined {
           item.ultraSpecBind === 'happywanSpec' ? v?.videoSpec : item.specLabel;
         return [{ model, name, spec, month, year }];
       });
-      plans.push({ tier: v?.id ?? plan.id, unlimited, series: unlimitedPerks.seriesLabel,
-        discount: v ? v.seriesDiscountPct : perks.seriesDiscountLabel });
+      plans.push({ tier: v?.id ?? plan.id, unlimited });
     }
   }
   return { startsAt, endsBefore: endsAt, plans };

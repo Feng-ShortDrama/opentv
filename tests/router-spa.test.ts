@@ -1779,8 +1779,8 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         assert.equal(await page.$(tip), null);
       }
       const tabs = await page.$$('.tv-categories [role="tab"]');
-      assert.equal(tabs.length, 6);
-      for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
+      assert.equal(tabs.length, 5);
+      for (const [button, count] of [[2, 8], [3, 10], [4, 4], [5, 2], [1, 24]]) {
         await tabs[button - 1].click();
         assert.equal(await tabs[button - 1].evaluate(el => el.getAttribute('aria-selected')), 'true');
         await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
@@ -1788,10 +1788,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
       assert.ok(names.includes('Kling 4.5'));
       assert.equal(await page.$('.tv-rates a, .tv-caption, .tv-rate-heading a'), null);
-      assert.deepEqual(names.slice(10, 12), ['GPT Image 2.6', 'GPT Image 2.6 Sunburst']);
-      assert.deepEqual(names.slice(7, 10), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
-      assert.ok(names.slice(10, 13).every(name => name?.startsWith('GPT Image')));
-      assert.ok(names.slice(13, 17).every(name => name?.startsWith('Seedream')));
+      assert.deepEqual(names.slice(11, 13), ['GPT Image 2.6', 'GPT Image 2.6 Sunburst']);
+      assert.deepEqual(names.slice(8, 11), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
+      assert.ok(names.slice(11, 14).every(name => name?.startsWith('GPT Image')));
+      assert.ok(names.slice(14, 18).every(name => name?.startsWith('Seedream')));
     }
   });
 

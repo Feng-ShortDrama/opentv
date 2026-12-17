@@ -188,6 +188,8 @@
 .tm-price small, .tm-renew { color: var(--otv-text-2); font-size: var(--od-text-md); font-weight: 400; }
 .tm-price small { margin-left: var(--od-space-4); }
 .tm-grid article > p { margin-block: var(--od-space-14); }
+.tm-grid article > p.tm-regular { font-size: var(--od-text-md); }
+.tm-regular strong { white-space: nowrap; }
 .tm-grid article > :is(a,button) { width: 100%; }
 .tm-grid article > a { text-decoration: none; }
 .tm-benefits {
