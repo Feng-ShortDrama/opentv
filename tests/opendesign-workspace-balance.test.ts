@@ -1814,7 +1814,7 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   const accountUsage = '[data-testid="account-usage"]';
   await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('$42.575'), {}, accountUsage);
-  assert.equal(await page.$eval(accountUsage, el => el.textContent?.trim()), '余额 $42.575');
+  assert.equal(await page.$eval(accountUsage, el => el.textContent?.trim()), '云端余额 $42.575');
   assert.equal(await page.$eval(accountUsage, el => el.tagName), 'SPAN');
   await page.click(accountUsage);
   await page.waitForSelector('.otv-user-popover', { visible: true });

@@ -84,6 +84,11 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   });
   await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  assert.equal(await page.$('[data-testid="project-tab-bar"] .tv-balance'), null);
+  assert.ok(await page.$('[data-testid="project-tab-bar"][data-sidebar-only]'));
+  assert.equal(await page.$eval('.tv-wallet strong', el => el.textContent), 'API Wallet · $0.00');
+  assert.equal(await page.$eval('.tv-wallet button[aria-label="Refresh balance"]', el => el.textContent), '');
+  assert.equal(await page.$eval('[data-testid="account-usage"]', el => el.textContent), 'Cloud Balance $90.00');
   const fieldValue = () => page.$eval('#tv-amount', input => (input as HTMLInputElement).value);
   assert.equal(await fieldValue(), '10');
   releaseConfig();
@@ -91,6 +96,11 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   assert.equal(await fieldValue(), '15');
   assert.match(await page.$eval('.tv-pricing > p', el => el.textContent ?? ''), /Get 60% extra/);
   assert.match(await page.$eval('.tv-packs .tv-bonus', el => el.textContent ?? ''), /\+\$12 /);
+  assert.ok(await page.$$eval('.tv-packs .tv-bonus', bonuses => bonuses.every(bonus => {
+    const price = bonus.closest('article')!.querySelector('h2')!.getBoundingClientRect();
+    const label = bonus.getBoundingClientRect();
+    return label.left >= price.right && label.top >= price.top && label.bottom <= price.bottom;
+  })), 'Keep each bonus to the right of its price');
   await page.focus('#tv-amount');
   await page.keyboard.press('Backspace');
   await page.type('#tv-amount', '2');
@@ -101,6 +111,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   await page.click('[data-testid="locale-zh-btn"]');
   await page.waitForFunction(() => document.querySelector('.tv-title h1')?.textContent === '充值余额');
   assert.equal(await fieldValue(), '12');
+  assert.equal(await page.$eval('.tv-wallet strong', el => el.textContent), 'API 钱包 · $0.00');
   await page.keyboard.press('Escape');
   holdConfig = false;
   await page.evaluate(() => {
@@ -130,6 +141,37 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
     else void req.abort();
   });
+  await web.goto(url + '/usage?lang=en');
+  const refreshBalance = '[data-testid="usage-refresh-cloud-btn"]';
+  await web.waitForSelector(refreshBalance, { visible: true });
+  assert.equal(await web.$('[data-testid="project-tab-bar"] .tv-balance'), null);
+  assert.equal(await web.$('[data-testid="usage-refresh-btn"]'), null);
+  assert.ok(await web.$('.otv-usage-balance button[aria-label]'));
+  await Promise.all([
+    web.waitForResponse(response => response.url().includes('/account/status?refresh=true')),
+    web.click(refreshBalance),
+  ]);
+  // The account overview stays on Cloud even when the API wallet refreshes.
+  const sidebarBalance = '[data-testid="sidebar-user-btn"] [data-testid="account-usage"]';
+  await web.waitForFunction(selector => document.querySelector(selector)?.textContent === 'Cloud Balance $90.00', {}, sidebarBalance);
+  await web.click('[data-testid="sidebar-user-btn"]');
+  await web.waitForFunction(() => document.querySelector('.otv-user-balances [data-testid="account-api-balance"]')?.textContent === '$30.00');
+  assert.deepEqual(await web.$$eval('.otv-user-balances > *', rows => rows.map(row => row.textContent)),
+    ['Cloud Balance', '$90.0000', 'API Balance', '$30.00']);
+  await web.keyboard.press('Escape');
+  await web.waitForSelector('.otv-user-popover', { hidden: true });
+  for (const section of ['home', 'remake', 'projects', 'assets', 'mcp', 'plugins', 'featured', 'skills', 'academy', 'challenge', 'usage', 'pricing']) {
+    const link = '[data-testid="nav-' + section + '"]';
+    await web.click(link);
+    await web.waitForSelector(link + '[aria-current="page"]');
+    assert.equal(await web.$eval('.otv-row1-right', el => el.textContent?.includes('$')), false, section);
+    assert.equal(await web.$eval('[data-testid="project-tab-bar"]', el => el.hasAttribute('data-sidebar-only')), section !== 'home', section);
+    assert.equal(await web.$eval(sidebarBalance, el => el.textContent), 'Cloud Balance $90.00', section);
+  }
+  await web.setViewport({ width: 680, height: 720 });
+  assert.ok(await web.evaluate(() => document.querySelector('.otv-home-main')!.getBoundingClientRect().top >=
+    document.querySelector('.otv-home-sidebar')!.getBoundingClientRect().bottom));
+  await web.setViewport({ width: 1007, height: 706 });
   await web.goto(url + '/pricing?lang=en');
   const pay = '.tv-packs .tv-pay:not(:disabled)';
   async function clickWithPopup(blocked: boolean) {
@@ -188,6 +230,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     if (new URL(req.url()).pathname === '/api/billing/recharge') submissions.push(JSON.parse(req.postData()!));
   });
   async function checkSelection(selector: string, amount: number) {
+    assert.equal(await page.$eval(selector, el => el.textContent?.trim()), 'Top up $' + amount.toLocaleString('en-US'));
     const before = targets.length;
     await page.evaluate(() => { delete document.documentElement.dataset.opened; });
     await page.click(selector);
@@ -206,6 +249,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     await enterAmount(value);
     assert.equal(await page.$eval('#tv-amount', input => input.getAttribute('aria-invalid')), String(!!value), value);
     assert.ok(await page.$('.tv-custom .tv-pay:disabled'), value);
+    assert.equal(await page.$eval('.tv-custom .tv-pay', el => el.textContent?.trim()), 'Top up');
     assert.ok(await page.$('.tv-sales[data-large="false"]'), value);
     await page.keyboard.press('Enter');
     await page.$eval('form.tv-custom', form => (form as HTMLFormElement).requestSubmit());

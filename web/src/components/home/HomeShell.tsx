@@ -37,7 +37,7 @@ import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
-import { formatWorkspaceScope } from '../../utils/accountBilling';
+import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
 import './home-motion.css';
 
@@ -60,16 +60,20 @@ function SidebarUsage({ balance }: { balance?: number }) {
     maximumFractionDigits: 4,
   });
   const value = amount ?? (syncFailed ? t.workspace.syncFailed : null);
-  const description = value ? `${t.app.cloudBalance} ${value}` : t.app.usageDetails;
+  const label = standalone ? t.app.cloudBalanceLabel : t.app.sidebarBalance;
+  const [firstWord, ...rest] = label.split(' ');
 
   return (
     <span
       className="otv-sidebar-usage"
       data-testid="account-usage"
-      title={description}
-      data-long-amount={(amount && amount.length > 6) || undefined}
     >
-      {value ? <><span>{t.app.sidebarBalance} </span>{value}</> : t.app.usageDetails}
+      {value ? <>
+        <span data-overflow-tooltip={`${label} ${value}`}>
+          {firstWord}{rest.length > 0 && <> <span>{rest.join(' ')}</span></>}{' '}
+        </span>
+        {value}
+      </> : t.app.usageDetails}
     </span>
   );
 }
@@ -301,15 +305,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
-                    <SidebarUsage
-                      balance={
-                        accountStatus?.signedIn
-                          ? showWallet && wallet
-                            ? wallet.balanceCents / 100
-                            : accountStatus.billing?.balanceUsd
-                          : undefined
-                      }
-                    />
+                    <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
                   </Button>
                 }
               />
@@ -329,10 +325,18 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     <span className="otv-user-pref-title">
                       <RiCloudLine size={14} aria-hidden="true" />
                       {scope.isTeam
-                        ? `${isZh ? '团队' : 'Team'} · ${scope.displayName}`
+                        ? <span className="otv-user-workspace" title={scope.displayName}>{isZh ? '团队' : 'Team'} · {scope.displayName}</span>
                         : 'OpenDesign Cloud'}
                     </span>
                   </div>
+                  {showWallet && (
+                    <dl className="otv-user-balances">
+                      <dt>{t.app.cloudBalanceLabel}</dt>
+                      <dd data-testid="account-cloud-balance">{formatUsd(accountStatus.billing?.balanceUsd)}</dd>
+                      <dt>{t.app.apiBalanceLabel}</dt>
+                      <dd data-testid="account-api-balance">{wallet ? formatUsd(wallet.balanceCents / 100, 2) : '—'}</dd>
+                    </dl>
+                  )}
                   <Divider hairline="subtle" />
                 </>
               )}

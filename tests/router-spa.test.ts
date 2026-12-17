@@ -10,6 +10,7 @@ import { launchBrowser } from './helpers/browser.ts';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { eventBus } from '../server/events.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
@@ -1126,7 +1127,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       return t.skip('Requires built web/dist and local Chrome binary');
     }
-    const dir = await makeTempDir('opentv-home-navigation-');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-home-navigation-'));
     const handle = await createServer({
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
@@ -1134,10 +1135,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
     });
-    t.after(() => handle.close());
+    const fixture = manageOpenDesignFixture(t, dir);
+    fixture.trackStudio(handle);
     for (let i = 0; i < 6; i++) await handle.store.createProject({ name: 'Example ' + i });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+    const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 928, height: 500 });
@@ -1208,7 +1210,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       return t.skip('Requires built web/dist and local Chrome binary');
     }
-    const dir = await makeTempDir('opentv-star-tooltip-');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-star-tooltip-'));
     const handle = await createServer({
       projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'),
@@ -1216,9 +1218,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       prismCatalog: { env: 'off' },
       webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
     });
-    t.after(() => handle.close());
+    const fixture = manageOpenDesignFixture(t, dir);
+    fixture.trackStudio(handle);
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
+    const browser = await fixture.launchBrowser({ executablePath, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 1280, height: 800 });
@@ -1638,7 +1641,12 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !chromeBinary) {
       return t.skip('Requires built web/dist and local Chrome/Chromium binary');
     }
-    const dir = await makeTempDir('opentv-pricing-');
+    // Keep wallet offers and remote CMS updates from moving the hovered card mid-test.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-pricing-'));
+    manageOpenDesignFixture(t, dir).setEnvironment({
+      HOME: dir, USERPROFILE: dir, AMR_HOME: dir, LOCALAPPDATA: dir, XDG_DATA_HOME: dir,
+      OPENTV_VELA_BIN: path.join(dir, 'no-vela'), OPENTV_TELEMETRY: '0', PATH: process.env.PATH,
+    });
     const handle = await createServer({
       port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
       configPath: path.join(dir, 'config.json'), webDistDir: WEB_DIST_DIR, enableWatcher: false,
@@ -1668,6 +1676,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       });
       await page.goto(`${url}/pricing?lang=ja`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.tv-estimates b', { visible: true });
+      await page.evaluate(() => document.fonts.ready);
       assert.equal(await page.evaluate(() => location.pathname), '/pricing');
       assert.equal(await page.title(), '料金 · OpenDesign TV');
       assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
@@ -1675,8 +1684,31 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);
       assert.equal(await page.$eval('#tv-amount', input => (input as HTMLInputElement).value), '10');
       assert.equal(await page.$$eval('.tv-rates th', cells => cells.length), 2);
+      const tip = '.otv-icon-tooltip:popover-open';
+      for (const area of ['.tv-packs article:first-child', '.tv-packs article:last-child', '.tv-rates']) {
+        const info = area + ' .tv-info[aria-label^="MAGI-2"]';
+        await page.mouse.move(0, 0);
+        await page.$eval(info, async el => {
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        });
+        await page.hover(info);
+        await page.waitForSelector(tip, { visible: true, timeout: 3000 }).catch(err => {
+          throw new Error('Missing pricing tooltip in ' + area, { cause: err });
+        });
+        assert.match(await page.$eval(tip, el => el.textContent ?? ''), /1080p.*\$0\.40/);
+        assert.ok(await page.$eval(tip, el => {
+          const rect = el.getBoundingClientRect();
+          return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+        }));
+        await page.keyboard.press('Escape');
+        assert.equal(await page.$(tip), null);
+      }
+      const tabs = await page.$$('.tv-categories [role="tab"]');
+      assert.equal(tabs.length, 6);
       for (const [button, count] of [[2, 7], [3, 10], [4, 4], [5, 2], [6, 72], [1, 95]]) {
-        await page.click('.tv-categories button:nth-child(' + button + ')');
+        await tabs[button - 1].click();
+        assert.equal(await tabs[button - 1].evaluate(el => el.getAttribute('aria-selected')), 'true');
         await page.waitForFunction(n => document.querySelectorAll('.tv-rates tbody tr').length === n, {}, count);
       }
       const names = await page.$$eval('.tv-rates .tv-model-name', rows => rows.map(row => row.textContent));
