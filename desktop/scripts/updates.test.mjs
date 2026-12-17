@@ -995,6 +995,7 @@ describe('desktop update entry points', () => {
     });
     const rethrows = [];
     if (startup.dom) mocks['node:os'] = { ...os, homedir: () => home, tmpdir: () => home };
+    if (startup.dom) mocks['./cursorOverlay.ts'] = { updateSystemCursorOverlay(payload) { assert.equal(payload.action, 'hide'); } };
     for (const entry of ['preload', 'observability', 'permissionGuide', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);

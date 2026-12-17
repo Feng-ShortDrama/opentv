@@ -10,6 +10,7 @@ export function registerIpcContracts(desktopFixture) {
     const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(handlers.has('opentv:open-path'), false);
     assert.equal(bridge.openPath, undefined);
+    event.sender.emit('did-navigate', {}, event.senderFrame.url);
     async function assertDenied(caller) {
       for (const [channel, handler] of handlers) {
         // Draft clients require an explicit failure to retry local writes.
@@ -37,12 +38,16 @@ export function registerIpcContracts(desktopFixture) {
       isDesktop: true, platform: 'linux', arch: 'x64', appVersion: '0.1.0', isPackaged: true,
       electronVersion: '', chromeVersion: '', nodeVersion: '', projectsDir,
     }],
+    ['canvasDrafts', 'canvas-drafts', [{ action: 'list', scope: 'local' }], { keys: [] }],
     ['selectFolder', 'select-folder', [], null],
+    ['saveMedia', 'save-media', ['https://example.org/video.mp4', 'Video'], false],
     ['setLocale', 'set-locale', ['ja-JP']],
     ['setTheme', 'set-theme', ['dark', 'system']],
     ['openExternal', 'open-external', ['https://example.org/'], { ok: true }],
     ['openExternal', 'open-external', ['file:///private'], { ok: false, error: 'Unsupported external URL protocol' }],
     ['getNativePermissions', 'get-native-permissions', [], permissions],
+    ['captureWindow', 'capture-window', [], 'data:image/jpeg;base64,AQID'],
+    ['updateCursorOverlay', 'cursor-overlay', [{ action: 'hide' }]],
     ['openPermissionGuide', 'open-permission-guide', ['screen', 'en-US'], permissions],
     ['closePermissionGuide', 'close-permission-guide', [true]],
     ['exportDiagnostics', 'export-diagnostics', [{ version: '0.1.0' }]],
@@ -52,7 +57,7 @@ export function registerIpcContracts(desktopFixture) {
     ['updateReadyAction', 'update-ready-action', ['shown', '0.1.1', 'banner']],
     ['windowMinimize', 'window-minimize', []],
     ['windowToggleMaximize', 'window-toggle-maximize', []],
-    ['relaunchApp', 'relaunch-app', []],
+    ['relaunchApp', 'relaunch-app', [], true],
     ['windowClose', 'window-close', []],
   ];
 
@@ -67,6 +72,7 @@ export function registerIpcContracts(desktopFixture) {
       assert.equal(bridge.platform, 'linux');
       assert.equal(bridge.insetLeft, 0);
       assert.equal(dom.opentvDesktop.selectFolder, bridge.selectFolder);
+      f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
       const invoke = t.mock.method(ipcRenderer, 'invoke');
       const cases = [...calls];
       if (testApi) cases.unshift(['switchApiEnvironment', 'switch-api-environment', ['prod']]);
@@ -78,6 +84,9 @@ export function registerIpcContracts(desktopFixture) {
       assert.deepEqual(Object.keys(bridge).filter(k => typeof bridge[k] === 'function').sort(), [...methods].sort());
 
       // Stub only the native surfaces used by the guide, dialogs and window actions.
+      window.webContents.capturePage = async () => ({
+        isEmpty: () => false, getSize: () => ({ width: 800, height: 600 }), toJPEG: () => Buffer.from([1, 2, 3]),
+      });
       electron.dialog.showSaveDialog = async () => ({ canceled: true });
       electron.shell.openPath = async () => '';
       electron.screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) };
@@ -90,7 +99,6 @@ export function registerIpcContracts(desktopFixture) {
       };
       const actions = [];
       electron.app.relaunch = () => { actions.push('relaunch'); };
-      electron.app.exit = code => { actions.push(code); };
       window.minimize = () => { actions.push('minimize'); };
       window.isMaximized = () => false;
       window.maximize = () => { actions.push('maximize'); };
@@ -133,11 +141,13 @@ export function registerIpcContracts(desktopFixture) {
         assert.equal(typeof response.then, 'function', method);
         assert.deepEqual(structuredClone(await response), result, method);
       }
+      // Release the draft database before Windows removes the fixture profile.
+      f.app.emit('quit');
       assert.deepEqual(invoke.mock.calls.map(call => structuredClone(call.arguments)), [
         ['opentv:update-ready-state'], ['opentv:storage', 'scan', undefined],
         ...cases.map(([, name, args]) => ['opentv:' + name, ...args]),
       ]);
-      assert.deepEqual(actions, ['minimize', 'maximize', 'relaunch', 0, 'close']);
+      assert.deepEqual(actions, ['minimize', 'maximize', 'relaunch', 'close']);
       stopMenu();
       stopCheck();
       stopReady();
