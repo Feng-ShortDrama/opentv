@@ -104,7 +104,7 @@ function accountIssue(status: number): AccountIssue | undefined {
 }
 
 type WalletIssue = AccountIssue | 'stale' | 'rateLimited' | 'network';
-export type CheckoutIssue = 'popupBlocked' | 'unavailable' | 'failed' | 'rateLimited' | 'network' | 'loginFailed' | 'selectionInvalid';
+export type CheckoutIssue = 'popupBlocked' | 'unavailable' | 'failed' | 'rateLimited' | 'network' | 'loginFailed' | 'selectionInvalid' | 'workspaceRetry';
 
 function loginInProgress(state: ReturnType<typeof useAppStore.getState>) {
   return state.loginPolling || state.loginNotice === 'starting';
@@ -261,7 +261,12 @@ function useWallet() {
           if (payload && typeof payload === 'object' && 'error' in payload && payload.error === 'workspace_changed') {
             stage = 'scope_changed';
             setResult({ scope, issue: problem });
-            controller?.refresh();
+            // Close the reserved tab now. A successful wallet refresh must not silently
+            // discard the interrupted selection or automatically restart checkout.
+            tab?.close();
+            tab = null;
+            await controller?.refresh();
+            if (controller === polling.current) return 'workspaceRetry';
             return;
           }
         }
@@ -314,7 +319,7 @@ function useWallet() {
     }
   }
   return {
-    wallet, busy: pending !== undefined || !enabled || loggingIn, pending, checkout, signIn, locale, t, signedIn, stale, issue,
+    wallet, workspaceId, busy: pending !== undefined || !enabled || loggingIn, pending, checkout, signIn, locale, t, signedIn, stale, issue,
     refreshing, refresh: () => polling.current?.refresh(),
   };
 }

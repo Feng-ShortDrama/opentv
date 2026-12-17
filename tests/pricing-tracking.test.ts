@@ -5,13 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createServer } from '../server/index.ts';
-import { launchBrowser } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 import { startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
 
-const CHROME_PATH = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME_PATH = resolveChromeBinary();
 
 test('correlates Pricing actions with AMR dispatch without reporting payment or private data', async t => {
-  if (!existsSync(CHROME_PATH)) return t.skip('Requires local Chrome');
+  if (!CHROME_PATH) return t.skip('Requires local Chrome');
   const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
   if (!existsSync(path.join(webDistDir, 'index.html'))) return t.skip('Requires npm run build');
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-pricing-tracking-'));
@@ -70,7 +70,7 @@ test('correlates Pricing actions with AMR dispatch without reporting payment or 
   const events = (element: string) => collector.events.filter(e => e.properties?.area === 'pricing'
     && e.properties.element === element).map(e => e.properties!);
   const results = () => collector.events.filter(e => e.event === 'external_navigation_result').map(e => e.properties!);
-  await page.goto(url + '/pricing');
+  await page.goto(url + '/pricing?lang=en');
   await page.waitForSelector('.tv-title .tv-refresh');
   await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
   await page.focus('.tv-packs .tv-info');
@@ -119,9 +119,16 @@ test('correlates Pricing actions with AMR dispatch without reporting payment or 
   assert.equal(results()[2].entry_id, events('top_up')[2].entry_id);
   assert.equal(results()[2].result, 'aborted');
   assert.equal(results()[2].stage, 'scope_changed');
+  const cardError = '.tv-packs article:last-child [role="alert"]';
+  await page.waitForSelector(cardError);
+  assert.match(await page.$eval(cardError, el => el.textContent), /Workspace changed/);
+  assert.equal(await page.$('.tv-warning, .otv-toast'), null);
   rechargeStatus = 503;
   await page.waitForSelector(preset + ':enabled');
   await page.click(preset);
+  // The inline warning expires independently of the analytics batch.
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('Top-up is temporarily unavailable'), {}, cardError);
+  assert.equal(await page.$('.tv-warning, .otv-toast'), null);
   await waitForCondition(() => results().length === 4 && events('top_up').length === 4);
   assert.equal(results()[3].result, 'failed');
   assert.equal(results()[3].stage, 'request');

@@ -28,7 +28,7 @@
 .tv-warning button { color: var(--otv-accent); }
 .tv-checkout-error { scroll-margin-block: var(--od-space-12); justify-content: space-between; line-height: 1.4; }
 .tv-checkout-error button { flex-shrink: 0; color: inherit; }
-.tv-custom .tv-checkout-error { grid-column: 1 / -1; margin-top: 0; width: 100%; }
+.tv-custom .tv-checkout-error { grid-column: 1 / -1; margin-top: 0; justify-self: end; max-width: 100%; }
 .tv-pricing .tv-pay[aria-busy=true] {
   white-space: normal;
   line-height: 1.2;
@@ -127,10 +127,12 @@
   .tv-custom { grid-template-columns: auto minmax(0, 1fr) auto; padding: var(--od-space-16); }
   .tv-examples { grid-column: 1 / -1; margin: 0; }
   .tv-custom > .tv-pay { grid-area: 2 / -2; }
+  .tv-custom .tv-checkout-error { grid-row: 3; }
 }
 @container (max-width: 370px) {
   .tv-custom { grid-template-columns: auto minmax(0, 1fr); }
   .tv-custom input { width: 100%; }
+  .tv-custom .tv-checkout-error { grid-row: auto; justify-self: center; }
   .tv-custom > .tv-pay { grid-area: auto / 1 / auto / -1; width: 100%; }
   .tv-examples span { flex-wrap: wrap; white-space: normal; }
 }

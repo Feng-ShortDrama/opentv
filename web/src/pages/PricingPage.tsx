@@ -45,7 +45,7 @@ function ModelInfo({ slug, name, hint, preset }: {
 }
 
 export default function PricingPage() {
-  const { t: baseCopy, locale, busy, pending, checkout, signIn, wallet, signedIn, refresh, refreshing, stale, issue } = useBilling();
+  const { t: baseCopy, locale, busy, pending, checkout, signIn, wallet, workspaceId, signedIn, refresh, refreshing, stale, issue } = useBilling();
   const cmsConfig = usePricingCms(locale);
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
@@ -67,7 +67,10 @@ export default function PricingPage() {
   const submitted = useRef(false);
   useEffect(() => {
     setFailure(undefined);
-  }, [warning, signedIn, wallet?.workspaceId]);
+  }, [signedIn, workspaceId]);
+  useEffect(() => {
+    if (warning) setFailure(undefined);
+  }, [warning]);
   useEffect(() => {
     if (busy) return;
     if (warning && submitted.current) accountNotice.current?.scrollIntoView({ block: 'nearest' });
@@ -76,6 +79,7 @@ export default function PricingPage() {
   useEffect(() => {
     if (!failure) return;
     errorNotice.current?.scrollIntoView({ block: 'nearest' });
+    if (failure.reason === 'workspaceRetry') return;
     const timer = window.setTimeout(() => setFailure(undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [failure]);

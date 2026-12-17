@@ -287,6 +287,11 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   pending.resolve();
   await web.waitForSelector('.tv-custom .tv-checkout-error');
   assert.match(await textOf('.tv-custom .tv-checkout-error'), /Too many attempts/);
+  assert.ok(await web.$eval('.tv-custom .tv-checkout-error', el => {
+    const pay = el.closest('form')!.querySelector('.tv-pay')!.getBoundingClientRect();
+    const notice = el.getBoundingClientRect();
+    return notice.top >= pay.bottom && Math.abs(notice.right - pay.right) < 2;
+  }));
   assert.equal(await web.$eval('#tv-amount', el => (el as HTMLInputElement).value), '10');
   await web.type('#tv-amount', '0');
   assert.equal(await web.$('.tv-checkout-error'), null);
