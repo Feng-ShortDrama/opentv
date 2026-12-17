@@ -788,7 +788,7 @@ export class ProjectStore {
           && o.workspaceId === order.workspaceId);
         const previous = orders[index];
         if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
-        if (previous?.status === 'saved' || previous?.status === 'failed') return project;
+        if (previous?.status === 'saved' || previous?.status === 'failed' || (previous?.status === 'succeeded' && order.status === 'pending')) return project;
         if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
         if (previous) orders[index] = order;
         else orders.push(order);

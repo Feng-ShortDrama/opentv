@@ -2766,6 +2766,7 @@ async function pollOpenDesignTask(
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
   videoTaskId?: string,
+  recoverable = false, // Stop early on an unconfirmed task only if the caller keeps a recoverable order.
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
   let live: VideoPollState = {};
@@ -2776,7 +2777,7 @@ async function pollOpenDesignTask(
   let pollCount = 0;
   while (true) {
     signal?.throwIfAborted();
-    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, live.lastRunningMs, live.unconfirmedPolls);
+    const wait = mediaPollDelay(Date.now() - startedAt, timeoutMs, live.lastRunningMs, recoverable ? live.unconfirmedPolls : 0);
     if (!wait) break;
     await delay(wait, undefined, { signal });
     pollCount += 1;
@@ -3560,6 +3561,7 @@ export async function generateOpenDesignVideo(opts: {
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
         submittedTaskId,
+        Boolean(opts.onReceipt),
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {

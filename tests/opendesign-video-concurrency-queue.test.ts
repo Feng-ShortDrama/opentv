@@ -14,7 +14,7 @@ import { getOpenDesignVideoQueue } from '../server/providers/opendesign-video-qu
 import { CanvasRevisionConflictError } from '../server/projects/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
 import { eventBus } from '../server/events.ts';
-import type { AppEvent, CanvasNode, WorkflowJob } from '../shared/types.ts';
+import type { AppEvent, CanvasNode, VideoOrder, WorkflowJob } from '../shared/types.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
@@ -1293,4 +1293,34 @@ test('OPEND-7565: needs_reconciliation releases the video slot, keeps the origin
   const done = saved.videoOrders?.find((o) => o.taskId === reconTaskId);
   assert.equal(done?.status, 'saved');
   assert.equal(reconAttempts(), 1, 'recovery never re-submits the generation');
+});
+
+test('OPEND-7565: callers without a recoverable order keep polling through needs_reconciliation', { timeout: 60_000 }, async (t) => {
+  const { studio, state } = await createQuotaFixture(t, { videoQuota: 4 });
+  let polls = 0;
+  state.pollHandler = (taskId) => ++polls <= 4
+    ? { task_id: taskId, status: 'running', phase: 'needs_reconciliation' }
+    : { task_id: taskId, status: 'succeeded', actual_cost_usd: 0.24 };
+  const result = await studio.providers.generateVideo({
+    requiredProviderId: 'opendesign-account', providerId: 'opendesign-account', model: 'opendesign:magi-2',
+    prompt: 'no-receipt', duration: 5, resolution: '720p', aspectRatio: '9:16',
+  });
+  assert.equal(result.outputs.length, 1);
+  assert.equal(polls, 5);
+  assert.equal(state.videoAttempts.filter((a) => a.prompt === 'no-receipt').length, 1);
+});
+
+test('OPEND-7565: a late pending write never rolls back a succeeded video order', async (t) => {
+  const { studio } = await createQuotaFixture(t, { videoQuota: 1 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Order rollback' });
+  const order = {
+    id: 'order-1', taskId: 'vwt_late', accountHash: 'acct', workspaceId: 'ws_team', canvasId: canvas.id, nodeId: 'v1',
+    status: 'pending', take: { id: 'take-1', createdAt: new Date().toISOString(), costUsd: 0.24 },
+  } as VideoOrder;
+  await studio.store.addProjectCost(project.id, 0, order);
+  await studio.store.addProjectCost(project.id, 0.24, { ...order, status: 'succeeded', actualCostUsd: 0.24 });
+  await studio.store.addProjectCost(project.id, 0, { ...order, waitTimedOut: 'needs_reconciliation' });
+  const saved = await studio.store.getProject(project.id);
+  assert.equal(saved.videoOrders?.[0].status, 'succeeded');
+  assert.equal(saved.totalCostUsd, 0.24);
 });
