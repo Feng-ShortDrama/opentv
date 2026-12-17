@@ -94,13 +94,23 @@ export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
   return loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale);
 }
 
-type AccountIssue = 'expired' | 'forbidden' | 'workspaceChanged';
-function accountIssue(status: number): AccountIssue | undefined {
+type AccountIssue = 'expired' | 'forbidden' | 'workspaceChanged' | 'accountChanged';
+function accountIssue(status: number, errorCode?: string): AccountIssue | undefined {
   switch (status) {
     case 401: return 'expired';
     case 403: return 'forbidden';
-    case 409: return 'workspaceChanged';
+    case 409: return errorCode === 'account_changed' ? 'accountChanged' : 'workspaceChanged';
   }
+}
+
+async function readErrorCode(res: Response): Promise<string | undefined> {
+  const payload: unknown = await res.json().catch(() => {
+    // fail-open: non-JSON error bodies fall back to status-based classification.
+    return null;
+  });
+  return payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+    ? payload.error
+    : undefined;
 }
 
 type WalletIssue = AccountIssue | 'stale' | 'rateLimited' | 'network';
@@ -228,7 +238,9 @@ function useWallet() {
             signal, headers: { 'X-OpenTV-Account-Scope': scope }, cache: 'no-store',
           });
           if (signal.aborted) return 'error';
-          const problem = accountIssue(res.status);
+          const errorCode = res.status === 409 ? await readErrorCode(res) : undefined;
+          if (signal.aborted) return 'error';
+          const problem = accountIssue(res.status, errorCode);
           if (problem) {
             activeOrderRef.current = null;
             controller.clearCheckout();
@@ -267,7 +279,11 @@ function useWallet() {
                 activeOrderRef.current = null;
                 controller.clearCheckout();
               } else {
-                const problem = accountIssue(statusRes.status);
+                const statusErrorCode = statusRes.status === 409 ? await readErrorCode(statusRes) : undefined;
+                if (signal.aborted || activeOrderRef.current?.operationId !== opId) {
+                  return walletData.balanceCents;
+                }
+                const problem = accountIssue(statusRes.status, statusErrorCode);
                 if (problem) {
                   activeOrderRef.current = null;
                   controller.clearCheckout();
@@ -432,20 +448,12 @@ function useWallet() {
         return;
       }
       if (!res.ok) {
-        const problem = accountIssue(res.status);
-        if (problem === 'workspaceChanged') {
-          const payload: unknown = await res.json().catch(() => {
-            // fail-open: An unrecognized conflict keeps the generic request failure classification.
-            return null;
-          });
+        if (res.status === 409) {
+          const conflictCode = await readErrorCode(res);
           if (controller !== polling.current) {
             stage = 'scope_changed';
             return;
           }
-          const conflictCode =
-            payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
-              ? payload.error
-              : undefined;
           if (conflictCode === 'offer_changed') {
             stage = 'response';
             aborted = true;
@@ -466,11 +474,18 @@ function useWallet() {
             if (controller === polling.current) return 'unavailable';
             return;
           }
+          if (conflictCode === 'account_changed') {
+            stage = 'scope_changed';
+            activeOrderRef.current = null;
+            controller?.clearCheckout();
+            setResult({ scope, issue: 'accountChanged' });
+            return;
+          }
           if (conflictCode === 'workspace_changed') {
             stage = 'scope_changed';
             activeOrderRef.current = null;
             controller?.clearCheckout();
-            setResult({ scope, issue: problem });
+            setResult({ scope, issue: 'workspaceChanged' });
             // Close the reserved tab now. A successful wallet refresh must not silently
             // discard the interrupted selection or automatically restart checkout.
             tab?.close();
@@ -481,9 +496,10 @@ function useWallet() {
           }
           activeOrderRef.current = null;
           controller?.clearCheckout();
-          setResult({ scope, issue: problem });
+          setResult({ scope, issue: 'workspaceChanged' });
           return;
         }
+        const problem = accountIssue(res.status);
         if (problem) {
           activeOrderRef.current = null;
           controller?.clearCheckout();
@@ -518,14 +534,36 @@ function useWallet() {
         return;
       }
       if (data.mode === 'already_paid') {
-        activeOrderRef.current = null;
-        controller.clearCheckout();
         tab?.close();
         tab = null;
         aborted = true;
-        await controller.refresh({ force: true });
-        if (controller === polling.current) {
+        const paidOpId = typeof data.operationId === 'string' && data.operationId.trim()
+          ? data.operationId.trim()
+          : previousOperationId;
+        const entitlementStatus = typeof data.entitlementStatus === 'string' ? data.entitlementStatus : undefined;
+        const baseline = existingOrder?.baselineBalanceCents ?? wallet.balanceCents;
+        const nextBalance = await controller.refresh({ force: true });
+        if (controller !== polling.current || activeOrderRef.current !== attemptOrder) return;
+        if (entitlementStatus === 'applied' || (typeof nextBalance === 'number' && nextBalance > baseline)) {
+          activeOrderRef.current = null;
+          controller.clearCheckout();
           toast(tRef.current.rechargeCredited, 'success');
+        } else {
+          if (paidOpId) {
+            activeOrderRef.current = {
+              ...attemptOrder,
+              amount: existingOrder?.amount ?? amount,
+              clientOperationId: existingOrder?.clientOperationId ?? attemptOrder.clientOperationId,
+              operationId: paidOpId,
+              pendingCancelOperationId: undefined,
+              baselineBalanceCents: baseline,
+            };
+            controller.startCheckoutPolling();
+          } else {
+            activeOrderRef.current = null;
+            controller.clearCheckout();
+          }
+          toast(tRef.current.rechargeDelayed, 'info');
         }
         return;
       }

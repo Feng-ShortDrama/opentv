@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { rechargeRoutes } from '../server/recharge.ts';
 import { authorizationUrl, OPENDESIGN_API_URL } from '../server/providers/opendesign.ts';
@@ -246,15 +249,15 @@ test('rejects untrusted or malformed Stripe checkout URLs with 502 invalid_check
 test('synchronously cancels previousOperationId when switching amounts and aborts new order if already_completed', async t => {
   const f = fixture(t, 'direct');
 
-  // 1. Previous order already paid -> stop creating new order and return already_paid
+  // 1. Previous order already paid -> stop creating new order and return already_paid with entitlementStatus
   f.cancel.status = 200;
-  f.cancel.body = { status: 'already_completed' };
+  f.cancel.body = { status: 'already_completed', operation: { operationId: OP_ID_1, entitlementStatus: 'pending' } };
   const alreadyPaid = await f.open(100, 'A', {
     clientOperationId: CLIENT_OP_2,
     previousOperationId: OP_ID_1,
   });
   assert.equal(alreadyPaid.status, 200);
-  assert.deepEqual(await alreadyPaid.json(), { mode: 'already_paid', operationId: OP_ID_1 });
+  assert.deepEqual(await alreadyPaid.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'pending' });
   const paidCalls = f.requests.splice(0);
   assert.equal(paidCalls.length, 3); // current, snapshot, cancel (NO create call)
   assert.equal(paidCalls[2].url, `${OPENDESIGN_API_URL}/api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}/cancel`);
@@ -487,4 +490,173 @@ test('supports explicit OPENTV_AMR_PROFILE=test and feature-test while blocking 
     assert.throws(() => rechargeIntentUrl('id-1', url), /environment mismatch/);
   }
   assert.equal(rechargeIntentUrl('id-2'), 'https://open-design.ai/cloud/login?intentId=id-2');
+});
+
+test('distinguishes 409 account_changed from 409 workspace_changed across balance, poll, and recharge routes', async t => {
+  const f = fixture(t, 'direct');
+
+  // Account scope mismatch returns 409 account_changed
+  f.user.accountScope = 'other-account-scope';
+  const balAcc = await f.balance();
+  assert.equal(balAcc.status, 409);
+  assert.deepEqual(await balAcc.json(), { error: 'account_changed' });
+  const openAcc = await f.open(20);
+  assert.equal(openAcc.status, 409);
+  assert.deepEqual(await openAcc.json(), { error: 'account_changed' });
+  const pollAcc = await f.pollStatus(OP_ID_1);
+  assert.equal(pollAcc.status, 409);
+  assert.deepEqual(await pollAcc.json(), { error: 'account_changed' });
+  f.user.accountScope = 'scope';
+
+  // Workspace confirmation required / mismatch returns 409 workspace_changed (even when accountScope also rotated)
+  f.user.accountScope = 'rotated-on-ws-confirm';
+  f.user.workspaceConfirmationRequired = true;
+  const balWs = await f.balance();
+  assert.equal(balWs.status, 409);
+  assert.deepEqual(await balWs.json(), { error: 'workspace_changed' });
+  const openWs = await f.open(20);
+  assert.equal(openWs.status, 409);
+  assert.deepEqual(await openWs.json(), { error: 'workspace_changed' });
+  f.user.workspaceConfirmationRequired = false;
+  f.user.accountScope = 'scope';
+  f.user.workspaceId = 'B';
+  const balMismatch = await f.balance();
+  assert.equal(balMismatch.status, 409);
+  assert.deepEqual(await balMismatch.json(), { error: 'workspace_changed' });
+  f.user.workspaceId = 'A';
+
+  // credentials(scope) throwing 409 -> 409 account_changed
+  const credApp = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A' }),
+    async () => { throw Object.assign(new Error('Account changed'), { status: 409 }); },
+    async () => 'direct',
+  );
+  const credRes = await credApp.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(credRes.status, 409);
+  assert.deepEqual(await credRes.json(), { error: 'account_changed' });
+});
+
+test('persists pending direct recharge across restart and reconciles on /balance before reading wallet', async t => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-pending-recharge-'));
+  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(tmpDir, 'pending-recharge.json');
+
+  const user = { signedIn: true, accountScope: 'scope', workspaceId: 'A' };
+  const current = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true } };
+  const snapshot = { ...current, plan: { tier: 'free' }, permissions: { canRecharge: true }, apiWallet: { enabled: true, balanceUsd: '0.0000' } };
+  const profile = { apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' };
+  const calls: string[] = [];
+  let reconcileOutcome: 'paid_applied' | 'timeout' | 'expired' | 'not_found' = 'paid_applied';
+  let cancelOutcome: 'already_pending' | 'already_applied' | 'cancelled' = 'already_pending';
+
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url);
+    if (url.endsWith('/current')) return Response.json(current);
+    if (url.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (url.endsWith('/cancel')) {
+      if (cancelOutcome === 'already_pending') {
+        return Response.json({ status: 'already_completed', entitlementStatus: 'pending' });
+      }
+      if (cancelOutcome === 'already_applied') {
+        return Response.json({ status: 'already_completed', operation: { operationId: OP_ID_1, entitlementStatus: 'applied' } });
+      }
+      return Response.json({ status: 'cancelled' });
+    }
+    if (url.endsWith('/billing/desktop-recharges')) {
+      return Response.json({
+        operation: { operationId: OP_ID_1 },
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_restart_test',
+      });
+    }
+    if (url.endsWith(`/billing/desktop-recharges/${OP_ID_1}`)) {
+      if (reconcileOutcome === 'timeout') throw new Error('network timeout');
+      if (reconcileOutcome === 'not_found') return Response.json({ error: 'not_found' }, { status: 404 });
+      if (reconcileOutcome === 'expired') {
+        return Response.json({
+          operation: { operationId: OP_ID_1, paymentStatus: 'expired', entitlementStatus: 'pending' },
+        });
+      }
+      // Simulate Cloud reconcile crediting balance during status poll
+      snapshot.apiWallet.balanceUsd = '20.0000';
+      return Response.json({
+        operation: { operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'applied' },
+      });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const headers = { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' };
+  const app1 = rechargeRoutes(async () => user, async () => profile, async () => 'direct', { pendingStorePath });
+  const createRes = await app1.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(createRes.status, 200);
+
+  // Verify zero-PII persisted JSON
+  const saved = JSON.parse(await readFile(pendingStorePath, 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(saved).sort(), ['operationId', 'updatedAt', 'workspaceId']);
+  assert.equal(saved.workspaceId, 'A');
+  assert.equal(saved.operationId, OP_ID_1);
+
+  // Simulate process restart with a fresh rechargeRoutes instance; /balance reconciles BEFORE reading wallet.
+  calls.length = 0;
+  const app2 = rechargeRoutes(async () => user, async () => profile, async () => 'direct', { pendingStorePath });
+  const balRes = await app2.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(balRes.status, 200);
+  assert.equal((await balRes.json()).balanceCents, 2000);
+  assert.equal(calls[0], `${OPENDESIGN_API_URL}/api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}`);
+  assert.ok(calls[1].endsWith('/current'));
+
+  // File should be cleared once terminal paid+applied was observed, so second /balance skips reconcile.
+  calls.length = 0;
+  const balRes2 = await app2.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(balRes2.status, 200);
+  assert.ok(calls.every(u => !u.includes('/desktop-recharges/')));
+
+  // Reconcile failure must fail-open and never block /balance.
+  await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() }));
+  reconcileOutcome = 'timeout';
+  const balRes3 = await app2.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(balRes3.status, 200);
+
+  // Expired (> 24h) pending record is ignored and cleaned up without calling Cloud reconcile.
+  calls.length = 0;
+  await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() - 25 * 3600_000 }));
+  const balRes4 = await app2.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(balRes4.status, 200);
+  assert.ok(calls.every(u => !u.includes('/desktop-recharges/')));
+
+  // GET /recharge/:operationId terminal states (expired / 404) clear the pending file.
+  for (const mode of ['expired', 'not_found'] as const) {
+    await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() }));
+    reconcileOutcome = mode;
+    const pollRes = await app2.request(`/recharge/${OP_ID_1}`, { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+    assert.equal(pollRes.status, mode === 'not_found' ? 404 : 200);
+    await assert.rejects(() => readFile(pendingStorePath, 'utf8'));
+  }
+
+  // POST /recharge cancel: already_completed+pending persists OP_ID_1; already_completed+applied clears it.
+  cancelOutcome = 'already_pending';
+  const uncredited = await app2.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(uncredited.status, 200);
+  assert.deepEqual(await uncredited.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'pending' });
+  const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as Record<string, unknown>;
+  assert.equal(persisted.operationId, OP_ID_1);
+
+  cancelOutcome = 'already_applied';
+  const credited = await app2.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(credited.status, 200);
+  assert.deepEqual(await credited.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'applied' });
+  await assert.rejects(() => readFile(pendingStorePath, 'utf8'));
 });

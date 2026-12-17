@@ -24,16 +24,17 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
     request = undefined;
   }
 
-  async function poll(force = false) {
-    if (disposed || (!force && document.visibilityState !== 'visible')) return;
+  async function poll(force = false): Promise<number | undefined> {
+    if (disposed || (!force && document.visibilityState !== 'visible')) return undefined;
     if (request) {
-      if (!force) return;
+      if (!force) return undefined;
       request.abort();
       request = undefined;
     }
     window.clearTimeout(timer);
     const controller = new AbortController();
     request = controller;
+    let resolved: number | undefined;
     try {
       const next = await readBalance(controller.signal);
       if (!controller.signal.aborted && next !== undefined) {
@@ -43,6 +44,7 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
           checkoutActive = false;
         }
         balance = next;
+        resolved = next;
       }
     } catch {
       // fail-open: preserve the last known balance and continue polling after transient errors.
@@ -61,6 +63,7 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
         }
       }
     }
+    return resolved;
   }
 
   function refresh() {
@@ -97,6 +100,17 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
       if (!request && document.visibilityState === 'visible') {
         window.clearTimeout(timer);
         timer = window.setTimeout(refresh, POLL_INTERVAL);
+      }
+    },
+    startCheckoutPolling() {
+      if (disposed) return;
+      awaitingReturn = false;
+      checkoutActive = true;
+      const now = Date.now();
+      checks = CHECKOUT_DELAYS.map((delay) => now + delay);
+      if (!request && document.visibilityState === 'visible') {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(refresh, checks[0] - now);
       }
     },
     clearCheckout() {

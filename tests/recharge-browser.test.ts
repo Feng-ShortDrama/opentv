@@ -907,3 +907,133 @@ test('Pricing preserves idempotency across failed amount switches, clears cancel
   assert.equal(await asyncPage.evaluate(() => document.documentElement.dataset.opened), undefined);
   assert.equal(await asyncPage.$('[data-testid="pricing-resume-banner"]'), null);
 });
+
+test('Pricing distinguishes 409 account_changed from workspace_changed and avoids false credited toast on uncredited already_paid', async t => {
+  const executablePath = resolveChrome();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
+  resetPricingCmsCache();
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-r1fix-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
+  });
+  const handle = await createServer({
+    port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.setRequestInterception(true);
+  const OP_PREV = '11111111-2222-4333-8444-555555555561';
+  let balanceCents = 0;
+  let balanceError: 'account_changed' | 'workspace_changed' | null = null;
+  let rechargeMode: 'direct' | 'already_paid_pending' | 'account_changed' | 'workspace_changed' = 'direct';
+  let pollCount = 0;
+  page.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown, status = 200) =>
+      req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-r1' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      if (balanceError) return void respond({ error: balanceError }, 409);
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      if (rechargeMode === 'direct') {
+        return void respond({ mode: 'direct', operationId: OP_PREV, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_prev' });
+      }
+      if (rechargeMode === 'already_paid_pending') {
+        return void respond({ mode: 'already_paid', operationId: OP_PREV, entitlementStatus: 'pending' });
+      }
+      return void respond({ error: rechargeMode }, 409);
+    }
+    if (target.pathname === `/api/billing/recharge/${OP_PREV}` && req.method() === 'GET') {
+      pollCount += 1;
+      if (pollCount >= 2) {
+        balanceCents = 2000;
+        return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'applied' });
+      }
+      return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'pending' });
+    }
+    void req.continue();
+  });
+  await page.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+    const realDateNow = Date.now.bind(Date);
+    let virtualOffset = 0;
+    Date.now = () => realDateNow() + virtualOffset;
+    const realSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      const ms = typeof delay === 'number' ? delay : 0;
+      if (ms >= 4_000 && ms <= 60_000) {
+        return realSetTimeout(() => {
+          virtualOffset += ms;
+          if (typeof fn === 'function') fn(...args);
+        }, 25);
+      }
+      return realSetTimeout(fn, delay, ...args);
+    }) as typeof window.setTimeout;
+  });
+
+  await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.tv-wallet strong');
+  await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+
+  // C16: start $20 -> switch to $40 -> already_paid with entitlementStatus=pending and unchanged balance ->
+  // must show info toast (NOT success toast), keep polling OP_PREV, then show success toast once applied.
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_prev');
+  await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+  rechargeMode = 'already_paid_pending';
+  await page.click('.tv-packs article:nth-child(2) .tv-pay');
+  await page.waitForSelector('.otv-toast[data-variant="info"]');
+  assert.match(await page.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? ''), /Payment is being confirmed/);
+  assert.equal(await page.$('.otv-toast[data-variant="success"]'), null);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.opened), undefined);
+  // Active polling continues automatically (without blur/focus) and credits when poll #2 returns paid+applied.
+  await page.waitForSelector('.otv-toast[data-variant="success"]');
+  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$20.00'));
+  assert.ok(pollCount >= 2);
+
+  // C25: 409 account_changed from POST /billing/recharge shows distinct account-changed warning (NOT Workspace changed).
+  rechargeMode = 'account_changed';
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForSelector('.tv-warning');
+  assert.match(await page.$eval('.tv-warning', el => el.textContent ?? ''), /account changed/i);
+  assert.doesNotMatch(await page.$eval('.tv-warning', el => el.textContent ?? ''), /workspace changed/i);
+  assert.match(await page.$eval('.tv-wallet strong', el => el.textContent ?? ''), /—/);
+  assert.equal(await page.$('.tv-pay:not(:disabled)'), null);
+
+  // Refreshing recovers when /billing/balance succeeds, and 409 account_changed on /billing/balance also shows accountChanged.
+  balanceError = null;
+  await page.click('.tv-refresh');
+  await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  assert.equal(await page.$('.tv-warning'), null);
+
+  balanceError = 'account_changed';
+  await page.click('.tv-refresh');
+  await page.waitForSelector('.tv-warning');
+  assert.match(await page.$eval('.tv-warning', el => el.textContent ?? ''), /account changed/i);
+  assert.doesNotMatch(await page.$eval('.tv-warning', el => el.textContent ?? ''), /workspace changed/i);
+});

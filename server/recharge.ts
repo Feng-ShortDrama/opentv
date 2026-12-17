@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { isTrustedStripeCheckoutUrl } from '../shared/link-billing.ts';
 import { DEFAULT_MIN_CUSTOM_USD, type PricingCheckoutMode } from '../shared/prism-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { createPendingRechargeStore } from './pending-recharge-store.ts';
 import { getRechargeCredentials, resolveAmrProfile, fetchOpenDesignJson } from './providers/opendesign.ts';
 import { readRechargeWallet } from './recharge-wallet.ts';
 
@@ -11,6 +12,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const STRICT_HTTP_ORIGIN_RE = /^https?:\/\/[^\s,/@?#\\]+$/i;
 const DIRECT_RECHARGE_TIMEOUT_MS = 15_000;
 const STATUS_POLL_TIMEOUT_MS = 8_000;
+const RECONCILE_TIMEOUT_MS = 5_000;
 
 const selection = z.object({
   workspaceId: z.string().min(1),
@@ -48,6 +50,20 @@ type CredentialsReader = (expectedScope: string) => Promise<{
 }>;
 
 type CheckoutModeReader = (locale?: string) => Promise<PricingCheckoutMode>;
+
+export interface RechargeRoutesOptions {
+  pendingStorePath?: string;
+}
+
+function rechargeHttpError(status: number, code: string, message: string) {
+  return Object.assign(new Error(message), { status, code });
+}
+
+function isTerminalRechargeStatus(paymentStatus: string, entitlementStatus: string): boolean {
+  return (paymentStatus === 'paid' && entitlementStatus === 'applied') ||
+    paymentStatus === 'expired' ||
+    paymentStatus === 'failed';
+}
 
 function mapCheckoutLocale(locale?: string): string | undefined {
   const normalized = locale?.trim().toLowerCase().replaceAll('_', '-');
@@ -97,8 +113,10 @@ export function rechargeRoutes(
   account: AccountReader,
   credentials: CredentialsReader = getRechargeCredentials,
   readCheckoutMode: CheckoutModeReader = async (locale) => (await getOpenTvPricingConfig({ locale })).checkoutMode,
+  options?: RechargeRoutesOptions,
 ) {
   const routes = new Hono();
+  const pendingStore = options?.pendingStorePath ? createPendingRechargeStore(options.pendingStorePath) : null;
   routes.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS') {
@@ -119,38 +137,97 @@ export function rechargeRoutes(
   });
   routes.onError((error, c) => {
     const status = 'status' in error ? error.status : 502;
+    const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined;
     switch (status) {
       case 401: case 403: case 409: case 429: case 503: case 504:
-        return c.json({ error: 'wallet_unavailable' }, status);
+        return c.json({ error: code ?? (status === 409 ? 'workspace_changed' : 'wallet_unavailable') }, status);
       default: return c.json({ error: 'wallet_unavailable' }, 502);
     }
   });
 
+  async function readCredentials(scope: string) {
+    try {
+      return await credentials(scope);
+    } catch (error) {
+      const status = error && typeof error === 'object' && 'status' in error
+        ? (error as { status?: unknown }).status
+        : undefined;
+      if (status === 409) {
+        throw rechargeHttpError(409, 'account_changed', 'Account changed');
+      }
+      throw error;
+    }
+  }
+
+  async function verifyCredentials(scope: string, expectedUserId?: string) {
+    const after = await readCredentials(scope);
+    if (expectedUserId && after.userId && after.userId !== expectedUserId) {
+      throw rechargeHttpError(409, 'account_changed', 'Account changed');
+    }
+    return after;
+  }
+
   async function resolveSession(scope: string) {
     const current = await account();
-    if (!current.signedIn || !scope) throw Object.assign(new Error('Sign in required'), { status: 401 });
-    if (current.workspaceConfirmationRequired || current.accountScope !== scope || !current.workspaceId) {
-      throw Object.assign(new Error('Account changed'), { status: 409 });
+    if (!current.signedIn || !scope) throw rechargeHttpError(401, 'wallet_unavailable', 'Sign in required');
+    if (current.workspaceConfirmationRequired || !current.workspaceId) {
+      throw rechargeHttpError(409, 'workspace_changed', 'Workspace changed');
     }
-    const { apiUrl, token, userId } = await credentials(scope);
+    if (current.accountScope !== scope) {
+      throw rechargeHttpError(409, 'account_changed', 'Account changed');
+    }
+    const { apiUrl, token, userId } = await readCredentials(scope);
     return { workspaceId: current.workspaceId, apiUrl, token, userId };
   }
 
-  async function resolve(scope: string) {
-    const { workspaceId, apiUrl, token, userId } = await resolveSession(scope);
-    const wallet = await readRechargeWallet(apiUrl, token);
-    if (wallet.workspaceId !== workspaceId) {
-      throw Object.assign(new Error('Workspace changed'), { status: 409 });
+  async function reconcilePendingRecharge(session: { workspaceId: string; apiUrl: string; token: string; userId?: string }) {
+    if (!pendingStore) return;
+    const pending = await pendingStore.read(session.workspaceId);
+    if (!pending) return;
+    if (session.apiUrl !== resolveAmrProfile().apiUrl) return;
+    try {
+      const signal = AbortSignal.timeout(RECONCILE_TIMEOUT_MS);
+      const response = await fetchOpenDesignJson(
+        `${session.apiUrl}/api/v1/workspaces/${encodeURIComponent(session.workspaceId)}/billing/desktop-recharges/${encodeURIComponent(pending.operationId)}`,
+        session.token,
+        { method: 'GET', headers: expectedUserHeaders(session.userId), signal },
+      );
+      if (response.status === 404) {
+        await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
+        return;
+      }
+      if (!response.ok) return;
+      const rawOperation = response.data && typeof response.data === 'object' && 'operation' in response.data
+        ? (response.data as { operation?: unknown }).operation
+        : response.data;
+      const parsedOp = rechargeStatusOperation.safeParse(rawOperation);
+      if (
+        parsedOp.success &&
+        parsedOp.data.operationId.toLowerCase() === pending.operationId.toLowerCase() &&
+        isTerminalRechargeStatus(parsedOp.data.paymentStatus, parsedOp.data.entitlementStatus ?? 'pending')
+      ) {
+        await pendingStore.clearIfMatches(session.workspaceId, pending.operationId);
+      }
+    } catch {
+      // fail-open: startup pending-recharge reconciliation must never block balance reads.
     }
-    const after = await credentials(scope);
-    if (userId && after.userId && after.userId !== userId) {
-      throw Object.assign(new Error('Account changed'), { status: 409 });
+  }
+
+  async function resolve(scope: string, opts?: { reconcilePending?: boolean }) {
+    const session = await resolveSession(scope);
+    if (opts?.reconcilePending) {
+      await reconcilePendingRecharge(session);
     }
-    return { wallet, apiUrl, token, userId: after.userId ?? userId };
+    const wallet = await readRechargeWallet(session.apiUrl, session.token);
+    if (wallet.workspaceId !== session.workspaceId) {
+      throw rechargeHttpError(409, 'workspace_changed', 'Workspace changed');
+    }
+    const after = await verifyCredentials(scope, session.userId);
+    return { wallet, apiUrl: session.apiUrl, token: session.token, userId: after.userId ?? session.userId };
   }
 
   routes.get('/balance', async c => {
-    const { wallet } = await resolve(c.req.header('X-OpenTV-Account-Scope') ?? '');
+    const { wallet } = await resolve(c.req.header('X-OpenTV-Account-Scope') ?? '', { reconcilePending: true });
     return c.json(wallet);
   });
 
@@ -168,7 +245,10 @@ export function rechargeRoutes(
       { method: 'GET', headers: expectedUserHeaders(userId), signal },
     );
     if (!response.ok) {
-      if (response.status === 404) return c.json({ error: 'not_found' }, 404);
+      if (response.status === 404) {
+        await pendingStore?.clearIfMatches(workspaceId, operationId);
+        return c.json({ error: 'not_found' }, 404);
+      }
       if (response.status === 409) {
         if (readStringField(response.errorData, 'error') === 'account_changed') {
           return c.json({ error: 'account_changed' }, 409);
@@ -187,11 +267,15 @@ export function rechargeRoutes(
     if (!parsedOp.success || parsedOp.data.operationId.toLowerCase() !== operationId.toLowerCase()) {
       return c.json({ error: 'wallet_unavailable' }, 502);
     }
-    await credentials(scope);
+    await verifyCredentials(scope, userId);
+    const entitlementStatus = parsedOp.data.entitlementStatus ?? 'pending';
+    if (isTerminalRechargeStatus(parsedOp.data.paymentStatus, entitlementStatus)) {
+      await pendingStore?.clearIfMatches(workspaceId, parsedOp.data.operationId);
+    }
     return c.json({
       operationId: parsedOp.data.operationId,
       paymentStatus: parsedOp.data.paymentStatus,
-      entitlementStatus: parsedOp.data.entitlementStatus ?? 'pending',
+      entitlementStatus,
     });
   });
 
@@ -212,7 +296,10 @@ export function rechargeRoutes(
     const activeProfile = resolveAmrProfile();
     if (apiUrl !== activeProfile.apiUrl) return c.json({ error: 'unknown_cloud_origin' }, 503);
 
-    const checkoutMode = await readCheckoutMode(parsed.data.locale).catch(() => 'direct' as const);
+    const checkoutMode = await readCheckoutMode(parsed.data.locale).catch(() => {
+      // fail-open: fall back to direct checkout when Pricing CMS config is unavailable.
+      return 'direct' as const;
+    });
     if (checkoutMode === 'console') {
       const query = new URLSearchParams({
         workspaceId: wallet.workspaceId, billing: 'recharge', rechargeAmount: String(parsed.data.amountUsd),
@@ -223,7 +310,7 @@ export function rechargeRoutes(
       if (!response.ok) throw Object.assign(new Error('Intent unavailable'), { status: response.status });
       const intent = z.object({ intentId: z.string().trim().min(1) }).safeParse(response.data);
       if (!intent.success) return c.json({ error: 'invalid_intent' }, 502);
-      await credentials(scope);
+      await verifyCredentials(scope, userId);
       return c.json({
         mode: 'intent',
         intentId: intent.data.intentId,
@@ -245,13 +332,25 @@ export function rechargeRoutes(
       if (cancelRes.ok) {
         const cancelStatus = readStringField(cancelRes.data, 'status');
         if (cancelStatus === 'already_completed') {
-          await credentials(scope);
-          return c.json({ mode: 'already_paid', operationId: prevOpId });
+          const rawOperation = cancelRes.data && typeof cancelRes.data === 'object' && 'operation' in cancelRes.data
+            ? (cancelRes.data as { operation?: unknown }).operation
+            : cancelRes.data;
+          const entitlementStatus = readStringField(rawOperation, 'entitlementStatus') ?? 'pending';
+          await verifyCredentials(scope, userId);
+          if (entitlementStatus === 'applied') {
+            await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+          } else {
+            await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: prevOpId, updatedAt: Date.now() });
+          }
+          return c.json({ mode: 'already_paid', operationId: prevOpId, entitlementStatus });
         }
         if (cancelStatus !== 'cancelled' && cancelStatus !== 'already_expired') {
           return c.json({ error: 'wallet_unavailable' }, 502);
         }
-      } else if (cancelRes.status !== 404) {
+        await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+      } else if (cancelRes.status === 404) {
+        await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+      } else {
         if (cancelRes.status === 409) {
           if (readStringField(cancelRes.errorData, 'error') === 'account_changed') {
             return c.json({ error: 'account_changed' }, 409);
@@ -311,7 +410,12 @@ export function rechargeRoutes(
     if (!direct.success || !isTrustedStripeCheckoutUrl(direct.data.checkoutUrl)) {
       return c.json({ error: 'invalid_checkout_url' }, 502);
     }
-    await credentials(scope);
+    await verifyCredentials(scope, userId);
+    await pendingStore?.save({
+      workspaceId: wallet.workspaceId,
+      operationId: direct.data.operation.operationId,
+      updatedAt: Date.now(),
+    });
     return c.json({
       mode: 'direct',
       operationId: direct.data.operation.operationId,
