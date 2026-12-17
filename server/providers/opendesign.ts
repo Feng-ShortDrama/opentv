@@ -1,5 +1,5 @@
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
-import { VelaLoginProgress } from './vela-login.ts';
+import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
@@ -164,15 +164,6 @@ export interface StartLoginOptions {
   readonly accountScope?: GetAccountStatusOptions;
 }
 
-interface PendingLoginState {
-  id: string;
-  cleanup: Promise<void>;
-  progress: VelaLoginProgress;
-  authUrl?: string;
-  error?: LoginError;
-  stop: (reason: LoginError) => void;
-}
-
 let cachedStatus: {
   fetchedAt: number;
   status: AccountStatus;
@@ -309,16 +300,11 @@ let pendingLogin: PendingLoginState | null = null;
 // separate from account errors, which would break unrelated BYOK operations.
 let lastLoginError: LoginError | undefined;
 
-function loginFields(login: PendingLoginState) {
-  return {
-    loginPending: true, loginId: login.id,
-    ...(login.authUrl ? { authUrl: login.authUrl } : {}),
-    ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
-  };
-}
 // Only paired catalog 401s from the same account can disprove the local fallback.
 // Keep this evidence in memory, scoped to the credentials that were rejected.
 let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
+// Survives failed logins and cache resets until the credentials change or the user signs out.
+let reauth: Reauthorization | undefined;
 
 let loadCatalog = createLinkCatalog();
 
@@ -930,7 +916,7 @@ async function resolveLegacyCredentials(): Promise<{
 }
 
 function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {
-  return rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
+  return Boolean(reauth) || rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
     rejectedCatalog.runtimeHash === hashToken(nonEmptyString(runtimeKey));
 }
 
@@ -1228,6 +1214,7 @@ export async function getAccountStatus(
     userId = nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
+    runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   } else {
     connectorInstalled = true;
@@ -1240,6 +1227,7 @@ export async function getAccountStatus(
     const whoami = await runVelaWhoami(bin, amrHome, profile);
     identityFailed = Boolean(whoami.failed);
     identityVerified = whoami.ok;
+    if (reauth && whoami.failed && reauth.tokenHash === hashToken(controlKey)) reauth.controlRejected = true;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     const profileEmail = nonEmptyString(profile?.user?.email);
     if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
@@ -1257,7 +1245,9 @@ export async function getAccountStatus(
   const nextTokenHash = hashToken(token);
   const rejection = rejectedCatalog;
   const sameCredentials = rejection && rejection.tokenHash === nextTokenHash && rejection.runtimeHash === runtimeHash;
-  const reauthRequired = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  const catalogRejected = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  const reauthPending = reauth;
+  const reauthRequired = catalogRejected || Boolean(reauthPending && !reauthSatisfied(reauthPending, nextTokenHash, runtimeHash, identityVerified));
   if (reauthRequired) signedIn = false;
 
   const { workspaceId: preferredWorkspaceId, unresolved: unresolvedSelection } = signedIn
@@ -1316,8 +1306,9 @@ export async function getAccountStatus(
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
+  if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
   if (rejection && rejection === rejectedCatalog) {
-    if (reauthRequired) rejection.confirmed = true;
+    if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
   }
   const identityOrScopeChanged =
@@ -1434,6 +1425,13 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
+  if (hookId === 'session_expired_401' && !reauth) {
+    const { profile } = await resolveActiveCredentials();
+    const tokenHash = hashToken(nonEmptyString(profile?.controlKey));
+    if (tokenHash && !profile?.pendingLogin && !reauth && !pendingLogin) {
+      reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
+    }
+  }
   const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
@@ -1564,9 +1562,11 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     }
     if (pendingLogin !== state) return;
     if (code !== 0) return state.stop(progress.exitError(code, signal));
+    const { profile: kept } = reauth ? await resolveActiveCredentials().catch(() => ({ profile: null })) : { profile: null };
+    if (reauth && kept) await verifyKeptRuntime(reauth, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
     const after = await getAccountStatus(true, options?.accountScope).catch(() => null);
     if (pendingLogin !== state) return;
-    if (!after?.signedIn) return state.stop('credential_persist_error');
+    if (!after?.signedIn) return state.stop(reauth ? 'invalid_state' : 'credential_persist_error');  // Kept rejected credentials.
     release();
     emitEvent({ type: 'account:updated' });
     finishOnce('success');
@@ -1595,7 +1595,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   await cancelPendingLogin();
-  lastLoginError = undefined;
+  lastLoginError = reauth = undefined;
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
     // A locked or corrupt record must not prevent a local sign-out.
@@ -3610,9 +3610,11 @@ export async function validateOpenDesignSpeechVoice(
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(model.id);
   const resolved = await loadSpeechModel(auth, modelId, model, signal);
-  if (!resolveSpeechVoice(resolved, requested)) {
-    throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
-  }
+  if (!resolveSpeechVoice(resolved, requested)) missingSpeechVoice(modelId);
+}
+
+function missingSpeechVoice(modelId: string): never {
+  throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
 }
 
 export async function generateOpenDesignAudio(opts: {
@@ -3667,9 +3669,7 @@ export async function generateOpenDesignAudio(opts: {
       model = await loadSpeechModel(auth, modelId, catalogModel, opts.signal);
     }
     voice = resolveSpeechVoice(model, requested, catalogDefault);
-    if (!model || !voice) {
-      throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
-    }
+    if (!model || !voice) missingSpeechVoice(modelId);
     const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
     if (max && Array.from(text).length > max) {
       throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);
