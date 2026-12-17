@@ -922,6 +922,31 @@ test('a failed OS read retains bypass rules and an explicitly empty list clears 
   assert.deepEqual(bypass, [true, true, false]);
 });
 
+test('OS bypass changes still apply when both PAC probes fail', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let bypass = 'old.internal';
+  const network = prepareNetwork({}, async () => {
+    if (bypass !== 'old.internal') throw new Error('PAC unavailable');
+    return 'PROXY working.invalid:8080';
+  }, { readSystem: async () => ({ NO_PROXY: bypass }) });
+  const ready = Promise.withResolvers<void>();
+  let latest: NodeJS.ProcessEnv = {};
+  network.connect(snapshot => {
+    latest = snapshot;
+    ready.resolve();
+  });
+  await ready.promise;
+  for (bypass of ['new.internal', '']) {
+    await network.refresh();
+    assert.equal(latest.HTTPS_PROXY, 'http://working.invalid:8080');
+    assert.equal(latest.HTTP_PROXY, 'http://working.invalid:8080');
+    const rules = latest.NO_PROXY!.split(',');
+    assert.ok(!rules.includes('old.internal'));
+    assert.equal(rules.includes('new.internal'), !!bypass);
+  }
+});
+
 test('unsupported PAC entries on refresh do not imply DIRECT', {
   skip: !('setGlobalProxyFromEnv' in http),
 }, async () => {

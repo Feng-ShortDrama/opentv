@@ -106,7 +106,7 @@ async function proxyEnvironment(
     const https = env.https_proxy || env.HTTPS_PROXY || (fixed.HTTPS_PROXY ? undefined : http);
     const httpRoute = accept('http', plain, fixed.HTTP_PROXY, http, 80);
     const httpsRoute = accept('https', secure, fixed.HTTPS_PROXY, https, 443);
-    if (!httpRoute || !httpsRoute || (httpRoute.generation !== generation && httpsRoute.generation !== generation)) return;
+    if (!httpRoute || !httpsRoute) return;
     system = { ...fixed, HTTP_PROXY: httpRoute.proxy, HTTPS_PROXY: httpsRoute.proxy };
     // DIRECT describes the API, not the entire sidecar. Limit split bypass
     // to the right port, including Undici's HTTP_PROXY fallback for TLS.
