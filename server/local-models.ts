@@ -141,14 +141,21 @@ const MODEL_SPECS: ModelSpec[] = [
   AMPHION_LIVE_MODEL_SPEC,
 ];
 
-const mlxRequirement = 'MLX requires macOS on Apple Silicon with at least 16 GiB of memory.';
+const mlxRequirement = 'MLX requires Apple Silicon with at least 16 GiB of memory.';
+const vlmRequirement = mlxRequirement + ' New installations require macOS 15 or later.';
 
 function supportsMlx() {
   return os.platform() === 'darwin' && os.arch() === 'arm64' && os.totalmem() >= 16 * 1024 ** 3;
 }
 
 function canDownload(spec: ModelSpec) {
-  return (spec.id !== BUILTIN_LOCAL_VLM_MODEL_ID && spec.id !== 'dexter-0.8b') || supportsMlx();
+  if (spec.id === BUILTIN_LOCAL_VLM_MODEL_ID) return supportsLocalVlm();
+  return spec.id !== 'dexter-0.8b' || supportsMlx();
+}
+
+function supportsLocalVlm() {
+  // The locked OpenCV wheel targets macOS 15 (Darwin 24). Preserve older working runtimes.
+  return supportsMlx() && (Number.parseInt(os.release(), 10) >= 24 || existsSync(BUILTIN_LOCAL_VLM_VENV_PY));
 }
 
 export function mlxChildOptions(base?: NodeJS.ProcessEnv, runtime?: NodeJS.ProcessEnv) {
@@ -315,7 +322,7 @@ export async function listLocalModels(locale?: string): Promise<{
         running: installed && running,
         ...(spec.id === BUILTIN_LOCAL_VLM_MODEL_ID
           ? {
-              canStart: supportsMlx(),
+              canStart: supportsLocalVlm(),
               starting: localVlmState.starting && !running,
               runtimeReady: existsSync(BUILTIN_LOCAL_VLM_VENV_PY),
             }
@@ -343,7 +350,7 @@ export async function startLocalModelDownload(
   if (!spec) {
     return { ok: false, error: '未知模型 ID' };
   }
-  if (!canDownload(spec)) return { ok: false, error: mlxRequirement };
+  if (!canDownload(spec)) return { ok: false, error: id === BUILTIN_LOCAL_VLM_MODEL_ID ? vlmRequirement : mlxRequirement };
   const existing = activeDownloads.get(id);
   if (existing?.state === 'downloading' && !existing.controller.signal.aborted) {
     return { ok: true, mirrorLabel: existing.mirrorLabel };
@@ -615,8 +622,15 @@ export async function getLocalVlmStatus(): Promise<{
   };
 }
 
-export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: boolean; starting?: boolean; error?: string }> {
-  if (!supportsMlx()) return { ok: false, error: mlxRequirement };
+type VlmStart = { ok: boolean; running?: boolean; starting?: boolean; error?: string };
+let pendingStart: Promise<VlmStart> | undefined;
+
+export function startLocalVlmServer(): Promise<VlmStart> {
+  return pendingStart ??= startVlm().finally(() => { pendingStart = undefined; });
+}
+
+async function startVlm(): Promise<VlmStart> {
+  if (!supportsLocalVlm()) return { ok: false, error: vlmRequirement };
   const st = await getLocalVlmStatus();
   if (st.running) {
     return { ok: true, running: true };

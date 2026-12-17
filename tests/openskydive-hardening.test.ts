@@ -310,6 +310,7 @@ test('downloads and deletion refuse redirected parents and preserve unrelated ru
 });
 
 test('MLX downloads and VLM startup require native Apple Silicon and 16 GiB', async t => {
+  const release = t.mock.method(os, 'release', () => '24.0');
   const platform = t.mock.method(os, 'platform', () => 'darwin');
   const arch = t.mock.method(os, 'arch', () => 'x64');
   const ram = t.mock.method(os, 'totalmem', () => 32 * 1024 ** 3);
@@ -330,6 +331,9 @@ test('MLX downloads and VLM startup require native Apple Silicon and 16 GiB', as
   platform.mock.mockImplementation(() => 'darwin');
   ram.mock.mockImplementation(() => 16 * 1024 ** 3);
   assert.equal((await models()).find(m => m.id === 'qwen2.5-vl-7b')?.canStart, true);
+  release.mock.mockImplementation(() => '23.6');
+  assert.equal((await models()).find(m => m.id === 'qwen2.5-vl-7b')?.canDownload, false);
+  assert.match((await startLocalVlmServer()).error!, /macOS 15/);
 });
 
 test('uv and pip use only locked wheels and external Python processes preserve proxy and CA settings', async () => {
@@ -418,4 +422,13 @@ test('fallback Python selection skips incompatible interpreters before creating 
   });
   assert.deepEqual(seen, ['old', 'supported']);
   assert.equal(python, 'supported');
+});
+
+test('concurrent requests share a single VLM startup until it settles', async t => {
+  t.mock.method(os, 'platform', () => 'linux');
+  const first = startLocalVlmServer();
+  const second = startLocalVlmServer();
+  assert.equal(first, second);
+  await first;
+  assert.notEqual(startLocalVlmServer(), first);
 });

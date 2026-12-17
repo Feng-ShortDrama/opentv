@@ -459,3 +459,13 @@ test('OpenSkydive storage counts the whole tree but cleans only recognized idle 
   for (const relative of weights) await assert.rejects(readFile(path.join(root, relative)), { code: 'ENOENT' });
   for (const relative of preserved) assert.equal(await readFile(path.join(root, relative), 'utf8'), 'data');
 });
+
+test('the inventory and native confirmation name both model families in every language', async () => {
+  const { storageText } = await import('../shared/storage.ts');
+  for (const language of Object.values(storageText)) {
+    assert.match(language.models, /MiniMax H3/);
+    assert.match(language.models, /OpenSkydive/);
+    assert.match(language.modelWarning, /OpenSkydive/);
+    assert.match(language.modelWarning, /H3/);
+  }
+});
