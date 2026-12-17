@@ -3,10 +3,25 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { BRAND } from '../../shared/brand.ts';
+import { artifactPrefixes } from '../../scripts/release/manifest.ts';
 import { compareVersions } from '../../shared/desktop-version.ts';
 import { digest } from './feed.mjs';
 import { json, until } from './lifecycle.mjs';
 import { run, windowTool } from './window.mjs';
+
+// The installed app owns all upgrade UI, even when the candidate has a different name.
+export function baselineInfo(filename) {
+  const prefixes = artifactPrefixes().join('|');
+  const installer = new RegExp(String.raw`^(${prefixes})-(\d+\.\d+\.\d+)-(?:mac-(?:arm64|x64)\.dmg|win-x64-setup\.exe)$`);
+  const match = installer.exec(filename);
+  assert.ok(match, 'Expected a stable baseline installer');
+  const [, prefix, version] = match;
+  const displayName = prefix === BRAND.artifactPrefix ? BRAND.displayName
+    : BRAND.legacy.displayNames.find(name => name.replaceAll(' ', '-') === prefix);
+  assert.ok(displayName, 'Unknown installer display name');
+  return { version, displayName };
+}
 
 export const hasRestartNotice = previous => compareVersions(previous, '0.1.3') >= 0;
 
@@ -68,7 +83,7 @@ function verifyTransfer(feed) {
   }
 }
 
-export async function stageMacUpdate(page, previous, feed, mode, waitForShipIt) {
+export async function stageMacUpdate(page, { version: previous, displayName }, feed, mode, waitForShipIt) {
   if (!hasRestartNotice(previous)) {
     assert.equal(mode, 'quit');
     await waitForShipIt();
@@ -78,7 +93,7 @@ export async function stageMacUpdate(page, previous, feed, mode, waitForShipIt) 
   const notice = page.getByTestId('update-ready-notice');
   await notice.waitFor({ state: 'visible', timeout: 180_000 });
   const title = await notice.locator('strong').textContent();
-  assert.equal(title?.match(/^OpenDesign TV (\S+) /)?.[1], feed.version, 'Expected update notice for ' + feed.version);
+  assert.ok(title?.startsWith(displayName + ' ' + feed.version + ' '), 'Expected update notice for ' + feed.version);
   verifyTransfer(feed);
   if (mode === 'restart') return () => page.getByTestId('update-ready-restart').click({ timeout: 30_000 });
   await page.getByTestId('update-ready-later').click({ timeout: 30_000 });
@@ -94,8 +109,8 @@ export async function chooseDialog(pid, executable, message, button) {
   return run(await windowTool(), [String(pid), executable, 'Dialog', message, button], 180_000);
 }
 
-export async function stageUpdate(page, previous, feed, dialog) {
-  const confirm = 'Restart to install OpenDesign TV ' + feed.version + '?';
+export async function stageUpdate(page, { version: previous, displayName }, feed, dialog) {
+  const confirm = 'Restart to install ' + displayName + ' ' + feed.version + '?';
   async function check(message, button, restarting = false) {
     await Promise.all([
       page.evaluate(restart => {
@@ -108,7 +123,7 @@ export async function stageUpdate(page, previous, feed, dialog) {
 
   // An automatic check may already be in flight. Keep the feed offline
   // through the first manual check and require both HTTP and UI evidence.
-  await check('OpenDesign TV could not check for updates', 'OK');
+  await check(displayName + ' could not check for updates', 'OK');
   assert.ok(feed.offlineChecks, 'Expected an offline request to the local feed');
   feed.setOffline(false);
   await check(confirm, 'Later');
