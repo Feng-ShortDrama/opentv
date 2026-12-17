@@ -393,7 +393,7 @@ export async function createDiagnosticsZip(
   add('health.json', {
     ok: true,
     // Exclude free-form build labels from shareable diagnostics.
-    version: /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version) ? version : 'unknown',
+    version: /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-test\.\d{1,9})?$/.test(version) ? version : 'unknown',
     generatedAt: new Date().toISOString(),
     surface: env.OPENTV_DESKTOP_APP === '1' ? 'desktop' : 'standalone',
     apiEnv,
