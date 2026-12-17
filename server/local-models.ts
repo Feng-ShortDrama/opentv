@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnManaged, stopChild } from './child-processes.ts';
+import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
 const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
@@ -166,12 +167,9 @@ const MODEL_SPECS: ModelSpec[] = [
     deletable: true,
     hfRepo: 'mlx-community/Qwen2.5-VL-7B-Instruct-4bit',
   },
+  AMPHION_LIVE_MODEL_SPEC,
 ];
-
-interface ByteSample {
-  t: number;
-  bytes: number;
-}
+interface ByteSample { t: number; bytes: number; }
 
 interface ActiveDownload {
   proc?: ChildProcess;
@@ -594,7 +592,7 @@ export async function deleteLocalModel(id: string): Promise<{ ok: boolean; error
   if (!spec || !spec.deletable) {
     return { ok: false, error: '该模型不可删除' };
   }
-  const allowedRoots = [path.resolve(OPENSKYDIVE_DIR), path.resolve(DEXTER_MODEL_DIR)];
+  const allowedRoots = [path.resolve(OPENSKYDIVE_DIR), path.resolve(DEXTER_MODEL_DIR), path.resolve(AMPHION_LIVE_MODEL_DIR)];
   const resolved = path.resolve(spec.localPath);
   const insideAllowed = allowedRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
   if (!insideAllowed) {
