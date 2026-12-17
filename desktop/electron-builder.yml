@@ -30,6 +30,7 @@ extraResources:
     filter:
       - "**/*"
       - "!THIRD_PARTY_LICENSES"
+      - "!localizations/**"
       - "!**/*.map"
     to: app-server
   - from: ../skills
@@ -64,7 +65,7 @@ mac:
   # keeps en_GB.lproj and en-GB.pak. en-US still matches macOS en.lproj.
   electronLanguages: &resourceLanguages [en-US, zh_CN, ja, ko]
   extraResources:
-    - from: build/localizations
+    - from: .stage/localizations
       filter: ["*.lproj/InfoPlist.strings"]
   # ShipIt relaunches from the installed path. Keep its executable identity
   # independent of the display name and the DMG's bundle filename.

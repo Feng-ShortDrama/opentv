@@ -13,8 +13,8 @@ module.exports = () => {
     mac: {
       extendInfo: {
         CFBundleDisplayName: brand.displayName,
-        NSMicrophoneUsageDescription: brand.displayName + ' 需要使用麦克风来接收你的语音操控指令（仅在本地识别）。',
-        NSScreenCaptureUsageDescription: brand.displayName + ' 需要读取当前画面以实现实时视觉操控与屏幕指引。',
+        NSMicrophoneUsageDescription: brand.displayName + ' uses the microphone to hear your voice commands.',
+        NSScreenCaptureUsageDescription: brand.displayName + ' captures your screen to provide real-time visual controls and on-screen guidance.',
       },
     },
     linux: { maintainer: brand.maintainer },

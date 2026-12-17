@@ -1,3 +1,4 @@
+import { stageMacLocalizations } from './mac-localizations.mjs';
 import { resourceDeliveryOrigin } from '@powerformer/prism-client/contract';
 import { testEndpointDefine } from '../../shared/test-endpoints.ts';
 import assert from 'node:assert/strict';
@@ -177,6 +178,7 @@ await mkdir('.stage/connector');
 await copyFile(vela, target);
 await chmod(target, 0o755);
 
+await stageMacLocalizations();
 await writeFile('.stage/THIRD_PARTY_LICENSES', generateLicenses(process.cwd()));
 
 const ids = await collectSymbols(['dist', '.stage', '../web/dist'], 'symbols');

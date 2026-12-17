@@ -1,3 +1,4 @@
+import { stageMacLocalizations } from './mac-localizations.mjs';
 import { BRAND, CURRENT_MAC_HELPER, LEGACY_MAC_HELPERS } from '../../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -176,6 +177,7 @@ test('desktop keeps the supported locales and excludes site metadata from the we
 });
 
 test('macOS ships both privacy descriptions in every declared localization', async t => {
+  await stageMacLocalizations();
   const { copyFiles } = require('app-builder-lib/out/fileMatcher.js');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-localizations-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -200,6 +202,7 @@ test('macOS ships both privacy descriptions in every declared localization', asy
     assert.deepEqual(entries.map(([key]) => key).sort(), keys, file);
     for (const [key, value] of entries) {
       assert.match(value, scripts[locale], file);
+      assert.ok(value.startsWith(BRAND.displayName), file);
       if (locale === 'en') assert.equal(value, extendInfo[key]);
     }
   }
