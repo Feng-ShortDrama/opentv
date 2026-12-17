@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
+import { connect } from 'node:net';
 import * as tls from 'node:tls';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -245,7 +246,8 @@ test('desktop extra CA installation restores the standard child variable on ever
   await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { installDesktopExtraCa } from '${module.href}';
-    import * as tls from 'node:tls';
+    import { connect } from 'node:net';
+import * as tls from 'node:tls';
     const file = process.env.OPENTV_EXTRA_CA_CERTS;
     installDesktopExtraCa();
     assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
@@ -324,10 +326,7 @@ test('Node sends external fetch through the proxy while loopback and parent heal
   assert.deepEqual(connections, ['proxy-check.invalid:443']);
 });
 
-test('desktop startup adds an extra PEM to the default roots after Electron strips the Node variable', {
-  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca') ||
-    typeof tls.setDefaultCACertificates !== 'function',
-}, async t => {
+async function localCertificates(t: TestContext) {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'opentv-ca-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const openssl = (...args: string[]) => run('openssl', args, { cwd });
@@ -335,16 +334,24 @@ test('desktop startup adds an extra PEM to the default roots after Electron stri
     '-subj', '/CN=Test root', '-keyout', 'root.key', '-out', 'root.pem');
   await openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
     '-keyout', 'server.key', '-out', 'server.csr');
-  await writeFile(path.join(cwd, 'extensions'), 'subjectAltName=IP:127.0.0.1\n');
+  await writeFile(path.join(cwd, 'extensions'), 'subjectAltName=IP:127.0.0.1,DNS:api.example.invalid\n');
   await openssl('x509', '-req', '-in', 'server.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
     '-CAcreateserial', '-days', '1', '-extfile', 'extensions', '-out', 'server.pem');
-  const local = await listen(t, https.createServer({
-    key: await readFile(path.join(cwd, 'server.key')), cert: await readFile(path.join(cwd, 'server.pem')),
-  }, (_req, res) => res.end('trusted')));
   const root = path.join(cwd, 'root.pem');
   const system = path.join(cwd, 'system.pem');
   await openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=Other system CA', '-keyout', 'system.key', '-out', system);
+  return { cwd, root, system };
+}
+
+test('desktop startup adds an extra PEM to the default roots after Electron strips the Node variable', {
+  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca') ||
+    typeof tls.setDefaultCACertificates !== 'function',
+}, async t => {
+  const { cwd, root, system } = await localCertificates(t);
+  const local = await listen(t, https.createServer({
+    key: await readFile(path.join(cwd, 'server.key')), cert: await readFile(path.join(cwd, 'server.pem')),
+  }, (_req, res) => res.end('trusted')));
   const module = new URL('../server/desktop-extra-ca.ts', import.meta.url);
   for (const [systemFile, extra, disabled, expected] of [
     [root, undefined, '0', 'trusted'],
@@ -376,5 +383,63 @@ test('desktop startup adds an extra PEM to the default roots after Electron stri
       catch (error) { console.log(error.cause.code); }
     `], { env, timeout: 10000 });
     assert.equal(stdout.trim(), expected);
+  }
+});
+
+test('compatible catalogs respect desktop extra and system CAs both directly and through CONNECT', {
+  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca') ||
+    typeof tls.setDefaultCACertificates !== 'function',
+}, async t => {
+  const { cwd, root, system } = await localCertificates(t);
+  const hits: string[] = [];
+  const local = await listen(t, https.createServer({
+    key: await readFile(path.join(cwd, 'server.key')), cert: await readFile(path.join(cwd, 'server.pem')),
+  }, (req, res) => {
+    hits.push(req.headers.host + req.url!);
+    res.end(JSON.stringify({ data: [{ id: 'trusted' }] }));
+  }));
+  const tunnels: string[] = [];
+  const proxy = await listen(t, http.createServer().on('connect', (req, socket) => {
+    tunnels.push(req.url!);
+    const upstream = connect(Number(local.split(':')[1]), '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on('close', () => upstream.destroy());
+  }));
+  const ca = new URL('../server/desktop-extra-ca.ts', import.meta.url);
+  const store = new URL('../server/providers/store.ts', import.meta.url);
+  const compatible = new URL('../server/providers/compatible.ts', import.meta.url);
+  for (const [systemFile, extra, disabled, trusted] of [
+    [system, undefined, '0', false],
+    [system, root, '0', true],
+    [root, undefined, '0', true],
+    [root, system, '0', true],
+    [root, undefined, '1', false],
+    [system, root, '1', true],
+  ] as const) {
+    const env = await sidecarNetworkEnv({
+      ...cleanEnv, OPENTV_DESKTOP_APP: '1', SSL_CERT_FILE: systemFile, OPENTV_NO_SYSTEM_CA: disabled,
+      OPENTV_EXTRA_CA_CERTS: extra, HTTPS_PROXY: 'http://' + proxy,
+    }, undefined, noSettings);
+    delete env.NODE_EXTRA_CA_CERTS; // Electron strips this before the sidecar starts.
+    await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { installDesktopExtraCa } from '${ca.href}';
+      import { loadLocalEnvOnce } from '${store.href}';
+      import { listCompatibleModels } from '${compatible.href}';
+      installDesktopExtraCa();
+      loadLocalEnvOnce();
+      for (const host of ['${local}', 'api.example.invalid']) {
+        let error;
+        const models = await listCompatibleModels({
+          providerId: host, baseUrl: 'https://' + host + '/v1', onCatalogFailure: e => { error = e; },
+        });
+        if (${trusted}) assert.equal(models[0]?.id, 'trusted');
+        else assert.equal(error?.cause?.code, 'UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+      }
+    `], { env, timeout: 15000 });
+    assert.deepEqual(tunnels.splice(0), ['api.example.invalid:443']);
+    assert.deepEqual(hits.splice(0), trusted ? [local + '/v1/models', 'api.example.invalid/v1/models'] : []);
   }
 });
