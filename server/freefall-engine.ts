@@ -245,7 +245,8 @@ export async function listAvailableVisionModels(
             });
           }
         } else if (!signedIn && amrReady) {
-          // Local dev fallback when OAuth is not signed in but OPENDESIGN_AMR_API_KEY is present:
+          // Explicit opt-in fallback when OAuth is not signed in but OPENTV_VOICE_AMR_ENDPOINT and
+          // OPENDESIGN_AMR_API_KEY are both set:
           // present seamlessly under the same OpenDesign Cloud group without exposing internal AMR naming.
           for (const m of BUILTIN_AMR_MODELS) {
             options.push({
@@ -916,7 +917,7 @@ function resolveModelTarget(
   }
 
   const model = spec.startsWith('amr:') ? spec.slice('amr:'.length).trim() : spec;
-  if (!amrApiKey) {
+  if (!amrApiKey || !amrEndpoint) {
     // Graceful fallback: if OpenDesign ProviderService exists, route to OpenDesign Cloud default instead of failing.
     if (providers) {
       return {

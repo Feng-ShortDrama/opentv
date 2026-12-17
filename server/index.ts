@@ -10,6 +10,7 @@ import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts'
 import { rechargeRoutes } from './recharge.ts';
 import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { voiceCompanionRoutes } from './voice-companion.ts';
+import { stopLocalModelProcesses } from './local-models.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
@@ -3926,7 +3927,7 @@ export async function createServer(
     eventsShutdown.abort();
     const closeWatcher = maintenance.drain().then(() => watcher.closeAll());
     cancelLocalH3(providers);
-    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
+    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }

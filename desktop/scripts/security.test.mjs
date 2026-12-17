@@ -239,38 +239,85 @@ test('secureWindow media options gate media and display-capture strictly to the 
     setDisplayMediaRequestHandler(fn) { this.display = fn; },
   });
   const standard = session();
+  const mainFrame = { url: origin + '/home' };
   const webContents = Object.assign(new EventEmitter(), {
-    session: session(), setWindowOpenHandler() {},
+    session: session(), mainFrame, setWindowOpenHandler() {},
   });
   const delegated = [];
+  let picked = 0;
   secureWindow({ webContents }, () => origin, standard, async () => {}, {
     onPermissionRequest(permission, callback) {
       delegated.push(permission);
       callback(true);
     },
     onDisplayMediaRequest(_req, callback) {
+      picked++;
       callback({ video: { id: 'window:1' } });
     },
   });
+  const request = (sender, permission, details) => {
+    let granted;
+    standard.request(sender, permission, ok => { granted = ok; }, details);
+    return granted;
+  };
   for (const permission of ['media', 'display-capture']) {
-    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true }), true);
-    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: false }), false);
-    assert.equal(standard.check(webContents, permission, 'https://elsewhere.invalid', { isMainFrame: true }), false);
-    assert.equal(standard.check({}, permission, origin, { isMainFrame: true }), false);
-    let granted = false;
-    standard.request(webContents, permission, ok => { granted = ok; }, { isMainFrame: true, requestingUrl: origin });
-    assert.equal(granted, true);
-    let foreignGranted = true;
-    standard.request(webContents, permission, ok => { foreignGranted = ok; }, { isMainFrame: true, requestingUrl: 'https://elsewhere.invalid' });
-    assert.equal(foreignGranted, false);
+    const mediaTypes = permission === 'media' ? ['audio'] : ['video'];
+    const mediaType = permission === 'media' ? 'audio' : 'video';
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true, mediaType }), true);
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: false, mediaType }), false);
+    assert.equal(standard.check(webContents, permission, 'https://elsewhere.invalid', { isMainFrame: true, mediaType }), false);
+    assert.equal(standard.check({}, permission, origin, { isMainFrame: true, mediaType }), false);
+    assert.equal(request(webContents, permission, { isMainFrame: true, requestingUrl: origin, mediaTypes }), true);
+    assert.equal(request(webContents, permission,
+      { isMainFrame: true, requestingUrl: 'https://elsewhere.invalid', mediaTypes }), false);
+    assert.equal(request(webContents, permission, { isMainFrame: false, requestingUrl: origin, mediaTypes }), false);
+    assert.equal(request({}, permission, { isMainFrame: true, requestingUrl: origin, mediaTypes }), false);
   }
   assert.deepEqual(delegated, ['media', 'display-capture']);
-  let allowedDisplay = null;
-  standard.display({ frame: { url: origin } }, res => { allowedDisplay = res; });
-  assert.deepEqual(allowedDisplay, { video: { id: 'window:1' } });
-  let deniedDisplay = null;
-  standard.display({ frame: { url: 'https://elsewhere.invalid' } }, res => { deniedDisplay = res; });
-  assert.deepEqual(deniedDisplay, {});
+  // The microphone grant never extends to the camera.
+  assert.equal(standard.check(webContents, 'media', origin, { isMainFrame: true, mediaType: 'video' }), false);
+  for (const mediaTypes of [['video'], ['audio', 'video'], [], undefined]) {
+    assert.equal(request(webContents, 'media', { isMainFrame: true, requestingUrl: origin, mediaTypes }), false);
+  }
+  assert.deepEqual(delegated, ['media', 'display-capture']);
+
+  const display = frame => {
+    let result = null;
+    standard.display({ frame }, res => { result = res; });
+    return result;
+  };
+  assert.deepEqual(display(mainFrame), { video: { id: 'window:1' } });
+  // Foreign origins, same-origin subframes or other windows, and requests
+  // without a frame never reach the source picker.
+  assert.deepEqual(display({ url: 'https://elsewhere.invalid' }), {});
+  assert.deepEqual(display({ url: origin + '/home' }), {});
+  assert.deepEqual(display(null), {});
+  assert.deepEqual(display(undefined), {});
+  mainFrame.url = 'https://elsewhere.invalid/';
+  assert.deepEqual(display(mainFrame), {});
+  assert.equal(picked, 1);
+});
+
+test('without media options the window keeps denying media and display capture', () => {
+  const origin = 'http://127.0.0.1:45678';
+  const standard = {
+    setPermissionRequestHandler(fn) { this.request = fn; },
+    setPermissionCheckHandler(fn) { this.check = fn; },
+    setDevicePermissionHandler(fn) { this.device = fn; },
+    setDisplayMediaRequestHandler(fn) { this.display = fn; },
+  };
+  const webContents = Object.assign(new EventEmitter(), {
+    session: standard, mainFrame: { url: origin }, setWindowOpenHandler() {},
+  });
+  secureWindow({ webContents }, () => origin, standard, async () => {});
+  assert.equal(standard.display, undefined);
+  for (const permission of ['media', 'display-capture']) {
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true, mediaType: 'audio' }), false);
+    let granted = true;
+    standard.request(webContents, permission, ok => { granted = ok; },
+      { isMainFrame: true, requestingUrl: origin, mediaTypes: ['audio'] });
+    assert.equal(granted, false);
+  }
 });
 
 test('a locked keychain never echoes input or native exceptions to the child', async () => {

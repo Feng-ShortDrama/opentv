@@ -563,8 +563,8 @@ export function OpenSkydiveSettingsSection() {
                   <>
                     {' '}
                     {isZh
-                      ? '（首次启动将自动在 ~/.config/deskdive/mlx-vlm/.venv 初始化本机 Python + mlx-vlm 环境，需 Apple Silicon Mac 与 Python 3）'
-                      : '(First start auto-provisions ~/.config/deskdive/mlx-vlm/.venv with mlx-vlm; requires Apple Silicon Mac + Python 3.)'}
+                      ? '（首次启动将自动在 ~/.opentv/openskydive/mlx-vlm/.venv 初始化本机 Python + mlx-vlm 环境，需 Apple Silicon Mac 与 Python 3）'
+                      : '(First start auto-provisions ~/.opentv/openskydive/mlx-vlm/.venv with mlx-vlm; requires Apple Silicon Mac + Python 3.)'}
                   </>
                 )}
               </div>

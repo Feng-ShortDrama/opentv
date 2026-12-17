@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { Hono } from 'hono';
+import { runCommand as execFileAsync } from './child-processes.ts';
+import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import type { ProviderService } from './providers/store.ts';
 import {
   createFreefallCommandStream,
@@ -23,8 +21,6 @@ import {
   stopLocalVlmServer,
 } from './local-models.ts';
 
-const execFileAsync = promisify(execFile);
-
 const STREAMING_ASR_URL = process.env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082';
 const SENSEVOICE_URL = process.env.OPENTV_VOICE_SENSEVOICE_URL || 'http://127.0.0.1:8081/v1/audio/transcriptions';
 const WHISPER_URL = process.env.OPENTV_VOICE_WHISPER_URL || 'http://127.0.0.1:8080/v1/audio/transcriptions';
@@ -33,8 +29,7 @@ const LIVEKIT_EOU_URL = process.env.OPENTV_VOICE_LIVEKIT_EOU_URL || 'http://127.
 const LOCAL_MLX_URL = process.env.OPENTV_VOICE_LOCAL_MLX_URL || 'http://127.0.0.1:8083/v1/chat/completions';
 const LOCAL_MLX_MODEL =
   process.env.OPENTV_VOICE_LOCAL_MLX_MODEL ||
-  path.join(os.homedir(), '.config', 'deskdive', 'mlx-router', 'qwen2.5-3b-4bit');
-const AMR_ENDPOINT = process.env.OPENTV_VOICE_AMR_ENDPOINT || 'https://vela-link.powerformer.net/v1/chat/completions';
+  path.join(resolveOpenSkydiveHome(), 'mlx-router', 'qwen2.5-3b-4bit');
 const AMR_MODEL = process.env.OPENTV_VOICE_AMR_MODEL || 'deepseek-v4.1-flash';
 const AMR_VISION_MODEL = process.env.OPENTV_VOICE_VISION_MODEL || 'deepseek-v4-flash-vision-exp';
 
@@ -125,27 +120,29 @@ interface TurnPlanResponse {
   source: 'emergency-stop' | 'fast-rule' | 'livekit-eou' | 'local-mlx' | 'llm' | 'fallback';
 }
 
-function resolveAmrKey(): string | null {
-  if (process.env.OPENDESIGN_AMR_API_KEY?.trim()) {
-    return process.env.OPENDESIGN_AMR_API_KEY.trim();
-  }
-  const envFile = path.join(os.homedir(), '.config', 'deskdive', 'env');
-  if (existsSync(envFile)) {
-    try {
-      const content = readFileSync(envFile, 'utf8');
-      for (const line of content.split('\n')) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('OPENDESIGN_AMR_API_KEY=')) {
-          const value = trimmed.slice('OPENDESIGN_AMR_API_KEY='.length).trim();
-          if (value) return value;
-        }
-      }
-    } catch {
-      // Ignore unreadable local env file.
-    }
-  }
-  return null;
+export interface VoiceAmrConfig {
+  endpoint: string;
+  apiKey: string;
 }
+
+// The direct OpenAI-compatible planner is opt-in: it is used only when both the
+// endpoint and the key are set explicitly. There is no built-in endpoint and no
+// key file; without them, vision falls back to ProviderService and text planning
+// is reported as unavailable.
+export function resolveVoiceAmrConfig(env: NodeJS.ProcessEnv = process.env): VoiceAmrConfig | null {
+  const endpoint = env.OPENTV_VOICE_AMR_ENDPOINT?.trim();
+  const apiKey = env.OPENDESIGN_AMR_API_KEY?.trim();
+  if (!endpoint || !apiKey) return null;
+  try {
+    const url = new URL(endpoint);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null;
+  } catch {
+    return null;
+  }
+  return { endpoint, apiKey };
+}
+
+const AMR_NOT_CONFIGURED = '未配置云端规划服务（需设置 OPENTV_VOICE_AMR_ENDPOINT 与 OPENDESIGN_AMR_API_KEY）';
 
 function cleanWhisperText(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
@@ -667,19 +664,19 @@ function createVisionPlanNdjsonStream(input: {
       const emit = (obj: Record<string, unknown>) => {
         controller.enqueue(encoder.encode(`${JSON.stringify({ ...obj, elapsedMs: Math.round(performance.now() - t0) })}\n`));
       };
-      const apiKey = resolveAmrKey();
-      if (!apiKey) {
-        emit({ type: 'meta', observation: '未配置 AMR API Key', reply: '未配置视觉规划 Key' });
+      const amr = resolveVoiceAmrConfig();
+      if (!amr) {
+        emit({ type: 'meta', observation: AMR_NOT_CONFIGURED, reply: '未配置视觉规划服务' });
         emit({ type: 'done', done: true });
         controller.close();
         return;
       }
 
       try {
-        const upstream = await fetch(AMR_ENDPOINT, {
+        const upstream = await fetch(amr.endpoint, {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${apiKey}`,
+            Authorization: `Bearer ${amr.apiKey}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
@@ -775,11 +772,11 @@ async function planVisionDexterSteps(input: {
   previousSteps?: string[];
 }): Promise<{ observation: string; reply: string; steps: VisionDexterStep[]; done: boolean; latencyMs: number }> {
   const t0 = performance.now();
-  const apiKey = resolveAmrKey();
-  if (!apiKey) {
+  const amr = resolveVoiceAmrConfig();
+  if (!amr) {
     return {
-      observation: '未配置 AMR API Key',
-      reply: '未配置视觉规划 Key',
+      observation: AMR_NOT_CONFIGURED,
+      reply: '未配置视觉规划服务',
       steps: [],
       done: true,
       latencyMs: 0,
@@ -814,10 +811,10 @@ async function planVisionDexterSteps(input: {
       ? `\n当前为第 ${(input.round ?? 1)} 轮复查。前面已执行：${input.previousSteps.join(' -> ')}。请根据当前最新截图判断是否已完成目标（done=true）或输出下一步动作。`
       : '';
 
-  const response = await fetch(AMR_ENDPOINT, {
+  const response = await fetch(amr.endpoint, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${amr.apiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -1006,13 +1003,13 @@ async function planTurnWithCloudRouter(input: {
   context: TurnContext;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
 }): Promise<Omit<TurnPlanResponse, 'latencyMs'>> {
-  const apiKey = resolveAmrKey();
-  if (!apiKey) {
+  const amr = resolveVoiceAmrConfig();
+  if (!amr) {
     return {
       turnComplete: true,
       waiting: false,
       consumed: input.transcript,
-      reply: '未配置 AMR API Key，已按纯文本记录。',
+      reply: '未配置云端规划服务，已按纯文本记录。',
       actions: [],
       source: 'fallback',
     };
@@ -1031,10 +1028,10 @@ async function planTurnWithCloudRouter(input: {
     },
   ];
 
-  const response = await fetch(AMR_ENDPOINT, {
+  const response = await fetch(amr.endpoint, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${amr.apiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -1104,7 +1101,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
     const locale = c.req.query('locale');
     const localMlxReady = await isLocalMlxAvailable();
-    const amrReady = Boolean(resolveAmrKey());
+    const amrReady = Boolean(resolveVoiceAmrConfig());
     const visionModels = await listAvailableVisionModels(amrReady, providers, locale);
     const defaultVisionModel = pickDefaultVisionModelSpec(visionModels);
     const wsUrl = STREAMING_ASR_URL.replace(/^http/, 'ws');
@@ -1154,6 +1151,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     } catch {
       dexterReady = false;
     }
+    const amrConfig = resolveVoiceAmrConfig();
     const stream = createFreefallCommandStream({
       transcript,
       jpegBase64,
@@ -1165,8 +1163,8 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       round: typeof body.round === 'number' ? body.round : 1,
       previousSteps: Array.isArray(body.previousSteps) ? body.previousSteps : [],
       dexterReady,
-      amrEndpoint: AMR_ENDPOINT,
-      amrApiKey: resolveAmrKey(),
+      amrEndpoint: amrConfig?.endpoint ?? '',
+      amrApiKey: amrConfig?.apiKey ?? null,
       providers,
       locale: typeof body.locale === 'string' ? body.locale : undefined,
       signal: c.req.raw.signal,
@@ -1753,8 +1751,8 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
 
     // General LLM recovery decision for unexpected runtime errors.
-    const apiKey = resolveAmrKey();
-    if (!apiKey) {
+    const amr = resolveVoiceAmrConfig();
+    if (!amr) {
       return c.json({
         canAutoHeal: false,
         reply: `监测到报错：${errorMessage.slice(0, 50)}`,
@@ -1764,10 +1762,10 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
 
     try {
-      const response = await fetch(AMR_ENDPOINT, {
+      const response = await fetch(amr.endpoint, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${amr.apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
