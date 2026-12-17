@@ -5,6 +5,7 @@ export type { Locale } from './locale';
 export type TranslationDict = typeof zh;
 
 const ja = { ...en, app: { ...en.app,
+  mediaPreview: { original: 'オリジナルをプレビュー', add: 'キャンバスに追加', saved: '保存しました', failed: 'ファイルを保存できませんでした。もう一度お試しください。' },
   cloudBalanceLabel: 'クラウド残高', apiBalanceLabel: 'API 残高',
   home: 'ホーム', projects: 'プロジェクト', assets: '素材', plugins: 'プラグイン',
   community: 'コミュニティ', academy: 'アカデミー', featured: 'おすすめ', challenge: 'クリエイターチャレンジ',
@@ -13,6 +14,7 @@ const ja = { ...en, app: { ...en.app,
   darkMode: 'ダークモード', lightMode: 'ライトモード', newProject: '新規プロジェクト', projectSwitcher: 'プロジェクトを切り替える',
 } };
 const ko = { ...en, app: { ...en.app,
+  mediaPreview: { original: '원본 미리보기', add: '캔버스에 추가', saved: '저장됨', failed: '파일을 저장하지 못했습니다. 다시 시도해 주세요.' },
   cloudBalanceLabel: '클라우드 잔액', apiBalanceLabel: 'API 잔액',
   home: '홈', projects: '프로젝트', assets: '에셋', plugins: '플러그인',
   community: '커뮤니티', academy: '아카데미', featured: '추천', challenge: '크리에이터 챌린지',

@@ -3171,10 +3171,10 @@
   },
   "web/src/components/drawers/AssetLibraryDrawer.tsx": {
     "od/no-cjk-literal": {
-      "count": 42
+      "count": 41
     },
     "od/no-locale-branch": {
-      "count": 33
+      "count": 32
     },
     "od/no-raw-fetch": {
       "count": 1

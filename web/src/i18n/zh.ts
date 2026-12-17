@@ -58,6 +58,7 @@ export const zh = {
     undoFailed: '未能恢复节点，请刷新画布后重试。',
   },
   app: {
+    mediaPreview: { original: '查看原文件', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: 'OpenDesign TV',
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',

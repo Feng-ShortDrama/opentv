@@ -5,7 +5,7 @@ import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { isUiUrl, secureWindow } from './window-security.ts';
+import { mainFrameGuard, secureWindow } from './window-security.ts';
 import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
@@ -485,11 +485,7 @@ function checkForUpdates() {
 }
 
 function registerIpc(): void {
-  const fromMain = ({ sender, senderFrame: frame }: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => {
-    const win = mainWindow;
-    return win && !win.isDestroyed() && sidecarAppUrl && sender === win.webContents && frame &&
-      frame === win.webContents.mainFrame && isUiUrl(frame.url, sidecarAppUrl) ? win : undefined;
-  };
+  const { fromMain, recheck } = mainFrameGuard(() => mainWindow, () => sidecarAppUrl);
   function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
     ipcMain.handle(channel, (event, ...args: Args) => {
       const win = fromMain(event);
@@ -497,11 +493,13 @@ function registerIpc(): void {
     });
   }
 
+  handle('opentv:save-media', (win, source: unknown, title: unknown) => {
+    const trusted = recheck(win);
+    return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, trusted)).catch(() => false);
+  });
+
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
-    const frame = win.webContents.mainFrame;
-    // Recheck after asynchronous scans and the native confirmation dialog.
-    const trusted = () => win === mainWindow && !win.isDestroyed() &&
-      frame === win.webContents.mainFrame && isUiUrl(frame.url, sidecarAppUrl);
+    const trusted = recheck(win);
     if (command === 'scan') return inventory.scan();
     if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
     if (command === 'reveal') {

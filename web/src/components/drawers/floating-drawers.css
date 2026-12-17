@@ -568,6 +568,53 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.otv-asset-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-surface-2);
+  overflow: hidden;
+  cursor: grab;
+  transition: background 120ms ease;
+}
+
+.otv-asset-tile .otv-asset-tile-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+.otv-asset-add {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+}
+
+.otv-asset-tile:hover {
+  background: var(--otv-hover);
+}
+
+.otv-asset-thumb {
+  height: 92px;
+  background: var(--otv-inset);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+}
+
+.otv-asset-thumb img,
+.otv-asset-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .otv-asset-footer {
   padding: var(--od-space-6) var(--od-space-8);
   display: flex;

@@ -2,12 +2,16 @@ import { useAppStore } from '@/store/useAppStore';
 import React, { useEffect, useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
+import { isExternalAssetUrl, localAssetLocation } from '@shared/asset-urls';
+import { getHost, mediaSave } from '@/host';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useI18n } from '@/store/useI18n';
 import type { MediaPreviewPayload } from '@/utils/nodeVisuals';
 
 export const MediaLightbox: React.FC = () => {
   const t = useI18n();
+  const [saving, setSaving] = useState(false);
   const [payload, setPayload] = useState<MediaPreviewPayload | null>(null);
 
   useEffect(() => {
@@ -37,6 +41,25 @@ export const MediaLightbox: React.FC = () => {
 
   if (!payload) return null;
 
+  const host = getHost();
+  const nativeSave = host.available(mediaSave) && !isExternalAssetUrl(payload.url);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const result = await host.invoke<string | null | false>(mediaSave, 'save', {
+        source: payload.url, title: payload.title ?? '',
+      });
+      const { pushToast } = useAppStore.getState();
+      if (result.ok && result.data === null) return;
+      if (result.ok && result.data) pushToast(`${t.app.mediaPreview.saved} · ${result.data}`, 'success');
+      else pushToast(t.app.mediaPreview.failed, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const original = nativeSave ? localAssetLocation({ relativePath: payload.url }).relativePath : '';
+  const format = original.match(/\.([a-z0-9]{2,5})$/i)?.[1].toUpperCase() ?? (payload.kind === 'video' ? 'MP4' : 'PNG');
+
   return (
     <div
       className="otv-lightbox-backdrop"
@@ -58,15 +81,22 @@ export const MediaLightbox: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-6)', flexShrink: 0 }}>
-            <a
-              className="otv-btn"
-              href={payload.url}
-              download={payload.title ? `${payload.title}.${payload.kind === 'video' ? 'mp4' : 'png'}` : undefined}
-              style={{ height: 30 }}
-            >
-              <RiDownload2Line size={13} />
-              <span>{payload.kind === 'video' ? 'MP4' : 'PNG'}</span>
-            </a>
+            {nativeSave ? (
+              <Button type="button" variant="secondary" size="sm" loading={saving} disabled={saving}
+                onClick={save} icon={<RiDownload2Line size={13} aria-hidden="true" />}>
+                {format}
+              </Button>
+            ) : (
+              <a
+                className="otv-btn"
+                href={payload.url}
+                download={payload.title ? `${payload.title}.${format.toLowerCase()}` : undefined}
+                style={{ height: 30 }}
+              >
+                <RiDownload2Line size={13} />
+                <span>{format}</span>
+              </a>
+            )}
             <IconButton
               type="button"
               variant="ghost"

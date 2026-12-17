@@ -31,6 +31,7 @@ export interface OpenTVDesktopBridge {
   readonly platform: DesktopPlatform;
   readonly insetLeft: number;
   storage: StorageAction;
+  saveMedia: (source: string, title: string) => Promise<string | null | false>;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
   checkForUpdates: () => Promise<void>;
@@ -102,6 +103,7 @@ const bridge: OpenTVDesktopBridge = {
   platform,
   insetLeft: platform === 'darwin' ? 76 : 0,
   storage: (command, group) => ipcRenderer.invoke('opentv:storage', command, group),
+  saveMedia: (source, title) => ipcRenderer.invoke('opentv:save-media', source, title),
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
   exportDiagnostics: client => ipcRenderer.invoke('opentv:export-diagnostics', client),

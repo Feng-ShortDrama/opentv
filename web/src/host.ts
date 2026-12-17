@@ -35,6 +35,7 @@ interface Preload {
   insetLeft?: number;
   storage?: StorageAction;
   selectFolder?: SelectFolder;
+  saveMedia?: (source: string, title: string) => Promise<string | null | false>;
   getAppInfo?: () => Promise<unknown>;
   openLogsDir?: () => Promise<void>;
   exportDiagnostics?: (client?: unknown) => Promise<void>;
@@ -67,6 +68,7 @@ interface HostWindow {
 }
 
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.
+export const mediaSave = 'opentv.mediaSave@1';
 export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
 export const nativeLocale = 'opentv.locale@1';
@@ -136,6 +138,14 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   const { getAppInfo, setLocale, setTheme, openExternal, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
+  const saveMedia = desktop?.saveMedia;
+  if (saveMedia) providers.push({
+    id: mediaSave,
+    methods: {
+      save: async ({ source, title }) => typeof source === 'string' && typeof title === 'string'
+        ? hostOk(await saveMedia(source, title)) : invalid,
+    },
+  });
   const switchEnvironment = desktop?.switchApiEnvironment;
   if (switchEnvironment) {
     providers.push({
