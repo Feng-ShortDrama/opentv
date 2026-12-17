@@ -322,12 +322,12 @@ export function detectClientSurface(): ClientSurface {
   return getHost().surface;
 }
 
-export function isBrowserDntEnabled(): boolean {
+export function isBrowserDntEnabled(includeAutomation = true): boolean {
   if (mounted || typeof navigator === 'undefined') return false;
   try {
-    const config = navigator.webdriver ? runtimeConfig ?? readTrackingRuntimeConfigFromDocument() : null;
+    const automated = includeAutomation && navigator.webdriver;
     return (
-      (navigator.webdriver && config?.tracert?.environment !== 'test') ||
+      (automated && (runtimeConfig ?? readTrackingRuntimeConfigFromDocument())?.tracert?.environment !== 'test') ||
       navigator.doNotTrack === '1' ||
       (window as { doNotTrack?: string }).doNotTrack === '1' ||
       (navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true
@@ -618,7 +618,8 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
-  const dntBlocked = isBrowserDntEnabled();
+  // Automation blocks collection but is not a consent withdrawal. Preserve pending test attribution.
+  const dntBlocked = isBrowserDntEnabled(false);
   if (consentEnabled !== true || dntBlocked) {
     bootQueue = [];
     lastIdentifiedUserId = null;
@@ -648,7 +649,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 export function syncTrackingConsent(enabled: boolean): void {
   if (mounted || !loadTracking) return;
   consentEnabled = Boolean(enabled);
-  if (consentEnabled !== true || isBrowserDntEnabled()) {
+  if (consentEnabled !== true || isBrowserDntEnabled(false)) {
     bootQueue = [];
     lastIdentifiedUserId = null;
     clearStoredUtmAttribution();

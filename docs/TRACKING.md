@@ -60,7 +60,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 3. **测试、CI 与本地开发静默隔离**：
    - 检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、Playwright 的 `TEST_WORKER_INDEX`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。
    - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在上报环境不为 `test` 时自动静默（`lockReason: 'dev_mode'`），前端额外拦截 `import.meta.env.DEV && environment === 'prod'`；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
-   - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。浏览器识别到 `navigator.webdriver=true` 且尚未确认上报环境为 `test` 时，按 DNT 处理，禁用 SDK 并随 API 请求发送 `X-OpenTV-DNT: 1`，登录终态等关联事件同步停报。
+   - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。浏览器识别到 `navigator.webdriver=true` 且尚未确认上报环境为 `test` 时，按 DNT 处理，禁用 SDK 并随 API 请求发送 `X-OpenTV-DNT: 1`，登录终态等关联事件同步停报。自动化标志本身不清除已存归因，仍按用户授权、DNT 和 GPC 决定是否清除。
    - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
 4. **字段脱敏与自由命名白名单红线**：
    - 前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：

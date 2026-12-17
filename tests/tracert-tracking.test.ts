@@ -1915,9 +1915,9 @@ exec sleep 30`);
         };
         globalThis.document = {
           referrer: '',
-          getElementById: (id) =>
-            id === 'opentv-tracking-config' ? { textContent: JSON.stringify(runtimeCfg) } : null,
+          getElementById: id => ${automatedProd} && id === 'opentv-tracking-config' ? { textContent: JSON.stringify(runtimeCfg) } : null,
         };
+        globalThis.fetch = async () => Response.json(runtimeCfg);
         Object.defineProperty(globalThis, 'navigator', {
           value: { doNotTrack: null, globalPrivacyControl: false, webdriver: true },
           configurable: true,
