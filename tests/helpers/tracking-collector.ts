@@ -125,3 +125,19 @@ export async function waitForCondition(
   }
   assert.ok(predicate(), `Condition not met within ${timeoutMs}ms`);
 }
+
+export function assertTurnMetrics(all: MockCollectorHandle['events']) {
+  const streamed = all.find(e => e.identity?.session_id === 'trace-first')?.properties;
+  assert.ok(Number.isInteger(streamed?.ttft_ms) && Number(streamed?.ttft_ms) >= 0 &&
+    Number(streamed?.ttft_ms) <= Number(streamed?.duration_ms));
+  assert.ok(all.filter(e => e.properties !== streamed).every(e => !('ttft_ms' in (e.properties ?? {}))));
+  for (const event of all) {
+    assert.equal(typeof event.properties?.turn_id, 'string');
+    assert.equal(typeof event.properties?.tool_call_count, 'number');
+    assert.equal(typeof event.properties?.attachment_count, 'number');
+    assert.equal(typeof event.properties?.is_work_modified, 'boolean');
+    assert.equal(typeof event.properties?.had_choice_card, 'boolean');
+    assert.equal(typeof event.properties?.had_approval_card, 'boolean');
+    assert.ok(Number(event.properties?.duration_ms) >= 0);
+  }
+}

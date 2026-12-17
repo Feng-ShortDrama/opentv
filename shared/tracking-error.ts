@@ -1,4 +1,7 @@
+import { trackingPolicy } from './content-policy.ts';
+
 export function structuredTrackingError(error: unknown): string | undefined {
+  if (typeof error === 'string') return trackingPolicy(error);
   if (error instanceof Error && error.name === 'NodeValidationError') {
     return 'validation';
   }
@@ -30,6 +33,8 @@ export function structuredTrackingError(error: unknown): string | undefined {
       return 'server_error';
     }
     if (errCode === 'rate_limited' || status === 429) return 'rate_limit';
+    const policy = trackingPolicy(error);
+    if (policy) return policy;
     if (status === 403) return 'tier_limit_exceeded';
   }
   return undefined;

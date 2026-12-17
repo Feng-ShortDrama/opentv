@@ -2,6 +2,7 @@ import type { TrackingBillingRoute, TrackingCaller, TrackingRunScope } from '../
 import type { RequestTrackingContext } from './tracking.ts';
 
 export interface TurnFinished {
+  ttftMs?: number;
   executionTurnId?: string;
   workId?: string;
   chatId?: string;
