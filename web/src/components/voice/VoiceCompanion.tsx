@@ -20,7 +20,8 @@ import {
   subscribeOpenSkydivePrefs,
   writeOpenSkydivePrefs,
 } from './openSkydivePrefs';
-import './voice-companion.css';
+import { LazyStyle } from '../common/LazyStyle';
+import voiceCss from '@/components/voice/voiceStyles';
 
 interface VoiceAction {
   type:
@@ -3051,6 +3052,7 @@ export function VoiceCompanion() {
 
   return (
     <>
+      {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
       <FreefallOverlay
         annotations={guideAnnotations}
         answer={guideAnswer}

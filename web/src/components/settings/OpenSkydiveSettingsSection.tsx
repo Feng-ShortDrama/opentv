@@ -11,6 +11,8 @@ import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
 import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
 import { useAppStore } from '../../store/useAppStore';
+import { LazyStyle } from '../common/LazyStyle';
+import voiceCss from '@/components/voice/voiceStyles';
 import {
   readOpenSkydivePrefs,
   subscribeOpenSkydivePrefs,
@@ -346,6 +348,7 @@ export function OpenSkydiveSettingsSection() {
 
   return (
     <div className="otv-sc-page">
+      {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
       <div className="otv-sc-page-inner">
         <div className="otv-sc-page-header">
           <div className="otv-sk-set-head">
