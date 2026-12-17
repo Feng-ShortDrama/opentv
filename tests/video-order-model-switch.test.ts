@@ -187,6 +187,32 @@ test('OPEND-7565 model switch: a confirmed new order without a receipt still sup
   assert.equal(film.data.takeHistory?.length, 2);
 });
 
+test('OPEND-7565 model switch: a node keeps running normally after a confirmed order without a receipt', { timeout: 120_000 }, async (t) => {
+  const { studio, project, canvas, oldOrder, setFilm, accepted, setOriginal } =
+    await switchedModelFixture(t, 'Runs after BYOK confirm');
+  await setFilm({ model: 'opendesign:magi-2' });
+  withoutReceipts(studio);
+  await studio.executor.runNode(project.id, canvas.id, 'film', { confirmedVideoOrderId: oldOrder.id });
+  assert.equal(accepted().length, 2);
+
+  // An ordinary rerun and a workflow run generate again without a reorder confirmation.
+  assert.equal((await studio.executor.runNode(project.id, canvas.id, 'film')).job.status, 'completed');
+  assert.equal(accepted().length, 3);
+  const current = await studio.store.getCanvas(project.id, canvas.id);
+  await studio.executor.runWorkflow(project.id, canvas.id, { all: true, expectedRevision: current.revision });
+  assert.equal(accepted().length, 4);
+
+  // The original order is recovered later: runs still work and its confirmation stays spent.
+  setOriginal('succeeded');
+  const late = await studio.app.request(`/api/projects/${project.id}/video-orders/${oldOrder.id}/recover`, { method: 'POST' });
+  assert.equal(((await late.json()) as { status: string }).status, 'saved');
+  assert.equal((await studio.executor.runNode(project.id, canvas.id, 'film')).job.status, 'completed');
+  assert.equal(accepted().length, 5);
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, 'film', { confirmedVideoOrderId: oldOrder.id }),
+    /Video order changed/);
+  assert.equal(accepted().length, 5);
+});
+
 test('OPEND-7565 model switch: confirming one new order submits one task even with a batch count', { timeout: 90_000 }, async (t) => {
   const { studio, project, canvas, oldOrder, orders, setFilm, accepted } = await switchedModelFixture(t, 'Batch confirm');
   await setFilm({ model: 'opendesign:magi-2', batchCount: 3 });

@@ -68,11 +68,11 @@ function seed(store: { setState: (s: object) => void; getState: () => Record<str
     saveActiveCanvas: async () => {}, refreshProjects: async () => {}, refreshProjectAssets: async () => {},
     modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [],
     accountStatus: { mode: 'opendesign', signedIn: true, connectorInstalled: true, accountScope: 'acct' },
-    models: [{
+    models: ['magi-2', 'seedance-2-5-flash'].map(id => ({
       ...(store.getState().models as object[])[0],
-      id: 'opendesign:magi-2', displayName: 'Magi 2', providerId: 'opendesign-account', providerKind: 'opendesign-account',
+      id: 'opendesign:' + id, displayName: id, providerId: 'opendesign-account', providerKind: 'opendesign-account',
       modality: 'video', available: true, supportedModes: ['text-to-video'],
-    }],
+    })),
   });
 }
 
@@ -118,4 +118,26 @@ test('confirming one new order validates the node before asking, and a plain run
   await store.getState().runNode('film', undefined, 'job-old');
   assert.equal(runs.length, 2, 'no order after the original settled');
   assert.ok(calls.some(call => call.startsWith('toast:')), calls.join('\n'));
+});
+
+test('a superseded original order no longer gates ordinary runs on the canvas', async (t) => {
+  const { store, api } = await loadUi(t);
+  const calls: string[] = [];
+  const runs: unknown[][] = [];
+  const recovered: string[] = [];
+  api.runNode = async (...args: unknown[]) => { runs.push(args); throw new Error('stop'); };
+  for (const [model, status] of [['opendesign:magi-2', 'pending'], ['opendesign:seedance-2-5-flash', 'pending'],
+    ['opendesign:magi-2', 'saved']] as const) {
+    seed(store, film(model), calls);
+    const [current] = store.getState().projects as ProjectMetadata[];
+    store.setState({
+      projects: [{ ...current, videoOrders: [order({ status, supersededBy: 'job-byok' })] }],
+      recoverVideoOrder: async (id: string) => { recovered.push(id); },
+    });
+    await store.getState().runNode('film');
+  }
+  assert.deepEqual(recovered, [], 'no recover-only shortcut for a superseded order');
+  assert.ok(!calls.some(call => call.startsWith('confirm:')), calls.join('\n'));
+  assert.equal(runs.length, 3);
+  assert.ok(runs.every(args => args[8] === undefined), 'no confirmation for the superseded order');
 });
