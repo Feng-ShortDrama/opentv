@@ -3,7 +3,7 @@ import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { enStageActors, enStageRecording } from './stage3d.ts';
-import { openskydiveEn } from './openskydive.ts';
+import { openskydiveEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
@@ -58,10 +58,7 @@ export const en = {
   app: {
     mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: BRAND.displayName,
-    retryVoice: 'Retry loading OpenSkydive',
-    voiceLoadFailed: 'OpenSkydive could not load. Try again.',
-    expandVoice: 'Expand OpenSkydive',
-    voiceOrbTip: 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak',
+    ...voiceLauncherEn,
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',
     adaptDrama: 'Drama Adapt',

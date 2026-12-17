@@ -253,3 +253,17 @@ export const openskydiveKo = {
   modelsDescQwenVl: '완전 오프라인 로컬 비전 모델(Apple Silicon MLX). 클라우드 계정 있으면 생략 가능.',
   modelsDescDexter: '비-DOM 화면용 픽셀 정밀 포인터 보정(Apple Silicon MLX). 선택 사항.',
 } as const;
+
+export const voiceLauncherEn = {
+  retryVoice: 'Retry loading OpenSkydive',
+  voiceLoadFailed: 'OpenSkydive could not load. Try again.',
+  expandVoice: 'Expand OpenSkydive',
+  voiceOrbTip: 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak',
+};
+
+export const voiceLauncherZh = {
+  retryVoice: '重新加载 OpenSkydive',
+  voiceLoadFailed: 'OpenSkydive 加载失败，请重试。',
+  expandVoice: '展开 OpenSkydive',
+  voiceOrbTip: '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话',
+};

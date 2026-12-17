@@ -262,7 +262,7 @@ const recovery = desktopRecovery({
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
-    if (mainWindow) void reportHome(mainWindow).catch(() => {});
+    if (mainWindow) void reportHome(mainWindow).catch(() => { /* fail-open: timing must not interrupt window recovery */ });
     void drainActivations();
   },
 });
