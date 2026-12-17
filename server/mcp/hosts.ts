@@ -840,7 +840,7 @@ async function setupMcpHostUnlocked(
     changes.unshift(await change(launcherPath, launcher),
       ...await stageManagedSkills(plan, { home, repoRoot, host, appVersion }));
     changes.push({ file: statePath, before: stateBytes, after: jsonText(nextState) });
-    await tx.apply(changes, plan);
+    await tx.apply(changes);
   }
   return {
     ok: true, host, adapter: isSupportedMcpHost(host) ? host : 'generic', transport: transportMode, dryRun,
@@ -955,6 +955,7 @@ async function inspectManagedSkillsInDir(options: {
     const targetDir = path.join(options.skillsDirectory, skillName);
     const marker = await inspectSkillTarget(targetDir);
     if (marker === 'conflict') continue;
+    if (marker === 'unavailable') { upToDate = false; continue; }
     if (marker === 'missing' || !existsSync(path.join(targetDir, 'SKILL.md'))) {
       if (marker === 'missing' || marker?.managedBy === OPENTV_INSTALLER_OWNER) upToDate = false;
       continue;
@@ -1858,7 +1859,7 @@ async function syncSkillsNonDestructive(options: {
     }
   }
   if (toCopy.length > 0) {
-    await new InstallTransaction(options.home).apply(await stageManagedSkills(toCopy, options), toCopy);
+    await new InstallTransaction(options.home).apply(await stageManagedSkills(toCopy, options));
     for (const item of toCopy) options.updatedSkills.add(item.skillName);
   }
 }

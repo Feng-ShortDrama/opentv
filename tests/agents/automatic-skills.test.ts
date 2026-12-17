@@ -150,3 +150,52 @@ test('a non-object installation marker cannot turn user files into an install de
   assert.deepEqual(result.skippedSkills, ['opentv-director']);
   assert.equal(await readFile(path.join(dir, 'SKILL.md'), 'utf8'), 'mine');
 });
+
+test('startup recovers a pending first install without excluding the newly created skill forever', async t => {
+  const { options, agents, other } = await fixture(t);
+  const { InstallTransaction } = await import('../../server/mcp/install-transaction.ts');
+  const empty = path.join(agents, 'opentv-director');
+  await mkdir(empty);
+  const rename = fs.rename;
+  const fail = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === path.join(options.home, 'install-state.json')) throw new Error('Interrupted before saving the final state');
+    await rename(from, to);
+  });
+  const interrupt = t.mock.method(InstallTransaction.prototype, 'rollback', async () => {
+    throw new Error('Process stopped before rollback');
+  });
+  assert.deepEqual((await bootstrapDetectedMcpHosts(options)).failedHosts, ['codex']);
+  fail.mock.restore();
+  interrupt.mock.restore();
+  assert.ok(existsSync(other));
+  const restarted = await bootstrapDetectedMcpHosts(options);
+  assert.deepEqual(restarted.connectedHosts, ['codex']);
+  assert.deepEqual(restarted.updatedSkills, ['another']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+  assert.deepEqual(await readdir(empty), []);
+});
+
+test('an inaccessible skill root is reported instead of claiming a successful sync', async t => {
+  const { options, agents } = await fixture(t);
+  await bootstrapDetectedMcpHosts(options);
+  await rm(agents, { recursive: true });
+  await writeFile(agents, 'user file');
+  const { hosts } = await inspectMcpHostStatuses(options);
+  assert.equal(hosts.codex.status, 'outdated');
+  assert.equal(hosts.codex.skillsUpToDate, false);
+  assert.equal(await readFile(agents, 'utf8'), 'user file');
+});
+
+test('a failed first file rename leaves no empty destination blocking the next startup', async t => {
+  const { options, other } = await fixture(t);
+  const rename = fs.rename;
+  const mock = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === other) throw new Error('Injected first file failure');
+    await rename(from, to);
+  });
+  assert.deepEqual((await bootstrapDetectedMcpHosts(options)).failedHosts, ['codex']);
+  mock.mock.restore();
+  assert.ok(!existsSync(other));
+  assert.deepEqual((await bootstrapDetectedMcpHosts(options)).updatedSkills, ['another', 'opentv-director']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+});

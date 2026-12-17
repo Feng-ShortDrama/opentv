@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readdir, rm } from 'node:fs/promises';
+import { readdir, rm, rmdir } from 'node:fs/promises';
 import { z } from 'zod';
 import type { AgentId } from '../types.ts';
 import { SwitchError } from '../error.ts';
@@ -42,6 +42,7 @@ const intent = z.object({
   before: checksum.nullable(),
   after: checksum.nullable(),
   snapshot: z.string(),
+  newParentCount: z.number().int().positive().optional(),
   private: z.boolean().optional(),
 }).strict().refine(i => i.before === null ? i.snapshot === '' || i.snapshot === hash(i.file) + '-null'
   : i.snapshot === hash(i.file) + '-' + i.before);
@@ -63,12 +64,32 @@ export interface Change {
   file: string;
   before: Buffer | null;
   after: Buffer | string | null;
+  newParentCount?: number;
   private?: boolean;
 }
 
 export const digest = (bytes: Buffer | null) => bytes === null ? null : hash(bytes);
 export const snapshotName = (change: Change) =>
   hash(change.file) + '-' + digest(change.before);
+
+// Atomic writes can create directories before the first rename. Roll back
+// only the recorded depth and stop as soon as a directory is nonempty.
+async function removeNewParents({ file, newParentCount = 0 }: Pick<Change, 'file' | 'newParentCount'>) {
+  let dir = path.dirname(file);
+  for (let i = 0; i < newParentCount && dir !== path.dirname(dir); i++) {
+    assertLocked();
+    try {
+      await rmdir(dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOTEMPTY' && code !== 'EEXIST' && code !== 'ENOENT') {
+        console.warn('Unable to remove an empty installation directory during rollback.');
+      }
+      break;
+    }
+    dir = path.dirname(dir);
+  }
+}
 
 class Retry extends Error {}
 
@@ -172,6 +193,7 @@ export class Transaction {
         if (record.before === null) {
           await check();
           await rm(record.file, { force: true });
+          await removeNewParents(record);
         } else {
           const bytes = await this.snapshot(record.snapshot);
           await atomicWrite(record.file, bytes, check, record.private);
@@ -206,7 +228,7 @@ export class Transaction {
           }
         }
         pending.push({ file, before: digest(before), after: after === null ? null : hash(after),
-          snapshot, private: change.private });
+          snapshot, private: change.private, newParentCount: change.newParentCount });
       }
       await this.save({ agents, pending });
       intentSaved = true;
@@ -227,8 +249,10 @@ export class Transaction {
       await this.save({ agents: next });
     } catch (error) {
       assertLocked();
-      if (intentSaved) await this.rollback({ agents, pending: pending.slice(0, applied) });
-      else await this.collect({ agents });
+      if (intentSaved) {
+        if (changes[applied]?.newParentCount) await removeNewParents(changes[applied]);
+        await this.rollback({ agents, pending: pending.slice(0, applied) });
+      } else await this.collect({ agents });
       throw error;
     }
     await this.collect({ agents: next });

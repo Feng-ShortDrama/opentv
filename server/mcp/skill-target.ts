@@ -38,13 +38,14 @@ export async function readSkillMarker(dir: string): Promise<ManagedSkillMarker |
 
 // A link at the skill name itself belongs to the user, even when its target
 // looks managed. lstat also detects dangling links that existsSync misses.
-export async function inspectSkillTarget(dir: string): Promise<ManagedSkillMarker | null | 'missing' | 'conflict'> {
+export async function inspectSkillTarget(dir: string): Promise<ManagedSkillMarker | null | 'missing' | 'conflict' | 'unavailable'> {
   const entry = await lstat(dir).catch(error => {
     if (error.code === 'ENOENT') return null;
-    return 'conflict' as const;
+    return 'unavailable' as const;
   });
   if (!entry) return 'missing';
-  if (entry === 'conflict' || !entry.isDirectory()) return 'conflict';
+  if (entry === 'unavailable') return entry;
+  if (!entry.isDirectory()) return 'conflict';
   return readSkillMarker(dir);
 }
 
@@ -53,6 +54,11 @@ export async function automaticSkillTarget(
 ): Promise<'missing' | 'skip' | ManagedSkillMarker> {
   const target = await inspectSkillTarget(dir);
   if (target === 'missing') return target;
+  if (target === 'unavailable') {
+    console.warn('[opentv-mcp] Could not inspect the skill destination:', path.basename(dir));
+    skipped.add(path.basename(dir));
+    return 'skip';
+  }
   const marker = target === 'conflict' ? null : target;
   if (marker?.managedBy === owner && marker.installHome === home && marker.origin !== 'hosted') return marker;
   const name = path.basename(dir);
