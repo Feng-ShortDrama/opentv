@@ -20,7 +20,7 @@ import { appendTextPath } from './text-url.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
 import { withProviderConfigLock } from './config-lock.ts';
-import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
+import { readLocalEnvValues, resolveIsolatedDesktopHome, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
   computeEstimatedCostUsd,
@@ -544,7 +544,7 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
 export function getOpenTvConfigPath(): string {
   loadLocalEnvOnce();
   return resolveOpenTvConfigPath({
-    candidateHome: desktopEnvironment?.candidate?.home,
+    candidateHome: resolveIsolatedDesktopHome(desktopEnvironment),
     apiEnv: API_ENV,
     env: process.env,
     appRoot: loadedEnvCwd,

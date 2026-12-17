@@ -1,5 +1,5 @@
 import { PortalContainer } from '../productRoot';
-import { use, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, use, useCallback, useEffect, useRef, useState } from 'react';
 import { createTrackingEntryId, trackUiClick } from '../tracking/tracert';
 import { useElementViewed } from '../tracking/useElementViewed';
 import { useCanvasLeaveGuard } from './useCanvasLeaveGuard';
@@ -16,7 +16,13 @@ import { BillingProvider } from '../components/billing/Billing';
 import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
+import { LoginNotice } from '../components/chrome/LoginNotice';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
+import { useUpdateReady } from '../components/updates/updateReady';
+const LazyUpdateReadyNotice = lazy(() => import('../components/updates/UpdateReadyNotice'));
+const LazyVoiceCompanion = lazy(() =>
+  import('../components/voice/VoiceCompanion').then((m) => ({ default: m.VoiceCompanion })),
+);
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
@@ -26,6 +32,9 @@ import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } fro
 import { useRuntimeConfig } from '../store/useRuntimeConfig';
 import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
+
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 
 const HOST_HOME_VIEWS = new Set<HomeTab>([
   'home',
@@ -87,6 +96,7 @@ export function RootLayout() {
   const redo = useAppStore((s) => s.redo);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const pushToast = useAppStore((s) => s.pushToast);
+  const updateReady = useUpdateReady();
 
   const [isBundleDragOver, setIsBundleDragOver] = useState(false);
   const bundleDragDepthRef = useRef(0);
@@ -496,6 +506,17 @@ export function RootLayout() {
       </ProjectActionsProvider>
 
       <LazyModalHost />
+      {!mountedBuild && !hosted && <LoginNotice />}
+      {!hosted && updateReady && !updateReady.dismissed && (
+        <Suspense fallback={null}>
+          <LazyUpdateReadyNotice update={updateReady} />
+        </Suspense>
+      )}
+      {!hosted && (
+        <Suspense fallback={null}>
+          <LazyVoiceCompanion />
+        </Suspense>
+      )}
 
       {toasts.length > 0 && (
         <div

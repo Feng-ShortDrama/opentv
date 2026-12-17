@@ -131,7 +131,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 | `area` | `element` | `ui_tier` | 额外维度字段 | 触发条件 |
 | --- | --- | --- | --- | --- |
-| `desktop_update` | `prompt` | `utility` | `prompt_kind`、更新公参（见 4.6） | 原生对话框打开或静音通知触发 `show` |
+| `desktop_update` | `prompt` | `utility` | `prompt_kind`、更新公参（见 4.6） | 原生对话框打开、静音通知触发 `show`，或应用内「新版本已就绪」卡片进入可见状态 |
 | `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广公告横幅曝光 |
 | `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
 | `provider_setup` | `modal` | `core` | `trigger`（`home_launch \| agent_message \| run_node \| run_workflow \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
@@ -167,7 +167,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 | `area` | `element` | `ui_tier` | 关键维度字段 | 触发入口 |
 | --- | --- | --- | --- | --- |
-| `desktop_update` | `prompt` | `utility` | `option_value`、`prompt_kind`、更新公参（见 4.6） | 原生更新对话框返回用户选择或用户点击就绪通知 |
+| `desktop_update` | `prompt` | `utility` | `option_value`、`prompt_kind`、更新公参（见 4.6） | 原生更新对话框返回用户选择、用户点击就绪通知，或点击应用内卡片及设置里的重启按钮 |
 | `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
 | `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
@@ -208,10 +208,10 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 **Pricing 充值分析**（独立版，排除演示数据）
 
-- 用 `page_view(page=pricing)` 统计到达，按会话关联入口。用 `pricing.top_up` 统计充值意向，每次有效操作生成一个 `entry_id`。未登录时 `next_step=login`，沿用该 ID 关联登录点击与结果。已登录时记录 `amr` 或 `blocked`。禁用态的错误提示按 `recharge_blocked` 曝光统计。
-- 充值上下文包括 `signed_in`、`recharge_kind`（first / repeat / unknown）和 `balance_band`（empty / under_10 / 10_to_99 / 100_plus / unknown）。余额不传精确值。金额按 `amount_kind` 区分 preset / custom，`amount_usd` 是所选本金，`estimated_bonus_cents` 是预估赠金（美分）。自定义金额达到 $1,000 时只记 `amount_band=1000_plus`。
+- 用 `page_view(page=pricing)` 统计到达，按会话关联入口。用 `pricing.top_up` 统计充值意向，每次有效操作生成一个 `entry_id`。未登录时 `next_step=login`，沿用该 ID 关联登录点击与结果。登录请求和浏览器授权等待期间忽略重复点击，失败后重试生成新 ID。已登录时记录 `amr` 或 `blocked`。禁用态的错误提示按 `recharge_blocked` 曝光统计。
+- 充值上下文包括 `signed_in`、`recharge_kind`（first / repeat / unknown）和 `balance_band`（empty / under_10 / 10_to_99 / 100_plus / unknown）。首充资格优先，未返回首充标志且命中有效复充活动时记为 `repeat`，缺少资格信息时记为 `unknown`。余额不传精确值。金额按 `amount_kind` 区分 preset / custom，`amount_usd` 是所选本金，`estimated_bonus_cents` 是预估赠金（美分）。自定义金额达到 $1,000 时只记 `amount_band=1000_plus`。
 - `custom_amount` 在用户编辑后失焦或提交时仅记一次。无效输入仅记校验分类（below_minimum / above_limit / invalid），不传输入内容。联系销售的 `large_amount` 按当前配置阈值计算。
-- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR 是否加载、是否进入 Stripe 或付款到账。新增事件不含工作区标识、原始错误、登录凭证或目标链接。
+- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。明确返回 409 `workspace_changed` 时记为 `aborted/scope_changed`，503 等请求失败记为 `failed/request`。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR 是否加载、是否进入 Stripe 或付款到账。新增事件不含工作区标识、原始错误、登录凭证或目标链接。
 
 ### 4.5 服务端与 MCP 终态事件私参
 
@@ -223,7 +223,10 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
   - `hook_id`: 白名单触点 ID（见第 5 节，缺省回退 `'settings_account_signin'`）
   - `entry_id`: 与前端 `element_viewed` / `account.signin_click` 共用的 UUID
   - `entry_occurred_at`: ISO-8601 UTC 时间戳
-  - `outcome`: `'success' | 'failure' | 'cancelled'`（必填）；`duration_ms`: 整数毫秒；`error_category`: 仅非 `success` 时上报
+  - `outcome` 取 `success | failure | cancelled | timeout`，`duration_ms` 为整数毫秒。一个登录进程只上报一次终态，重复点击复用当前授权。重新开始会先取消旧进程。
+  - 登录专用 `error_category` 仅在非成功时上报。用户取消、网页拒绝授权（`oauth_denied`）记 `cancelled`，授权过期、等待授权链接或确认超时记 `timeout`。浏览器启动失败后仍允许手动完成，若最终等待超时则记 `outcome=timeout` 和 `error_category=browser_open_error`。
+  - 其他失败类别为 `network_error`、`browser_open_error`、`credential_persist_error`、`vela_binary_missing`、`invalid_authorization_url`、`invalid_state`、`runtime`（无法识别）。旧版连接器按已知诊断和退出码归类。
+  - 可选 `exit_code` 为已知的进程退出码（整数）。可选 `auth_stage` 只取匹配本次尝试的 jsonl-v1 阶段 `attempt_started | device_auth_create_result | activation_ready | browser_open_result | device_authorization_result | token_exchange_result | credential_persist_result`。不上传授权 URL、设备码、原始输出、错误文本或凭据。
 - **`work_created`**
   - `work_id`: 匿名化项目 ID（必填）
   - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake 与短剧改编 Adapt）
@@ -267,14 +270,14 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 主进程通过 [`updateTracking.ts`](../desktop/src/updateTracking.ts) 复用 `OpenTvTracker`，本机服务停止后仍能记录安装错误。仅打包的正式版启用。测试渠道可以检查更新，但和开发版一样不记录更新事件。主进程按本机服务的配置路径检查用户授权，沿用环境禁用、测试静默和配置损坏时停报的规则。
 
-所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source=stable`、`release_channel=stable`。版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误仅传 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`、`not_applied`（仅安装确认）。不传异常原文、日志、路径、用户名、URL 或查询参数。
+所有更新事件均附带 `surface=desktop`、`current_version`、`target_version`、`platform`、`arch`、`update_source=stable`、`release_channel=stable`。版本只保留三段数字，去掉可选前缀 `v`，未知或不合规时填 `unknown`。错误仅传 `error_category`，取值限定为 `network`、`checksum`、`signature`、`disk`、`other`、`not_applied`（仅安装确认），以及 `notification_disabled`、`platform_unavailable`、`dropped`（仅就绪通知展示失败）。不传异常原文、日志、路径、用户名、URL 或查询参数。
 
 | 事件 | 计数与属性 |
 | --- | --- |
 | `desktop_update_check_started`、`desktop_update_check_finished` | 两者都带 `trigger`，取首次发起的 `startup`、`scheduled`（四小时定时与唤醒复查）或 `manual`。并发加入同一次检查只计一次。`metadata_only=true` 表示仅检查元数据，包括已有就绪版本时的定时复查、便携版和 AppImage。手动操作也复查就绪版本。安装前的安全复查不独立上报。结束时 `outcome=current / available / failure`，发现新版后下载失败不改变检查结果。 |
 | `desktop_update_download_finished` | `outcome=success / failure`、整数毫秒 `duration_ms`、布尔值 `differential`。根据 electron-updater 6.8 的差分与回退日志前缀在本地判断，回退全量或未观察到差分时为 `false`。`transferred_bytes` 和 `total_bytes` 是最后一次下载进度回调的已传输字节及计划传输字节（差分时为增量，回退时为全量），无进度回调则不传。macOS 下载完成指 ZIP 摘要已校验，Squirrel 验签延至安装前。复用已暂存版本或交给浏览器下载不计。 |
-| `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
-| `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。 |
+| `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification / banner / settings`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。`banner` 是主窗口里的「新版本已就绪」常驻卡片：更新下载并校验完成且没有最低版本强制升级时显示，与系统通知是否弹出无关。每段可见期（就绪后首次显示、稍后到期再现、换版本或下次启动）只记一次曝光，渲染进程重载或重开窗口不重复计；点击记 `restart_install` 或 `later`，`later` 让本版本卡片隐藏 24 小时或到下次启动，到期由定时器、Mac 唤醒或窗口重新获得焦点触发再现。同一版本累计最多曝光 3 次（跨启动计数，用户数据目录的 `update-reminders.json` 只记版本号和次数），之后只在设置里保留状态和重启按钮。`settings` 是设置「关于」里的重启按钮，只记点击不记曝光。两者都由 Electron 主进程经更新埋点上报，受同一遥测同意控制；点击重启后按正常的 `install_started` 流程计安装，有任务运行而被拒绝时没有后续安装事件。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
+| `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。`prompt_kind=notification` 时 `error_category` 只取有界类别：`notification_disabled`（Windows 设置或应用能力阻止通知 0x803E0111 / 0x803E0112 / 0x803E0114，macOS 未授权通知）、`platform_unavailable`（通知平台不可用 0x803E0105 或权限不足 0x803E0208）、`dropped`（未展示即被丢弃 0x803E0207），其余为 `other`；不上报 Electron 返回的原文。通知失败或系统不支持通知时，应用内就绪卡片照常显示。 |
 | `desktop_update_install_started` | 停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 仅记目标版本和方式。安装前复查不通过时取消安装。 |
 | `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。下次启动时只消费一次标记，运行版本匹配才记成功。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败、停止服务或安装错误当场报一次失败并清理标记。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。退出钩子内的安装错误只追加白名单类别，留待下次启动上报一次失败。未确认的安装没有终态。 |
 

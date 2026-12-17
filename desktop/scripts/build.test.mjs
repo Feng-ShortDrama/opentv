@@ -7,10 +7,21 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { build } from 'esbuild';
 import { Arch, MacPackager, Packager, WinPackager } from 'electron-builder';
 import { getWindowsInstallationDirName } from 'app-builder-lib/out/targets/targetUtil.js';
 import { stageH3, useBundledEncoder } from './build-h3.mjs';
 import { generateLicenses } from './licenses.mjs';
+
+test('desktop tracking bundles without server event builders or login allowlists', async () => {
+  const { outputFiles } = await build({
+    entryPoints: [path.resolve(import.meta.dirname, '../src/desktopTracking.ts')],
+    platform: 'node', format: 'esm', bundle: true, write: false,
+  });
+  const bundle = outputFiles[0].text;
+  assert.match(bundle, /createDesktopTracker/);
+  assert.doesNotMatch(bundle, /account_sign_in_result|credential_persist_result|vela_binary_missing/);
+});
 
 test('main smoke checks the first app call and evaluates the whole split entry', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-main-'));
@@ -32,6 +43,8 @@ test('main smoke checks the first app call and evaluates the whole split entry',
   assert.equal(broken.status, 1, broken.stderr);
   assert.match(broken.stderr, /Error: Dynamic require of "process" is not supported/);
   await writeFile(chunk, main);
+  assert.equal(run().status, 1, 'main leaked the CA setting to future renderers');
+  await writeFile(chunk, 'delete process.env.OPENTV_EXTRA_CA_CERTS;' + main);
   const healthy = run();
   assert.equal(healthy.status, 0, healthy.stderr);
   await writeFile(entry, bootstrap);

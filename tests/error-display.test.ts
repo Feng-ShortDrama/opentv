@@ -249,5 +249,13 @@ describe('formatUserError', () => {
       formatUserError('OpenDesign account changed. Check the account before running again.', 'zh-CN'),
       '登录状态已变更，请刷新账号状态后重试',
     );
+    assert.equal(
+      formatUserError(
+        'OpenDesign video submit HTTP 400: {"error":"invalid_request","message":"[code=invalid_request] The request is invalid. Please check the request parameters."}',
+        'zh-CN',
+        { context: 'node' },
+      ),
+      '生成模式或参数与当前模型不兼容，请检查所选模式、输入素材或切换模型后重试',
+    );
   });
 });

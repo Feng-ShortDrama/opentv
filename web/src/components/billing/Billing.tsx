@@ -14,10 +14,10 @@ import { isHostChromeMode } from '../../utils/hostChrome';
 import { createBalancePolling } from './balancePolling';
 import { pricingText } from '../../i18n/pricing';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import RiInformationLine from 'open-design-ui/icons/information-line';
 import { useAppStore } from '../../store/useAppStore';
 import { createTrackingEntryId, trackEvent, trackUiClick } from '../../tracking/tracert';
 import { pricingAmount, pricingContext } from '../../tracking/pricing';
+import { hasRepeatOffer, type RechargeEligibility } from './eligibility';
 import { repeatPercent } from './bonus';
 
 export const amounts = [...DEFAULT_PRESETS_USD];
@@ -28,13 +28,10 @@ export function canOpenPricingPage(standalone: boolean, hostChrome = false) {
   return !mounted && standalone && !hostChrome && !isHostChromeMode();
 }
 export const usd = (value: number) => '$' + value.toLocaleString('en-US', { maximumFractionDigits: 2 });
-type Wallet = {
+type Wallet = RechargeEligibility & {
   workspaceId: string;
   workspaceName: string;
   balanceCents: number;
-  firstTopUp?: boolean;
-  canRecharge?: boolean;
-  repeatCampaign?: { startsAt: string; endsBefore: string };
   firstRechargeMaxUsd?: number;
   bonusCents?: Record<number, number>;
 };
@@ -62,8 +59,7 @@ export function useOffers(wallet?: Wallet, options?: OfferOptions) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [campaign]);
-  const repeat = !!wallet && !wallet.firstTopUp && !!campaign &&
-    Date.parse(campaign.startsAt) <= now && now < Date.parse(campaign.endsBefore);
+  const repeat = hasRepeatOffer(wallet, now);
   function bonusFor(amount: number) {
     if (!wallet) return undefined;
     if (wallet.firstTopUp && wallet.firstRechargeMaxUsd != null && amount > wallet.firstRechargeMaxUsd) return undefined;
@@ -110,7 +106,12 @@ function accountIssue(status: number): AccountIssue | undefined {
 type WalletIssue = AccountIssue | 'stale' | 'rateLimited' | 'network';
 export type CheckoutIssue = 'popupBlocked' | 'unavailable' | 'failed' | 'rateLimited' | 'network' | 'loginFailed' | 'selectionInvalid';
 
+function loginInProgress(state: ReturnType<typeof useAppStore.getState>) {
+  return state.loginPolling || state.loginNotice === 'starting';
+}
+
 function useWallet() {
+  const loggingIn = useAppStore(loginInProgress);
   const account = useAppStore(s => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
   const toast = useAppStore(s => s.pushToast);
@@ -181,7 +182,7 @@ function useWallet() {
   }, [enabled, scope, workspaceId, workspaceConfirmationRequired]);
 
   async function signIn(source: number | 'custom' | 'login', entryId?: string): Promise<CheckoutIssue | undefined> {
-    if (lock.current) return;
+    if (lock.current || loginInProgress(useAppStore.getState())) return;
     lock.current = true;
     setPending(source);
     try {
@@ -203,11 +204,13 @@ function useWallet() {
     if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < DEFAULT_MIN_CUSTOM_USD) return 'selectionInvalid';
     if (guestPreview) { toast(t.guest); return; }
     if (preview) { toast(t.demo.replace('{amount}', usd(amount))); return; }
+    // Browser authorization can outlive the login POST and its local lock.
+    if (!signedIn && loginInProgress(useAppStore.getState())) return;
     const entryId = createTrackingEntryId();
     const blocked = !wallet?.canRecharge || !scope || stale || workspaceConfirmationRequired;
     trackUiClick('pricing', 'top_up', {
       entry_id: entryId,
-      ...pricingContext(signedIn, wallet),
+      ...pricingContext(signedIn, stale ? undefined : wallet),
       ...pricingAmount(kind, amount, bonusCents),
       next_step: !signedIn ? 'login' : blocked ? 'blocked' : 'amr',
       nav_target: signedIn && blocked ? 'none' : 'external',
@@ -246,6 +249,22 @@ function useWallet() {
       }
       if (!res.ok) {
         const problem = accountIssue(res.status);
+        if (problem === 'workspaceChanged') {
+          const payload: unknown = await res.json().catch(() => {
+            // fail-open: An unrecognized conflict keeps the generic request failure classification.
+            return null;
+          });
+          if (controller !== polling.current) {
+            stage = 'scope_changed';
+            return;
+          }
+          if (payload && typeof payload === 'object' && 'error' in payload && payload.error === 'workspace_changed') {
+            stage = 'scope_changed';
+            setResult({ scope, issue: problem });
+            controller?.refresh();
+            return;
+          }
+        }
         if (problem) {
           setResult({ scope, issue: problem });
           return;
@@ -295,7 +314,7 @@ function useWallet() {
     }
   }
   return {
-    wallet, busy: pending !== undefined || !enabled, pending, checkout, signIn, locale, t, signedIn, stale, issue,
+    wallet, busy: pending !== undefined || !enabled || loggingIn, pending, checkout, signIn, locale, t, signedIn, stale, issue,
     refreshing, refresh: () => polling.current?.refresh(),
   };
 }
@@ -316,21 +335,4 @@ export function useBilling() {
   const billing = useContext(Billing);
   if (!billing) throw Error('Missing BillingProvider');
   return billing;
-}
-
-export const WalletBalance = mounted ? () => null : StandaloneWalletBalance;
-
-function StandaloneWalletBalance() {
-  const billing = useContext(Billing);
-  if (!billing) return null;
-  const { wallet, t, signedIn } = billing;
-  const hint = wallet && !preview ? wallet.workspaceName + ' · ' + t.balanceHint : t.balanceHint;
-  return <div className="tv-balance">
-    <strong tabIndex={0} aria-live="polite">
-      <span>{t.balance} · </span>
-      {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}
-      <RiInformationLine size={14} />
-      <small role="tooltip">{signedIn ? hint : (t.signIn)}</small>
-    </strong>
-  </div>;
 }

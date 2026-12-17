@@ -78,7 +78,7 @@ jobs:
 
   warm-media-cache:
     if: >-
-      github.repository == 'nexu-io/opendesign-tv' && (
+      github.repository_id == '1496612577' && (
         github.event_name == 'push' ||
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_media_cache == true)
       )

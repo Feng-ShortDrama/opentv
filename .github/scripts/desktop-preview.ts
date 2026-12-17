@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-export const repo = 'nexu-io/opendesign-tv';
+export const repo = 'nexu-io/opentv';
 export const github = `https://github.com/${repo}`;
 export function api(path: string, ...args: string[]) {
   return JSON.parse(execFileSync('gh', ['api', `repos/${repo}/${path}`, ...args], {

@@ -11,7 +11,7 @@ import { assemble } from '../scripts/release/assemble.ts';
 import { plan, sha256, sums, verify } from '../scripts/release/manifest.ts';
 import { candidateCommit, checkPublication } from '../scripts/release/prepare-draft.ts';
 
-const repo = 'nexu-io/opendesign-tv';
+const repo = 'nexu-io/opentv';
 const date = '2026-12-16T09:15:10.697Z';
 
 test('only accepts a successful candidate dispatch from this repository', () => {
@@ -37,7 +37,7 @@ test('automatic publication requires a main candidate with signed Windows and tw
   const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-candidate.yml', import.meta.url), 'utf8'));
   const job = (pattern: RegExp) => ({
     conclusion: 'success',
-    steps: workflow.jobs.package.steps.filter((step: { name?: string }) => pattern.test(step.name ?? ''))
+    steps: workflow.jobs.package.steps.filter((step: { name?: string }) => pattern.test(step.name ?? '') || /^(Attest desktop|Upload candidates)/.test(step.name ?? ''))
       .map(({ name }: { name: string }) => ({ name, conclusion: 'success' })),
   });
   const mac = job(/^Sign and notarize/);
@@ -49,6 +49,9 @@ test('automatic publication requires a main candidate with signed Windows and tw
   assert.throws(() => checkPublication(run, jobs, 'refs/heads/other', false), /main/);
   assert.throws(() => checkPublication({ ...run, head_branch: 'other' }, jobs, main, false), /main/);
   assert.throws(() => checkPublication(run, [mac, win], main, false), /notarized/);
+  const unsigned = { ...win, steps: win.steps.filter(({ name }: { name: string }) => !name.startsWith('Attest')) };
+  assert.throws(() => checkPublication(run, [mac, mac, unsigned], main, false), /attestations/);
+  checkPublication(run, [mac, mac, unsigned], main, false, true);
   win.steps[0].conclusion = 'skipped';
   assert.throws(() => checkPublication(run, jobs, main, false), /Windows/);
 });
@@ -132,7 +135,12 @@ function fixture(t: TestContext, prerelease = false, version = prerelease ? '0.1
     if (url.endsWith('.zip')) names.push(url.replace(/zip$/, 'dmg'));
     if (!url.endsWith('.AppImage')) names.push(url + '.blockmap');
     for (const name of names) writeFileSync(join(path, name), name);
-    expected.push(...names);
+    const platform = suffix.split('.')[0].replace('win-x64-setup', 'win-x64').replace('linux-x86_64', 'linux-x64');
+    const sbom = prefix + platform + '.cdx.json';
+    writeFileSync(join(path, sbom), JSON.stringify({
+      bomFormat: 'CycloneDX', metadata: { component: { version } }, components: [{ name: 'electron' }],
+    }));
+    expected.push(...names, sbom);
     if (metadata !== 'latest-mac.yml') expected.push(metadata);
     const sha512 = createHash('sha512').update(url).digest('base64');
     const primary = { url, sha512, size: url.length };
@@ -150,7 +158,7 @@ function fixture(t: TestContext, prerelease = false, version = prerelease ? '0.1
 }
 
 for (const prerelease of [false, true]) {
-  test(`assembles a sync-compatible ${prerelease ? 'test release with Linux' : '11-asset stable release'}`, async t => {
+  test(`assembles a sync-compatible ${prerelease ? 'test release with Linux' : '14-asset stable release'}`, async t => {
     const { output, arm, intel, win, linux, options, expected, build } = fixture(t, prerelease);
     if (prerelease) linux();
     await build();
@@ -164,6 +172,7 @@ for (const prerelease of [false, true]) {
     })));
     const manifest = plan({ tag_name: options.tag, draft: false, published_at: date, prerelease, assets });
     await verify(manifest, output);
+    assert.equal(manifest.files.filter(file => file.name.endsWith('.cdx.json')).length, prerelease ? 4 : 3);
   });
 }
 
@@ -187,7 +196,7 @@ test('skips screenshots, private symbols and desktop E2E reports alongside OpenT
 });
 
 test('rejects missing installers, updater payloads and blockmaps', async t => {
-  for (const suffix of ['x64.dmg', 'arm64.zip', 'x64.zip.blockmap', 'setup.exe', 'setup.exe.blockmap']) {
+  for (const suffix of ['mac-arm64.cdx.json', 'win-x64.cdx.json', 'x64.dmg', 'arm64.zip', 'x64.zip.blockmap', 'setup.exe', 'setup.exe.blockmap']) {
     const { source, build } = fixture(t);
     const file = readdirSync(source, { recursive: true, encoding: 'utf8' }).find(name => name.endsWith(suffix))!;
     rmSync(join(source, file));

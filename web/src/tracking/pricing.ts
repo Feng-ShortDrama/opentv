@@ -1,9 +1,12 @@
+import { hasRepeatOffer, type RechargeEligibility } from '../components/billing/eligibility.ts';
+
 // Only emit bounded values. In particular, never pass through an input string or wallet object.
-export function pricingContext(signedIn: boolean, wallet?: { firstTopUp?: boolean; balanceCents: number }) {
+export function pricingContext(signedIn: boolean, wallet?: RechargeEligibility & { balanceCents: number }) {
   const cents = wallet?.balanceCents;
   return {
     signed_in: signedIn,
-    recharge_kind: wallet?.firstTopUp == null ? 'unknown' : wallet.firstTopUp ? 'first' : 'repeat',
+    recharge_kind: wallet?.firstTopUp ? 'first'
+      : wallet?.firstTopUp === false || hasRepeatOffer(wallet) ? 'repeat' : 'unknown',
     balance_band: cents == null ? 'unknown' : cents <= 0 ? 'empty' : cents < 1000 ? 'under_10'
       : cents < 10000 ? '10_to_99' : '100_plus',
   };

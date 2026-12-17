@@ -163,7 +163,8 @@ declare module 'electron' {
     constructor(options: {
       title: string; body: string; silent: boolean; actions?: { type: 'button'; text: string }[];
     });
-    once(event: 'click' | 'action' | 'show' | 'failed', listener: () => void): this;
+    once(event: 'click' | 'action' | 'show', listener: () => void): this;
+    once(event: 'failed', listener: (event: unknown, error: string) => void): this;
     show(): void;
   }
 
@@ -188,5 +189,25 @@ declare module 'electron' {
   export const Menu: {
     buildFromTemplate(template: Array<Record<string, unknown>>): unknown;
     setApplicationMenu(menu: unknown): void;
+  };
+
+  export const session: {
+    defaultSession: {
+      setPermissionRequestHandler(
+        handler: (webContents: unknown, permission: string, callback: (granted: boolean) => void) => void,
+      ): void;
+      setDisplayMediaRequestHandler(
+        handler: (request: unknown, callback: (streams: { video?: unknown; audio?: unknown }) => void) => void,
+      ): void;
+    };
+  };
+
+  export const desktopCapturer: {
+    getSources(options: { types: Array<'window' | 'screen'> }): Promise<Array<{ id: string; name: string }>>;
+  };
+
+  export const systemPreferences: {
+    askForMediaAccess(mediaType: 'microphone' | 'camera'): Promise<boolean>;
+    getMediaAccessStatus(mediaType: 'microphone' | 'camera' | 'screen'): string;
   };
 }

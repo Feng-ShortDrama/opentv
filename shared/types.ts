@@ -820,11 +820,16 @@ export interface AccountStatus {
   connectorInstalled: boolean;
   connectorVersion?: string;
   loginPending?: boolean;
+  loginId?: string;
+  loginError?: import('./account-login.ts').LoginError;
+  browserOpenFailed?: boolean;
   reauthRequired?: boolean;
   authUrl?: string;
   error?: string;
   checkedAt: string;
 }
+
+export type LocalAgentProbeState = 'unchecked' | 'ready' | 'auth_required' | 'failed';
 
 export interface LocalAgentInfo {
   id: string;
@@ -833,6 +838,7 @@ export interface LocalAgentInfo {
   installed: boolean;
   version?: string;
   auth?: 'ready' | 'missing' | 'unknown';
+  probeState?: LocalAgentProbeState;
   models: string[];
   modelItems?: AgentModelOption[];
   supportsMcp: boolean;

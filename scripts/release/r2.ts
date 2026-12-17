@@ -5,8 +5,14 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { channelObjects, compareVersions, partial, setFloor, type Rollout } from './channel.ts';
 import { sha256, type Manifest } from './manifest.ts';
+import { retryPublic } from './verify-public.ts';
 
 const testInstallScriptPath = fileURLToPath(new URL('./install-test-mac.sh', import.meta.url));
+
+export function renderTestInstaller(teamId: string | undefined) {
+  if (!teamId || !/^[A-Z0-9]{10}$/.test(teamId)) throw new Error('Missing or invalid APPLE_TEAM_ID');
+  return readFileSync(testInstallScriptPath, 'utf8').replace('__APPLE_TEAM_ID__', teamId);
+}
 
 type Headers = { contentType: string; cacheControl?: string; contentDisposition?: string };
 
@@ -53,11 +59,13 @@ export function r2Store(bucket: string, endpoint: string): Store {
     copy(source, key, headers) {
       aws('copy-object', key, '--copy-source', `${bucket}/${source}`, '--metadata-directive', 'REPLACE', ...metadata(headers));
     },
-    async check(url, size) {
-      const response = await fetch(url, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(30_000) });
-      if (!response.ok || Number(response.headers.get('content-length')) !== size) {
-        throw new Error(`Public size check failed for ${url} (HTTP ${response.status})`);
-      }
+    check(url, size) {
+      return retryPublic(url, [2_000, 5_000], async () => {
+        const response = await fetch(url, { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(30_000) });
+        if (response.status !== 200 || Number(response.headers.get('content-length')) !== size) {
+          throw new Error(`Public size check failed (HTTP ${response.status})`);
+        }
+      });
     },
   };
 }
@@ -71,6 +79,8 @@ export function installScriptKey(manifest: Manifest) {
 }
 
 export async function publish(manifest: Manifest, dir: string, store: Store, latestRelease = true, percentage?: Rollout, minVersion?: string) {
+  // Check the pin before writing even the first versioned object.
+  const installer = latestRelease && manifest.channel === 'test' ? renderTestInstaller(process.env.APPLE_TEAM_ID) : undefined;
   const previous = join(dir, 'previous');
   const key = latestKey(manifest);
   const etag = latestRelease ? store.get(key, previous) : undefined;
@@ -101,8 +111,8 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     }
     await store.check(file.url, file.size);
   }
-  if (!latestRelease) return 'Kept newer GitHub release pointers';
-  if (newerVersion) return 'Kept newer latest.json';
+  if (!latestRelease) return { pointersUpdated: false, status: 'Kept newer GitHub release pointers' };
+  if (newerVersion) return { pointersUpdated: false, status: 'Kept newer latest.json' };
   const objects = channelObjects(manifest, join(dir, 'files'), percentage);
   if (partial(percentage)) {
     if (!etag) throw new Error('Staging requires an existing full release');
@@ -111,14 +121,19 @@ export async function publish(manifest: Manifest, dir: string, store: Store, lat
     writeFileSync(path, JSON.stringify(manifest));
     store.put(staged, path, store.get(staged, previous), { contentType: 'application/json', cacheControl: 'no-cache' });
     writePointers(manifest, objects, dir, store, etag, 'feeds');
-    return 'Staged updater feeds only';
+    return { pointersUpdated: true, status: 'Staged updater feeds only' };
   }
-  writePointers(manifest, objects, dir, store, etag, 'publish');
-  return `Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`;
+  writePointers(manifest, objects, dir, store, etag, 'publish', installer);
+  return {
+    pointersUpdated: true,
+    status: `Updated ${key}, ${objects.copies.length} downloads and ${objects.feeds.length} updater feeds`,
+  };
 }
 
 export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<typeof channelObjects>,
-  dir: string, store: Store, etag: string | undefined, mode: 'publish' | 'rollback' | 'feeds') {
+  dir: string, store: Store, etag: string | undefined, mode: 'publish' | 'rollback' | 'feeds', installer?: string) {
+  // Full promotion through feeds_only also publishes the test installer.
+  if (mode === 'publish' && manifest.channel === 'test') installer ??= renderTestInstaller(process.env.APPLE_TEAM_ID);
   const previous = join(dir, 'previous');
   // Claim the version conditionally before changing any aliases. A partial
   // failure can be repaired by replaying this tag, never by an older tag.
@@ -126,10 +141,12 @@ export function writePointers(manifest: Manifest, { copies, feeds }: ReturnType<
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
     store.put(latestKey(manifest), join(dir, 'latest.json'), etag, { contentType: 'application/json', cacheControl: 'no-cache' });
   }
-  if (mode === 'publish' && manifest.channel === 'test') {
+  if (installer && mode === 'publish' && manifest.channel === 'test') {
     const scriptKey = installScriptKey(manifest);
     const scriptEtag = store.get(scriptKey, previous);
-    store.put(scriptKey, testInstallScriptPath, scriptEtag, {
+    const path = join(dir, 'install.sh');
+    writeFileSync(path, installer);
+    store.put(scriptKey, path, scriptEtag, {
       contentType: 'text/x-shellscript; charset=utf-8', cacheControl: 'no-cache',
     });
   }

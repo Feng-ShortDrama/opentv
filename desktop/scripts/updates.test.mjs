@@ -22,7 +22,8 @@ import JSZip from 'jszip';
 import { guardCanvasLeave } from '../src/canvasLeave.ts';
 import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
-import { createDesktopUpdates, createShutdown } from '../src/updates.ts';
+import { createDesktopUpdates, createShutdown, notificationErrorCategory } from '../src/updates.ts';
+import { createUpdateBanner } from '../src/updateBanner.ts';
 import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
@@ -365,6 +366,139 @@ test('update telemetry distinguishes differential, full fallback, choices and in
       assert.equal(list.at(-1).error_category, category);
     }
   }
+});
+
+test('the ready notice hides for a day after Later, returns on schedule or relaunch and counts one exposure per period', () => {
+  const hour = 60 * 60 * 1000;
+  let now = 0;
+  const timers = [];
+  const sent = [];
+  const reports = [];
+  const options = {
+    send: state => sent.push(state), report: event => reports.push(event), now: () => now,
+    setTimer(run, ms) { const timer = { run, at: now + ms }; timers.push(timer); return timer; },
+    clearTimer(timer) { if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1); },
+  };
+  const banner = createUpdateBanner(options);
+  banner.sync(undefined);
+  assert.deepEqual(sent, []);
+  assert.equal(banner.state(), null);
+  banner.sync('0.1.3');
+  banner.sync('0.1.3');
+  assert.deepEqual(sent, [{ version: '0.1.3', dismissed: false }]);
+  for (const version of ['0.1.3', '0.1.3', '0.1.2']) banner.shown(version);
+  assert.deepEqual(reports, [{ type: 'prompt_shown', target: '0.1.3', prompt: 'banner' }]);
+
+  banner.later('0.1.2');
+  banner.later('0.1.3');
+  banner.later('0.1.3');
+  banner.shown('0.1.3');
+  assert.deepEqual(sent.at(-1), { version: '0.1.3', dismissed: true });
+  assert.deepEqual(reports.slice(1), [{ type: 'prompt_choice', target: '0.1.3', prompt: 'banner', choice: 'later' }]);
+  assert.deepEqual(timers.map(timer => timer.at), [24 * hour]);
+  now = 23 * hour;
+  banner.refresh();
+  assert.equal(banner.state().dismissed, true);
+  assert.equal(timers.length, 1);
+  now = 24 * hour;
+  timers[0].run();
+  assert.deepEqual(sent.at(-1), { version: '0.1.3', dismissed: false });
+  assert.equal(timers.length, 0);
+  banner.shown('0.1.3');
+  assert.equal(reports.filter(event => event.type === 'prompt_shown').length, 2);
+
+  // A sleeping Mac pauses timers. Focus or resume refreshes against the clock.
+  banner.later('0.1.3');
+  now += 30 * hour;
+  banner.refresh();
+  assert.deepEqual(sent.at(-1), { version: '0.1.3', dismissed: false });
+
+  // A clock set back by 30 days keeps the timer within one snooze period
+  // instead of overflowing setTimeout into a 1 ms loop.
+  banner.later('0.1.3');
+  now -= 30 * 24 * hour;
+  banner.refresh();
+  assert.equal(banner.state().dismissed, true);
+  assert.deepEqual(timers.map(timer => timer.at - now), [24 * hour]);
+  timers[0].run();
+  assert.deepEqual(timers.map(timer => timer.at - now), [24 * hour]);
+  now += 31 * 24 * hour;
+  banner.refresh();
+  assert.deepEqual(sent.at(-1), { version: '0.1.3', dismissed: false });
+  assert.equal(timers.length, 0);
+
+  // Later never hides a different staged version.
+  banner.later('0.1.3');
+  banner.sync('0.1.4');
+  assert.deepEqual(sent.at(-1), { version: '0.1.4', dismissed: false });
+  assert.equal(timers.length, 0);
+  assert.equal(banner.restart('0.1.3', 'banner'), false);
+  assert.equal(banner.restart('0.1.4', 'settings'), true);
+  assert.deepEqual(reports.at(-1), { type: 'prompt_choice', target: '0.1.4', prompt: 'settings', choice: 'restart_install' });
+
+  // Withdrawal, replacement, failed verification and minimum versions all sync undefined.
+  banner.later('0.1.4');
+  banner.sync(undefined);
+  assert.equal(sent.at(-1), null);
+  assert.equal(timers.length, 0);
+  banner.shown('0.1.4');
+  banner.later('0.1.4');
+  assert.equal(banner.restart('0.1.4', 'banner'), false);
+
+  // Later lasts only for this launch.
+  const relaunched = [];
+  createUpdateBanner({ ...options, send: state => relaunched.push(state) }).sync('0.1.4');
+  assert.deepEqual(relaunched, [{ version: '0.1.4', dismissed: false }]);
+});
+
+test('each version shows the ready notice at most three times across launches', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-reminders-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = path.join(dir, 'update-reminders.json');
+  let now = 0;
+  const timers = [];
+  const reports = [];
+  const launch = () => {
+    const sent = [];
+    const banner = createUpdateBanner({
+      send: state => sent.push(state), report: event => reports.push(event), store, now: () => now,
+      setTimer(run, ms) { const timer = { run, at: now + ms }; timers.push(timer); return timer; },
+      clearTimer(timer) { if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1); },
+    });
+    banner.sync('0.1.3');
+    return { banner, sent };
+  };
+  const first = launch();
+  first.banner.shown('0.1.3');
+  first.banner.later('0.1.3');
+  now += 25 * 60 * 60 * 1000;
+  first.banner.refresh();
+  first.banner.shown('0.1.3');
+  assert.deepEqual(JSON.parse(await readFile(store, 'utf8')), { version: '0.1.3', count: 2 });
+
+  // The third exposure, after a relaunch, stays until the user acts on it.
+  const second = launch();
+  assert.deepEqual(second.sent, [{ version: '0.1.3', dismissed: false }]);
+  second.banner.shown('0.1.3');
+  second.banner.refresh();
+  assert.deepEqual(second.banner.state(), { version: '0.1.3', dismissed: false });
+  second.banner.later('0.1.3');
+  timers.length = 0;
+  now += 48 * 60 * 60 * 1000;
+  second.banner.refresh();
+  assert.deepEqual(second.sent.at(-1), { version: '0.1.3', dismissed: true });
+  assert.equal(timers.length, 0);
+  assert.equal(second.banner.restart('0.1.3', 'settings'), true, 'Settings keeps the restart');
+
+  const third = launch();
+  assert.deepEqual(third.sent, [{ version: '0.1.3', dismissed: true }]);
+  third.banner.shown('0.1.3');
+  assert.equal(reports.filter(event => event.type === 'prompt_shown').length, 3);
+  // A newer staged version starts a new count. A corrupt store never blocks it.
+  third.banner.sync('0.1.4');
+  assert.deepEqual(third.sent.at(-1), { version: '0.1.4', dismissed: false });
+  await writeFile(store, '{');
+  assert.deepEqual(launch().sent, [{ version: '0.1.3', dismissed: false }]);
 });
 
 test('skip dev, unsigned macOS and unpacked Linux', async () => {
@@ -755,7 +889,7 @@ describe('desktop update entry points', () => {
         static isSupported() { return notification !== 'unsupported'; }
         show() {
           actions.push('notify');
-          if (notification !== 'silent') this.emit(notification);
+          if (notification !== 'silent') this.emit(notification, {}, startup.notificationError);
         }
       },
       nativeTheme: {}, powerMonitor: new EventEmitter(),
@@ -810,6 +944,7 @@ describe('desktop update entry points', () => {
           await startup.stopping?.promise;
         }
         async archive() { return undefined; }
+        refreshProjects() {}
         async healthy() { return true; }
         isRunning() { return startup.exited !== true || starts > 1; }
         async start() {
@@ -992,13 +1127,13 @@ describe('desktop update entry points', () => {
       event.sender.emit('render-process-gone', {}, { reason, exitCode: 1 });
       electron.app.emit('render-process-gone', {}, event.sender, { reason, exitCode: 1 });
     };
+    rendererGone('clean-exit');
     for (const reason of ['clean-exit', 'killed']) {
-      rendererGone(reason);
       electron.app.emit('child-process-gone', {}, { reason, type: 'GPU', exitCode: 1 });
     }
     const markerPath = path.join(logs, 'crash-marker.json');
     await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
-    for (const reason of ['crashed', 'crashed', 'oom']) {
+    for (const reason of ['crashed', 'killed', 'oom']) {
       assert.equal(pages.length, 0);
       rendererGone(reason);
       await new Promise(resolve => setImmediate(resolve));
@@ -1039,6 +1174,50 @@ describe('desktop update entry points', () => {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.fail('no recovery ZIP');
+  });
+
+  test('external kills restore the route twice, then closing recovery dismisses the dead window without saving', async t => {
+    const f = await desktopFixture(t, 'darwin', false);
+    f.window.emit('ready-to-show');
+    const killed = () => f.window.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+    for (let count = 1; count <= 3; count++) {
+      killed();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.navigations.length, Math.min(1 + count, 3));
+      assert.equal(f.pages.length, count === 3 ? 1 : 0);
+    }
+    assert.deepEqual(f.navigations.slice(1), Array(2).fill('http://localhost/projects/one'));
+    assert.match(decodeURIComponent(f.pages[0].url), /killed · /);
+    const closed = once(f.window, 'closed');
+    f.pages[0].close();
+    await closed;
+    assert.ok(f.window.isDestroyed());
+    assert.deepEqual(f.dialogs, []);
+    assert.deepEqual(f.actions, []);
+  });
+
+  test('kills during an approved close or quit do not trigger recovery', async t => {
+    for (const quit of [false, true]) {
+      const stopping = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { stopping });
+      f.window.emit('ready-to-show');
+      if (quit) {
+        f.app.quit();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(f.actions.includes('stop'));
+      } else {
+        f.window.close();
+        // The approved second close fires before the native window is destroyed.
+        await once(f.window, 'close');
+      }
+      assert.ok(!f.window.isDestroyed());
+      f.window.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+      stopping.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.navigations.length, 1);
+      assert.equal(f.pages.length, 0);
+      assert.equal(existsSync(path.join(f.logs, 'crash-marker.json')), false);
+    }
   });
 
   test('a failed automatic reload and a failed recovery page cannot replace the original OOM', async t => {
@@ -1297,8 +1476,8 @@ describe('desktop update entry points', () => {
     assert.doesNotMatch(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /startup_failed/);
   });
 
-  test('renderer crashes and OOM during load report only one launch failure', async t => {
-    for (const reason of ['crashed', 'oom']) {
+  test('renderer crashes, kills and OOM during load report only one launch failure', async t => {
+    for (const reason of ['crashed', 'killed', 'oom']) {
       const load = Promise.withResolvers();
       const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { load, response: 0 });
       f.window.webContents.executeJavaScript = async () => { throw new Error('Renderer gone'); };
@@ -1342,7 +1521,7 @@ describe('desktop update entry points', () => {
   });
 
   test('a renderer crash after load but before reveal takes the fatal startup path exactly once', async t => {
-    for (const reason of ['crashed', 'oom']) {
+    for (const reason of ['crashed', 'killed', 'oom']) {
       const f = await desktopFixture(t, 'darwin', false, 'silent');
       // The fixture has completed loadURL, but has not emitted ready-to-show.
       assert.deepEqual(f.healthEvents, []);
@@ -1663,6 +1842,155 @@ describe('desktop update entry points', () => {
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(actions.slice(-3), ['save', 'stop', 'restart']);
     }
+  });
+
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const readyOffer = { isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() };
+  async function readyFixture(t, platform, notification, startup = {}) {
+    const reports = [];
+    const tracking = { promise: Promise.resolve({ createUpdateTracking: () => ({ report: event => reports.push(event), flush() {} }) }) };
+    const f = await desktopFixture(t, platform, false, notification, {}, 'system', { tracking, ...startup });
+    const states = [];
+    f.bridge.subscribeUpdateReady(state => states.push(state));
+    await tick();
+    assert.deepEqual(states, [null]);
+    return { ...f, reports, states };
+  }
+
+  test('the in-app ready notice appears without notification permission and survives Later in Settings', async t => {
+    for (const [platform, notification] of [['darwin', 'unsupported'], ['win32', 'failed'], ['darwin', 'show'], ['win32', 'silent']]) {
+      const f = await readyFixture(t, platform, notification);
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false }, platform + ' ' + notification);
+      assert.equal(f.reports.some(event => event.type === 'prompt_failed'), notification === 'failed');
+      assert.equal(f.dialogs.length, 0);
+      await f.bridge.updateReadyAction('shown', '0.1.1');
+      await f.bridge.updateReadyAction('shown', '0.1.1');
+      await f.bridge.updateReadyAction('later', '0.1.1');
+      assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: true });
+      assert.deepEqual(f.reports.filter(event => event.prompt === 'banner'), [
+        { type: 'prompt_shown', target: '0.1.1', prompt: 'banner' },
+        { type: 'prompt_choice', target: '0.1.1', prompt: 'banner', choice: 'later' },
+      ]);
+      // A reloaded renderer, or a reopened Mac window, reads the same state.
+      const replay = [];
+      f.bridge.subscribeUpdateReady(state => replay.push(state));
+      await tick();
+      assert.deepEqual(replay, [{ version: '0.1.1', dismissed: true }]);
+      // Settings still offers the restart through the shared save-and-stop path.
+      await f.bridge.updateReadyAction('restart', '0.1.0', 'settings');
+      await tick();
+      assert.ok(!f.actions.includes('restart'));
+      await f.bridge.updateReadyAction('restart', '0.1.1', 'settings');
+      await tick();
+      assert.deepEqual(f.actions.slice(-3), ['save', 'stop', 'restart']);
+      assert.deepEqual(f.reports.at(-2), { type: 'prompt_choice', target: '0.1.1', prompt: 'settings', choice: 'restart_install' });
+      assert.deepEqual(f.reports.at(-1), { type: 'install_started', target: '0.1.1', mode: 'restart' });
+    }
+  });
+
+  test('notification failures report only a bounded category and the notice still appears', async t => {
+    const settings = 'Notification failed - Settings prevent the notification from being delivered. (HRESULT: -2143420143)';
+    for (const [platform, error, category] of [
+      ['win32', settings, 'notification_disabled'],
+      ['win32', 'Notification failed - The notification platform is unavailable. (HRESULT: -2143420155)', 'platform_unavailable'],
+      ['win32', 'Notification failed - Toast Notification was dropped without being displayed to the user. (HRESULT: -2143419897)', 'dropped'],
+      ['darwin', 'Notifications are not allowed for this application', 'notification_disabled'],
+      ['darwin', '/Users/alice private', 'other'],
+    ]) {
+      const f = await readyFixture(t, platform, 'failed', { notificationError: error });
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      assert.deepEqual(f.reports.find(event => event.type === 'prompt_failed'), {
+        type: 'prompt_failed', target: '0.1.1', prompt: 'notification', action: 'show', outcome: 'failure', error_category: category,
+      });
+      assert.doesNotMatch(JSON.stringify(f.reports), /alice|HRESULT|allowed/);
+      assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false });
+    }
+    for (const [error, category] of [
+      ['Settings prevent the notification type from being delivered. (HRESULT: -2143420140)', 'notification_disabled'],
+      ['Application capabilities prevent the notification from being delivered. (HRESULT: -2143420142)', 'notification_disabled'],
+      ['通知不允许', 'notification_disabled'],
+      [new Error('The notification platform does not have the proper privileges to complete the request.'), 'platform_unavailable'],
+      ['(HRESULT: -21434201430)', 'other'],
+      [undefined, 'other'],
+      [{ message: 'not allowed' }, 'other'],
+    ]) assert.equal(notificationErrorCategory(error), category, String(error));
+  });
+
+  test('a snoozed notice returns on Mac resume or window focus once 24 hours have passed', async t => {
+    for (const trigger of ['resume', 'focus']) {
+      const f = await readyFixture(t, 'darwin', 'show');
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      await f.bridge.updateReadyAction('shown', '0.1.1');
+      await f.bridge.updateReadyAction('later', '0.1.1');
+      assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: true });
+      t.mock.timers.tick(23 * 60 * 60 * 1000);
+      if (trigger === 'resume') f.electron.powerMonitor.emit('resume');
+      else f.app.emit('browser-window-focus');
+      assert.equal(f.states.at(-1).dismissed, true);
+      t.mock.timers.tick(60 * 60 * 1000);
+      if (trigger === 'resume') f.electron.powerMonitor.emit('resume');
+      else f.app.emit('browser-window-focus');
+      assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false });
+      t.mock.timers.reset();
+    }
+  });
+
+  test('restarting from the notice waits for running jobs, and withdrawal hides it', async t => {
+    const f = await readyFixture(t, 'win32', 'show', { readiness: ['busy'] });
+    f.result.resolve(readyOffer);
+    await f.updates.check('startup');
+    await tick();
+    await f.bridge.updateReadyAction('restart', '0.1.1', 'banner');
+    await tick();
+    assert.deepEqual(f.actions, ['notify', 'error']);
+    assert.match(f.errors[0], /Wait for generation/);
+    assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false });
+    assert.equal(f.reports.at(-1).choice, 'restart_install');
+    f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
+    await f.updates.check('scheduled');
+    assert.equal(f.states.at(-1), null);
+    await f.bridge.updateReadyAction('restart', '0.1.1', 'banner');
+    await tick();
+    assert.deepEqual(f.actions, ['notify', 'error']);
+  });
+
+  test('a withdrawn update found at restart removes the notice', async t => {
+    const f = await readyFixture(t, 'win32', 'show');
+    f.result.resolve(readyOffer);
+    await f.updates.check('startup');
+    await tick();
+    f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
+    await f.bridge.updateReadyAction('restart', '0.1.1');
+    await tick();
+    assert.deepEqual(f.actions, ['notify', 'save', 'error']);
+    assert.equal(f.states.at(-1), null);
+  });
+
+  test('a minimum version replaces the notice with the required update flow', async t => {
+    const f = await readyFixture(t, 'darwin', 'show', { readiness: ['busy', 'busy'] });
+    f.result.resolve(requiredOffer);
+    await f.updates.check('startup');
+    await tick();
+    assert.deepEqual(f.states, [null]);
+    assert.equal(await f.handlers.get('opentv:update-ready-state')(f.event), null);
+
+    const g = await readyFixture(t, 'win32', 'show', { readiness: ['busy'] });
+    g.result.resolve(readyOffer);
+    await g.updates.check('startup');
+    await tick();
+    assert.deepEqual(g.states.at(-1), { version: '0.1.1', dismissed: false });
+    g.updater.checkForUpdates = async () => requiredOffer;
+    await g.updates.check('scheduled');
+    assert.equal(g.states.at(-1), null);
+    assert.ok(g.updates.mandatory);
   });
 
   test('Windows accepts NexuWin Chromium switches before the separator, with or without lock data', async t => {
@@ -2250,4 +2578,141 @@ test('update readiness distinguishes running jobs, malformed replies and an unre
   for (const expected of ['idle', 'busy', 'unavailable', 'unavailable', 'unavailable']) {
     assert.equal(await updateReadiness('http://localhost'), expected);
   }
+});
+
+test('macOS permission guide registers TCC, auto-returns on active permission grant, and supports Back to App', async t => {
+  const url = new URL('../src/permissionGuide.ts', import.meta.url);
+  const require = createRequire(url);
+  const { code } = transformSync(await readFile(url, 'utf8'), {
+    loader: 'ts', format: 'cjs', platform: 'node',
+  });
+  let accessibility = false;
+  let screenCapture = false;
+  const axPromptCalls = [];
+  const openedPanes = [];
+  const guideWindows = [];
+  class MockGuideWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.scripts = [];
+      this.webContents = {
+        executeJavaScript: async script => { this.scripts.push(script); return true; },
+      };
+      guideWindows.push(this);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    async loadURL(u) { this.url = u; }
+    showInactive() { this.shown = true; }
+    moveTop() {}
+    isDestroyed() { return this.destroyed; }
+    close() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.emit('closed');
+    }
+  }
+  const electronApi = {
+    BrowserWindow: MockGuideWindow,
+    nativeImage: { createFromPath: () => ({ isEmpty: () => true }), createEmpty: () => ({ isEmpty: () => true }) },
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    shell: { openExternal: async () => {} },
+    systemPreferences: {
+      isTrustedAccessibilityClient(prompt) {
+        if (prompt) axPromptCalls.push(true);
+        return accessibility;
+      },
+      getMediaAccessStatus: kind => (kind === 'screen' && screenCapture ? 'granted' : 'not-determined'),
+    },
+  };
+  const electronMock = { ...electronApi, app: { relaunch() {}, exit() {} }, desktopCapturer: { getSources: async () => [] } };
+  const mod = { exports: {} };
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    require: id => (id === 'electron' ? electronMock : require(id)),
+    process: { platform: 'darwin', execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenDesign TV' },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  });
+  const { openPermissionGuideWindow, closePermissionGuideWindow, handlePermissionIpc } = mod.exports;
+  t.after(() => closePermissionGuideWindow());
+
+  let returned = 0;
+  await openPermissionGuideWindow({
+    pane: 'accessibility',
+    preloadPath: '/tmp/preload.cjs',
+    electronApi,
+    locale: 'zh-CN',
+    openSettings: async pane => { openedPanes.push(pane); },
+    pollIntervalMs: 15,
+    autoCloseDelayMs: 25,
+    onBothGranted: () => { returned++; },
+  });
+  assert.deepEqual(axPromptCalls, [true]);
+  assert.deepEqual(openedPanes, ['accessibility']);
+  assert.equal(guideWindows.length, 1);
+  assert.equal(guideWindows[0].isDestroyed(), false);
+
+  // Flipping Accessibility alone should close the guide and bring the main app back.
+  accessibility = true;
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(guideWindows[0].isDestroyed(), true);
+  assert.equal(returned, 1);
+  assert.ok(guideWindows[0].scripts.some(s => s.includes('"returning":true')));
+
+  // Opening Screen Recording while Accessibility is already granted must not auto-close,
+  // even if the user peeks back at the already-granted Accessibility tab.
+  await openPermissionGuideWindow({
+    pane: 'screen',
+    preloadPath: '/tmp/preload.cjs',
+    electronApi,
+    locale: 'en-US',
+    openSettings: async pane => { openedPanes.push(pane); },
+    pollIntervalMs: 15,
+    autoCloseDelayMs: 25,
+    onBothGranted: () => { returned++; },
+  });
+  assert.equal(axPromptCalls.length, 1);
+  await openPermissionGuideWindow({
+    pane: 'accessibility',
+    preloadPath: '/tmp/preload.cjs',
+    electronApi,
+    locale: 'en-US',
+    openSettings: async pane => { openedPanes.push(pane); },
+    pollIntervalMs: 15,
+    autoCloseDelayMs: 25,
+    onBothGranted: () => { returned++; },
+  });
+  await new Promise(resolve => setTimeout(resolve, 70));
+  assert.equal(guideWindows[1].isDestroyed(), false);
+  assert.equal(returned, 1);
+
+  // Back to App passes returnToApp=true and focuses the main window; close (×) passes false.
+  const focused = [];
+  const mainWin = { isDestroyed: () => false };
+  const host = {
+    mainWindow: () => mainWin,
+    fromMain: () => false,
+    preloadPath: '/tmp/preload.cjs',
+    iconPath: () => undefined,
+    focusMain: win => focused.push(win),
+  };
+  const guideEvent = { sender: guideWindows[1].webContents, senderFrame: null };
+  handlePermissionIpc(host, 'close-permission-guide', guideEvent, [true]);
+  assert.equal(guideWindows[1].isDestroyed(), true);
+  assert.deepEqual(focused, [mainWin]);
+
+  await openPermissionGuideWindow({
+    pane: 'screen',
+    preloadPath: '/tmp/preload.cjs',
+    electronApi,
+    openSettings: async () => {},
+    pollIntervalMs: 50,
+    autoCloseDelayMs: 50,
+  });
+  const guideEvent2 = { sender: guideWindows[2].webContents, senderFrame: null };
+  handlePermissionIpc(host, 'close-permission-guide', guideEvent2, [false]);
+  assert.equal(guideWindows[2].isDestroyed(), true);
+  assert.equal(focused.length, 1);
 });

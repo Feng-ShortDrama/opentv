@@ -872,6 +872,10 @@ export const api = {
     return readAccount(data);
   },
 
+  async cancelAccountLogin(loginId: string): Promise<void> {
+    await request('/account/login/cancel', { method: 'POST', body: JSON.stringify({ loginId }) });
+  },
+
   async logoutAccount(): Promise<AccountStatus> {
     const data = await request<unknown>('/account/logout', {
       method: 'POST',
@@ -934,9 +938,10 @@ export const api = {
     await request(`/agents/custom/${encodeURIComponent(agentId)}`, { method: 'DELETE' });
   },
 
-  async inspectAgent(agentId: string): Promise<LocalAgentInfo> {
+  async inspectAgent(agentId: string, signal?: AbortSignal): Promise<LocalAgentInfo> {
     const data = await request<unknown>(`/agents/${encodeURIComponent(agentId)}/inspect`, {
       method: 'POST',
+      ...(signal ? { signal } : {}),
     });
     return unwrap<LocalAgentInfo>(data, 'agent');
   },

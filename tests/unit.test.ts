@@ -110,6 +110,25 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
     }
   });
 
+  it('keeps numbered test releases in diagnostics but excludes free-form build labels', async (t) => {
+    const root = await makeTempDir('opentv-diagnostics-version-');
+    const service = new ProviderService(path.join(root, 'config.json'));
+    t.mock.method(service, 'getAccountStatus', async () => ({ signedIn: false }));
+    const media = { ffmpegAvailable: false, ffprobeAvailable: false };
+    for (const [version, expected] of [
+      ['0.1.3-test.1', '0.1.3-test.1'],
+      ['0.1.3-test.private', 'unknown'],
+      ['0.1.3-test.1+private', 'unknown'],
+      ['0.1.3-test.1234567890', 'unknown'],
+    ]) {
+      const zip = await JSZip.loadAsync(await createDiagnosticsZip(service, media, [], [], {
+        env: { OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: version },
+      }));
+      const health = JSON.parse(await zip.file('health.json')!.async('string'));
+      assert.equal(health.version, expected, version);
+    }
+  });
+
   it('limits every diagnostics ZIP entry to public support metadata', async (t) => {
     const root = await makeTempDir('opentv-diagnostics-');
     const configPath = path.join(root, 'config.json');

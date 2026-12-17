@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readableExtraCa } from './extra-ca.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { mergeProxyAwareEnv, proxyUrl, resolveSystemProxyEnv } from './proxy-env.ts';
 
@@ -30,28 +31,70 @@ async function resolveRoute(url: string, resolveProxy: ResolveProxy, timeoutMs: 
   }
 }
 
+function matchesSystemBypass(list: string | undefined, host: string, port: number) {
+  return list?.toLowerCase().split(/[,;\s]+/).some(token => {
+    const suffix = ':' + port;
+    const rule = (token.endsWith(suffix) ? token.slice(0, -suffix.length) : token).replace(/^\*\./, '.');
+    return rule === '*' || rule === host || (rule.startsWith('.') && host.endsWith(rule));
+  });
+}
+
 export async function sidecarNetworkEnv(
   env: NodeJS.ProcessEnv,
   resolveProxy?: ResolveProxy,
   readSystem = resolveSystemProxyEnv,
   timeoutMs = 2000,
 ): Promise<NodeJS.ProcessEnv> {
+  const extraCa = readableExtraCa(env);
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
-    const [fixed, httpRoute, httpsRoute] = await Promise.all([
-      readSystem(),
-      resolveProxy && resolveRoute(endpoints.api.replace(/^https:/, 'http:'), resolveProxy, timeoutMs),
-      resolveProxy && resolveRoute(endpoints.api, resolveProxy, timeoutMs),
-    ]);
+    const deadline = Date.now() + timeoutMs;
+    // Start each comparison as soon as its API route is known. A stalled
+    // lookup for the other protocol must not exhaust the shared deadline.
+    const routes = async (protocol: 'http' | 'https') => {
+      const url = endpoints.api.replace(/^https:/, protocol + ':');
+      const route = resolveProxy && await resolveRoute(url, resolveProxy, timeoutMs);
+      const remaining = deadline - Date.now();
+      const sample = route === null && resolveProxy && remaining > 0
+        ? await resolveRoute(protocol + '://api.openai.com', resolveProxy, remaining) : undefined;
+      return { route, sample };
+    };
+    const [fixed, httpRoutes, httpsRoutes] = await Promise.all([readSystem(), routes('http'), routes('https')]);
     system = { ...fixed };
-    // DIRECT wins over stale manual settings. Only a timeout or error falls
-    // back to the OS settings. Undici also uses HTTP_PROXY for HTTPS when
-    // HTTPS_PROXY is absent, so don't export an HTTP-only route over DIRECT.
-    if (httpRoute !== undefined) system.HTTP_PROXY = httpRoute ?? undefined;
-    if (httpsRoute !== undefined) system.HTTPS_PROXY = httpsRoute ?? undefined;
-    if (httpsRoute === null) delete system.HTTP_PROXY;
+    if (httpRoutes.route) system.HTTP_PROXY = httpRoutes.route;
+    if (httpsRoutes.route) system.HTTPS_PROXY = httpsRoutes.route;
+
+    // DIRECT describes the API, not the entire sidecar. Limit a split
+    // decision to its port, including Undici's HTTP_PROXY fallback for TLS.
+    const explicitHttp = env.http_proxy || env.HTTP_PROXY;
+    const explicitHttps = env.https_proxy || env.HTTPS_PROXY || (!system.HTTPS_PROXY && explicitHttp);
+    const httpDirect = httpRoutes.route === null && !explicitHttp;
+    const httpsDirect = httpsRoutes.route === null && !explicitHttps;
+    if (httpDirect || httpsDirect) {
+      const host = new URL(endpoints.api).hostname;
+      const bypass = httpDirect && httpsDirect ? host : host + (httpsDirect ? ':443' : ':80');
+      system.NO_PROXY = [fixed.NO_PROXY, bypass].join(',');
+
+      // PAC or WPAD can supersede stale manual settings. Only an OS
+      // exception explains two DIRECT results with a valid manual proxy.
+      if (httpDirect && httpRoutes.sample !== undefined) {
+        system.HTTP_PROXY = httpRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 80) ? fixed.HTTP_PROXY : undefined);
+      }
+      if (httpsDirect && httpsRoutes.sample !== undefined) {
+        system.HTTPS_PROXY = httpsRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 443) ? fixed.HTTPS_PROXY : undefined);
+      }
+    }
   }
   const merged = mergeProxyAwareEnv(process.platform, system, env);
+  for (const key of Object.keys(merged)) {
+    if (/^(NODE|OPENTV)_EXTRA_CA_CERTS$/i.test(key)) delete merged[key];
+  }
+  const file = await extraCa;
+  if (file) {
+    merged.NODE_EXTRA_CA_CERTS = file;
+    // The hardened Electron helper strips the standard key before server JS.
+    merged.OPENTV_EXTRA_CA_CERTS = file;
+  }
   merged.NODE_USE_ENV_PROXY ??= '1';
   merged.NODE_USE_SYSTEM_CA = env.OPENTV_NO_SYSTEM_CA === '1' ? '0' : env.NODE_USE_SYSTEM_CA ?? '1';
   return merged;

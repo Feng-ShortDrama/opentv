@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -13,6 +13,7 @@ import { inspectRelease, plan, sums, verify } from '../scripts/release/manifest.
 import { updatePointers } from '../scripts/release/pointers.ts';
 import { installScriptKey, latestKey, publish, type Store } from '../scripts/release/r2.ts';
 
+const mirror = 'https://mirror.example.invalid/downloads';
 const installers = [
   'OpenDesign-TV-0.1.0-mac-arm64.dmg', 'OpenDesign-TV-0.1.0-mac-x64.dmg',
   'OpenDesign-TV-0.1.0-win-x64-setup.exe', 'OpenDesign-TV-0.1.0-linux-x86_64.AppImage',
@@ -47,7 +48,7 @@ test('desktop candidates default to signed and notarized Mac builds with Intel a
   const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
   assert.equal(inputs.sign.default, true);
   assert.equal(inputs.notarize.default, true);
-  assert.equal(inputs.mac_arm64_runner.default, 'opentv-macos-arm64');
+  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
   assert.deepEqual(inputs.mac_arm64_runner.options, ['opentv-macos-arm64', 'blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']);
   assert.equal(inputs.include_mac_x64.default, false);
   assert.equal(inputs.include_linux.default, false);
@@ -80,11 +81,11 @@ test('verifies a release without Linux and only shows available downloads', asyn
   await verify(manifest, dir);
 
   for (const synced of [true, false]) {
-    const { card } = buildCard(manifest, synced);
+    const { card } = buildCard(manifest, synced, null, undefined, mirror);
     const buttons = card.body.elements.filter(e => 'behaviors' in e);
     assert.deepEqual(buttons.map(b => b.behaviors[0].default_url.split('/').at(-1)), names);
     const text = JSON.stringify(card);
-    for (const name of names) assert.ok(text.includes(`/f/opentv/prerelease/${manifest.version}/${name}`));
+    for (const name of names) assert.ok(text.includes(`${mirror}/prerelease/${manifest.version}/${name}`));
     assert.doesNotMatch(text, /install\.sh|curl/);
     assert.doesNotMatch(text, /linux|AppImage|chmod/i);
   }
@@ -99,9 +100,9 @@ test('allows test channel to omit mac-x64 while keeping it required for stable',
   writeFileSync(join(dir, sums), checksums);
   await verify(testManifest, dir);
   for (const synced of [true, false]) {
-    const { card } = buildCard(testManifest, synced);
+    const { card } = buildCard(testManifest, synced, null, undefined, mirror);
     const text = JSON.stringify(card);
-    for (const name of armAndWin) assert.ok(text.includes(`/f/opentv/prerelease/${testManifest.version}/${name}`));
+    for (const name of armAndWin) assert.ok(text.includes(`${mirror}/prerelease/${testManifest.version}/${name}`));
     assert.doesNotMatch(text, /Intel|mac-x64/i);
   }
   assert.throws(() => plan({ ...release, tag_name: 'v0.1.0', prerelease: false }), /mac-x64/);
@@ -147,7 +148,7 @@ const snapshot = readFileSync(new URL('./fixtures/release-v0.1.1.json', import.m
 const published: Parameters<typeof inspectRelease>[0] & { body: string } = JSON.parse(snapshot);
 const releaseBody = published.body;
 const stableManifest = inspectRelease(published);
-const releaseUrl = 'https://github.com/nexu-io/opendesign-tv/releases/tag/v0.1.1';
+const releaseUrl = 'https://github.com/nexu-io/opentv/releases/tag/v0.1.1';
 
 function highlights(body: string | null) {
   const [first] = buildCard(stableManifest, true, body).card.body.elements;
@@ -174,7 +175,7 @@ test('unsigned card preview reads the published v0.1.1 body and uses its first s
   assert.doesNotMatch(preview, /UTC|curl|安装提示|SHA-256|Linux|项目分享|Faster downloads/);
   for (const file of stableManifest.files) {
     assert.ok(preview.includes(file.url));
-    assert.ok(preview.includes(`https://mirror.inner.nexu.space/f/opentv/stable/0.1.1/${file.name}`));
+    assert.doesNotMatch(preview, /内网镜像|mirror/);
   }
   const english = releaseBody.split('## 中文说明')[0];
   assert.match(highlights(english), /^\*\*本次更新\*\*\n- Faster downloads\.\n- Check for updates anytime\./);
@@ -232,12 +233,16 @@ for (const item of [
 }
 
 for (const reference of [
-  '[OPEND-1234](https://plane.powerformer.net/powerformer/browse/OPEND-1234/)',
-  'https://plane.powerformer.net/powerformer/projects/1a2b3c4d-5e6f-7890-abcd-ef1234567890/issues/9a8b7c6d',
-  'https://code.powerformer.net/org/project',
-  'https://sentry.powerformer.net/issues/4',
-  'https://other.powerformer.net/path',
+  '[OPEND-1234](https://plane.example.invalid/tracker/browse/OPEND-1234/)',
+  'https://plane.example.invalid/tracker/projects/1a2b3c4d-5e6f-7890-abcd-ef1234567890/issues/9a8b7c6d',
+  'https://code.example.invalid/org/project',
+  'https://sentry.example.invalid/issues/4',
+  'https://other.example.invalid/path',
+  'tracker.example.invalid/issues/5',
+  'https://example.net/internal',
+  '[tracker](https://example.space/issues/5)',
   'linear.app/team/issue/TV-5',
+  'https://team.linear.app/issue/TV-5',
   ...['pull/432', 'issues/380', 'compare/v0.1.0...v0.1.1', 'runs/123456789', 'actions/runs/123/job/4',
     'actions/workflows/desktop-release.yml', 'commit/abcdef0', 'commits/main']
     .map(path => 'https://github.com/nexu-io/opendesign-tv/' + path),
@@ -308,6 +313,18 @@ test('overlong or missing updates point to the full release without empty bullet
   assert.equal(highlights(long), '**本次更新**\n- ' + '🎬'.repeat(59) + '…\n' + link);
 });
 
+test('notification mirrors accept surrounding whitespace and warn without revealing invalid values', t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const card = (base?: string) => buildCard(stableManifest, true, null, undefined, base);
+  assert.deepEqual(card('  ' + mirror + '/\n'), card(mirror));
+  assert.deepEqual(card('  '), card());
+  assert.equal(warn.mock.callCount(), 0);
+  assert.deepEqual(card('http://private.example.invalid'), card());
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(JSON.stringify(warn.mock.calls[0].arguments), /OPENTV_MIRROR_URL/);
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls[0].arguments), /private.example.invalid/);
+});
+
 test('Card 2.0 uses GitHub until synced and maps mirror channels independently', () => {
   const { release } = fixture();
   for (const prerelease of [true, false]) {
@@ -315,7 +332,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
     const manifest = plan({ ...release, tag_name: tag, prerelease }, 'https://cdn.example.org/');
     const channel = prerelease ? 'test' : 'stable';
     for (const synced of [true, false]) {
-      const { card } = buildCard(manifest, synced, releaseBody);
+      const { card } = buildCard(manifest, synced, releaseBody, undefined, mirror);
       assert.equal(card.schema, '2.0');
       assert.equal(card.header.title.content, `OpenDesign TV ${tag}${prerelease ? ' 测试版' : ''} 已发布`);
       assert.equal(card.header.template, prerelease ? 'blue' : 'green');
@@ -325,17 +342,17 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(text.includes('仅接收测试渠道更新'), prerelease);
       assert.doesNotMatch(text, /UTC|curl|install\.sh|安装提示|xattr|chmod|历史版本/);
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-        : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
+        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
       assert.deepEqual(buttons.map(b => b.text.content), ['macOS Apple 芯片', 'macOS Intel', 'Windows 安装版', 'Linux AppImage']);
       const footer = card.body.elements.at(-1);
       assert.ok(footer && 'text_size' in footer && footer.text_size === 'notation');
       assert.doesNotMatch(footer.content, /<\/?font/);
       assert.match(footer.content, /^内网镜像下载 .* · \[GitHub 发布页\]/);
-      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opendesign-tv/releases/tag/${tag})`));
+      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opentv/releases/tag/${tag})`));
       buttons.forEach((button, i) => {
         assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
         assert.equal(button.type, i ? 'default' : 'primary_filled');
-        assert.ok(footer.content.includes(`/f/opentv/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${installers[i]}`));
+        assert.ok(footer.content.includes(`${mirror}/${prerelease ? 'prerelease' : 'stable'}/${tag.slice(1)}/${installers[i]}`));
       });
     }
   }
@@ -375,6 +392,12 @@ test('R2 protects other versions from conflicts and checks public sizes before c
   const manifest = plan(fixture().release);
   const latest = latestKey(manifest);
   const installScript = installScriptKey(manifest);
+  const previousTeam = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previousTeam === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previousTeam;
+  });
+  delete process.env.APPLE_TEAM_ID;
   const writes: string[] = [];
   const store: Store = {
     get(key, path) {
@@ -385,6 +408,9 @@ test('R2 protects other versions from conflicts and checks public sizes before c
     copy(_source, key) { writes.push(key); },
     async check() {},
   };
+  await assert.rejects(publish(manifest, dir, store), /APPLE_TEAM_ID/);
+  assert.equal(writes.length, 0);
+  process.env.APPLE_TEAM_ID = 'ABCD123456';
   await assert.rejects(publish(manifest, dir, store), /Refusing to overwrite/);
   await assert.rejects(publish(manifest, dir, store, false), /Refusing to overwrite/);
   assert.equal(writes.length, 0);
@@ -402,7 +428,12 @@ test('R2 protects other versions from conflicts and checks public sizes before c
     return 'etag';
   };
   writes.length = 0;
-  await publish(manifest, dir, store);
+  const result = await publish(manifest, dir, store);
+  assert.equal(result.pointersUpdated, true);
+  assert.match(result.status, /^Updated /);
+  const rendered = readFileSync(join(dir, 'install.sh'), 'utf8');
+  assert.match(rendered, /PINNED_TEAM_ID="ABCD123456"/);
+  assert.doesNotMatch(rendered, /__APPLE_TEAM_ID__|mirror\.example/);
   assert.deepEqual(writes, [latest, installScript, ...installers.map(name =>
     'opentv/desktop/test/latest/' + name.replace('-0.1.0', ''))]);
   writes.length = 0;
@@ -411,13 +442,13 @@ test('R2 protects other versions from conflicts and checks public sizes before c
     writeFileSync(path, JSON.stringify({ ...manifest, version: '0.1.0-test.10', publishedAt: '2026-01-01T00:00:00Z' }));
     return 'etag';
   };
-  await publish(manifest, dir, store);
+  assert.equal((await publish(manifest, dir, store)).pointersUpdated, false);
   assert.ok(!writes.includes(latest));
   assert.ok(!writes.includes(installScript));
 
   assert.equal(writes.length, manifest.files.length);
   writes.length = 0;
-  await publish(manifest, dir, store, false);
+  assert.equal((await publish(manifest, dir, store, false)).pointersUpdated, false);
   assert.equal(writes.length, manifest.files.length);
 });
 
@@ -582,7 +613,7 @@ test('a rebuilt v0.1.0 cannot replace immutable bytes even with equal file sizes
     await verify(manifest, files);
     writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest));
     writes.length = checks.length = 0;
-    await publish(manifest, dir, store);
+    assert.equal((await publish(manifest, dir, store)).pointersUpdated, true);
     return manifest;
   }
 
@@ -603,8 +634,8 @@ test('rollout percentage accepts whole percentages and distinguishes an omitted 
   for (const invalid of ['0', '-1', '101', '1.2', ' 4', '10%', '1e1']) assert.throws(() => stagingPercentage(invalid));
 });
 
-function existingChannel(product = 'OpenDesign-TV') {
-  const root = 'opentv/desktop/stable/';
+function existingChannel(product = 'OpenDesign-TV', channel = 'stable') {
+  const root = 'opentv/desktop/' + channel + '/';
   const prefix = root + '0.1.0/';
   const arm = product + '-0.1.0-mac-arm64.zip';
   const intel = product + '-0.1.0-mac-x64.zip';
@@ -625,7 +656,7 @@ releaseDate: '2026-12-16T09:15:10.697Z'
   };
   const names = Object.keys(contents);
   const { release, checksums } = fixture(names, names.length, contents);
-  const manifest = plan({ ...release, tag_name: 'v0.1.0', prerelease: false });
+  const manifest = plan({ ...release, tag_name: 'v0.1.0', prerelease: channel === 'test' });
   const objects = new Map(Object.entries({ ...contents, [sums]: checksums }).map(([name, body]) => [prefix + name, body]));
   objects.set(root + 'latest.json', JSON.stringify(manifest));
   const events: string[] = [];
@@ -655,6 +686,22 @@ releaseDate: '2026-12-16T09:15:10.697Z'
   };
   return { root, prefix, objects, events, manifest, store };
 }
+
+test('full test-channel promotion requires a pinned installer before writing pointers', async t => {
+  const { root, objects, events, store } = existingChannel('OpenDesign-TV', 'test');
+  const options = { tag: 'v0.1.0', channel: 'test', feedsOnly: true, percentage: 100 };
+  const previous = process.env.APPLE_TEAM_ID;
+  t.after(() => {
+    if (previous === undefined) delete process.env.APPLE_TEAM_ID;
+    else process.env.APPLE_TEAM_ID = previous;
+  });
+  delete process.env.APPLE_TEAM_ID;
+  await assert.rejects(updatePointers(temp(t), options, store), /APPLE_TEAM_ID/);
+  assert.ok(!events.some(event => /^(put|copy) /.test(event)));
+  process.env.APPLE_TEAM_ID = 'ABCD123456';
+  await updatePointers(temp(t), options, store);
+  assert.match(objects.get(root + 'install.sh')!, /PINNED_TEAM_ID="ABCD123456"/);
+});
 
 test('feeds_only stages and refreshes all aliases on full promotion without downloading installers', async t => {
   const { root, prefix, objects, events, store } = existingChannel();
@@ -850,6 +897,33 @@ test('sync has no replacement mode and checks the upload result before cleanup o
   assert.match(steps[upload + 1].run, /exit 1/);
 });
 
+test('repository gates use the immutable repository ID so a rename cannot skip release sync', () => {
+  const gate = "github.repository_id == '1496612577'";
+  const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  assert.equal(workflow.jobs.sync.if, gate);
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  for (const name of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
+    const text = readFileSync(new URL(name, dir), 'utf8');
+    assert.doesNotMatch(text, /github\.repository\s*[!=]=\s*'/, name);
+    for (const match of text.matchAll(/github\.repository_id\s*[!=]=\s*'([^']*)'/g)) {
+      assert.equal(match[1], '1496612577', name);
+    }
+  }
+});
+
+test('release API calls follow the current repository name from Actions', () => {
+  const read = (env: NodeJS.ProcessEnv) => spawnSync(process.execPath, [
+    '--experimental-strip-types', '--no-warnings', '--input-type=module', '-e',
+    "const { repo } = await import('./scripts/release/github.ts'); process.stdout.write(repo);",
+  ], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout;
+  assert.equal(read({ GITHUB_REPOSITORY: 'nexu-io/renamed' }), 'nexu-io/renamed');
+  assert.equal(read({}), 'nexu-io/opentv');
+  for (const file of ['github.ts', 'sync.ts']) {
+    const source = readFileSync(new URL('../scripts/release/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /opendesign-tv/, file);
+  }
+});
+
 test('independent OS staging preserves both public download pointers until full promotion', async t => {
   const { manifest, store, root, objects, events, prefix } = existingChannel();
   const dir = temp(t);
@@ -860,7 +934,7 @@ test('independent OS staging preserves both public download pointers until full 
   objects.set(root + 'latest.json', previous);
   const tag = manifest.tag;
   const options = { channel: 'stable', feedsOnly: true, tag };
-  await publish(manifest, dir, store, true, rollout('', '10', '0'));
+  assert.equal((await publish(manifest, dir, store, true, rollout('', '10', '0'))).pointersUpdated, true);
   assert.equal(parse(objects.get(root + 'latest-mac.yml')!).stagingPercentage, 10);
   assert.equal(parse(objects.get(root + 'latest.yml')!).stagingPercentage, 0);
   await updatePointers(dir, { ...options, percentage: rollout('', '100', '50') }, store);
@@ -963,5 +1037,8 @@ test('rollback requires exact confirmation, revokes the bad tag and checks GitHu
   });
   assert.deepEqual(writes, ['42 {"make_latest":"true"}']);
   assert.throws(() => moveLatest(target, () => '{}'), /verification/);
-  assert.equal(buildCard(manifest, true, null, '0.2.0').card.header.template, 'red');
+  const rollback = buildCard(manifest, true, null, '0.2.0', mirror).card;
+  assert.equal(rollback.header.template, 'red');
+  assert.match(rollback.header.title.content, /0\.2\.0 → 0\.1\.0/);
+  assert.ok(JSON.stringify(rollback.body).includes(mirror + '/stable/0.1.0/'));
 });

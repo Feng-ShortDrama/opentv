@@ -122,9 +122,15 @@ import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { canvasKey, planLabel, selectAudioNodeModel, showPricing, useAppStore } from '@/store/useAppStore';
 import {
+  buildModeSwitchAutoModelToast,
+  countNodeMediaInputs,
+  findCurrentModelForNode,
+  getGenerationModeLabel,
   isModelReadyForCurrentAccount,
+  isStrictVideoTaskMode,
   modelSupportsMode,
   resolveNodeModeSwitchPatch,
+  resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
 import { useI18n } from '@/store/useI18n';
 import { queueCopy } from '@/i18n/video-orders';
@@ -142,7 +148,10 @@ import { DockPresetsPopoverContent } from './DockPresetsPopover';
 import { LazyStyle } from '../common/LazyStyle';
 import dockSemanticsCss from './dock-semantics.css?inline';
 import { DockImageScenarioPopover } from './DockImageScenarioPopover';
-import { DockModelPickerContent } from './DockModelPickerContent';
+import {
+  DockModelPickerContent,
+  type IncompatibleModelEntry,
+} from './DockModelPickerContent';
 import { ImageSpecPopoverContent, VideoSpecPopoverContent } from './DockSpecControls';
 import { RatioGlyph } from './RatioGlyph';
 import { useDockCostLabel } from './useDockCostLabel';
@@ -1246,12 +1255,33 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     );
   }, [localAgentTextModels, modelTab, modelSearch]);
 
-  const extendingVideo = node.type === 'video' && canonicalizeVideoMode(node.data.mode) === 'video-extend';
+  const videoMediaInputs = useMemo(
+    () => (node.type === 'video' ? countNodeMediaInputs(canvas, node) : { imageCount: 0, videoCount: 0, audioCount: 0 }),
+    [canvas, node],
+  );
+  const activeVideoMode = useMemo(() => {
+    if (node.type !== 'video') return undefined;
+    const explicit = canonicalizeVideoMode(node.data.mode);
+    if (explicit) return explicit;
+    const provider = providers.find((p) => p.id === (node.data.providerId || currentModel?.providerId));
+    if (
+      provider?.kind === 'openai-compatible' &&
+      modelId &&
+      isArkVideoModel(provider.id, provider.baseUrl ?? '', currentModel?.id ?? modelId)
+    ) {
+      return resolveCanvasVideoMode(canvas, node);
+    }
+    return 'text-to-video';
+  }, [node, providers, currentModel?.providerId, currentModel?.id, modelId, canvas]);
+  const strictVideoMode =
+    node.type === 'video' && isStrictVideoTaskMode(activeVideoMode)
+      ? activeVideoMode
+      : undefined;
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     const list = (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
-      if (extendingVideo && m.modality === 'video' && !modelMatchesMediaMode(m, 'video', 'video-extend')) return false;
+      if (strictVideoMode && m.modality === 'video' && !modelSupportsMode(m, 'video', strictVideoMode)) return false;
       if (!q) return true;
       return (
         m.displayName.toLowerCase().includes(q) ||
@@ -1269,7 +1299,31 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       }
       return 0;
     });
-  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, extendingVideo]);
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, strictVideoMode]);
+  const { compatibleModels, incompatibleModels } = useMemo(() => {
+    if (node.type !== 'video' || modelTab !== 'video' || !activeVideoMode || strictVideoMode) {
+      return {
+        compatibleModels: filteredModels,
+        incompatibleModels: [] as IncompatibleModelEntry[],
+      };
+    }
+    const compatible: ModelDescriptor[] = [];
+    const incompatible: IncompatibleModelEntry[] = [];
+    for (const m of filteredModels) {
+      const plan = resolveVideoModelSelectionPlan({
+        model: m,
+        currentMode: activeVideoMode,
+        media: videoMediaInputs,
+        isZh,
+      });
+      if (plan.compatible) {
+        compatible.push(m);
+      } else {
+        incompatible.push({ model: m, plan });
+      }
+    }
+    return { compatibleModels: compatible, incompatibleModels: incompatible };
+  }, [node.type, modelTab, activeVideoMode, strictVideoMode, filteredModels, videoMediaInputs, isZh]);
 
   const modeOptions = useMemo<Array<{ id: GenerationMode; label: string }>>(() => {
     if (node.type === 'video') {
@@ -1321,6 +1375,10 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       setOpenPop(null);
       return;
     }
+    const previousModel =
+      node.type === 'image' || node.type === 'video' || node.type === 'audio'
+        ? findCurrentModelForNode(node.type, node.data, models)
+        : undefined;
     const patch = resolveNodeModeSwitchPatch({
       nodeType: node.type,
       nodeData: node.data,
@@ -1331,6 +1389,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       defaultModels: useAppStore.getState().userSettings.defaultModels,
     });
     updateNode(node.id, patch);
+    const autoSwitchToast = buildModeSwitchAutoModelToast({
+      nodeType: node.type,
+      modeId: patch.mode ?? modeId,
+      previousModelId: node.data.model,
+      previousModel,
+      nextModelId: patch.model,
+      nextProviderId: patch.providerId,
+      models,
+      isZh,
+    });
+    if (autoSwitchToast) {
+      pushToast(autoSwitchToast, 'info');
+    }
     setOpenPop(null);
   };
 
@@ -2454,6 +2525,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       style={promptExpanded ? undefined : anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
+      {embedded && <LazyStyle id="dock-semantics" css={dockSemanticsCss} />}
       <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock')} data-catalog-state={nodeModelCheck.catalogState}>
         <input
           ref={uploadRef}
@@ -3495,7 +3567,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   dockRef={dockRef}
                   popoverRef={popoverRef}
                   anchorStyle={anchorStyle}
-                  repositionKey={`${modelTab}:${modelSearch}`}
+                  repositionKey={`${modelTab}:${modelSearch}:${activeVideoMode ?? ''}`}
                   className="otv-dock-popover-models"
                   dataTestId="dock-models-popover"
                 >
@@ -3511,7 +3583,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     }}
                     modelSearch={modelSearch}
                     onModelSearchChange={setModelSearch}
-                    filteredModels={filteredModels}
+                    filteredModels={compatibleModels}
+                    incompatibleModels={incompatibleModels}
+                    activeModeLabel={
+                      node.type === 'video' && modelTab === 'video' && activeVideoMode
+                        ? getGenerationModeLabel(activeVideoMode, isZh)
+                        : undefined
+                    }
                     localAgentModels={filteredLocalAgentModels}
                     currentModel={currentModel}
                     canLogin={canLogin}
@@ -3533,7 +3611,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       setOpenPop(null);
                       useAppStore.getState().openSettings('local');
                     }}
-                    onSelectModel={(m) => {
+                    onSelectModel={(m, selectionPlan) => {
                       const route = resolveTrackingBillingRoute(m.providerId);
                       const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
                       trackUiClick('node_dock', 'select_model', {
@@ -3544,6 +3622,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         model: m.id,
                         providerId: m.providerId,
                       };
+                      let crossModeToast: string | undefined;
                       if (node.type === 'audio') {
                         const normalizedModes = audioModesFor(m);
                         const currentAudioMode = node.data.mode
@@ -3562,11 +3641,18 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         if (normalizedModes.length === 1 || !currentImageMode || !normalizedModes.includes(currentImageMode)) {
                           nextPatch.mode = normalizedModes[0];
                         }
-                      } else if (node.type === 'video' && m.supportedModes?.length) {
-                        const normalizedModes = m.supportedModes.map((sm) => normalizeVideoMode(sm));
-                        const currentVideoMode = node.data.mode ? normalizeVideoMode(node.data.mode) : undefined;
-                        if (normalizedModes.length === 1 || !currentVideoMode || !normalizedModes.includes(currentVideoMode)) {
-                          nextPatch.mode = normalizedModes[0];
+                      } else if (node.type === 'video' && m.modality === 'video') {
+                        const effectivePlan =
+                          selectionPlan ??
+                          resolveVideoModelSelectionPlan({
+                            model: m,
+                            currentMode: activeVideoMode ?? 'text-to-video',
+                            media: videoMediaInputs,
+                            isZh,
+                          });
+                        if (effectivePlan.modeChanged) {
+                          nextPatch.mode = effectivePlan.targetMode;
+                          crossModeToast = effectivePlan.toastMessage;
                         }
                       }
                       if (node.type === 'image' || node.type === 'video') {
@@ -3576,6 +3662,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         );
                       }
                       updateNode(node.id, nextPatch);
+                      if (crossModeToast) {
+                        pushToast(crossModeToast, 'info');
+                      }
                       setOpenPop(null);
                     }}
                   />

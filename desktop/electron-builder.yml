@@ -40,6 +40,8 @@ extraResources:
   - from: ../scripts/local-h3
     to: app-server/scripts/local-h3
     filter: [doctor-h3.mjs, fl2va.json, weights.mjs]
+  - from: ../server/scripts
+    to: app-server/server/scripts
   - from: ../web/dist
     to: app-server/web/dist
     filter: ["**/*", "!og-image*.png", "!robots.txt", "!sitemap.xml", "!**/*.map"]
@@ -69,6 +71,8 @@ mac:
   extendInfo:
     CFBundleExecutable: OpenTV
     CFBundleLocalizations: *uiLanguages
+    NSMicrophoneUsageDescription: OpenDesign TV 需要使用麦克风来接收你的语音操控指令（仅在本地识别）。
+    NSScreenCaptureUsageDescription: OpenDesign TV 需要读取当前画面以实现实时视觉操控与屏幕指引。
   icon: build/icon.icns
   category: public.app-category.video
   hardenedRuntime: true

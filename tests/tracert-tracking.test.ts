@@ -2,15 +2,14 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { createServer as createHttpServer, type Server } from 'node:http';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { pricingAmount, pricingContext } from '../web/src/tracking/pricing.ts';
+import { startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { startupTiming } from '../desktop/src/startup.ts';
 import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
@@ -19,7 +18,7 @@ import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
-import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   OpenTvTracker,
@@ -73,129 +72,6 @@ const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-
-interface MockCollectorBatch {
-  schema_version: number;
-  spmA: string | number;
-  batch: Array<{
-    id: string;
-    type: string;
-    event?: string;
-    identity?: {
-      anonymous_id?: string | null;
-      user_id?: string | null;
-      session_id?: string | null;
-      device_id?: string | null;
-    };
-    context?: {
-      environment?: string;
-      app_version?: string;
-      sdk?: { name?: string; version?: string };
-      page?: { path?: string; url?: string };
-      attribution?: Record<string, unknown>;
-    };
-    properties?: Record<string, unknown>;
-  }>;
-}
-
-interface MockCollectorHandle {
-  url: string;
-  batches: MockCollectorBatch[];
-  events: MockCollectorBatch['batch'];
-  reset: () => void;
-  close: () => Promise<void>;
-}
-
-async function startMockCollector(): Promise<MockCollectorHandle> {
-  const batches: MockCollectorBatch[] = [];
-  const events: MockCollectorBatch['batch'] = [];
-
-  const server: Server = createHttpServer((req, res) => {
-    const origin = req.headers.origin;
-    const corsHeaders: Record<string, string> = origin
-      ? {
-          'Access-Control-Allow-Origin': origin,
-          'Access-Control-Allow-Methods': 'POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-          Vary: 'Origin',
-        }
-      : {};
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, corsHeaders);
-      res.end();
-      return;
-    }
-
-    if (req.method !== 'POST' || req.url !== '/t/events') {
-      res.writeHead(404, { 'Content-Type': 'application/json', ...corsHeaders });
-      res.end(JSON.stringify({ error: 'Not found' }));
-      return;
-    }
-
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => chunks.push(chunk));
-    req.on('end', () => {
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        const payload = JSON.parse(raw) as MockCollectorBatch;
-        batches.push(payload);
-        const batchList = Array.isArray(payload.batch) ? payload.batch : [];
-        events.push(...batchList);
-
-        res.writeHead(200, { 'Content-Type': 'application/json', ...corsHeaders });
-        res.end(
-          JSON.stringify({
-            schema_version: 1,
-            request_id: randomUUID(),
-            results: batchList.map((item, index) => ({
-              index,
-              id: item.id,
-              status: 'accepted',
-            })),
-          }),
-        );
-      } catch {
-        res.writeHead(400, { 'Content-Type': 'application/json', ...corsHeaders });
-        res.end(JSON.stringify({ error: 'Invalid JSON' }));
-      }
-    });
-  });
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
-  const addr = server.address() as AddressInfo;
-
-  return {
-    url: `http://127.0.0.1:${addr.port}/t/events`,
-    batches,
-    events,
-    reset: () => {
-      batches.length = 0;
-      events.length = 0;
-    },
-    close: async () => {
-      server.closeAllConnections?.();
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      });
-    },
-  };
-}
-
-async function waitForCondition(
-  predicate: () => boolean,
-  timeoutMs = 8_000,
-  intervalMs = 50,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  assert.ok(predicate(), `Condition not met within ${timeoutMs}ms`);
-}
 
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
@@ -376,6 +252,42 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     launch(target);
     await flush();
     assert.equal(events.length, 3);
+
+    // The in-app ready card and the Settings restart share the prompt events.
+    collector.reset();
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
+    report({ type: 'prompt_shown', target, prompt: 'banner' });
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
+    report({ type: 'prompt_shown', target, prompt: 'banner' });
+    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'later' });
+    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'restart_install' });
+    report({ type: 'prompt_choice', target, prompt: 'settings', choice: 'restart_install' });
+    await flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.option_value ?? null]), [
+      ['element_viewed', 'banner', null],
+      ['element_clicked', 'banner', 'later'],
+      ['element_clicked', 'banner', 'restart_install'],
+      ['element_clicked', 'settings', 'restart_install'],
+    ]);
+    for (const event of events) {
+      assert.equal(event.properties?.area, 'desktop_update');
+      assert.equal(event.properties?.element, 'prompt');
+      assert.equal(event.properties?.target_version, target);
+    }
+    assert.ok(events.slice(1).every(e => e.properties?.nav_target === 'none'));
+
+    // Ready notification failures carry only a bounded category.
+    collector.reset();
+    for (const category of ['notification_disabled', 'platform_unavailable', 'dropped', 'other'] as const) {
+      report({ type: 'prompt_failed', target, prompt: 'notification', action: 'show', outcome: 'failure', error_category: category });
+    }
+    await flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.error_category]), [
+      ['desktop_update_prompt_failed', 'notification', 'notification_disabled'],
+      ['desktop_update_prompt_failed', 'notification', 'platform_unavailable'],
+      ['desktop_update_prompt_failed', 'notification', 'dropped'],
+      ['desktop_update_prompt_failed', 'notification', 'other'],
+    ]);
   });
 
   it('resolves desktop attribution from the selected profile, environment and packaged markers in order', async () => {
@@ -884,91 +796,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(UI_VIEW_REGISTRY.pricing.recharge_blocked.tier, 'core');
     assert.equal(UI_CLICK_REGISTRY.pricing.contact_sales.navTarget, 'external');
     assert.equal(UI_CLICK_REGISTRY.pricing.refresh_balance.tier, 'utility');
-  });
-
-  it('correlates Pricing actions with AMR dispatch without reporting payment or private data', async t => {
-    if (!existsSync(CHROME_PATH)) return t.skip('Requires local Chrome');
-    const root = await makeTempDir('opentv-pricing-tracking-');
-    const webDistDir = path.join(REPO_ROOT, 'web/dist');
-    if (!existsSync(path.join(webDistDir, 'index.html'))) return t.skip('Requires npm run build');
-    const collector = await startMockCollector();
-    t.after(() => collector.close());
-    const handle = await createServer({
-      host: '127.0.0.1', port: 0, projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
-      templatesPath: path.join(root, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
-      tracking: { spmA: 99, endpoint: collector.url, environment: 'test', flushIntervalMs: 50, batchSize: 1, forceAllowInTests: true },
-    });
-    t.after(() => handle.close());
-    const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'] });
-    const page = await browser.newPage();
-    page.setDefaultTimeout(8000);
-    await page.setRequestInterception(true);
-    let signedIn = true;
-    page.on('request', req => {
-      const target = new URL(req.url());
-      const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
-      if (target.origin === new URL(collector.url).origin) return void req.continue();
-      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
-      if (target.pathname === '/api/account/status') return void respond({ account: signedIn
-        ? { signedIn, workspaceId: 'private-id', accountScope: 'private-scope' } : { signedIn } });
-      if (target.pathname === '/api/account/login') return void req.respond({ status: 403 });
-      if (target.pathname === '/api/billing/balance') return void respond({
-        workspaceId: 'private-id', workspaceName: 'private-name', balanceCents: 1200,
-        canRecharge: true, firstTopUp: true, firstRechargeMaxUsd: 3000,
-      });
-      if (target.pathname === '/api/billing/recharge') return void respond({ intentId: 'private-intent' });
-      if (target.pathname.startsWith('/api/pricing/')) return void req.respond({ status: 503 });
-      void req.continue();
-    });
-    const events = (element: string) => collector.events.filter(e => e.properties?.area === 'pricing'
-      && e.properties.element === element).map(e => e.properties!);
-    const results = () => collector.events.filter(e => e.event === 'external_navigation_result').map(e => e.properties!);
-    await page.goto(url + '/pricing');
-    await page.waitForSelector('.tv-title .tv-refresh');
-    await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
-    await page.focus('.tv-packs .tv-info');
-    await waitForCondition(() => events('model_info').length === 1);
-    await page.click('.tv-categories button:nth-child(2)');
-    await page.click('.tv-categories button:nth-child(2)');
-    await page.$eval('#tv-amount', input => (input as HTMLInputElement).select());
-    await page.type('#tv-amount', '123');
-    await page.evaluate(() => { window.open = () => null; });
-    await page.keyboard.press('Enter');
-    await waitForCondition(() => results().length === 1);
-    assert.equal(results()[0].stage, 'popup');
-    assert.equal(results()[0].request_sent, false);
-    assert.equal(results()[0].entry_id, events('top_up')[0].entry_id);
-    assert.equal(events('top_up')[0].amount_kind, 'custom');
-    assert.equal(events('top_up')[0].recharge_kind, 'first');
-    await page.evaluate(() => {
-      window.open = () => ({
-        document: document.implementation.createHTMLDocument(),
-        location: { href: 'about:blank', replace() {} },
-      } as unknown as Window);
-      const button = document.querySelector<HTMLButtonElement>('.tv-packs .tv-pay')!;
-      button.click();
-      button.click();
-    });
-    await waitForCondition(() => results().length === 2);
-    assert.equal(results()[1].result, 'dispatched');
-    assert.equal(results()[1].entry_id, events('top_up')[1].entry_id);
-    assert.equal(events('top_up')[1].amount_kind, 'preset');
-    assert.equal(events('top_up').length, 2);
-    assert.deepEqual(events('custom_amount').map(e => e.amount_usd), [123]);
-    assert.deepEqual(events('model_category').map(e => e.option_value), ['video']);
-    assert.doesNotMatch(JSON.stringify([...results(), ...events('top_up')]), /private-|https?:|payment_success/);
-
-    signedIn = false;
-    await page.reload();
-    await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
-    await page.click('.tv-packs .tv-pay');
-    await waitForCondition(() => events('top_up').length === 3 && collector.events.some(e =>
-      e.properties?.element === 'signin_click' && e.properties.entry_id === events('top_up')[2].entry_id));
-    assert.equal(events('top_up')[2].next_step, 'login');
-    await page.waitForSelector('.tv-packs article:first-child [role="alert"]');
-    assert.equal(await page.$('.otv-toast'), null);
-    assert.equal(results().length, 2);
   });
 
   it('preserves the original pricing click event for each page entry', async () => {
@@ -1551,6 +1378,89 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_PROMPT|PRIVATE_PROVIDER_ERROR|RAW_HEADER/);
   });
 
+  it('reports only bounded Vela stages and terminal reasons, including legacy exits and explicit cancellation', {
+    skip: process.platform === 'win32',
+  }, async t => {
+    const collector = await startMockCollector();
+    const home = await makeTempDir('opentv-login-');
+    const bin = path.join(home, 'vela');
+    const previous = { ...process.env };
+    Object.assign(process.env, { HOME: home, AMR_HOME: home, OPENTV_VELA_BIN: bin });
+    clearOpenDesignCaches();
+    const tracker = new OpenTvTracker({
+      configDir: home, spmA: 99, endpoint: collector.url, environment: 'test',
+      batchSize: 1, flushIntervalMs: 50, forceAllowInTests: true,
+    });
+    t.after(async () => {
+      await cancelPendingLogin();
+      await tracker.shutdown();
+      await collector.close();
+      for (const key of ['HOME', 'AMR_HOME', 'OPENTV_VELA_BIN']) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+      clearOpenDesignCaches();
+    });
+    const cases = [
+      ['device_authorization_result', 'oauth_denied', 'cancelled', 'cancelled'],
+      ['device_authorization_result', 'oauth_timeout', 'timeout', 'timeout'],
+      ['device_auth_create_result', 'network_error', 'failure', 'network_error'],
+      ['browser_open_result', 'browser_open_error', 'failure', 'browser_open_error'],
+      ['credential_persist_result', 'credential_persist_error', 'failure', 'credential_persist_error'],
+      ['token_exchange_result', 'invalid_state', 'failure', 'invalid_state'],
+      ['private-stage', 'private-error', 'failure', 'runtime'],
+      ['', 'Vela CLI binary package @powerformer/vela-cli-linux-x64 is not installed or is incomplete', 'failure', 'vela_binary_missing'],
+      ['', 'device authorization was cancelled', 'cancelled', 'cancelled'],
+      ['', 'device authorization expired', 'timeout', 'timeout'],
+      ['', 'poll device authorization token: connection refused', 'failure', 'network_error'],
+      ['', '', 'failure', 'credential_persist_error', 0],
+      ['', '', 'failure', 'vela_binary_missing', 127],
+      ['', '', 'cancelled', 'cancelled', 130],
+    ] as const;
+    const run = () => startLogin({ onFinish: record => tracker.trackAccountSignInFinished(record) });
+    const script = (body: string) => writeFile(bin, `#!/bin/sh
+[ "$1" = login ] || exit 1
+[ "$OPEN_DESIGN_AMR_AUTH_STAGE_FORMAT" = jsonl-v1 ] || exit 2
+echo "private-stderr" >&2
+${body}
+`, { mode: 0o700 });
+    for (const [stage, kind, outcome, category, code = 1] of cases) {
+      const frame = JSON.stringify({ schema_version: 1, auth_attempt_id: '$OPEN_DESIGN_AMR_AUTH_ATTEMPT_ID',
+        stage, result: 'failed', error_kind: kind });
+      await script(`${stage
+        ? `printf 'OPEN_DESIGN_AMR_AUTH_STAGE\\t%s\\n' "${frame.replaceAll('"', '\\"')}"`
+        : `echo '${kind}' >&2`}
+exit ${code}`);
+      const account = await run();
+      assert.equal(account.loginError, category);
+      await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
+      const event = collector.events.find(e => e.event === 'account_sign_in_result')!;
+      assert.equal(event.properties?.outcome, outcome);
+      assert.equal(event.properties?.error_category, category);
+      assert.equal(event.properties?.auth_stage, stage && stage !== 'private-stage' ? stage : undefined);
+      assert.equal(event.properties?.exit_code, code);
+      assert.doesNotMatch(JSON.stringify(collector.events), /private-|OPEN_DESIGN_AMR/);
+      collector.reset();
+    }
+    await script(`echo $$ > "$AMR_HOME/pid"
+echo 'Open this URL to continue:'
+printf 'https://open-design.ai/'
+sleep 0.05
+echo 'mock'
+exec sleep 30`);
+    const first = await run();
+    assert.equal(first.authUrl, 'https://open-design.ai/mock');
+    assert.equal((await run()).loginId, first.loginId);
+    await cancelPendingLogin(randomUUID());
+    assert.equal(isLoginPending(), true);
+    await cancelPendingLogin(first.loginId);
+    assert.equal(isLoginPending(), false);
+    const pid = Number(await readFile(path.join(home, 'pid'), 'utf8'));
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
+    assert.deepEqual(collector.events.filter(e => e.event === 'account_sign_in_result').map(e => e.properties?.outcome), ['cancelled']);
+  });
+
   it('reports server & MCP events to mock Tracert Collector with session correlation and opt-out gate', async () => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-proj-');
@@ -1728,6 +1638,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         assert.equal(attempts.length, 1);
         assert.equal(attempts[0].properties?.surface, 'external_mcp');
         assert.equal(attempts[0].properties?.outcome, 'failure');
+        assert.equal(attempts[0].properties?.exit_code, 1);
+        assert.equal(attempts[0].properties?.error_category, 'runtime');
         assert.equal(attempts[0].identity?.session_id, 'mcp-login-session');
         assert.doesNotMatch(JSON.stringify(collector.batches), /mock login failed|authUrl|controlKey|runtimeKey/);
       } finally {

@@ -45,7 +45,8 @@ export function inspectRelease(release: Release, origin = 'https://releases.open
     // Signed Mac ZIPs are updater inputs, separate from the DMG download buttons.
     const updater = /^latest.*\.yml$/.test(name) ||
       (name.startsWith(artifactPrefix) && /(?:\.blockmap|-mac-(arm64|x64)\.zip)$/.test(name));
-    if (!platform && name !== sums && !updater) {
+    const sbom = platforms.some(p => name === `OpenDesign-TV-${version}-${p.id}.cdx.json`);
+    if (!platform && name !== sums && !updater && !sbom) {
       throw new Error(`Unexpected release asset: ${name}`);
     }
     return { platform, name, size, sha256: digest.slice(7), url: `${base.origin}/${prefix}/${version}/${name}` };

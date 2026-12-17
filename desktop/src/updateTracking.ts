@@ -4,12 +4,16 @@ import { createDesktopTracker, releaseVersion } from './desktopTracking.ts';
 import { getUiClickSpec, getUiViewSpec } from '../../shared/tracking-registry.ts';
 
 export type UpdateTrigger = 'startup' | 'scheduled' | 'manual';
-const categories = ['network', 'checksum', 'signature', 'disk', 'other', 'not_applied'] as const;
+const categories = [
+  'network', 'checksum', 'signature', 'disk', 'other', 'not_applied',
+  // Ready notifications only. Never forward Electron's raw failure text.
+  'notification_disabled', 'platform_unavailable', 'dropped',
+] as const;
 export type UpdateErrorCategory = typeof categories[number];
 type Check = { trigger: UpdateTrigger; metadata_only: boolean };
 type Install = { target: string; mode: 'quit' | 'restart' };
 type Failure = { outcome: 'failure'; error_category: UpdateErrorCategory };
-type Prompt = { target: string; prompt: 'restart' | 'release' | 'notification' };
+type Prompt = { target: string; prompt: 'restart' | 'release' | 'notification' | 'banner' | 'settings' };
 export type UpdateEvent =
   | ({ type: 'check_started' } & Check)
   | ({ type: 'check_finished'; target?: string } & Check & ({ outcome: 'current' | 'available' } | Failure))

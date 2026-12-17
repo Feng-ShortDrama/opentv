@@ -1,3 +1,4 @@
+import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import type { MediaHealthMap } from '@shared/media-refs';
@@ -27,6 +28,7 @@ import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import {
   readLastAgentSelection,
   writeLastAgentSelection,
@@ -131,6 +133,7 @@ export type SettingsSection =
   | 'usage'
   | 'providers'
   | 'local-h3'
+  | 'openskydive'
   | 'defaults'
   | 'local'
   | 'mcp'
@@ -153,6 +156,10 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
     case 'local-h3':
     case 'h3':
       return 'local-h3';
+    case 'openskydive':
+    case 'opendive':
+    case 'voice':
+      return 'openskydive';
     case 'defaults':
     case 'default-models':
       return 'defaults';
@@ -788,6 +795,10 @@ export interface AppState {
   modelWarnings: ModelCatalogWarning[];
   accountStatus: AccountStatus | null;
   loginPolling: boolean;
+  loginNotice?: 'starting' | 'pending' | LoginError;
+  cancelLogin: (restart?: boolean) => Promise<void>;
+  dismissLoginNotice: () => void;
+  retryLogin: () => Promise<boolean>;
   loginIncomplete: boolean;
   billing: BillingSummary;
   standalone: boolean;
@@ -1018,6 +1029,7 @@ export interface AppState {
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
   rememberAgentSelection: (next: { agentId: string; modelId?: string; reasoning?: string }) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
+  cancelInspectLocalAgent: (agentId: string) => void;
   addCustomAgentModel: (agentId: string, modelId: string) => Promise<void>;
   openSettings: (section?: string) => void;
   setSettingsSection: (section: SettingsSection) => void;
@@ -1135,6 +1147,8 @@ interface StoreHost {
   locale: string;
 }
 
+// Project bundles include drafts, even when there is no rendered media to stitch.
+export const canOpenExport = (state: AppState) => Boolean(state.getActiveCanvas()?.nodes.length);
 export const showPricing = (state: AppState) => state.standalone
   ? state.runtimeConfig.featureFlags.pricingPageEnabled : state.billing.available;
 export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
@@ -1168,6 +1182,7 @@ function accountUpdate(state: AppState, accountStatus: AccountStatus) {
   const changed = accountAccessChanged(state.accountStatus, accountStatus);
   return {
     accountStatus,
+    ...(accountStatus.signedIn ? { loginNotice: undefined } : {}),
     loginIncomplete: false,
     sessionExpired: accountStatus.signedIn || changed ? false : state.sessionExpired,
     ...(changed ? {
@@ -1198,6 +1213,7 @@ export function useAppStore<T>(selector: (state: AppState) => T): T {
 
 useAppStore.getState = () => currentStore().getState();
 useAppStore.setState = (...args: [Partial<AppState> | ((state: AppState) => Partial<AppState>)]) => currentStore().setState(...args);
+useAppStore.subscribe = (listener: (state: AppState, prevState: AppState) => void) => currentStore().subscribe(listener);
 
 export function currentAgentContext() {
   return currentStore().agentContext;
@@ -1501,7 +1517,7 @@ function createAppStore(
   }
 
   // Mounted builds always receive the shell's session and account capabilities.
-  const standalone = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+  const standalone = mountedBuild
     ? undefined
     : createStandaloneCapabilities(
         api,
@@ -1541,6 +1557,7 @@ function createAppStore(
       canLogin: Boolean(next.auth?.login),
       canLogout: Boolean(next.auth?.logout),
       accountStatus: null,
+      loginNotice: undefined,
       loginIncomplete: false,
       billing: { available: false },
       modelsLoaded: false,
@@ -1591,7 +1608,7 @@ function createAppStore(
 
   // Mounted builds delegate UI preferences to the host shell and omit local config persistence.
   const uiPrefsSync =
-    typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+    mountedBuild
       ? undefined
       : host
         ? undefined
@@ -1623,12 +1640,23 @@ function createAppStore(
   }
   let accountRequest = 0;
   let loginAttempt = 0;
+  let lastLoginHook: OpenTvHookId = 'settings_account_signin';
+  let openLoginTab = false;
+  function openAuthorization(status: AccountStatus) {
+    if (!openLoginTab || !status.authUrl || !status.loginPending) return;
+    openLoginTab = false;
+    const url = safeAuthorizationUrl(status.authUrl);
+    if (url && getHost().surface === 'web') {
+      // A browser may block the asynchronous popup. The manual link stays visible.
+      try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
+    }
+  }
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 
   // A reload loses the timer, but the local Vela process can still be authorizing.
   function startLoginPoll(status: AccountStatus, attempt = loginAttempt) {
     // Mounted builds use the shell's sign-in events and never need the local Vela poller.
-    if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return;
+    if (mountedBuild) return;
     if (signal.aborted || !store.getState().standalone || status.signedIn || status.error ||
         !status.connectorInstalled || stopLoginPoll?.isActive()) return;
     const { getState: get, setState: set } = store;
@@ -1643,8 +1671,12 @@ function createAppStore(
           const result = await accountSnapshot(capabilities, refresh);
           return result.ok ? { ...result.data.accountStatus, summary: result.data.billing } : null;
         },
+        onPending: ({ summary, ...status }) => {
+          openAuthorization(status);
+          set({ accountStatus: status, billing: summary, loginNotice: 'pending' });
+        },
         onIncomplete: ({ summary, ...status }) => {
-          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true }));
+          set(state => ({ ...accountUpdate(state, status), billing: summary, loginIncomplete: true, loginNotice: status.loginError ?? 'runtime' }));
         },
         onSignedIn: async ({ summary, ...status }) => {
           set(state => ({ ...accountUpdate(state, status), billing: summary }));
@@ -1653,9 +1685,13 @@ function createAppStore(
           await get().refreshModels({ refresh: true });
         },
       }),
-      window, document, () => set({ loginPolling: false }),
+      window, document, expired => set({
+        loginPolling: false,
+        ...(expired && attempt === loginAttempt ? { loginNotice: 'timeout' as const, loginIncomplete: true } : {}),
+      }),
     );
-    set({ loginPolling: true, loginIncomplete: false });
+    openAuthorization(status);
+    set({ loginPolling: true, loginIncomplete: false, loginNotice: 'pending' });
   }
 
   // Polling also drives the jobs menu when SSE is disconnected. A delayed
@@ -3965,8 +4001,37 @@ function createAppStore(
     else await get().refreshAccount(true, { skipModels: !returning });
   },
 
+  retryLogin: () => get().loginOpenDesign({ hookId: lastLoginHook }),
+  dismissLoginNotice: () => set({ loginNotice: undefined }),
+  cancelLogin: async (restart = false) => {
+    const id = get().accountStatus?.loginId;
+    if (mountedBuild || !get().standalone || !id || get().loginNotice !== 'pending') return;
+    const attempt = ++loginAttempt;
+    ++accountRequest;
+    stopLoginPoll?.();
+    openLoginTab = false;
+    set({ loginNotice: 'starting' });
+    try {
+      await api.cancelAccountLogin(id);
+    } catch {
+      if (attempt === loginAttempt) {
+        set({ loginNotice: 'network_error' });
+        void get().refreshAccount(true, { skipModels: true });
+      }
+      return;
+    }
+    if (attempt !== loginAttempt) return;
+    const current = get().accountStatus;
+    if (current?.loginId === id) {
+      set({ accountStatus: { ...current, loginPending: false, loginId: undefined, authUrl: undefined },
+        loginNotice: 'cancelled', loginIncomplete: true });
+    }
+    if (restart) await get().loginOpenDesign({ hookId: lastLoginHook });
+  },
+
   loginOpenDesign: async (opts) => {
     if (!capabilities.auth?.login) return false;
+    const localLogin = !mountedBuild && get().standalone;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
@@ -3980,16 +4045,27 @@ function createAppStore(
     cancelCheckout();
     const attempt = ++loginAttempt;
     const version = ++accountRequest;
+    if (localLogin) {
+      lastLoginHook = hookId;
+      openLoginTab = true;
+      set({ loginNotice: 'starting', loginIncomplete: false });
+    }
     const result = await changingAccount(capabilities.auth.login(
-      get().standalone ? { hookId, entryId, entryOccurredAt } : undefined,
+      localLogin ? { hookId, entryId, entryOccurredAt } : undefined,
     ));
     if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
-      if (!opts?.inlineError) reportCapabilityError(result.error);
+      if (localLogin) set({ loginNotice: opts?.inlineError ? undefined : 'network_error' });
+      else if (!opts?.inlineError) reportCapabilityError(result.error);
       return false;
     }
     const { account, started } = result.data;
+    if (localLogin && version !== accountRequest) {
+      if (get().loginNotice === 'starting') set({ loginNotice: undefined });
+      await get().refreshAccount(true, { skipModels: true });
+      return started;
+    }
     if (!started || !account || version !== accountRequest) return started;
     const snapshot = await snapshotFor(capabilities, account);
     if (attempt !== loginAttempt || version !== accountRequest) return started;
@@ -4001,6 +4077,10 @@ function createAppStore(
     } else {
       if (!get().modelsLoaded) {
         void get().refreshModels();
+      }
+      if (localLogin && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
+        set({ loginNotice: accountStatus.loginError ?? (accountStatus.connectorInstalled ? 'runtime' : 'vela_binary_missing'), loginIncomplete: true });
+        return false;
       }
       startLoginPoll(accountStatus, attempt);
     }
@@ -4014,7 +4094,8 @@ function createAppStore(
     ++loginAttempt;
     const version = ++accountRequest;
     cancelCheckout();
-    set({ sessionExpired: false });
+    openLoginTab = false;
+    set({ sessionExpired: false, loginNotice: undefined, loginIncomplete: false });
     trackUiClick('account', 'signout_click');
     const result = await changingAccount(capabilities.auth.logout());
     if (result.ok) notifyAccountChange();
@@ -4172,19 +4253,12 @@ function createAppStore(
   },
 
   inspectLocalAgent: async (agentId) => {
-    try {
-      const inspected = await api.inspectAgent(agentId);
-      set((state) => ({
-        localAgents: state.localAgents.map((a) => (a.id === inspected.id ? inspected : a)),
-        allLocalAgents: state.allLocalAgents.some((a) => a.id === inspected.id)
-          ? state.allLocalAgents.map((a) => (a.id === inspected.id ? inspected : a))
-          : [...state.allLocalAgents, inspected],
-      }));
-      return inspected;
-    } catch (err) {
-      get().pushToast(err instanceof Error ? err.message : '检查 Agent 失败', 'error');
-      return null;
-    }
+    const { runAgentInspect } = await import('./agentInspect');
+    return runAgentInspect(store, agentId, { normalizeAgentId, selectableAgents });
+  },
+
+  cancelInspectLocalAgent: (agentId) => {
+    void import('./agentInspect').then(({ cancelAgentInspect }) => cancelAgentInspect(store, agentId, normalizeAgentId));
   },
 
   loadAgentTasks: async () => {
@@ -4804,6 +4878,7 @@ function createAppStore(
         else if (!result.data.opened) get().pushToast(pricingUnavailable[get().locale], 'error');
       });
     } else if (kind === 'export') {
+      if (!canOpenExport(get())) return;
       set({ modal: { kind: 'export', tab: section === 'bundle' ? 'bundle' : 'video' } });
     } else if (kind === 'sculta-3d') {
       set({ modal: { kind: 'sculta-3d', initialAssetPath: section } });

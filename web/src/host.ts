@@ -11,6 +11,14 @@ type ThemeSource = Theme | 'system';
 type SelectFolder = () => Promise<string | null>;
 type OpenResult = { ok: boolean; error?: string };
 
+export interface NativePermissionSnapshot {
+  supported: boolean;
+  accessibility: boolean;
+  screenCapture: boolean;
+  microphone: boolean;
+  appPath: string | null;
+}
+
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
@@ -22,6 +30,8 @@ interface Preload {
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
+  subscribeUpdateReady?: (callback: (state: unknown) => void) => () => void;
+  updateReadyAction?: (action: UpdateReadyAction, version: string, source?: 'banner' | 'settings') => Promise<void>;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
@@ -30,6 +40,10 @@ interface Preload {
   setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
+  getNativePermissions?: () => Promise<NativePermissionSnapshot>;
+  openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<NativePermissionSnapshot>;
+  closePermissionGuide?: () => Promise<void>;
+  relaunchApp?: () => Promise<void>;
 }
 
 interface HostWindow {
@@ -53,6 +67,18 @@ export const storage = 'opentv.storage@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
+export const nativePermissions = 'opentv.nativePermissions@1';
+
+export type UpdateReadyAction = 'shown' | 'later' | 'restart';
+// A downloaded and verified desktop update. `dismissed` only hides the notice.
+export interface UpdateReadyState { version: string; dismissed: boolean }
+
+export function parseUpdateReady(value: unknown): UpdateReadyState | null {
+  if (!value || typeof value !== 'object') return null;
+  const { version, dismissed } = value as Record<string, unknown>;
+  return typeof version === 'string' && /^v?\d+\.\d+\.\d+[\w.+-]{0,48}$/.test(version) && typeof dismissed === 'boolean'
+    ? { version, dismissed } : null;
+}
 
 export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
@@ -131,12 +157,24 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
-  const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
+  const { checkForUpdates, subscribeUpdateChecking, subscribeUpdateReady, updateReadyAction } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
+    const methods: Record<string, Handler> = { checkForUpdates: async () => hostOk(await checkForUpdates()) };
+    if (typeof updateReadyAction === 'function') {
+      methods.readyAction = async ({ action, version, source }) => {
+        if ((action !== 'shown' && action !== 'later' && action !== 'restart') || typeof version !== 'string' ||
+            (source !== undefined && source !== 'banner' && source !== 'settings')) return invalid;
+        await updateReadyAction(action, version, source);
+        return hostOk(null);
+      };
+    }
     providers.push({
       id: appUpdates,
-      methods: { checkForUpdates: async () => hostOk(await checkForUpdates()) },
-      events: subscribeUpdateChecking ? ['checking'] : [],
+      methods,
+      events: [
+        ...(subscribeUpdateChecking ? ['checking'] : []),
+        ...(subscribeUpdateReady && updateReadyAction ? ['ready'] : []),
+      ],
     });
   }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
@@ -188,6 +226,32 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     };
   }
   if (Object.keys(controls).length) providers.push({ id: windowControls, methods: controls });
+  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp } = desktop ?? {};
+  if (typeof getNativePermissions === 'function') {
+    const permMethods: Record<string, Handler> = {
+      getStatus: async () => hostOk(await getNativePermissions()),
+    };
+    if (typeof openPermissionGuide === 'function') {
+      permMethods.openGuide = async ({ pane, locale }) => {
+        const target = pane === 'screen' ? 'screen' : 'accessibility';
+        const lang = typeof locale === 'string' ? locale : undefined;
+        return hostOk(await openPermissionGuide(target, lang));
+      };
+    }
+    if (typeof closePermissionGuide === 'function') {
+      permMethods.closeGuide = async () => {
+        await closePermissionGuide();
+        return hostOk(null);
+      };
+    }
+    if (typeof relaunchApp === 'function') {
+      permMethods.relaunch = async () => {
+        await relaunchApp();
+        return hostOk(null);
+      };
+    }
+    providers.push({ id: nativePermissions, methods: permMethods });
+  }
   if (typeof subscribeMenuActions === 'function') providers.push({ id: menu, methods: {}, events: ['action'] });
 
   return {
@@ -218,6 +282,9 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     subscribe(id, event, callback) {
       try {
         if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
+        if (id === appUpdates && event === 'ready' && checkForUpdates && updateReadyAction) {
+          return subscribeUpdateReady?.(state => callback(parseUpdateReady(state))) ?? noop;
+        }
         if (id === menu && event === 'action') return subscribeMenuActions?.(callback) ?? noop;
         return noop;
       } catch {

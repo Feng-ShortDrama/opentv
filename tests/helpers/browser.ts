@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,6 +80,18 @@ function observe(page: Page, errors: string[]) {
     if (!response.ok()) record(`${response.status()} ${response.url().split(/[?#]/)[0]}`);
   });
   page.on('requestfailed', request => record(`${request.failure()?.errorText} ${request.url().split(/[?#]/)[0]}`));
+}
+
+export function resolveChromeBinary(): string | null {
+  const candidates = [
+    baseEnv.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((v): v is string => Boolean(v));
+  return candidates.find((p) => existsSync(p)) ?? null;
 }
 
 export type TestBrowser = Awaited<ReturnType<typeof launchBrowser>>;

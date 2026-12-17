@@ -1201,6 +1201,11 @@ select optgroup {
   transition: color 120ms ease;
 }
 
+/* Ellipsize the label at a word boundary, leaving the amount intact. */
+.otv-sidebar-usage > span > span {
+  display: inline-block;
+}
+
 .otv-sidebar-user:hover .otv-sidebar-usage,
 .otv-sidebar-user:focus-visible .otv-sidebar-usage,
 .otv-sidebar-user[aria-expanded='true'] .otv-sidebar-usage {
@@ -1231,8 +1236,10 @@ select optgroup {
 }
 
 /* Let subpages use the empty tab row while the sidebar brand stays in place. */
-.otv-row1[data-sidebar-only] + .otv-home-shell .otv-home-main {
-  margin-top: calc(-1 * var(--otv-row-1-home-h));
+@media (width > 720px) {
+  .otv-row1[data-sidebar-only] + .otv-home-shell .otv-home-main {
+    margin-top: calc(-1 * var(--otv-row-1-home-h));
+  }
 }
 
 .otv-home-container {
@@ -2083,9 +2090,6 @@ button.otv-recent-project:disabled {
   .otv-nav-item.otv-sidebar-user {
     column-gap: var(--od-space-8);
     padding: 0 var(--od-space-8);
-  }
-  .otv-sidebar-usage[data-long-amount] > span {
-    display: none;
   }
   .otv-home-main {
     padding: var(--od-space-14) var(--od-space-14) var(--od-space-32);
@@ -4014,10 +4018,40 @@ svg.otv-subtle {
   /* DarkMode measures the active button on mount, before the popover finishes fading in. */
   scale: none;
   width: 248px;
+  max-height: var(--available-height, calc(100dvh - 16px));
+  overflow-y: auto;
   padding: var(--od-space-6);
   display: flex;
   flex-direction: column;
   gap: var(--od-space-2);
+}
+
+.otv-user-popover > * {
+  flex-shrink: 0;
+}
+
+.otv-user-workspace {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.otv-user-balances {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--od-space-6) var(--od-space-8);
+  margin: 0;
+  padding: 0 var(--od-space-10) var(--od-space-10);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-md);
+}
+
+.otv-user-balances dd {
+  margin: 0;
+  color: var(--od-strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .otv-user-pref-row {
@@ -4222,25 +4256,6 @@ svg.otv-subtle {
   line-height: 1.5;
   color: var(--otv-text-3);
   text-align: center;
-}
-
-.otv-setup-oauth-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--od-space-8);
-  font-size: var(--od-text-xs);
-  color: var(--otv-text-3);
-}
-
-.otv-setup-oauth-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--od-space-2);
-  color: var(--otv-text-1);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  white-space: nowrap;
 }
 
 .otv-setup-divider {

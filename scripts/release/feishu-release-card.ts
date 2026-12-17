@@ -3,7 +3,9 @@ import { platforms, type Manifest } from './manifest.ts';
 
 // Reject the whole item before editing identifiers or shortening the text. A
 // match inside a Markdown destination must never leave a partial internal URL.
-const internalDomain = /(?<![\w.-])(?:[\w-]+\.)*(?:powerformer\.net|linear\.app)(?![\w.-])/i;
+// Cover bare hostnames as well as Markdown destinations without enumerating
+// private service domains in the public repository.
+const privateLink = /(?<![\w.-])(?:[\w-]+\.)*(?:[\w-]+\.(?:net|space|invalid)|linear\.app)(?![\w-]|\.[\w-])/i;
 const githubEngineering = /\bgithub\.com\/[\w.-]+\/[\w.-]+\/(?:pulls?|issues|commits?|compare|runs|actions)\b/i;
 
 const publicUrl = /(https?:\/\/[^\s<>，。！？、]+)/gi;
@@ -27,7 +29,7 @@ function removeReferences(text: string) {
 }
 
 function cleanItem(text: string) {
-  if (internalDomain.test(text) || githubEngineering.test(text)) return '';
+  if (privateLink.test(text) || githubEngineering.test(text)) return '';
   const label = text
     .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?\/?>/gi, '')
     .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1');
@@ -105,20 +107,23 @@ function highlights(body: string, releaseUrl: string) {
   return ['**本次更新**', ...lines].join('\n');
 }
 
-export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null, rollbackFrom?: string) {
+export function buildCard(manifest: Manifest, synced: boolean, body: string | null = null, rollbackFrom?: string, mirrorBase?: string) {
   const { version, tag, channel, files } = manifest;
   const test = channel === 'test';
   const title = rollbackFrom ? 'OpenDesign TV ' + channel + ' 已回滚 ' + rollbackFrom + ' → ' + version : `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
-  const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
+  const releases = 'https://github.com/nexu-io/opentv/releases';
   const releaseUrl = `${releases}/tag/${tag}`;
-  const mirror = `https://mirror.inner.nexu.space/f/opentv/${test ? 'prerelease' : 'stable'}/${version}`;
+  const base = mirrorBase?.trim();
+  const mirror = base && /^https:\/\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(base)
+    ? `${base.replace(/\/$/, '')}/${test ? 'prerelease' : 'stable'}/${version}` : undefined;
+  if (base && !mirror) console.warn('Invalid OPENTV_MIRROR_URL. Omitting mirror links.');
   const markdown = (content: string) => ({ tag: 'markdown', content });
   const mirrors: string[] = [];
   const buttons = platforms.flatMap(({ id, label }) => {
     const file = files.find(f => f.platform === id);
     if (!file) return [];
     const url = synced ? file.url : `${releases}/download/${tag}/${file.name}`;
-    mirrors.push(`[${label}](${mirror}/${file.name})`);
+    if (mirror) mirrors.push(`[${label}](${mirror}/${file.name})`);
     return {
       tag: 'button', text: { tag: 'plain_text', content: label },
       type: id === 'mac-arm64' ? 'primary_filled' : 'default', width: 'fill',
@@ -140,7 +145,7 @@ export function buildCard(manifest: Manifest, synced: boolean, body: string | nu
           ...buttons,
           ...(test ? [markdown('支持自动更新的测试版仅接收测试渠道更新。旧版请手动安装一次。')] : []),
           {
-            ...markdown(`内网镜像下载 ${mirrors.join(' · ')}`),
+            ...markdown((mirror ? '内网镜像下载 ' : '') + mirrors.join(' · ')),
             text_size: 'notation',
           },
         ],

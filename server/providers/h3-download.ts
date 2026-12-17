@@ -59,10 +59,15 @@ export async function regularFile(file: string) {
 export async function matchesArtifact(file: string, artifact: Pick<H3Artifact, 'size' | 'sha256'>, signal: AbortSignal) {
   const before = await regularFile(file);
   if (before?.size !== artifact.size) return false;
+  if (!(await matchesHash(file, artifact.sha256, signal))) return false;
+  const after = await regularFile(file);
+  return before.ino === after?.ino && before.ctimeMs === after.ctimeMs;
+}
+
+export async function matchesHash(file: string, sha256: string, signal: AbortSignal) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file, { signal, highWaterMark: 1024 * 1024 })) hash.update(chunk);
-  const after = await regularFile(file);
-  return before.ino === after?.ino && before.ctimeMs === after.ctimeMs && hash.digest('hex') === artifact.sha256;
+  return hash.digest('hex') === sha256;
 }
 
 // Caller holds the installation lock. Keep incomplete bytes on abort/network

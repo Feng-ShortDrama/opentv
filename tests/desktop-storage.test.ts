@@ -11,6 +11,7 @@ import { API_ENV } from '../shared/api-environment.ts';
 import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '../server/mcp/runtime-state.ts';
 import { uploadBundle } from '../desktop/src/import-bundle.ts';
 import { findActivation, parseLink } from '../desktop/src/activation.ts';
+import { DesktopLogger, logFiles, streams } from '../desktop/src/logger.ts';
 import { createInventory, storageLayout } from '../desktop/src/storage.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
@@ -77,6 +78,61 @@ async function fixture(t: TestContext) {
 
 const approve = async () => true;
 const hash = '0'.repeat(64) + '.zip';
+
+test('log cleanup reclaims only logger archives while all live streams append during confirmation', async t => {
+  const { paths: { logs }, inventory } = await fixture(t);
+  const first = new DesktopLogger(logs, 'info');
+  for (const stream of streams) first.log(stream, 'info', 'first');
+  const logger = new DesktopLogger(logs, 'info');
+  for (const stream of streams) logger.log(stream, 'info', 'current');
+  for (const name of ['sidecar.1.log', 'sidecar.2.log', 'custom.previous.log', 'sidecar.3.log']) {
+    await writeFile(path.join(logs, name), 'abc');
+  }
+  const active = streams.map(stream => stream + '.log');
+  const sizes = (names: string[]) => names.reduce((sum, name) => sum + fs.statSync(path.join(logs, name)).size, 0);
+  const reclaimable = sizes(logFiles.filter(name => !active.includes(name)));
+  const row = (await inventory.scan()).find(row => row.group === 'logs');
+  assert.equal(row?.bytes, sizes(await readdir(logs)));
+  assert.equal(row?.reclaimable, reclaimable);
+  await inventory.clean('logs', async bytes => {
+    assert.equal(bytes, reclaimable);
+    for (const stream of streams) logger.log(stream, 'info', 'during');
+    return true;
+  });
+  assert.deepEqual((await readdir(logs)).sort(), [...active, 'custom.previous.log', 'sidecar.3.log'].sort());
+  for (const name of active) assert.match(await readFile(path.join(logs, name), 'utf8'), /current\n.*during/);
+  await inventory.clean('logs', async () => assert.fail('no remaining archives'));
+});
+
+test('sidecar rotation during confirmation preserves replacement logs and permits other cleanup', async t => {
+  const { paths: { logs }, inventory } = await fixture(t);
+  const logger = new DesktopLogger(logs, 'info', 48);
+  for (const event of ['first', 'second', 'third']) logger.log('sidecar', 'info', event);
+  const previous = path.join(logs, 'main.previous.log');
+  await writeFile(previous, 'old');
+  await inventory.clean('logs', async () => {
+    logger.log('sidecar', 'info', 'fourth');
+    return true;
+  });
+  await assert.rejects(lstat(previous), { code: 'ENOENT' });
+  assert.match(await readFile(path.join(logs, 'sidecar.2.log'), 'utf8'), /second/);
+  assert.match(await readFile(path.join(logs, 'sidecar.1.log'), 'utf8'), /third/);
+  assert.match(await readFile(path.join(logs, 'sidecar.log'), 'utf8'), /fourth/);
+});
+
+test('editing an archive in place still invalidates cleanup consent', async t => {
+  const { paths: { logs }, inventory } = await fixture(t);
+  const archive = path.join(logs, 'sidecar.1.log');
+  const previous = path.join(logs, 'updater.previous.log');
+  await writeFile(archive, 'old');
+  await writeFile(previous, 'keep');
+  await assert.rejects(inventory.clean('logs', async () => {
+    await writeFile(archive, 'changed');
+    return true;
+  }), /Storage changed/);
+  assert.equal(await readFile(archive, 'utf8'), 'changed');
+  assert.equal(await readFile(previous, 'utf8'), 'keep');
+});
 
 test('owned 0775 storage supports cleanup and pruning while shared and foreign directories stay protected',
   { skip: !process.getuid }, async t => {

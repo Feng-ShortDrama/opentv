@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
-import { completeRelease, moveLatest, promotionTarget, rollbackTag, updateNotes, type Release } from './github.ts';
+import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, updateNotes, type Release } from './github.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { updatePointers } from './pointers.ts';
 import { latestKey, publish, r2Store } from './r2.ts';
@@ -20,7 +20,6 @@ const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDO
 const staged = partial(percentage);
 if (env.MIN_VERSION && staged) throw new Error('Set min_version only at full rollout');
 
-const repo = 'nexu-io/opendesign-tv';
 
 function listReleases() {
   const releases = execFileSync('gh', [
@@ -31,7 +30,7 @@ function listReleases() {
 
 function promoted(release: Release) {
   if (!staged && !release.prerelease) moveLatest(release);
-  appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\nfull=' + !staged + '\n');
+  appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\npointers_updated=true\nfull=' + !staged + '\n');
 }
 
 function summary(message: string) {
@@ -51,6 +50,13 @@ function showPlan(manifest: Manifest, { copies, feeds }: ReturnType<typeof chann
   for (const feed of feeds) {
     summary(`#### ${feed.key} (${feed.headers.cacheControl})\n\n~~~yaml\n${feed.body}\n~~~`);
   }
+}
+
+function releaseCard(mirrorBase?: string) {
+  const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
+  const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
+  const rollbackFrom = env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined;
+  return buildCard(manifest, env.SYNCED === 'true', release.body, rollbackFrom, mirrorBase);
 }
 
 switch (process.argv[2]) {
@@ -121,9 +127,9 @@ switch (process.argv[2]) {
     if (!['true', 'false'].includes(env.LATEST_RELEASE ?? '')) throw new Error('Missing latest release check');
     const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
     const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
-    const status = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, env.MIN_VERSION);
+    const { status, pointersUpdated } = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true', percentage, env.MIN_VERSION);
     summary(`R2 synchronized. ${status}.`);
-    if (status.startsWith('Kept')) appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\nfull=false\n');
+    if (!pointersUpdated) appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\npointers_updated=false\nfull=false\n');
     else promoted(release);
     break;
   }
@@ -136,9 +142,7 @@ switch (process.argv[2]) {
     break;
   }
   case 'card': {
-    const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
-    const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
-    const payload = json(buildCard(manifest, env.SYNCED === 'true', release.body, env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined));
+    const payload = json(releaseCard());
     writeFileSync(card, payload);
     summary('### Feishu card\n\n```json\n' + payload + '```');
     break;
@@ -148,7 +152,8 @@ switch (process.argv[2]) {
       summary('Feishu delivery skipped — dry run, notifications disabled or webhook missing.');
       break;
     }
-    await send(JSON.parse(readFileSync(card, 'utf8')), env.WEBHOOK, env.SIGNING_SECRET);
+    // Keep private links out of the public preview artifact and job summary.
+    await send(releaseCard(env.OPENTV_MIRROR_URL), env.WEBHOOK, env.SIGNING_SECRET);
     summary('Feishu card sent.');
     break;
   }

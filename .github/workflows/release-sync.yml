@@ -24,6 +24,10 @@ on:
         type: boolean
         default: false
     secrets:
+      APPLE_TEAM_ID:
+        required: false
+      OPENTV_MIRROR_URL:
+        required: false
       CLOUDFLARE_R2_RELEASES_AK:
         required: false
       CLOUDFLARE_R2_RELEASES_SK:
@@ -84,7 +88,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'nexu-io/opendesign-tv'
+    if: github.repository_id == '1496612577'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -130,6 +134,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           GH_TOKEN: ${{ github.token }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
@@ -145,8 +150,16 @@ jobs:
           echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
           exit 1
 
+      - name: Verify public feeds, downloads and ZIP ranges
+        id: verify
+        if: env.DRY_RUN == 'false' && steps.upload.outputs.synced == 'true'
+        env:
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          FULL: ${{ steps.upload.outputs.full }}
+        run: node scripts/release/verify-public.ts
+
       - name: Refresh installer checksums without deleting GitHub assets
-        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.upload.outputs.synced == 'true'
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.verify.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           SYNCED: ${{ steps.upload.outputs.synced }}
@@ -169,8 +182,10 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && steps.verify.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
+          OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
+          SYNCED: ${{ steps.upload.outputs.synced }}
           FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

@@ -55,8 +55,10 @@ export function desktopRecovery(options: {
     let retrying: Promise<void> | undefined;
     let navigation = 0;
     function dismiss() {
-      if (page && !page.isDestroyed()) page.destroy();
+      const previous = page;
+      // Retire the modal before destroy() can synchronously emit 'closed'.
       page = undefined;
+      if (previous && !previous.isDestroyed()) previous.destroy();
     }
     function show(incident: Incident) {
       if (!live()) return;
@@ -65,8 +67,10 @@ export function desktopRecovery(options: {
       paused = true;
       const modal = showRecoveryPage(Window, dialogs, win, diagnostics, incident, locale(), retry, () => {
         if (!live() || page !== modal) return;
-        if (needsLoad) win.destroy();
-        else win.webContents.send('opentv:service-offline');
+        if (needsLoad) {
+          dispose();
+          win.destroy();
+        } else win.webContents.send('opentv:service-offline');
       });
       page = modal;
     }
@@ -153,7 +157,7 @@ export function desktopRecovery(options: {
       });
     }
 
-    const resetBreaker = guardRenderer(win, {
+    const { dispose, resetBreaker } = guardRenderer(win, {
       dialogs, locale, afterCanvasSave, active: live,
       reload() {
         needsLoad = true;

@@ -25,6 +25,7 @@ jobs:
     outputs:
       run_core: ${{ steps.scope.outputs.run_core }}
       run_readme: ${{ steps.scope.outputs.run_readme }}
+      run_release: ${{ steps.scope.outputs.run_release }}
       run_browser: ${{ steps.scope.outputs.run_browser }}
       run_heavy_3d: ${{ steps.scope.outputs.run_heavy_3d }}
       run_desktop: ${{ steps.scope.outputs.run_desktop }}
@@ -66,15 +67,13 @@ jobs:
           # Only skip work on a successful diff with an explicit false output.
           if [[ -z "$BASE_SHA" ]] || ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD --); then
             echo "::warning::No usable diff. Running all checks."
-            printf '%s\n' run_core=true run_readme=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
+            printf '%s\n' run_core=true run_readme=false run_release=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
-          # Exercise harness changes on PRs to main, keeping ordinary PRs fast.
           run_harness=false
-          if [[ "$EVENT_NAME" == "pull_request" && "$PR_BASE_REF" == "main" ]] &&
-            grep -qE '^(\.harness/|\.oxlintrc\.json$|oxlint-suppressions\.json$)' <<< "$changed"; then
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_BASE_REF" == "main" ]]; then
             run_harness=true
           fi
           echo "run_harness=$run_harness" >> "$GITHUB_OUTPUT"
@@ -82,6 +81,7 @@ jobs:
           detect_scope() {
             run_core=false
             run_readme=false
+            run_release=false
             run_browser=false
             run_heavy_3d=false
             run_desktop=false
@@ -92,6 +92,11 @@ jobs:
 
             while IFS= read -r file; do
               [ -z "$file" ] && continue
+              case "$file" in
+                desktop/README.md|docs/releasing-desktop.md|docs/release-notes/v0.1.1.md|.github/workflows/desktop-candidate.yml)
+                  run_release=true
+                  ;;
+              esac
               case "$file" in
                 README.md|README.zh-CN.md|README.ja.md|README.ko.md|install.md)
                   run_readme=true
@@ -161,8 +166,8 @@ jobs:
               run_product=true
             fi
           fi
-          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_readme=$run_readme run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_release=$run_release" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_readme=$run_readme run_release=$run_release run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
   core:
     name: Core, desktop and product
@@ -187,7 +192,7 @@ jobs:
       # reuse main's cache without saturating the 10 GiB repository cache quota.
       - name: Restore npm cache
         id: npm_cache
-        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -257,10 +262,24 @@ jobs:
         run: npm run storage:check
 
       - id: install
-        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
-        # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
-        continue-on-error: ${{ needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'false' && needs.scope.outputs.run_templates == 'false' }}
-        run: npm ci --include=optional --no-audit --no-fund
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
+        # An install needed only for harness must not fail a docs-only PR.
+        continue-on-error: ${{ needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'false' && needs.scope.outputs.run_release == 'false' && needs.scope.outputs.run_templates == 'false' }}
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+
+      - name: Harness unavailable
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
+        run: |
+          echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
+          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
+
+      # Check the clean merge before builds or tests can write files. Its first
+      # parent is the target actually merged, even on a rerun with a stale event SHA.
+      - name: Check harness on changed files
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || needs.scope.outputs.base_ref }}
+        run: bash .github/scripts/check-harness.sh "$BASE"
 
       - name: Validate OpenTV templates index
         id: templates
@@ -330,6 +349,9 @@ jobs:
           echo "Using $ffmpeg_path and $ffprobe_path for media fixtures"
           echo "FFMPEG_PATH=$ffmpeg_path" >> "$GITHUB_ENV"
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
+      - name: Check desktop release consistency
+        if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_release == 'true'
+        run: node --experimental-strip-types --test tests/release-consistency.test.ts
       - name: Run README checks
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'true'
         run: |
@@ -347,7 +369,7 @@ jobs:
       - name: Desktop checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.run_desktop != 'false' }}
         run: |
-          npm --prefix desktop ci --no-audit --no-fund
+          npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
           npm --prefix desktop run typecheck
           npm --prefix desktop run test:updates
           npm --prefix desktop run test:tools
@@ -358,7 +380,7 @@ jobs:
       - name: Build and check the OpenDesign product
         if: needs.scope.outputs.run_product != 'false'
         run: |
-          npm --prefix packages/opentv ci --include=optional --no-audit --no-fund
+          npm --prefix packages/opentv ci --include=optional --ignore-scripts --no-audit --no-fund
           npm --prefix packages/opentv run build
           npm --prefix packages/opentv test
           npm --prefix packages/opentv run check
@@ -369,54 +391,6 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
-
-      # ---- Advisory (never fails the job) ----
-      - name: Harness unavailable
-        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
-        run: |
-          echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
-          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
-
-      # Advisory only: never fails the job.
-      - name: Harness advice (advisory)
-        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          BASE: ${{ needs.scope.outputs.base_ref }}
-        run: |
-          report="$RUNNER_TEMP/harness-advice.json"
-          status=0
-          node_modules/.bin/od-harness verify --ci --base "$BASE" --format json > "$report" 2> "$report.stderr" || status=$?
-
-          # Keep both output streams inert, even if the last line lacks a newline.
-          token=$(cat /proc/sys/kernel/random/uuid)
-          echo "::stop-commands::$token"
-          cat "$report" "$report.stderr" || true
-          printf '\n::%s::\n' "$token"
-
-          if (( status != 0 )); then
-            echo "::warning::Harness verification returned a nonzero exit code. See the log for details."
-            if summary="$(jq -er '
-              def nonempty: strings | select(length > 0);
-              def cell: gsub("[|`\r\n]"; " ") | "`\(.)`";
-              .diagnostics | select(length > 0)
-              | map({
-                  rule: ((.rule | nonempty) // (.kind | nonempty) // "unknown"),
-                  file: ((.file | nonempty) // "(repository)")
-                })
-              | (group_by(.rule, .file) | sort_by(-length)) as $groups
-              | "### Harness advice (\(length) findings)\n",
-                "| Rule | File | Count |", "| --- | --- | ---: |",
-                ($groups[:30][] | "| \(.[0].rule | cell) | \(.[0].file | cell) | \(length) |"),
-                (if ($groups | length) > 30 then "\nShowing the 30 largest groups. See the log for all findings." else empty end)
-            ' "$report")"; then
-              printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY" || true
-            else
-              echo "Harness report unavailable. See the log for details." >> "$GITHUB_STEP_SUMMARY" || true
-            fi
-          fi
-          exit 0
 
       - name: Upload core test log
         if: failure()
@@ -465,7 +439,7 @@ jobs:
           path: ~/.npm
           key: *npm-cache-key
           restore-keys: npm-linux-v1-
-      - run: npm ci --include=optional --no-audit --no-fund
+      - run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
       - name: Build web app
         run: |
           npm run build
