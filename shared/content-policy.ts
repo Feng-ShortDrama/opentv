@@ -19,7 +19,10 @@ export function trackingPolicy(error: unknown) {
   if (category === 'input_policy_rejected' || category === 'output_policy_rejected' || category === 'content_policy') {
     return category;
   }
-  return contentPolicyCategory([record.code, record.message].filter(v => typeof v === 'string').join(' '));
+  // Let the text classifier handle a plain Error after checking cancellation, HTTP status and timeout.
+  const message = error instanceof Error && typeof record.status !== 'number' && typeof record.statusCode !== 'number'
+    ? undefined : record.message;
+  return contentPolicyCategory([record.code, message].filter(v => typeof v === 'string').join(' '));
 }
 
 // Inspect provider codes before redaction. Never carry the original body into telemetry.

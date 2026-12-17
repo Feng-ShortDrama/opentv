@@ -56,3 +56,20 @@ it('preserves rate limits and non-HTTP failures, including unrelated numbers', (
     assert.equal(classifyTrackingError(error), 'runtime');
   }
 });
+
+it('ranks transport and account failures above policy wording in text and plain errors', () => {
+  for (const [failure, category] of [
+    ['HTTP 503', 'server_error'], ['HTTP 429', 'rate_limit'], ['HTTP 401', 'auth_expired'],
+    ['HTTP 402', 'insufficient_balance'], ['timed out', 'timeout'], ['cancelled', 'cancelled'],
+  ]) {
+    for (const signal of ['moderation', 'content_policy', 'safety_filter', 'input_policy']) {
+      const message = failure + ': ' + signal;
+      assert.equal(classifyTrackingError(message), category, message);
+      assert.equal(classifyTrackingError(new Error(message)), category, message);
+    }
+  }
+  for (const message of ['HTTP 403: input_policy', 'validation: input_policy']) {
+    assert.equal(classifyTrackingError(message), 'input_policy_rejected');
+    assert.equal(classifyTrackingError(new Error(message)), 'input_policy_rejected');
+  }
+});
