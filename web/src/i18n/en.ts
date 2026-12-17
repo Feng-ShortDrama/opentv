@@ -102,6 +102,7 @@ export const en = {
     copied: 'Copied',
     close: 'Close',
     cancel: 'Cancel',
+    runOtherBranches: (count: number) => `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`,
     confirm: 'Confirm',
     save: 'Save',
     delete: 'Delete',

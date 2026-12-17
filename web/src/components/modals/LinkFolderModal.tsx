@@ -1,7 +1,7 @@
+import '../common/confirm-dialog.css';
 import { folder, getHost } from '../../host';
 import { useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
@@ -59,12 +59,9 @@ export function LinkFolderModal() {
 
   return (
     <div className="otv-modal-backdrop" onClick={closeModal} data-testid="link-folder-modal">
-      <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
+      <div className="otv-modal otv-modal-sm otv-confirm-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
-            <RiFolderAddLine size={16} />
-            <h2 className="otv-modal-title">{t.modals.linkFolderTitle}</h2>
-          </div>
+          <h2 className="otv-modal-title">{t.modals.linkFolderTitle}</h2>
           <IconButton
             type="button"
             variant="ghost"

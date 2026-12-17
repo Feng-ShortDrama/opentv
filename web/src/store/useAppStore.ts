@@ -1,3 +1,4 @@
+import { confirmOtherBranches, createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -38,7 +39,6 @@ import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
   findDownstreamNodeIds,
-  getDirectorBranches,
   getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
@@ -753,7 +753,7 @@ export function confirmCanvasLeave() {
 }
 
 
-export interface AppState {
+export interface AppState extends ConfirmationState {
   canvasSaves: ReturnType<typeof createCanvasSaves>;
   confirmCanvasLeave: () => Promise<boolean>;
   uiEvents: EventTarget;
@@ -1304,11 +1304,12 @@ function createAppStore(
   function confirmCanvasLeave() {
     return leaving ??= canvasSaves.canLeave(() => {
       if (signal.aborted) return false;
-      const state = store.getState();
-      const discard = window.confirm(state.locale === 'zh-CN'
+      const initial = store.getState();
+      return initial.requestConfirmation(initial.locale === 'zh-CN'
         ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
         : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.');
-      if (!discard) return false;
+    }, discardedKeys => {
+      const state = store.getState();
 
       // Closing another project tab can reactivate this one directly from cache.
       // Clear the undo history immediately, but evict the active snapshot only on departure.
@@ -1316,8 +1317,7 @@ function createAppStore(
       const canvases = { ...state.canvases };
       const historyPast = { ...state.historyPast };
       const historyFuture = { ...state.historyFuture };
-      for (const key of Object.keys(canvases)) {
-        if (!hasUnsavedChanges(key)) continue;
+      for (const key of discardedKeys) {
         if (activeProjectId && activeCanvasId && key === canvasKey(activeProjectId, activeCanvasId)) {
           // Creating/linking the next workspace can fail. Keep the editor mounted
           // until a reload replaces this snapshot or navigation actually commits.
@@ -1340,7 +1340,6 @@ function createAppStore(
         delete historyFuture[key];
       }
       store.setState({ canvases, historyPast, historyFuture, canUndo: false, canRedo: false });
-      return true;
     }).finally(() => { leaving = undefined; });
   }
 
@@ -1410,17 +1409,6 @@ function createAppStore(
     if (signal.aborted || !doc) return false;
     const current = store.getState().getActiveCanvas();
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
-  }
-
-  // Refresh and Run From Here expand a selection implicitly. Keep deliberate
-  // node selections exact, but flag additional branches before these shortcuts.
-  function confirmOtherBranches(canvas: CanvasDocument, ids: string[]) {
-    const branches = getDirectorBranches(canvas.nodes, canvas.edges);
-    if (!branches) return true;
-    const count = ids.filter(id => branches.other.has(id)).length;
-    return !count || window.confirm(store.getState().locale === 'zh-CN'
-      ? `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`
-      : `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -1747,6 +1735,7 @@ function createAppStore(
       : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
+  requestConfirmation: createConfirmationRequest(() => store, signal),
   confirmCanvasLeave,
   // Standalone also accepts existing browser integration events on window.
   preferences,
@@ -3473,14 +3462,14 @@ function createAppStore(
       );
       return;
     }
-    if (confirmOtherBranches(canvas, staleIds)) await get().runWorkflow({ nodeIds: staleIds });
+    if (await confirmOtherBranches(get(), canvas, staleIds) && stillOnCanvas(canvas)) await get().runWorkflow({ nodeIds: staleIds });
   },
 
   runFromNode: async (nodeId) => {
     const canvas = get().getActiveCanvas();
     if (!canvas) return;
     const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    if (confirmOtherBranches(canvas, downstream)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
+    if (await confirmOtherBranches(get(), canvas, downstream) && stillOnCanvas(canvas)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
   },
 
   stitchCanvas: async (opts) => {

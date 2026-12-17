@@ -65,11 +65,18 @@ export function createCanvasSaves() {
     return pending.size === 0;
   }
 
-  async function canLeave(confirmDiscard: () => boolean) {
+  async function canLeave(confirmDiscard: () => boolean | Promise<boolean>, onDiscard?: (keys: string[]) => void) {
     if (await flushAll()) return true;
-    if (!confirmDiscard()) return false;
+    const requested = new Map(Array.from(pending, ([key, save]) => [key, save.write]));
+    if (!await confirmDiscard()) return false;
+    // Background retries may finish, or new edits may arrive while the dialog is open.
+    for (const [key, save] of pending) {
+      if (save.inFlight || requested.get(key) !== save.write) return false;
+    }
+    const discarded = Array.from(pending.keys());
     for (const save of pending.values()) clearTimeout(save.timer);
     pending.clear();
+    onDiscard?.(discarded);
     notify();
     return true;
   }

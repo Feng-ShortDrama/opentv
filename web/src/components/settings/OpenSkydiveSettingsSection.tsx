@@ -289,7 +289,7 @@ export function OpenSkydiveSettingsSection() {
   };
 
   const handleDeleteModel = async (m: LocalModelEntry) => {
-    if (!window.confirm(isZh ? `确定删除「${m.name}」的本机权重文件吗？可随时重新下载。` : `Delete local weights for ${m.name}?`)) {
+    if (!await useAppStore.getState().requestConfirmation(isZh ? `确定删除「${m.name}」的本机权重文件吗？可随时重新下载。` : `Delete local weights for ${m.name}?`)) {
       return;
     }
     setBusyId(m.id);

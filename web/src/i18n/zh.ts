@@ -102,6 +102,7 @@ export const zh = {
     copied: '已复制',
     close: '关闭',
     cancel: '取消',
+    runOtherBranches: (count: number) => `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`,
     confirm: '确认',
     save: '保存',
     delete: '删除',

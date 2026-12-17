@@ -111,11 +111,11 @@ export function videoOrderChecks(
 
   function confirmVideoRegeneration(canvasId: string, targets: CanvasNode[]) {
     const warning = regenerationWarning(canvasId, targets);
-    return !warning || window.confirm(warning);
+    return !warning || store.getState().requestConfirmation(warning);
   }
 
   function confirmNewOrder(taskId: string, saved: boolean) {
-    return window.confirm(videoOrders[store.getState().locale].confirmNew(taskId, saved));
+    return store.getState().requestConfirmation(videoOrders[store.getState().locale].confirmNew(taskId, saved));
   }
 
   return { handlePendingVideo, regenerationWarning, confirmVideoRegeneration, confirmNewOrder };

@@ -144,7 +144,7 @@ export async function runNode(
     }
     if (availability.videoSpec) {
       expectedVideoSpecs[nodeId] = availability.videoSpec;
-      if (!needsReview && !confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN')) return;
+      if (!needsReview && !await confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation)) return;
     }
   }
 
@@ -158,7 +158,7 @@ export async function runNode(
   if (!stillOnCanvas(currentCanvas)) return;
   // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+  if (!revision || (!needsReview && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
   const confirmation = needsReview && currentCanvas
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
@@ -166,9 +166,10 @@ export async function runNode(
   if (needsReview && !confirmation) return;
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (lastOrder?.waitTimedOut) {
-    if (!confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
+    if (!await confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
     confirmations[1] = lastOrder.id;
   }
+  if (!stillOnCanvas(currentCanvas)) return;
   const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
   const hasOtherActiveVideo =
     requestedNode?.type === 'video' &&
@@ -384,9 +385,10 @@ export async function runWorkflow(
     }
     if (issues.length) return reportBlockedWorkflow('model_unavailable');
   }
-  if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
+  if (!stillOnCanvas(canvas) || (!needsReview && !await confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation))) return;
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && !confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
+  if (!revision || (!needsReview && !await confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
+  if (!stillOnCanvas(canvas)) return;
   const confirmation = needsReview
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },

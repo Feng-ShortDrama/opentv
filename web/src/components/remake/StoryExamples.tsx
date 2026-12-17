@@ -1,6 +1,5 @@
 import { useState, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
-import Eye from 'open-design-ui/icons/eye-line';
 import { useI18n } from '../../store/useI18n';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { focusComposerExample } from '../common/composerMotion';
@@ -29,7 +28,6 @@ export function StoryExamples({ draft, storyRef, example, busy }: StoryExamplesP
     <>
       <ConfirmDialog
         open={preview?.draft === draft && !busy}
-        titleIcon={<Eye size={16} aria-hidden="true" />}
         title={t.previewExample}
         description={t.replaceStoryHint}
         details={<div style={{ maxHeight: '45vh', overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
