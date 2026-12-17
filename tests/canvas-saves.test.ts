@@ -37,6 +37,31 @@ test('failed saves retain the document through bounded backoff and manual retry'
   unsubscribe();
 });
 
+test('an explicit save of the same snapshot renews exhausted backoff', async t => {
+  const { useAppStore, api, canvasSaves } = await loadCanvasStore(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = { projectId: 'p', id: 'a', name: 'Scene', revision: 'one', nodes: [], edges: [] };
+  useAppStore.setState({ activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': doc } });
+  let attempts = 0;
+  api.saveCanvas = async () => {
+    if (++attempts <= 5) throw new Error('offline');
+    return { ...doc, revision: 'two' };
+  };
+  const { saveActiveCanvas } = useAppStore.getState();
+  await saveActiveCanvas();
+  for (let i = 0; i < 4; i++) await canvasSaves.flush('p:a');
+  t.mock.timers.tick(60_000);
+  assert.equal(attempts, 4);
+  await saveActiveCanvas(true);
+  assert.equal(canvasSaves.status(), 'error');
+  t.mock.timers.tick(999);
+  assert.equal(attempts, 5);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.equal(attempts, 6);
+  assert.equal(canvasSaves.status(), 'synced');
+});
+
 test('flush joins in-flight writes and drains only the newest edit per canvas', async () => {
   for (const failed of [false, true]) {
     const saves = createCanvasSaves();

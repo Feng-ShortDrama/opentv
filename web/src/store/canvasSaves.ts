@@ -48,9 +48,11 @@ export function createCanvasSaves() {
     }
   }
 
-  function flush(key: string) {
+  function flush(key: string, { resetFailures = false } = {}) {
     const save = pending.get(key);
     if (!save) return;
+    // An explicit save reusing the queued write gets the same backoff as enqueue.
+    if (resetFailures) save.failures = 0;
     clearTimeout(save.timer);
     if (!save.inFlight) {
       save.inFlight = drain(key, save);
@@ -73,7 +75,7 @@ export function createCanvasSaves() {
   async function flushAll() {
     // Include edits made on other canvases while awaiting a slow request.
     do {
-      await Promise.all(Array.from(pending.keys(), flush));
+      await Promise.all(Array.from(pending.keys(), key => flush(key)));
     } while ([...pending.values()].some(save => save.inFlight || !save.failures));
     return pending.size === 0;
   }

@@ -17,7 +17,7 @@ import type { Preferences } from './preferences';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
-import { canvasPersistence } from './canvasPersistence';
+import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
 import { rememberCanvasBase } from './canvasBase';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
@@ -1360,12 +1360,9 @@ function createAppStore(
     return false;
   }
 
-  // Lazy validation can yield through navigation or an edit. Only our own
-  // save acknowledgement is allowed to advance the document during that gap.
   function stillOnCanvas(doc?: CanvasDocument) {
     if (signal.aborted || !doc) return false;
-    const current = store.getState().getActiveCanvas();
-    return current === doc || Boolean(current && acknowledged.get(doc) === current);
+    return matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
   }
 
   async function runExpandedWorkflow(nodeId?: string) {
@@ -1396,7 +1393,7 @@ function createAppStore(
     if (!mayProceed()) return;
     const saved = state.canvases[key];
     if (action === 'run' && (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId)) return;
-    if (!saved?.revision || hasUnsavedChanges(key) || (saved !== doc && acknowledged.get(doc) !== saved)) {
+    if (!saved?.revision || hasUnsavedChanges(key) || !matchesSavedCanvas(acknowledged, doc, saved)) {
       state.pushToast(state.locale === 'zh-CN'
         ? '画布尚未同步，操作已暂停。请核对后重试。'
         : 'Canvas not synced. Review it before trying again.', 'error');
