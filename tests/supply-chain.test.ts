@@ -256,7 +256,7 @@ test('rendered installer validates the bundle and signature before removing quar
   }
 });
 
-const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen';
+const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao';
 
 function codeOwners(path: string) {
   let match: string[] = [];
