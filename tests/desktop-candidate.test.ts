@@ -359,3 +359,11 @@ test('installed smoke measures all platforms and shuffles only nightly previews'
     assert.match(source(path), /execFileSync\(process.execPath, installedTests\(/);
   }
 });
+
+test('final package budgets block candidate upload and attestation on every runner', () => {
+  const gate = pkg.steps.findIndex((s: { run?: string }) => s.run?.includes('scripts/check-package.mjs'));
+  assert.ok(gate > pkg.steps.findIndex((s: { name: string }) => s.name === 'Verify candidate files and update metadata'));
+  assert.equal(pkg.steps[gate].if, undefined);
+  assert.equal(pkg.steps[gate]['continue-on-error'], undefined);
+  assert.ok(gate < pkg.steps.findIndex((s: { uses?: string }) => s.uses?.startsWith('actions/attest@')));
+});

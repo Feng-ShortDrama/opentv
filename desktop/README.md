@@ -295,6 +295,17 @@ have a 512 MiB limit at each checkpoint. Time and memory warn above 80%.
 These are initial safety ceilings for heterogeneous runners. Review job
 logs and explain any intentional increase alongside the corresponding change.
 
+Before attestation and upload, `node desktop/scripts/check-package.mjs`
+checks every DMG (198 MB), updater ZIP (192 MB), NSIS installer (180 MB),
+AppImage (201 MB) and the packaged ASAR (1.85 MB). These decimal limits
+allow about 5% over the largest 0.1.3-test.3 download per format and
+about 11% for the ASAR. The AppImage and ASAR references were built on
+Linux x64 at a25a4215. The Actions summary compares unpacked resources
+with `scripts/package-resources.json` from the same build. Review changes
+to shared resources separately from expected platform differences in media,
+Vela and H3. To refresh after review, serialize the result of
+`inventory('release/linux-unpacked/resources')` from the same script.
+
 Only an external development API uses HTTP readiness checks. The bundled
 sidecar announces its bound origin over IPC. A single supervisor starts
 the service while Electron initializes and checks its PID every 15 seconds
