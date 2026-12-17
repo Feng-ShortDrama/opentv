@@ -11,7 +11,7 @@ import {
   type UiPreferenceSource,
 } from '@shared/ui-preferences';
 import { api } from '../api/client';
-import { getHost } from '../host';
+import { getHost, nativeLocale } from '../host';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../utils/canvasInput';
 import type { ThemeMode } from 'open-design-ui/dark-mode';
@@ -126,6 +126,10 @@ export function createUiPreferencesSync(options: {
     drawerPinned: 0,
   };
 
+  const host = getHost();
+  const desktop = host.surface === 'desktop';
+  // Inspect the origin before preference migration writes any new keys.
+  const fallback = desktop && !preferences.hasStoredData?.() ? host.startupLocale ?? systemLocale() : 'zh-CN';
   const bootstrappedUi = readBootstrappedUiPreferencesFromDocument();
   const initialSynced = readSyncedMap(preferences);
   const initialSyncedUpdates: Record<string, string> = {};
@@ -183,12 +187,28 @@ export function createUiPreferencesSync(options: {
 
   const initial: InitialUiPrefs = {
     theme: resolveInitial('theme', 'dark'),
-    languagePreference: resolveInitial('locale', getHost().surface === 'desktop' ? 'system' : 'zh-CN'),
+    languagePreference: resolveInitial('locale', fallback),
     canvasInputMode: resolveInitial('canvasInputMode', 'auto'),
     canvasScrollbarMode: resolveInitial('canvasScrollbarMode', 'auto'),
     canvasMinimapVisible: resolveInitial('canvasMinimapVisible', false),
     drawerPinned: resolveInitial('drawerPinned', false),
   };
+
+  const choice = initial.languagePreference;
+  const resolved = choice === 'system' ? systemLocale() : choice;
+  if (desktop && host.startupLocale !== resolved && host.available(nativeLocale)) {
+    // A pre-7406 choice can only be read once the workspace origin is loaded.
+    // Update the menu before rendering instead of waiting for a React effect.
+    void host.invoke(nativeLocale, 'setLocale', { locale: resolved });
+  }
+  const initializeLocale = desktop && !bootstrappedUi.values.locale && !uiPrefVersions.locale;
+  if (initializeLocale) {
+    try {
+      preferences.set(storageKeys.locale, choice);
+    } catch {
+      // fail-open: the settings write also persists across ports.
+    }
+  }
 
   if (Object.keys(initialSyncedUpdates).length > 0) {
     writeSyncedMap(preferences, initialSyncedUpdates);
@@ -199,12 +219,12 @@ export function createUiPreferencesSync(options: {
 
   function schedulePersist(
     patch: Partial<UserSettingsConfig>,
-    source: UiPreferenceSource,
+    source: UiPreferenceSource | 'initial-locale',
   ): void {
     if (signal.aborted) return;
-    if (source === 'migrated') {
+    if (source !== 'explicit') {
       void api
-        .updateSettings(patch, { keepalive: true, uiPreferenceSource: 'migrated' })
+        .updateSettings(patch, { keepalive: true, uiPreferenceSource: source })
         .then((saved) => {
           if (signal.aborted) return;
           const synced: Record<string, string> = {};
@@ -359,6 +379,8 @@ export function createUiPreferencesSync(options: {
           ) {
             (explicitSyncPatch as Record<string, unknown>)[key] = parsedLocal;
           }
+        } else if (key === 'locale' && initializeLocale) {
+          schedulePersist({ locale: choice }, 'initial-locale');
         } else if (initialLegacyBackfill[key] !== undefined) {
           (backfillPatch as Record<string, unknown>)[key] = initialLegacyBackfill[key];
         }

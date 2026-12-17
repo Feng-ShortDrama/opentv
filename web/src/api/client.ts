@@ -984,7 +984,7 @@ export const api = {
 
   async updateSettings(
     patch: Partial<UserSettingsConfig>,
-    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource | 'initial-locale' },
   ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',

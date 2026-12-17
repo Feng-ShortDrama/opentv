@@ -32,6 +32,7 @@ export interface NativeCursorOverlayPayload {
 }
 
 interface Preload {
+  startupLocale?: string;
   platform?: ClientPlatform;
   insetLeft?: number;
   canvasDrafts?: import('../../shared/canvas-drafts.ts').DesktopDrafts;
@@ -106,6 +107,7 @@ export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
   platform: ClientPlatform;
   surface: 'web' | 'desktop';
+  startupLocale?: UiLocale;
   insets?: { paddingLeft?: number; paddingRight?: number };
 }
 
@@ -292,6 +294,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
 
   return {
     platform, insets, surface: desktop ? 'desktop' : 'web',
+    startupLocale: parseUiLocale(desktop?.startupLocale),
     info: async () => ({
       // A legacy folder picker alone does not establish a desktop surface.
       hostKind: desktop ? 'electron' : 'web',

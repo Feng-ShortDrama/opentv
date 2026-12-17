@@ -254,7 +254,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     }
   });
 
-  it('defaults only the desktop renderer to system and preserves upgraded language choices', async (t) => {
+  it('preserves the web default and precedence of saved desktop language choices', async (t) => {
     const { createUiPreferencesSync, server } = await loadUiPreferencesSync(t);
     const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
     function initial(local: Record<string, string> = {}) {
@@ -273,12 +273,94 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     bootstrapDocument({});
     assert.equal(initial(), 'zh-CN');
     t.after(bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux' } })));
-    assert.equal(initial(), 'system');
     assert.equal(initial({ locale: 'zh-CN' }), 'zh-CN');
     bootstrapDocument({ locale: 'ja-JP' }, { locale: 'explicit' });
     assert.equal(initial(), 'ja-JP');
     bootstrapDocument({ locale: 'en-US' }, { locale: 'migrated' });
     assert.equal(initial({ locale: 'ko-KR' }), 'ko-KR');
+  });
+
+  for (const [name, startupLocale, previous, expected] of [
+    ['old config without locale keeps Chinese', 'zh-CN', {}, 'zh-CN'],
+    ['clean English launch saves English', 'en-US', {}, 'en-US'],
+    ['clean Chinese launch saves Chinese', 'zh-CN', {}, 'zh-CN'],
+    ['unrelated old local data preserves Chinese', 'en-US', { 'opentv.homeDrafts': '[]' }, 'zh-CN'],
+    ['pre-7406 explicit English beats the upgrade fallback', 'zh-CN', { 'opentv.locale': 'en-US' }, 'en-US'],
+    ['a legacy prefix preserves a manual Japanese choice', 'zh-CN', { 'opendesign-tv_locale': 'ja' }, 'ja-JP'],
+    ['a current local preference wins over the fallback', 'zh-CN', { [storagePrefix + 'locale']: 'ko-KR' }, 'ko-KR'],
+    ['unsupported primary OS language uses native English fallback despite a Chinese secondary', 'en-US', {}, 'en-US'],
+  ] as const) {
+    it(name + ' and survives restart on another port', async t => {
+      const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
+      const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+      const home = await mkdtemp(path.join(os.tmpdir(), 'opentv 语言-'));
+      t.after(() => rm(home, { recursive: true, force: true }));
+      const configPath = path.join(home, 'config.json');
+      const service = new ProviderService(configPath);
+      if (name.startsWith('old config')) {
+        await writeFile(configPath, JSON.stringify({ settings: { theme: 'light', futureField: 42 } }));
+      }
+      const original = api.updateSettings;
+      t.after(() => { api.updateSettings = original; });
+      api.updateSettings = service.updateUserSettings.bind(service);
+      const menu: string[] = [];
+      const start = async (locale: string, data: Record<string, string>) => {
+        const store = new Map(Object.entries(data));
+        const storage = {
+          get length() { return store.size; },
+          getItem(key: string) { return store.get(key) ?? null; },
+          setItem(key: string, value: string) { store.set(key, value); },
+          removeItem(key: string) { store.delete(key); },
+        };
+        const preferences = localPreferences(storage);
+        const boot = await service.getBootstrappedUiPreferences();
+        bootstrapDocument({ ...boot.values }, boot.sources);
+        const unbind = bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: {
+          platform: 'linux', startupLocale: locale, async setLocale(value: string) { menu.push(value); },
+        } }));
+        const persisted: string[] = [];
+        const sync = createUiPreferencesSync({
+          preferences,
+          storageKeys: {
+            theme: 'theme', locale: 'locale', canvasInputMode: 'canvasInputMode',
+            canvasScrollbarMode: 'canvasScrollbarMode', canvasMinimapVisible: 'canvasMinimapVisible',
+            drawerPinned: 'drawerPinned',
+          },
+          signal: new AbortController().signal,
+          onPersistedUiPrefs: (value: UserSettingsConfig) => { if (value.locale) persisted.push(value.locale); },
+        });
+        assert.equal(sync.initial.languagePreference, expected);
+        if (locale !== expected) assert.equal(menu.at(-1), expected);
+        sync.reconcileSettings(await service.getUserSettings(), {
+          applyPatch: assert.fail, applyTheme: assert.fail, applyLocale: assert.fail,
+        });
+        if (!boot.values.locale) await waitForCondition(() => persisted.includes(expected), 'missing locale write');
+        assert.equal(preferences.get('locale'), expected);
+        unbind();
+      };
+      await start(startupLocale, previous);
+      const saved = JSON.parse(await readFile(configPath, 'utf8'));
+      assert.equal(saved.settings.locale, expected);
+      if (!Object.keys(previous).some(key => key.endsWith('locale'))) {
+        assert.equal(saved.uiPreferenceSources.locale, 'explicit');
+      }
+      if (name.startsWith('old config')) assert.equal(saved.settings.futureField, 42);
+      assert.equal(readPersistedDesktopPreferences({ configPath }).locale, expected);
+      await start(expected, {});
+    });
+  }
+
+  it('desktop locale initialization leaves corrupt config and concurrent manual selections intact', async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-locale-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'config.json');
+    const service = new ProviderService(file);
+    const initialize = () => service.updateUserSettings({ locale: 'zh-CN' }, { uiPreferenceSource: 'initial-locale' });
+    for (const raw of ['{bad', '[]', '{"settings":"bad"}', '{"settings":{"locale":"ko-KR"}}', '{"preferences":{"language":"ja"}}']) {
+      await writeFile(file, raw);
+      await initialize();
+      assert.equal(await readFile(file, 'utf8'), raw);
+    }
   });
 
   it('schedules an explicit PATCH when a local preference wins over a migrated server value', async (t) => {
