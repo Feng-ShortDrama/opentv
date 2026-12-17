@@ -68,7 +68,7 @@ Screenwriting decides *what happens*; directing decides *how actors perform and 
 5. **Previz before full spend**: Verify causality, pacing, and eyeline flow via storyboard preview / low-cost trial shots before committing full-episode video renders.
 
 ### Phase 4: 制片（Shared Asset & Model-Aware Workflow Construction）
-Before generating realistic portraits, inspect `inputContract.portraitPolicy` for the intended video model and `portraitChecks` on the wired canvas. A new shot composed from cast and scene images counts as an edit even when its source was an eligible original. Preserve the references and choose a compatible route in automatic mode. Ask before changing explicit choices. Verify one representative planned shot before batching. Stop and recover an unconfirmed order without resubmitting.
+Before generating realistic portraits, check the intended video model's portrait restrictions and review the actual inputs on the canvas. A new shot composed from cast and scene images counts as an edit even when its source was an eligible original. Preserve the references and choose a compatible route in automatic mode. Ask before changing explicit choices. Verify one representative planned shot before batching. Stop and recover an unconfirmed order without resubmitting.
 
 1. **Assets first**: Lock character portraits (`role: 'character'`) and scene anchors (`role: 'scene'`) before shot generation; keep `consistencyLock` active so downstream keyframes and shots share identity and lighting.
 2. **Model-aware dynamic production**: Always inspect live model capabilities (`opentv_list_models`) for actual `durations`, `max_input_images`, `supportsAudioOutput`, and concurrency limits rather than hardcoding static durations or unsupported inputs.

@@ -85,10 +85,14 @@ test('auto planning considers equivalent video inputs only and leaves explicit c
     capabilities: { durations: [4, 5, 6], resolutions: ['720P'], aspectRatios: ['9:16'] },
   };
   const alt = { ...preferred, id: 'opendesign:wan-2.7' };
-  const request = { nodeType: 'video', mode: 'image-to-video', hasFirstFrame: true, generateAudio: true,
+  const request = { nodeType: 'video', mode: 'image-to-video', hasFirstFrame: true, imageInputCount: 1, generateAudio: true,
     aspectRatio: '9:16', durationSec: 4, resolution: '720p' } as const;
   const models = [preferred, alt];
   assert.equal(graphVideoDefault(request, models, preferred), alt);
+  assert.equal(graphVideoDefault(request, models, preferred, videoModel), preferred);
+  assert.equal(graphVideoDefault(request, models, preferred, 'opendesign:unavailable'), alt);
+  assert.equal(graphVideoDefault({ ...request, hasFirstFrame: false, imageInputCount: 0 }, models, preferred), alt);
+  assert.equal(graphVideoDefault({ ...request, imageInputCount: undefined }, models, preferred), preferred);
   for (const override of [{ model: videoModel }, { mode: 'text-to-video' }, { durationSec: 26 },
     { generateAudio: false }, { generateAudio: undefined }, { imageInputCount: 2 }, { hasVideoInput: true }]) {
     assert.equal(graphVideoDefault({ ...request, ...override }, models, preferred), preferred);

@@ -1613,7 +1613,7 @@ export function AdaptStudio() {
         'success',
       );
     } catch (err) {
-      setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。'));
+      setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。', { PORTRAIT_INPUT_REVIEW: t.editedPortraitAuto }));
     } finally {
       setBuilding(false);
     }

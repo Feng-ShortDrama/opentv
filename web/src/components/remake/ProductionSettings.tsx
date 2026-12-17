@@ -112,14 +112,17 @@ export function ProductionSettings({ list, value, onChange, locked, sourceLocked
   const currentExcluded = Boolean(video && isExcluded(video.id));
   const currentIneligible = Boolean(video && isModelIneligible(video));
   const defaults = productionDefaults(list);
-  const showAuto = value.videoModelMode === 'auto' && video && !currentIneligible && (!recommended || recommended.id === video.id);
+  const showAuto = value.videoModelMode === 'auto' && video && !currentIneligible;
+  // A paused auto plan may have a different recommendation. Leave both the
+  // new recommendation and the current model available for explicit selection.
+  const autoValue = recommended && recommended.id !== video?.id ? '' : AUTO;
   const field = (key: keyof Catalog, title: string) => (
     <div className="adp-setting-line">
       <span>{title}</span>
       <SelectDropdown size="sm" searchableModel={{ defaultId: key === 'videoModel' ? AUTO : defaults[key], historyKey: 'adapt-' + key }} ariaLabel={title}
         testId={`adapt-${stage}-${key.replace('Model', '')}-model`}
-        value={key === 'videoModel' && showAuto ? AUTO : value[key]} disabled={busy || !list[key].length}
-        placeholder="暂无可用模型"
+        value={key === 'videoModel' && showAuto ? autoValue : value[key]} disabled={busy || !list[key].length}
+        placeholder={key === 'videoModel' && showAuto ? video.displayName : '暂无可用模型'}
         options={[...(key === 'videoModel' ? [autoOption(recommended)] : []), ...list[key].map(m => {
           const option = modelOption(m);
           if (key !== 'videoModel') return option;

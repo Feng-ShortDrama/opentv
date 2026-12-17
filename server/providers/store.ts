@@ -2660,7 +2660,7 @@ export class ProviderService {
 
     const fallback = matchedFamily ?? pickFallback();
     const picked = !rawModel && input.graphMedia && fallback
-      ? graphVideoDefault(input, odModels, fallback) : fallback;
+      ? graphVideoDefault(input, odModels, fallback, userDefaults?.[modality]) : fallback;
 
     if (!picked) {
       if (wasOpenDesignBound && rawModel) return { clearModel: true };

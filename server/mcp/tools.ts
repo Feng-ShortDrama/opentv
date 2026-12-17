@@ -7,7 +7,6 @@ import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
-import { portraitChecks, toModelInputContract } from '../agents/model-context.ts';
 import { healthVersion } from '../diagnostics.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -26,6 +25,7 @@ import type {
   CanvasEdge,
   CanvasNode,
   CanvasNodeData,
+  ModelDescriptor,
   ModelModality,
   NodeType,
   ProjectMetadata,
@@ -640,11 +640,31 @@ const ASSET_ROLE_ENUM = z.enum([
 
 export type McpToolCategory = 'project' | 'canvas' | 'asset' | 'execution' | 'export';
 
+function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
+  const available = isModelAvailable(model);
+  const unavailableReason = !available
+    ? (model.unavailableReason ?? model.disabledReason ?? 'Provider credentials missing or model unavailable')
+    : undefined;
+  return {
+    model: model.id,
+    modality: model.modality,
+    providerId: model.providerId,
+    available,
+    ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
+    supportedModes: model.supportedModes ?? [],
+    supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
+    supportsReferenceImages: Boolean(model.supportsReferenceImages),
+    supportsAudioOutput: Boolean(model.supportsAudioOutput),
+    defaultParams: model.defaultParams ?? {},
+    paramSpecs: model.paramSpecs ?? [],
+    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
+  };
+}
+
 function assetItemToRef(item: AssetItem, overrideRole?: AssetRole): AssetRef {
   return {
     id: item.id,
     relativePath: item.relativePath,
-    ...(item.imageOrigin ? { imageOrigin: item.imageOrigin } : {}),
     url: item.url,
     kind: item.kind,
     category: item.category,
@@ -1329,7 +1349,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_get_canvas',
     title: 'Get Canvas',
-    description: 'Get the full CanvasDocument and any portraitChecks. Review realistic face inputs with level=caution before generation. Candidate origin does not guarantee approval.',
+    description: 'Get the full CanvasDocument (nodes, edges, viewport) for a project canvas.',
     readOnlyHint: true,
     inputShape: {
       projectId: z.string().min(1),
@@ -1342,7 +1362,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       );
       await normalizeCanvasMedia(deps.providers, canvas.nodes);
       rememberCurrent(deps, canvas.projectId, canvas.id);
-      return { ...portraitChecks(canvas), canvas, canvasRevision: canvas.revision };
+      return { canvas, canvasRevision: canvas.revision };
     },
   },
   {
@@ -1371,7 +1391,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const incomingEdges = canvas.edges.filter((e) => e.target === nodeId);
       const outgoingEdges = canvas.edges.filter((e) => e.source === nodeId);
       return {
-        ...portraitChecks(canvas, nodeId),
         node,
         incomingEdges,
         outgoingEdges,
@@ -1543,9 +1562,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               : typeof rawDataObj?.mode === 'string'
                 ? rawDataObj.mode
                 : undefined;
-          const generateAudio = args.generateAudio ?? rawDataObj?.generateAudio ?? target.data.generateAudio;
           resolvedBinding = await deps.providers.resolveNodeModelBinding({
-            generateAudio: typeof generateAudio === 'boolean' ? generateAudio : undefined,
             nodeType: target.type,
             previousProviderId: target.data.providerId,
             model: nextModel,
@@ -1743,7 +1760,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { canvas },
       });
       return {
-        ...portraitChecks(canvas, node.id),
         node,
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
@@ -1820,7 +1836,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { canvas },
       });
       return {
-        ...portraitChecks(canvas, edge.target),
         edge,
         canvasId: canvas.id,
         canvasRevision: canvas.revision,
@@ -1942,7 +1957,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }
         }
       }
-      const imageInputCounts = new Map<string, number>();
       const legacyImgCount = new Map<string, number>();
       const explicitFirstFrame = new Set<string>();
       const explicitLastFrame = new Set<string>();
@@ -1955,7 +1969,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         const srcType = aliasTypeMap.get(src);
         const tgtHandle = rawEdge.targetHandle;
         if (srcType === 'image') {
-          imageInputCounts.set(tgt, (imageInputCounts.get(tgt) ?? 0) + 1);
           if (tgtHandle === 'first_frame') {
             explicitFirstFrame.add(tgt);
           } else if (tgtHandle === 'last_frame') {
@@ -1988,9 +2001,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           const mergedData = (rawNode.data && typeof rawNode.data === 'object'
             ? rawNode.data
             : {}) as Record<string, unknown>;
-          const generateAudio = rawNode.generateAudio ?? mergedData.generateAudio;
           return deps.providers.resolveNodeModelBinding({
-            generateAudio: typeof generateAudio === 'boolean' ? generateAudio : undefined,
             graphMedia: routing?.select,
             nodeType: rawNode.type as NodeType,
             model:
@@ -2012,7 +2023,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
                   ? mergedData.mode
                   : undefined,
             audioTrackKind: audioTrackForBinding({ ...mergedData, ...rawNode }),
-            imageInputCount: aliases.reduce((sum, a) => sum + (imageInputCounts.get(a) ?? 0), 0),
             hasFirstFrame: hasFirst,
             hasLastFrame: hasLast,
             hasReferenceImages: hasRef,
@@ -2170,7 +2180,6 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { canvas: updated },
       });
       return {
-        ...portraitChecks(updated),
         canvas: updated,
         canvasRevision: updated.revision,
         addedNodeCount: meta.addedNodes.length,
@@ -2305,7 +2314,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_list_models',
     title: 'List Available AI Models',
     description:
-      'List curated & live models across OpenDesign, AtlasCloud, and configured BYOK providers with real credential-checked availability (`available` / `unavailableReason`), pricing, costTier, and inputContract constraints including portraitPolicy for realistic faces. Plan the video inputs before generating portraits. Always pick models with `available: true` (or omit `model` when adding nodes so the server binds the signed-in channel automatically).',
+      'List curated & live models across OpenDesign, AtlasCloud, and configured BYOK providers with real credential-checked availability (`available` / `unavailableReason`), pricing, costTier, and inputContract parameter constraints. Always pick models with `available: true` (or omit `model` when adding nodes so the server binds the signed-in channel automatically).',
     readOnlyHint: true,
     inputShape: {
       modality: z.enum(['text', 'image', 'video', 'audio']).optional(),

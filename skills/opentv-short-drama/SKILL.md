@@ -27,11 +27,11 @@ Use this playbook whenever the user asks to produce a live-action style or cinem
 
 ### Plan the video input before generating realistic faces
 
-Read the selected video model's `inputContract.portraitPolicy` before choosing character and frame generation. Apply the check to the **final input of each shot**, including hidden references from consistency locks.
+Check the selected video model's portrait restrictions before choosing how to generate characters and frames. Treat missing policy information as unknown. Apply the check to the **final input of each shot**, including hidden references from consistency locks.
 
 - When a direct portrait suffices, prefer an available text-to-image model matching the policy. A fresh, unedited original on the same upstream account and platform is only a candidate. Approval is never guaranteed.
 - For recurring cast, preserve identity and scene anchors. An edited frame, upscale or extracted still cannot inherit the original's candidate status. In automatic mode choose a compatible video route for those inputs before paying for the images. Keep the user's budget, duration, sound and framing. If no compatible route is known, explain the trade-off.
-- Inspect `portraitChecks` from `opentv_get_canvas` after wiring and before submitting a batch. A caution applies when the input contains realistic faces. Respect explicitly selected models and ask before changing the plan. Try one representative planned shot within the authorized scope, verify the result and then continue.
+- Review the connected frames and any portrait warnings before submitting a batch. Apply portrait restrictions only when the input contains realistic faces. Respect explicitly selected models and ask before changing the plan. Try one representative planned shot within the authorized scope, verify the result and then continue.
 - Stop the affected route on confirmed policy rejection. For pending orders check the original job and recover it. Never submit a duplicate or assume a moderation failure.
 
 ## 2. Short Drama Production Discipline

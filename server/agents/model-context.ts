@@ -1,4 +1,3 @@
-import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { assessPortraitInput, portraitModelPolicy } from '../../shared/portrait-policy.ts';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '../../shared/types.ts';
 
@@ -57,27 +56,5 @@ export function nativeModelSummary(m: ModelDescriptor) {
       ...portraitContract(m),
     } : {}),
     ...(m.capabilities?.voices?.length || m.capabilities?.defaultVoice || m.capabilities?.voiceRequired ? { capabilities: m.capabilities } : {}),
-  };
-}
-
-export function toModelInputContract(model: ModelDescriptor): Record<string, unknown> {
-  const available = isModelAvailable(model);
-  const unavailableReason = !available
-    ? (model.unavailableReason ?? model.disabledReason ?? 'Provider credentials missing or model unavailable')
-    : undefined;
-  return {
-    model: model.id,
-    ...portraitContract(model),
-    modality: model.modality,
-    providerId: model.providerId,
-    available,
-    ...(unavailableReason ? { disabledReason: unavailableReason, unavailableReason } : {}),
-    supportedModes: model.supportedModes ?? [],
-    supportsFirstLastFrame: Boolean(model.supportsFirstLastFrame),
-    supportsReferenceImages: Boolean(model.supportsReferenceImages),
-    supportsAudioOutput: Boolean(model.supportsAudioOutput),
-    defaultParams: model.defaultParams ?? {},
-    paramSpecs: model.paramSpecs ?? [],
-    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
   };
 }

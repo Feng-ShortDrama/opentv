@@ -2579,6 +2579,7 @@ ${choiceHint}
           resolution: requestedResolution,
           durationSec: requestedDurationSec,
           generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+          imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
           label: String(args.title || `${type.toUpperCase()} 节点`),
@@ -3008,6 +3009,7 @@ ${choiceHint}
           resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
           durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
           generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+          imageInputCount: 0,
         });
         const nodeData: Partial<CanvasNode['data']> = {
           ...(typeof args.label === 'string' ? { label: args.label } : {}),
