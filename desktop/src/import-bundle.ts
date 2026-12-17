@@ -28,5 +28,8 @@ export async function uploadBundle(origin: string, file: string) {
     res.resume();
     throw new Error('HTTP ' + res.statusCode);
   }
-  return json(res);
+  return json(res) as Promise<{
+    project?: { id?: string; activeCanvasId?: string };
+    canvas?: { id?: string };
+  }>;
 }

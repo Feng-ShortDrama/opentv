@@ -2,7 +2,7 @@ import { nativeStrings } from '../src/i18n.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -65,6 +65,28 @@ export function testStartupLocale(desktopFixture) {
       config: { settings: { theme: 'light' } }, previousHome: f.home,
     });
     assert.ok(decodeURIComponent(again.splashes[0]).includes('Starting…'));
+  });
+
+  test('bundle loading waits for a file and reports a missing chunk in the selected language', async t => {
+    let attempts = 0;
+    const uploaded = [];
+    const modules = {
+      get ['./import-bundle.ts']() {
+        if (++attempts === 1) throw new Error('chunk unavailable');
+        return { uploadBundle: async (origin, file) => { uploaded.push([origin, file]); return {}; } };
+      },
+    };
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'ja-JP', { modules });
+    assert.equal(attempts, 0);
+    const file = path.join(f.home, '项目 1.opendesign-tv.zip');
+    await writeFile(file, 'fixture');
+    const open = () => f.app.emit('open-file', { preventDefault() {} }, file);
+    open();
+    open();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 2);
+    assert.deepEqual(f.errors, [nativeStrings['ja-JP'].importFailed('Error: chunk unavailable')]);
+    assert.deepEqual(uploaded, [['http://localhost', file]]);
   });
 
   test('the splash follows the native locale before the workspace loads', async t => {

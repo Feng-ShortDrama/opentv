@@ -1001,7 +1001,7 @@ describe('desktop update entry points', () => {
           module, require: id => {
             startup.onImport?.(id);
             if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
-            return mocks[id] ?? require(id);
+            return startup.modules?.[id] ?? mocks[id] ?? require(id);
           }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
