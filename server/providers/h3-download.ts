@@ -23,11 +23,12 @@ const mirrorHosts = new Set([
 
 export class H3NetworkError extends Error {}
 
-async function request(url: URL, offset: number, signal: AbortSignal) {
+async function request(url: URL, offset: number, signal: AbortSignal, configuredOrigin?: string) {
   const mirror = url.hostname === 'hf-mirror.com';
   for (let redirects = 0; redirects <= 5; redirects++) {
-    if (url.protocol !== 'https:' || url.port || url.username || url.password ||
-        !(hosts.has(url.hostname) || (mirror && mirrorHosts.has(url.hostname)))) {
+    const configured = url.origin === configuredOrigin;
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        (!configured && (url.port || !(hosts.has(url.hostname) || (mirror && mirrorHosts.has(url.hostname)))))) {
       throw new H3NetworkError('Untrusted H3 download origin');
     }
     const response = await fetch(url, {
@@ -75,6 +76,7 @@ export async function matchesHash(file: string, sha256: string, signal: AbortSig
 export async function downloadH3Artifact(
   file: string, artifact: H3Artifact, signal: AbortSignal,
   progress: (bytes: number) => void, verifySignature?: (file: string, signal: AbortSignal) => Promise<void>,
+  configuredOrigin?: string,
 ) {
   signal.throwIfAborted();
   if (await matchesArtifact(file, artifact, signal)) {
@@ -94,7 +96,7 @@ export async function downloadH3Artifact(
     const timer = setTimeout(() => timeout.abort(new H3NetworkError('H3 download stalled')), 60_000);
     const transfer = AbortSignal.any([signal, timeout.signal]);
     try {
-      const response = await request(new URL(artifact.url), offset, transfer);
+      const response = await request(new URL(artifact.url), offset, transfer, configuredOrigin);
       try {
         if (response.status === 200) offset = 0;
         else if (response.status !== 206 || !offset ||

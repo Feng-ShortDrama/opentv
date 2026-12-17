@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -7,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-openskydive-'));
+const home = await mkdtemp(path.join(os.tmpdir(), 'opentv 语音 models-'));
 after(() => rm(home, { recursive: true, force: true }));
 
 // Module constants are resolved on import, so isolate the data directory first.
@@ -25,10 +26,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (response) return response;
   throw new TypeError('fetch failed');
 }) as typeof fetch;
+const mockFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; });
 
 const { resolveVoiceAmrConfig, voiceCompanionRoutes } = await import('../server/voice-companion.ts');
-const { cancelLocalModelDownload, startLocalModelDownload, startLocalVlmServer, stopLocalModelProcesses } =
+const { deleteLocalModel, listLocalModels, cancelLocalModelDownload, startLocalModelDownload, startLocalVlmServer, stopLocalModelProcesses } =
   await import('../server/local-models.ts');
 const { ChildProcessRegistry } = await import('../server/child-processes.ts');
 const { resolveOpenSkydiveHome } = await import('../server/openskydive-home.ts');
@@ -210,36 +212,101 @@ async function assertReaped(pids: number[]) {
   await waitFor(async () => (pids.some(alive) ? undefined : true), 'process tree exit');
 }
 
-const posix = { skip: process.platform === 'win32' && 'POSIX process groups' };
 
-test('model downloads join the server process registry and cancel their whole tree', { ...posix, timeout: 20000 }, async t => {
+test('all six repositories pin commits and SHA-256 for every runtime file', async () => {
+  const pins = JSON.parse(await readFile(path.join(root, 'shared/local-models.json'), 'utf8'));
+  assert.equal(Object.keys(pins).length, 6);
+  for (const model of Object.values(pins) as Array<{ revision: string; files: Array<{ path: string; size: number; sha256: string }> }>) {
+    assert.match(model.revision, /^[a-f0-9]{40}$/);
+    assert.ok(model.files.length);
+    for (const file of model.files) {
+      assert.match(file.sha256, /^[a-f0-9]{64}$/);
+      assert.ok(file.size > 0 && Number.isSafeInteger(file.size));
+      assert.match(file.path, /^(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*$/);
+      assert.doesNotMatch(file.path, /\.(py|sh|pt|pth)$/);
+    }
+  }
+});
+
+test('in-process downloads abort on registry close, pause and explicit shutdown without starting Python', async t => {
   const pidFile = path.join(home, 'download.pids');
   await fakePython(path.join(home, 'mlx-router', '.venv', 'bin', 'python'), pidFile);
-  upstream = url => (url.hostname === 'huggingface.co' || url.hostname === 'hf-mirror.com')
-    ? new Response(null, { status: 200 }) : undefined;
-  t.after(() => { upstream = undefined; });
-
-  // Server shutdown: the registry that owns the request reaps the tree.
+  const signals: AbortSignal[] = [];
   const registry = new ChildProcessRegistry();
-  t.after(() => registry.close());
-  assert.equal((await registry.run(() => startLocalModelDownload('whisper-base-global'))).ok, true);
-  let pids = await readPids(pidFile);
-  await registry.close();
-  await assertReaped(pids);
+  t.after(async () => { await registry.close(); await stopLocalModelProcesses(); globalThis.fetch = mockFetch; });
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === 'HEAD') return new Response(null);
+    assert.match(String(input), /\/resolve\/[0-9a-f]{40}\/ggml-base.bin$/);
+    const signal = init!.signal!;
+    signals.push(signal);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  };
+  for (const [i, stop] of [() => registry.close(), () => cancelLocalModelDownload('whisper-base-global'), stopLocalModelProcesses].entries()) {
+    assert.equal((await (i ? new ChildProcessRegistry() : registry).run(() => startLocalModelDownload('whisper-base-global'))).ok, true);
+    const signal = await waitFor(async () => signals[i], 'transfer');
+    await stop();
+    assert.equal(signal.aborted, true);
+    await assert.rejects(readFile(pidFile), { code: 'ENOENT' });
+  }
+});
 
-  // Pausing a download stops the grandchild too, not only the wrapper.
-  await rm(pidFile, { force: true });
-  assert.equal((await startLocalModelDownload('whisper-base-global')).ok, true);
-  pids = await readPids(pidFile);
-  cancelLocalModelDownload('whisper-base-global');
-  await assertReaped(pids);
+test('legacy files are rehashed, resumed with Range and promoted only on SHA-256 match', async t => {
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const item = pins['whisper-base-global'].files[0];
+  const previous = { ...item };
+  const file = path.join(home, 'models/whisper-base-global/ggml-base.bin');
+  const id = 'whisper-base-global';
+  const status = async () => (await listLocalModels()).models.find(m => m.id === id)!;
+  t.after(async () => {
+    await stopLocalModelProcesses();
+    globalThis.fetch = mockFetch;
+    Object.assign(item, previous);
+    await rm(path.dirname(file), { recursive: true, force: true });
+  });
+  Object.assign(item, { size: 4, sha256: createHash('sha256').update('good').digest('hex') });
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, 'fake');
+  await writeFile(path.join(path.dirname(file), '.opendive-manifest.json'), '{"totalBytes":4}');
+  assert.equal((await status()).installed, false);
+  let range: string | null = null;
+  globalThis.fetch = async (_input, init) => {
+    if (init?.method === 'HEAD') return new Response(null);
+    if (isLoopback(String(_input))) return new Response(null, { status: 503 });
+    range = new Headers(init?.headers).get('Range');
+    return range ? new Response('od', { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' } }) : new Response('evil');
+  };
+  await startLocalModelDownload(id);
+  const error = await waitFor(async () => (await status()).downloadError, 'digest mismatch');
+  assert.match(error, /SHA-256/);
+  assert.equal(await readFile(file, 'utf8'), 'fake');
+  await writeFile(file + '.part', 'go');
+  await startLocalModelDownload(id);
+  await waitFor(async () => (await status()).installed || undefined, 'verified model');
+  assert.equal(range, 'bytes=2-');
+  assert.equal(await readFile(file, 'utf8'), 'good');
+  await writeFile(file, 'evil');
+  assert.equal((await status()).installed, false);
+});
 
-  // Explicit shutdown hook, independent of the request context.
-  await rm(pidFile, { force: true });
-  assert.equal((await startLocalModelDownload('whisper-base-global')).ok, true);
-  pids = await readPids(pidFile);
-  await stopLocalModelProcesses();
-  await assertReaped(pids);
+test('downloads and deletion refuse redirected parents and preserve unrelated runtime files', async t => {
+  const { downloadModel } = await import('../server/local-model-weights.ts');
+  const outside = path.join(home, 'outside');
+  const link = path.join(home, 'turn-detector');
+  await mkdir(outside, { recursive: true });
+  await writeFile(path.join(outside, 'tokenizer.json'), 'keep');
+  await symlink(outside, link, 'junction');
+  t.after(() => rm(link, { force: true, recursive: true }));
+  await assert.rejects(downloadModel({ id: 'livekit-eou', localPath: link }, 'https://huggingface.co',
+    new AbortController().signal), /Unsafe/);
+  assert.equal((await deleteLocalModel('livekit-eou')).ok, false);
+  assert.equal(await readFile(path.join(outside, 'tokenizer.json'), 'utf8'), 'keep');
+  const folder = path.join(home, 'models/whisper-base-global');
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(folder, 'server.py'), 'keep');
+  await writeFile(path.join(folder, 'ggml-base.bin.part'), 'partial');
+  assert.equal((await deleteLocalModel('whisper-base-global')).ok, true);
+  await assert.rejects(readFile(path.join(folder, 'ggml-base.bin.part')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(folder, 'server.py'), 'utf8'), 'keep');
 });
 
 test('the built-in local vision server is reaped with its process group', {
@@ -249,10 +316,11 @@ test('the built-in local vision server is reaped with its process group', {
   await fakePython(path.join(home, 'mlx-vlm', '.venv', 'bin', 'python'), pidFile);
   const weights = path.join(home, 'mlx-vlm', 'qwen2.5-vl-7b-4bit');
   await mkdir(weights, { recursive: true });
-  const size = 21 * 1024 * 1024;
-  await writeFile(path.join(weights, '.opendive-manifest.json'), JSON.stringify({ totalBytes: size }));
-  await writeFile(path.join(weights, 'model.safetensors'), '');
-  await truncate(path.join(weights, 'model.safetensors'), size);
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  t.mock.property(pins['qwen2.5-vl-7b'], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await writeFile(path.join(weights, 'model.safetensors'), 'good');
 
   const registry = new ChildProcessRegistry();
   t.after(() => registry.close());

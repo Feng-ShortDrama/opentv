@@ -1,0 +1,108 @@
+import { lstat, mkdir, rm } from 'node:fs/promises';
+import lockfile from 'proper-lockfile';
+import path from 'node:path';
+import { resolveOpenSkydiveHome } from './openskydive-home.ts';
+import pins from '../shared/local-models.json' with { type: 'json' };
+import { downloadH3Artifact, matchesArtifact, regularFile } from './providers/h3-download.ts';
+
+export interface ModelLocation {
+  id: keyof typeof pins;
+  localPath: string;
+}
+
+export function expectedBytes(model: ModelLocation) {
+  return pins[model.id].files.reduce((total, file) => total + file.size, 0);
+}
+
+// All relative names come from the shipped manifest. Reject redirected
+// directories too, including junctions left by older manual installs.
+async function targetPath(model: ModelLocation, relative: string, create: boolean) {
+  const home = resolveOpenSkydiveHome();
+  const standard = model.localPath === path.join(home, pins[model.id].folder);
+  const anchor = standard ? home : path.dirname(model.localPath);
+  const target = path.join(model.localPath, relative);
+  if (create) await mkdir(anchor, { recursive: true });
+  let dir = anchor;
+  for (const part of path.relative(anchor, path.dirname(target)).split(path.sep)) {
+    dir = path.join(dir, part);
+    if (create) await mkdir(dir, { recursive: true });
+    if (!(await lstat(dir)).isDirectory()) throw new Error('Unsafe model directory');
+  }
+  return target;
+}
+
+export async function modelProgress(model: ModelLocation) {
+  let bytes = 0;
+  let hasParts = false;
+  for (const item of pins[model.id].files) {
+    const target = path.join(model.localPath, item.path);
+    for (const file of [target, target + '.part']) {
+      const stat = await lstat(file).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (stat?.isFile()) {
+        bytes += stat.size;
+        if (file !== target) hasParts = true;
+      }
+    }
+  }
+  return { bytes, hasParts };
+}
+
+export async function removeModelFiles(model: ModelLocation) {
+  for (const name of [...pins[model.id].files.map(item => item.path), '.opendive-manifest.json']) {
+    try {
+      const target = await targetPath(model, name, false);
+      for (const file of [target, target + '.part']) {
+        if (await regularFile(file)) await rm(file, { force: true });
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+// Rehash legacy installations once per process and again after any change.
+// Concurrent settings polls share the same read of a multi-GB shard.
+const checks = new Map<string, { fingerprint: string; result: Promise<boolean> }>();
+export async function verifiedModel(model: ModelLocation) {
+  try {
+    for (const item of pins[model.id].files) {
+      const target = await targetPath(model, item.path, false);
+      const stat = await regularFile(target);
+      if (stat?.size !== item.size) return false;
+      const fingerprint = [item.sha256, stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs].join(':');
+      let check = checks.get(target);
+      if (check?.fingerprint !== fingerprint) {
+        check = { fingerprint, result: matchesArtifact(target, item, new AbortController().signal) };
+        checks.set(target, check);
+      }
+      if (!await check.result) return false;
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Cannot verify local model', model.id, error);
+    return false;
+  }
+}
+
+export async function downloadModel(model: ModelLocation, endpoint: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  await targetPath(model, '.opendive-manifest.json', true);
+  const lost = new AbortController();
+  const release = await lockfile.lock(model.localPath, { onCompromised: error => lost.abort(error) });
+  try {
+    const transfer = AbortSignal.any([signal, lost.signal]);
+    const { repo, revision, files } = pins[model.id];
+    for (const item of files) {
+      transfer.throwIfAborted();
+      const target = await targetPath(model, item.path, true);
+      const url = `${endpoint}/${repo}/resolve/${revision}/${item.path}`;
+      await downloadH3Artifact(target, { ...item, url }, transfer, () => {}, undefined, new URL(endpoint).origin);
+      // A valid final file can coexist with an obsolete interrupted retry.
+      if (await regularFile(target + '.part')) await rm(target + '.part');
+    }
+  } finally {
+    await release();
+  }
+}
