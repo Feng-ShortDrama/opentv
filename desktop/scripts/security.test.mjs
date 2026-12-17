@@ -156,7 +156,7 @@ test('only the bootstrap script receives a hash, with narrowly scoped connection
   assert.match(policy, /object-src 'none'/);
 });
 
-test('both environments allow pricing icons and keep production link isolation', () => {
+test('both environments allow HTTPS media while restricting scripts, connections and production links', () => {
   for (const environment of ['prod', 'test']) {
     execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
@@ -164,12 +164,14 @@ test('both environments allow pricing icons and keep production link isolation',
       import { allowPopupTarget } from '${new URL('../src/window-security.ts', import.meta.url)}';
       const policy = rendererPolicy('').split('; ');
       const directive = name => policy.find(value => value.startsWith(name)).split(' ');
-      for (const origin of ['https://go.open-design.ai', 'https://r.open-design.ai']) {
-        assert.ok(directive('img-src').includes(origin));
-        if (process.env.OPENTV_API_ENV === 'test') {
-          assert.ok(!directive('connect-src').includes(origin));
-          assert.ok(!directive('media-src').includes(origin));
-        }
+      for (const name of ['img-src', 'media-src']) {
+        assert.deepEqual(directive(name), [name, "'self'", 'blob:', 'data:', 'https:']);
+      }
+      assert.deepEqual(directive('script-src'), ['script-src', "'self'"]);
+      assert.ok(!directive('connect-src').includes('https:'));
+      if (process.env.OPENTV_API_ENV === 'test') {
+        assert.ok(!directive('connect-src').includes('https://go.open-design.ai'));
+        assert.ok(!directive('connect-src').includes('https://r.open-design.ai'));
       }
       assert.equal(allowPopupTarget('https://auth.open-design.ai/start', 'http://localhost'),
         process.env.OPENTV_API_ENV === 'prod');

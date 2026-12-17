@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { API_ENDPOINTS, endpoints } from '../shared/api-environment.ts';
+import { endpoints } from '../shared/api-environment.ts';
 import { DEFAULT_DSH_PORT } from '../shared/ports.ts';
 
 // DSH may reuse a running Studio. Never derive allowed ancestors from the requesting page.
@@ -14,8 +14,6 @@ export function rendererPolicy(template: string, collector?: string | null, dshE
   const boot = /<script data-otv-theme-boot>([\s\S]*?)<\/script>/.exec(template)?.[1];
   const hash = boot && createHash('sha256').update(boot.replace(/\r\n?/g, '\n')).digest('base64');
   const assets = [endpoints.prism, endpoints.releases, 'https://images.unsplash.com'].filter(Boolean).join(' ');
-  // Pricing falls back to bundled production icons even in offline candidate builds.
-  const icons = new Set([endpoints.go, API_ENDPOINTS.prod.go, API_ENDPOINTS.prod.prism]);
   const connections = new Set([assets, 'https://api.github.com']);
   if (collector && URL.canParse(collector)) {
     const url = new URL(collector);
@@ -28,8 +26,9 @@ export function rendererPolicy(template: string, collector?: string | null, dshE
     "script-src 'self'" + (hash ? " 'sha256-" + hash + "'" : ''),
     "style-src 'self' 'unsafe-inline'", // React layout and theme styles
     "font-src 'self' data:",
-    "img-src 'self' blob: data: " + assets + " " + [...icons].join(" "),
-    "media-src 'self' blob: data: " + assets,
+    // Templates and user media can reference arbitrary HTTPS hosts via native media elements.
+    "img-src 'self' blob: data: https:",
+    "media-src 'self' blob: data: https:",
     "connect-src 'self' blob: data: " + [...connections].join(' '),
     "worker-src 'self' blob:",
     "object-src 'none'", "frame-src 'none'", "frame-ancestors " + (dshEmbed ? dshFrameAncestors() : "'none'"),
