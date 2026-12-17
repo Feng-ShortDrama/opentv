@@ -473,6 +473,18 @@ test('NSIS preflights the selected directory and silent upgrades before the old 
   assert.match(hook, /SetErrorLevel 112\s+Quit/);
 });
 
+test('NSIS groups drive letters and folder mount points by volume GUID, retaining paths for quota queries', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  assert.match(hook, /GetVolumePathNameW[\s\S]*GetVolumeNameForVolumeMountPointW/);
+  for (const [index, dir] of ['$INSTDIR', '$TEMP', '$LOCALAPPDATA'].entries()) {
+    assert.ok(hook.includes(`!insertmacro resolveVolume "${dir}" $${index} $R${index}`));
+  }
+  assert.ok(hook.includes('$R2 == $R0'));
+  assert.ok(hook.includes('$R2 == $R1'));
+  assert.ok(hook.includes('$R1 == $R0'));
+  assert.ok(hook.includes('GetDiskFreeSpaceExW(w "${root}"'));
+});
+
 test('NSIS compiles the x64 space check for paths with spaces and a separate staging volume', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv nsis-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

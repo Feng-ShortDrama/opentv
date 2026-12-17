@@ -55,6 +55,23 @@
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
 !macroend
 
+# A drive letter and an NTFS folder mount can share a volume. Preserve the
+# mount path for quota queries and use it as a fallback on network shares.
+!macro resolveVolume directory root identity
+  StrCpy ${root} ""
+  StrCpy ${identity} ""
+  System::Call 'kernel32::GetVolumePathNameW(w "${directory}", w .r6, i ${NSIS_MAX_STRLEN}) i.r8'
+  ${If} $8 != 0
+    StrCpy ${root} $6
+    System::Call 'kernel32::GetVolumeNameForVolumeMountPointW(w "${root}", w .r6, i ${NSIS_MAX_STRLEN}) i.r8'
+    ${If} $8 != 0
+      StrCpy ${identity} $6
+    ${Else}
+      StrCpy ${identity} ${root}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 # Compare in KiB, preserving the 64-bit quota returned for this user. A
 # redirected or inaccessible volume may not report space. In that case let
 # the normal installer handle it rather than blocking on an unknown value.
@@ -92,13 +109,10 @@
   Function checkInstallSpace
     System::Store S
     # Resolve mount points even for a destination that doesn't exist yet.
-    StrCpy $0 ""
-    StrCpy $1 ""
-    StrCpy $2 ""
-    System::Call 'kernel32::GetVolumePathNameW(w "$INSTDIR", w .r0, i ${NSIS_MAX_STRLEN}) i'
-    System::Call 'kernel32::GetVolumePathNameW(w "$TEMP", w .r1, i ${NSIS_MAX_STRLEN}) i'
+    !insertmacro resolveVolume "$INSTDIR" $0 $R0
+    !insertmacro resolveVolume "$TEMP" $1 $R1
     SetShellVarContext current
-    System::Call 'kernel32::GetVolumePathNameW(w "$LOCALAPPDATA", w .r2, i ${NSIS_MAX_STRLEN}) i'
+    !insertmacro resolveVolume "$LOCALAPPDATA" $2 $R2
     ${If} $installMode == "all"
       SetShellVarContext all
     ${EndIf}
@@ -117,14 +131,14 @@
     IntOp $3 $3 + 1024
     IntOp $4 ${APP_64_UNPACKED_SIZE} + 16384
     IntOp $5 $4 + $3
-    ${If} $2 == $0
+    ${If} $R2 == $R0
       IntOp $4 $4 + $3
-    ${ElseIf} $2 == $1
+    ${ElseIf} $R2 == $R1
       IntOp $5 $5 + $3
     ${Else}
       !insertmacro checkVolume $2 $3
     ${EndIf}
-    ${If} $1 == $0
+    ${If} $R1 == $R0
       IntOp $4 $4 + $5
     ${Else}
       !insertmacro checkVolume $1 $5
