@@ -13,6 +13,8 @@ import { readOpenSkydivePrefs, writeOpenSkydivePrefs } from '@/components/voice/
 initializeStore(localPreferences());
 const stops: string[][] = [];
 useAppStore.setState({
+  locale: 'en-US',
+  openSettings: section => { document.body.dataset.settings = section; },
   activeProjectId: 'project',
   activeSessionId: { project: 'session' },
   stopAgentSession: async (project, session) => { stops.push([project, session]); },

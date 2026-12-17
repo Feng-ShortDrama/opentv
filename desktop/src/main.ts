@@ -3,11 +3,11 @@ import type { UpdateStatus } from '../../shared/update-status.ts';
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
 import type { StorageCommand, StorageGroup } from '../../shared/storage-contract.ts';
 import { initializeStorage, updateCacheRoot } from './storageLayout.ts';
-import { findActivation, parseLink, type Activation } from './activation.ts';
+import { desktopTargetRoute, findActivation, parseLink, parseOpenTargetArgs, type Activation, type DesktopOpenTarget } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { mainFrameGuard, secureWindow } from './window-security.ts';
-import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { mainFrameGuard, isUiUrl, secureWindow } from './window-security.ts';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, shell, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
@@ -18,12 +18,11 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import type { UpdateChannel } from './updatePolicy.ts';
 import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
-import { desktopTargetRoute, parseOpenTargetArgs, type DesktopOpenTarget } from './relaunchRoute.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory } from './updates.ts';
 import { ownsUpdateProtocol, toastRequest, updateProtocolFor, updateReadiness } from './updateActivation.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
-import { observeHome, splashUrl, startupTiming } from './startup.ts';
+import { splashUrl, startupTiming } from './startup.ts';
 import { startMemorySampler } from './memory-sampler.ts';
 import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
 import type { createUpdateTracking } from './updateTracking.ts';
@@ -135,12 +134,35 @@ const diagnostics = startDiagnostics({
   locale: currentLocale, window: () => mainWindow, stopping: () => startupFailed || !!shutdown?.active,
   archive: client => sidecar.archive(client),
 });
+let refreshTaskProgress: (() => void) | undefined;
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   extraCa,
   diagnostics: diagnostics.sidecar,
   storage: safeStorage,
   cacheDir,
-  onSpawn: () => timing.mark('sidecar_spawn'),
+  onSpawn: child => {
+    timing.mark('sidecar_spawn');
+    const pending: unknown[] = [];
+    const start = (message: { type?: string }) => {
+      if (message?.type !== 'opentv:activity') return;
+      // Keep the first burst in order until the watcher takes over the IPC channel.
+      pending.push(message);
+      if (pending.length > 1) return;
+      void import('./taskActivity.ts').then(({ watchTasks }) => {
+        child.off('message', start);
+        if (!child.connected) return;
+        refreshTaskProgress = watchTasks(child, powerSaveBlocker, Notification, () => mainWindow, () => {
+          if (shutdown.active) return;
+          if (mainWindow) focusMainWindow(mainWindow);
+          else void openMainWindow();
+        }, currentLocale, pending);
+      }).catch(() => {
+        child.off('message', start);
+        console.warn('Desktop task monitoring unavailable');
+      });
+    };
+    child.on('message', start);
+  },
   proxyOptions: { ready: app.whenReady() },
   resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot, projectsDir,
@@ -178,6 +200,7 @@ function currentLocale() {
 function strings() { return nativeStrings[currentLocale()]; }
 
 let mainWindow: BrowserWindow | null = null;
+let requestWake: (() => void) | undefined;
 let currentTheme: 'light' | 'dark' = 'dark';
 let sidecarAppUrl: string | null = null;
 const pending: Activation[] = [];
@@ -228,10 +251,9 @@ async function drainActivations(): Promise<void> {
     draining = false;
   }
 }
-// Installation errors can arrive after the sidecar has exited.
-const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', undefined, diagnostics.incidentId);
+const health = tracker && createSessionHealth(
+  tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', { sessionId: tracker.processSessionId, warm: warmProfile, incidentId: diagnostics.incidentId });
 app.on('quit', () => health?.end());
-// Launch health and performance are independent of lazy update tracking.
 const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
 let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
 let loadingTracking: Promise<void> | undefined;
@@ -245,13 +267,8 @@ function initializeUpdates() {
   });
 }
 
-let observedHome = false;
-async function reportHome(win: BrowserWindow) {
-  if (observedHome || !performanceTracker?.isActive()) return;
-  if (!await observeHome(win) || win.isDestroyed() || shutdown.active || startupFailed) return;
-  observedHome = true;
-  if (performanceTracker.isActive()) timing.home(performanceTracker, warmProfile);
-}
+// Protocol links can replace the initial document immediately after loadURL.
+const initialActivations = Promise.withResolvers<void>();
 
 let relaunchAfterStop: PendingRelaunch | undefined;
 const recovery = desktopRecovery({
@@ -262,8 +279,7 @@ const recovery = desktopRecovery({
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
-    if (mainWindow) void reportHome(mainWindow).catch(() => diagnostics.logger.log('main', 'warn', 'home_timing_unavailable'));
-    void drainActivations();
+    initialActivations.resolve(drainActivations());
   },
 });
 shutdown = createShutdown(
@@ -323,54 +339,6 @@ function resolveDesktopIconPath(): string | undefined {
   return candidates.find((p) => existsSync(p));
 }
 
-function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOptions {
-  const backgroundColor = currentTheme === 'light' ? '#f7f7f8' : '#080808';
-  const iconPath = resolveDesktopIconPath();
-  const base: BrowserWindowConstructorOptions = {
-    width: 1440,
-    height: 920,
-    minWidth: 960,
-    minHeight: 620,
-    show: true,
-    title: BRAND.displayName,
-    ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor,
-    webPreferences: {
-      backgroundThrottling: true,
-      preload: preloadPath,
-      additionalArguments: ['--opentv-startup-locale=' + currentLocale(), ...(startup.resume ? ['--opentv-resume-locale'] : [])],
-      ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: false,
-      v8CacheOptions: 'bypassHeatCheck',
-    },
-  };
-
-  if (platform === 'darwin') {
-    return {
-      ...base,
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 16, y: 14 },
-    };
-  }
-
-  if (platform === 'win32') {
-    return {
-      ...base,
-      titleBarStyle: 'hidden',
-      titleBarOverlay: {
-        color: backgroundColor,
-        symbolColor: currentTheme === 'light' ? '#111111' : '#f5f5f5',
-        height: 40,
-      },
-    };
-  }
-
-  return base;
-}
-
 function dispatchMenuAction(action: DesktopMenuAction): void {
   if (action === 'reload-app' && mainWindow && !mainWindow.isDestroyed()) {
     recovery.reload();
@@ -393,12 +361,13 @@ function sendUpdateStatus() {
 }
 
 // The in-app notice works without notification permission. Load it only once
-// an update is staged, and never while a minimum version is enforced.
+// an update is staged. A required dialog takes priority unless it failed to load.
+let fallbackVersion: string | undefined;
 let updateBanner: UpdateBanner | undefined;
 let loadingBanner: Promise<void> | undefined;
 function syncUpdateBanner() {
   const staged = updates?.staged;
-  const ready = staged && !updates.mandatory ? staged.target : undefined;
+  const ready = staged && (!updates.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
   if (updateBanner || !ready) return updateBanner?.sync(ready);
   loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
     updateBanner = createUpdateBanner({
@@ -436,7 +405,7 @@ function registerIpc(): void {
     return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, session, diagnostics.logger))
       .catch(() => false);
   });
-
+  handle('opentv:tracking-context', () => tracker?.getDesktopTrackingContext());
   ipcMain.handle('opentv:canvas-drafts', draftHandler(() => mainWindow,
     async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
@@ -520,13 +489,13 @@ function registerIpc(): void {
 
   // Permission guide IPC is validated and served by the lazily loaded guide module; main-only channels stay restricted.
   const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
-    fromMain(event) || !['get-native-permissions', 'capture-window', 'cursor-overlay'].includes(name) && guideModule?.isPermissionGuideSender(event.sender);
+    fromMain(event) || !['get-native-permissions', 'capture-window', 'cursor-overlay'].includes(name) && guideModule?.isPermissionGuideSender(event);
   const guideHost: PermissionIpcHost = {
     mainWindow: () => mainWindow,
     fromMain,
-    preloadPath: path.join(srcDir, 'preload.cjs'),
+    preloadPath: path.join(srcDir, 'permission-guide-preload.cjs'),
     iconPath: resolveDesktopIconPath,
-    focusMain: focusMainWindow,
+    focusMain: win => focusMainWindow(win, false),
   };
   for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app', 'capture-window', 'cursor-overlay']) {
     ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then<unknown>(mod => name !== 'relaunch-app'
@@ -552,7 +521,7 @@ function registerIpc(): void {
         try {
           mainWindow.setBackgroundColor(bg);
         } catch {
-          // Ignore on unsupported Electron platforms.
+          // fail-open: the window background is cosmetic on unsupported Electron platforms.
         }
         if (platform === 'win32') {
           try {
@@ -593,6 +562,7 @@ function registerIpc(): void {
 let menuUpdateVersion: string | undefined;
 let menuStrings: ReturnType<typeof strings>;
 function installMenu(): void {
+  const isMac = platform === 'darwin';
   const readyVersion = menuUpdateVersion;
   const t = strings();
   const checkItem = {
@@ -601,7 +571,7 @@ function installMenu(): void {
     click: () => { void checkForUpdates()?.catch(() => diagnostics.logger.log('updater', 'warn', 'check_failed')); },
   };
   const template: Array<Record<string, unknown>> = [
-    ...(platform === 'darwin'
+    ...(isMac
       ? [{
           label: BRAND.displayName,
           submenu: [
@@ -632,17 +602,17 @@ function installMenu(): void {
         {
           label: t.newProject,
           accelerator: 'CmdOrCtrl+N',
-          registerAccelerator: platform === 'darwin',
+          registerAccelerator: isMac,
           click: () => dispatchMenuAction('new-project'),
         },
         {
           label: t.connect,
           accelerator: 'CmdOrCtrl+O',
-          registerAccelerator: platform === 'darwin',
+          registerAccelerator: isMac,
           click: () => dispatchMenuAction('link-folder'),
         },
         { type: 'separator' },
-        ...(platform === 'darwin'
+        ...(isMac
           ? [{ role: 'close', label: t.close }]
           : [{ role: 'quit', label: t.quit }]),
       ],
@@ -663,12 +633,16 @@ function installMenu(): void {
       label: t.view,
       submenu: [
         { label: t.reload, accelerator: 'CmdOrCtrl+R', click: () => dispatchMenuAction('reload-app') },
+        // Reserve canvas shortcuts and avoid Ctrl+Alt (AltGr) on international keyboards.
+        { role: 'zoomIn', accelerator: isMac ? 'Cmd+Alt+=' : 'Ctrl+F10' },
+        { role: 'zoomOut', accelerator: isMac ? 'Cmd+Alt+-' : 'Ctrl+F9' },
+        { role: 'resetZoom', accelerator: isMac ? 'Cmd+Alt+0' : 'Ctrl+F8' },
         { role: 'toggleDevTools', label: t.devTools },
         { type: 'separator' },
         { role: 'togglefullscreen', label: t.fullscreen },
       ],
     },
-    ...(platform === 'darwin' ? [{
+    ...(isMac ? [{
       role: 'windowMenu',
       label: t.window,
       submenu: [
@@ -710,19 +684,15 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   // never has to load code to wait for its pending SQLite removals.
   const { guardCanvasLeave, confirmDiscard } = await import('./canvasLeave.ts');
   if (startupFailed || shutdown.active) return;
-  const preloadPath = path.join(srcDir, 'preload.cjs');
-  const savedTheme = preferences.theme;
-  if (savedTheme === 'system' || savedTheme === undefined) {
-    // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
-    nativeTheme.themeSource = 'system';
-  }
-  const startupTheme = resolveDesktopStartupTheme(
-    savedTheme,
-    Boolean(nativeTheme.shouldUseDarkColors),
-  );
-  currentTheme = startupTheme.resolved;
-  nativeTheme.themeSource = startupTheme.themeSource;
-  const win = new BrowserWindow(buildWindowOptions(preloadPath));
+  const native = await import('./nativeWindow.ts').catch(failStartup);
+  if (!native || startupFailed || shutdown.active) return;
+  const { win, theme } = native.createNativeWindow({
+    srcDir, profile, platform, savedTheme: preferences.theme, iconPath: resolveDesktopIconPath(),
+    additionalArguments: ['--opentv-startup-locale=' + currentLocale(), ...(startup.resume ? ['--opentv-resume-locale'] : [])],
+    partition: candidate ? 'persist:opentv-candidate-' + API_ENV : undefined,
+    isTrusted: url => isUiUrl(url, sidecarAppUrl), strings, resolveTheme: resolveDesktopStartupTheme,
+  });
+  currentTheme = theme;
   timing.mark('window_shown');
   secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
     apiToken: () => sidecar.apiToken,
@@ -733,19 +703,35 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   });
   mainWindow = win;
   reopenRequested = false;
+  refreshTaskProgress?.();
   win.webContents.on('did-finish-load', sendUpdateStatus);
-  void win.webContents.setVisualZoomLevelLimits(1, 1);
-
   let closing = false;
+  let loaded = false;
+  let revealed = false;
+  // One external activation can restore, show and focus the same window,
+  // then navigate it. Consume the request on the first foreground signal.
+  let waking = false;
+  requestWake = () => {
+    if (loaded && revealed && (win.isMinimized() || !win.isVisible() || !BrowserWindow.getFocusedWindow())) {
+      waking = true;
+    }
+  };
+  win.on('focus', () => {
+    if (!waking) return;
+    waking = false;
+    if (!closing && !shutdown.active) health?.warmLaunch();
+  });
   win.on('session-end', () => { health?.end(); diagnostics.endSession(); });
   win.once('ready-to-show', () => {
     if (closing || startupFailed || shutdown.active) return;
-    health?.windowRevealed();
+    revealed = true;
+    if (initial) health?.windowRevealed();
+    else if (loaded) health?.warmLaunch();
     if (platform === 'darwin' && typeof win.setWindowButtonPosition === 'function') {
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
       } catch {
-        // fail-open: Unsupported window states keep the default controls.
+        console.warn('Window button positioning unavailable');
       }
     }
   });
@@ -755,6 +741,8 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
     canFlush: recovery.canFlush,
     onCloseApproved() {
       closing = true;
+      // The Dock indicator outlives the last window on macOS.
+      if (platform === 'darwin' && !win.isDestroyed()) win.setProgressBar(-1);
       health?.cancelLaunch();
     },
   });
@@ -762,6 +750,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
+      requestWake = undefined;
       opening = undefined;
       health?.cancelLaunch();
     }
@@ -777,9 +766,21 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       relaunchRoute = undefined;
       return route ? new URL(route, origin).href : origin;
     },
+    loaded() {
+      loaded = true;
+      if (!initial) {
+        if (revealed) health?.warmLaunch();
+        return;
+      }
+      health?.loaded(tracker?.isActive() ? async () => {
+        const started = performance.now();
+        const { reportFirstFrame } = await import('./firstFrame.ts');
+        return reportFirstFrame(win, started, initialActivations.promise, timing, performanceTracker, warmProfile,
+          () => !shutdown.active && !startupFailed && tracker.isActive());
+      } : undefined);
+    },
     launch: initial ? {
       sidecarReady: () => health?.sidecarReady(),
-      loaded: () => health?.loaded(),
       failed: failStartup,
     } : undefined,
   });
@@ -798,8 +799,9 @@ app.on('open-file', (event, filePath) => {
   enqueue(activation);
 });
 
-function focusMainWindow(win: BrowserWindow): void {
+function focusMainWindow(win: BrowserWindow, external = true): void {
   if (win.isDestroyed()) return;
+  if (external && !opening && win === mainWindow) requestWake?.();
   const wasMinimized = win.isMinimized();
   const applyFocus = () => {
     if (win.isDestroyed()) return;
@@ -917,13 +919,39 @@ const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, ver
 };
 
 function createUpdates() {
-  let waitingForJobs: string | undefined;
   // The macOS application menu remains available after closing the last window.
   function show(options: MessageBoxOptions) {
     options.title = BRAND.displayName;
     return mainWindow && !mainWindow.isDestroyed()
       ? dialog.showMessageBox(mainWindow, options)
       : dialog.showMessageBox(options);
+  }
+
+  let loadingDialogs: Promise<ReturnType<typeof import('./updateDialogs.ts').createUpdateDialogs>> | undefined;
+  async function dialogs(version?: string, current = false) {
+    if (shutdown.active) return;
+    loadingDialogs ??= import('./updateDialogs.ts').then(({ createUpdateDialogs }) => createUpdateDialogs({
+      show, currentLocale, stopping: () => shutdown.active, readiness: () => updateReadiness(sidecar),
+      messages: () => updates.installMessages,
+    }));
+    try {
+      const loaded = await loadingDialogs;
+      if (shutdown.active) return;
+      if (fallbackVersion) {
+        fallbackVersion = undefined;
+        syncUpdateBanner();
+      }
+      return loaded;
+    } catch {
+      loadingDialogs = undefined;
+      diagnostics.logger.log('updater', 'warn', 'update_dialog_unavailable');
+      if (shutdown.active) return;
+      if (version) {
+        fallbackVersion = version;
+        syncUpdateBanner();
+      }
+      dialog.showErrorBox(BRAND.displayName, version ? strings().required(version) : current ? strings().upToDate : strings().checkFailed);
+    }
   }
 
   return createDesktopUpdates({
@@ -952,67 +980,11 @@ function createUpdates() {
         installMenu();
       }
     },
-    async required(version, ready, url, move) {
-      const t = strings();
-      const state = await updateReadiness(sidecar);
-      if (shutdown.active) return;
-      const message = t.required(version);
-      if (state === 'busy') {
-        // Leave the canvas usable so the user can inspect or cancel stuck work.
-        if (waitingForJobs !== version && Notification.isSupported()) {
-          waitingForJobs = version;
-          const notice = new Notification({
-            title: message, silent: true,
-            body: t.waiting,
-          });
-          notice.show();
-        }
-        return 'wait';
-      }
-      waitingForJobs = undefined;
-      const install = state === 'idle' && ready;
-      const { response } = await show({
-        type: 'warning', message,
-        detail: move ? updates.installMessages![currentLocale()].detail : state === 'unavailable' ? t.paused : install ? t.unsupportedVersion : t.retryRequired,
-        buttons: [install ? t.saveRestart : t.recheck, t.downloadManually, t.quit + '…'],
-        defaultId: 0, cancelId: 2,
-      });
-      if (shutdown.active) return;
-      if (response === 0) return install ? 'restart' : 'retry';
-      if (response === 1) {
-        await shell.openExternal(url).catch(() => dialog.showErrorBox(BRAND.displayName, url));
-      } else {
-        // Escape also reaches this path. Never exit or launch a browser implicitly.
-        const confirm = await show({
-          type: 'question', message: t.confirmQuit,
-          buttons: [t.cancel, t.quit], defaultId: 0, cancelId: 0,
-        });
-        if (confirm.response === 1) app.quit();
-      }
-      return 'wait';
+    async required(...args) {
+      const loaded = await dialogs(args[0]);
+      if (!shutdown.active) return loaded ? loaded.required(...args) : 'wait';
     },
-    async notify(notice) {
-      if (shutdown.active) return;
-      const t = strings();
-      const details = {
-        move: updates.installMessages?.[currentLocale()].detail,
-        current: t.current(app.getVersion()),
-        development: t.development,
-        unsupported: t.unsupported,
-        failed: t.failed,
-        download: t.download,
-        open: t.open,
-      };
-      await show({
-        type: 'info',
-        message: notice === 'move' ? updates.installMessages![currentLocale()].title :
-          notice === 'current' ? t.upToDate : t.checkFailed,
-        detail: details[notice],
-        buttons: [t.ok],
-        defaultId: 0,
-        cancelId: 0,
-      });
-    },
+    async notify(notice) { return (await dialogs(undefined, notice === 'current'))?.notify(notice); },
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
     async promptRelease(version, shown) {

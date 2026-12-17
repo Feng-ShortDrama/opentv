@@ -1,3 +1,4 @@
+import { ModalDialog, ModalTitle } from './ModalDialog';
 import { useEffect, useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import { Button } from 'open-design-ui/button';
@@ -358,25 +359,20 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         : 'Sign in to run creative models right away without managing keys.';
 
   return (
-    <div
-      className="otv-modal-backdrop"
-      onClick={dismissWithTracking}
-      data-testid="provider-setup-modal"
+    <ModalDialog
+      onDismiss={dismissWithTracking}
+      onSettingsShortcut={openSettings}
+      className="otv-modal otv-setup-modal"
+      testId="provider-setup-modal"
+      busy={resuming}
     >
-      <div
-        className="otv-modal otv-setup-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="provider-setup-title"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="otv-modal-header otv-setup-header">
           <div className="otv-setup-header-text">
-            <h2 id="provider-setup-title" className="otv-modal-title otv-setup-title">
+            <ModalTitle id="provider-setup-title" className="otv-modal-title otv-setup-title">
               {providerName && !isSignedIn
                 ? isZh ? `请配置${ark ? '火山方舟（Volcengine Ark）' : providerName} API Key` : `Set up your ${providerName} API key`
                 : modalTitle}
-            </h2>
+            </ModalTitle>
             <p className="otv-setup-subtitle">{providerName && !isSignedIn
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
@@ -563,7 +559,6 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             </>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

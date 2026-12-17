@@ -1,4 +1,5 @@
 import { BRAND } from '../shared/brand.ts';
+import { postSpeech, voiceReadiness } from './voice-readiness.ts';
 import { voiceServices } from './voice-services.ts';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
@@ -23,7 +24,6 @@ import {
   startLocalModelDownload,
   startLocalVlmServer,
   stopLocalVlmServer,
-  voiceReady,
 } from './local-models.ts';
 
 const voiceEnv = process.env;
@@ -943,6 +943,7 @@ async function runLocalMlxEou(transcript: string): Promise<{ ready: string; wait
       waiting: Boolean(parsed.waiting),
     };
   } catch {
+    // fail-open: Ignore an invalid speculative split and keep the original utterance for turn planning.
     return null;
   }
 }
@@ -1163,12 +1164,10 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
     return amphionWorker(amphionEndpoint(enabled, env));
   });
 
-  routes.get('/status', async (c) => {
+  routes.on(['GET', 'POST'], '/status', async (c) => {
     const speechOnly = c.req.query('speech') === '1';
-    const [streamingAsrReady, sensevoiceReady, whisperReady, livekitEouReady, dexterReady] = await Promise.all([
-      voiceReady(voice.streaming, 'stream'), voiceReady(voice.sensevoice, 'speech'), voiceReady(voice.whisper, 'speech'),
-      ...(speechOnly ? [] : [voiceReady(voice.livekit), voiceReady(voice.dexter)]),
-    ]);
+    const [streamingAsrReady, sensevoiceReady, whisperReady, livekitEouReady, dexterReady] =
+      await voiceReadiness(voice, c.req.raw, speechOnly);
     const speech = { streamingAsrReady, streamingAsrWsUrl: streamingAsrWsUrl(), sensevoiceReady, whisperReady };
     const endpoint = amphionEndpoint(c.req.query('duplex') === '1', env);
     if (speechOnly && !endpoint) return c.json(speech);
@@ -1371,7 +1370,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
 
     // Prefer local SenseVoiceSmall int8 (far stronger on Mandarin/English mixed speech & ~40ms latency).
     if (voice.sensevoice) try {
-      const svRes = await fetch(voice.sensevoice, { redirect: 'error',
+      const svRes = await postSpeech(voice.sensevoice, {
         method: 'POST',
         headers: { 'Content-Type': 'audio/wav' },
         body: wavBytes,
@@ -1392,13 +1391,13 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
     outbound.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'audio.wav');
 
     try {
-      const res = await fetch(voice.whisper, { redirect: 'error',
+      const res = await postSpeech(voice.whisper, {
         method: 'POST',
         body: outbound,
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
-        return c.json({ error: `whisper HTTP ${res.status}`, text: '' }, 502);
+        return c.json({ error: `whisper HTTP ${res.status}`, text: '' }, res.status === 503 ? 503 : 502);
       }
       const data = (await res.json()) as { text?: string };
       const text = cleanWhisperText(data.text || '');

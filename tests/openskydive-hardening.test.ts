@@ -26,11 +26,11 @@ delete process.env.OPENDESIGN_AMR_API_KEY;
 
 const realFetch = globalThis.fetch;
 const requests: Array<{ url: string; authorization?: string | null }> = [];
-let upstream: ((url: URL) => Response | undefined) | undefined;
+let upstream: ((url: URL, init?: RequestInit) => Response | undefined) | undefined;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   requests.push({ url: url.href, authorization: new Headers(init?.headers).get('authorization') });
-  const response = upstream?.(url);
+  const response = upstream?.(url, init);
   if (response) return response;
   throw new TypeError('fetch failed');
 }) as typeof fetch;
@@ -1077,4 +1077,249 @@ sleep 20
   await result.text();
   assert.equal(requests.length, before);
   assert.ok(paths.includes('/v1/models') && paths.includes('/v1/chat/completions'));
+});
+
+test('an unconfigured speech start never probes a local listener or sends synthetic audio', async () => {
+  const before = requests.length;
+  const result = await voiceCompanionRoutes().request('/status?speech=1', { method: 'POST' });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { streamingAsrReady: false, sensevoiceReady: false, whisperReady: false });
+  assert.equal(requests.length, before);
+});
+
+function configureSpeech(t: import('node:test').TestContext) {
+  for (const [key, path] of Object.entries({
+    OPENTV_VOICE_WHISPER_URL: '8080/v1/audio/transcriptions',
+    OPENTV_VOICE_SENSEVOICE_URL: '8081/transcribe',
+    OPENTV_VOICE_STREAMING_ASR_URL: '8082',
+  })) {
+    const old = testEnv[key];
+    testEnv[key] = 'http://127.0.0.1:' + path;
+    t.after(() => { if (old === undefined) delete testEnv[key]; else testEnv[key] = old; });
+  }
+}
+
+test('voice status recognizes upgrade-only ASR and transcription routes without a root page', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = url => {
+    if (url.port === '8082') return new Response(null, { status: 426 });
+    if (url.port !== '8080' && url.port !== '8081') return undefined;
+    if (url.port === '8080' && url.pathname === '/v1/audio/transcriptions') {
+      return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const status = await (await voiceCompanionRoutes().request('/status')).json() as {
+    streamingAsrReady: boolean; whisperReady: boolean; sensevoiceReady: boolean;
+  };
+  assert.deepEqual([status.streamingAsrReady, status.whisperReady, status.sensevoiceReady], [true, true, false]);
+});
+
+test('a Whisper 503 reaches local voice clients as unavailability', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = url => url.port === '8080' ? new Response(null, { status: 503 }) : undefined;
+  const response = await voiceCompanionRoutes().request('/transcribe', {
+    method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: new Uint8Array(128),
+  });
+  assert.equal(response.status, 503);
+});
+
+test('an unrelated landing page does not provide local speech recognition', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = url => url.port === '8080' && url.pathname === '/'
+    ? new Response('Welcome') : new Response(null, { status: 404 });
+  const status = await (await voiceCompanionRoutes().request('/status')).json() as { localSttName: string };
+  assert.equal(status.localSttName, 'none');
+});
+
+test('an explicit start detects POST-only speech using only synthetic silence and skips probing on drawer refresh', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  const posts: [string, FormDataEntryValue][][] = [];
+  upstream = (url, init) => {
+    if (url.port !== '8080' || url.pathname !== '/v1/audio/transcriptions') return undefined;
+    if (init?.method !== 'POST') return new Response(null, { status: 404 });
+    assert.ok(init.body instanceof FormData);
+    posts.push([...init.body.entries()]);
+    return init.body.has('file') ? Response.json({ text: 'hello' }) : Response.json({ error: 'missing file' }, { status: 422 });
+  };
+  const routes = voiceCompanionRoutes();
+  await routes.request('/status');
+  assert.deepEqual([...posts], []);
+  const check = await routes.request('/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(check.status, 200);
+  assert.equal((await check.json() as { whisperReady: boolean }).whisperReady, true);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].map(([key]) => key), ['model', 'file']);
+  assert.equal(posts[0][0][1], 'whisper-1');
+  const audio = posts[0][1][1];
+  assert.ok(audio instanceof File);
+  assert.equal(audio.type, 'audio/wav');
+  const wav = Buffer.from(await audio.arrayBuffer());
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.ok(wav.length > 44 && wav.subarray(44).every(sample => sample === 0));
+  const result = await routes.request('/transcribe', {
+    method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: new Uint8Array(128),
+  });
+  assert.equal((await result.json() as { text: string }).text, 'hello');
+});
+
+test('a catch-all HTML shell is not an ASR endpoint', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = () => new Response('<html>Other app</html>', { headers: { 'Content-Type': 'text/html' } });
+  const routes = voiceCompanionRoutes();
+  for (const method of ['GET', 'POST']) {
+    const status = await (await routes.request('/status', { method })).json() as { whisperReady: boolean; sensevoiceReady: boolean };
+    assert.deepEqual([status.whisperReady, status.sensevoiceReady], [false, false]);
+  }
+});
+
+test('a catch-all JSON response does not authorize microphone capture on explicit start', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = () => Response.json({});
+  const response = await voiceCompanionRoutes().request('/status', { method: 'POST' });
+  const status = await response.json() as { whisperReady: boolean; sensevoiceReady: boolean };
+  assert.deepEqual([status.whisperReady, status.sensevoiceReady], [false, false]);
+});
+
+test('explicit speech checks use POST availability even behind a 405 or HTML landing page', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = (url, init) => {
+    if (url.port === '8081') return init?.method === 'POST'
+      ? new Response(null, { status: 503 }) : new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    if (url.port === '8080') return init?.method === 'POST'
+      ? Response.json({ text: '' })
+      : new Response('<html>Welcome</html>', { headers: { 'Content-Type': 'text/html' } });
+    return undefined;
+  };
+  const response = await voiceCompanionRoutes().request('/status', { method: 'POST' });
+  const status = await response.json() as { whisperReady: boolean; sensevoiceReady: boolean };
+  assert.deepEqual([status.sensevoiceReady, status.whisperReady], [false, true]);
+});
+
+test('neither generic nor missing audio validation errors establish that weights are loaded', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  const routes = voiceCompanionRoutes();
+  for (const code of [400, 415, 422]) {
+    upstream = url => url.port === '8081'
+      ? Response.json({ detail: [{ type: 'missing', loc: ['body', 'audio'] }] }, { status: 422 })
+      : Response.json({ error: 'bad request' }, { status: code });
+    const status = await (await routes.request('/status', { method: 'POST' })).json() as {
+      sensevoiceReady: boolean; whisperReady: boolean;
+    };
+    assert.deepEqual([status.sensevoiceReady, status.whisperReady], [false, false]);
+  }
+});
+
+test('plain text missing-file responses cannot authorize capture', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = (url, init) => {
+    if (url.port === '8081' && new Headers(init?.headers).get('content-type') === 'audio/wav') {
+      return new Response('Missing audio', { status: 400 });
+    }
+    if (url.port === '8080' && init?.body instanceof FormData && init.body.get('model') === 'whisper-1') {
+      return new Response('file is required', { status: 422 });
+    }
+    return new Response('Unsupported Media Type', { status: 415 });
+  };
+  const status = await (await voiceCompanionRoutes().request('/status', { method: 'POST' })).json() as {
+    sensevoiceReady: boolean; whisperReady: boolean;
+  };
+  assert.deepEqual([status.sensevoiceReady, status.whisperReady], [false, false]);
+});
+
+test('missing model files never count as missing request audio', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = url => Response.json({ error: url.port === '8080' ? 'model file not found' : 'missing model file' }, { status: 400 });
+  const status = await (await voiceCompanionRoutes().request('/status', { method: 'POST' })).json() as {
+    sensevoiceReady: boolean; whisperReady: boolean;
+  };
+  assert.deepEqual([status.sensevoiceReady, status.whisperReady], [false, false]);
+});
+
+test('SenseVoice checks send a valid silent WAV even if the server rejects empty input', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = (url, init) => {
+    if (url.port !== '8081') return undefined;
+    const data = init?.body;
+    if (!(data instanceof Uint8Array) || data.length <= 44) return new Response('Invalid WAV', { status: 400 });
+    const wav = Buffer.from(data);
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+    assert.equal(wav.readUInt32LE(24), 16000);
+    assert.equal(wav.readUInt32LE(40), wav.length - 44);
+    assert.ok(wav.subarray(44).every(sample => sample === 0));
+    return Response.json({ text: '' });
+  };
+  const status = await (await voiceCompanionRoutes().request('/status', { method: 'POST' })).json() as { sensevoiceReady: boolean };
+  assert.equal(status.sensevoiceReady, true);
+});
+
+test('Whisper can validate required inputs before discovering absent model weights', async t => {
+  configureSpeech(t);
+  t.after(() => { upstream = undefined; });
+  upstream = (url, init) => {
+    if (url.port !== '8080') return undefined;
+    return init?.body instanceof FormData && init.body.has('file')
+      ? Response.json({ error: 'No model loaded' }, { status: 503 })
+      : Response.json({ detail: [{ type: 'missing', loc: ['body', 'file'] }] }, { status: 422 });
+  };
+  const response = await voiceCompanionRoutes().request('/status', { method: 'POST' });
+  assert.equal((await response.json() as { whisperReady: boolean }).whisperReady, false);
+});
+
+test('startup allows a valid cold inference longer than the health check budget', async () => {
+  const { probeVoiceService } = await import('../server/voice-readiness.ts');
+  const slow: typeof fetch = async (_input, init) => {
+    await delay(950, undefined, { signal: init?.signal ?? undefined });
+    return Response.json({ text: '' });
+  };
+  const results = await Promise.all(['sensevoice', 'whisper'].map(kind =>
+    probeVoiceService('http://localhost', kind as 'sensevoice' | 'whisper', slow)));
+  assert.deepEqual(results, [true, true]);
+});
+
+test('an ASR service can redirect a POST to its trailing-slash route without losing the WAV', async t => {
+  const { createServer } = await import('node:http');
+  const { probeVoiceService } = await import('../server/voice-readiness.ts');
+  const calls: string[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push(`${req.method} ${req.url} ${Buffer.concat(chunks).toString('ascii', 0, 4)}`);
+    if (req.url === '/asr') res.writeHead(307, { location: '/asr/' }).end();
+    else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: '' }));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = `http://127.0.0.1:${address.port}/asr`;
+  assert.equal(await probeVoiceService(url, 'sensevoice', realFetch), true);
+  assert.deepEqual(calls, ['POST /asr RIFF', 'POST /asr/ RIFF']);
+});
+
+test('speech redirects cannot move an audio upload to an unconfigured endpoint', async () => {
+  const { postSpeech } = await import('../server/voice-readiness.ts');
+  for (const location of ['http://127.0.0.1:9998/asr/', '/other/', '/asr/?new', 'http://example.com/asr/']) {
+    const calls: string[] = [];
+    const reply = await postSpeech('http://127.0.0.1:9999/asr', { method: 'POST', body: 'fixture' }, async (url, init) => {
+      calls.push(String(url));
+      assert.equal(init?.redirect, 'manual');
+      return new Response(null, { status: 307, headers: { location } });
+    });
+    assert.equal(reply.ok, false);
+    assert.deepEqual(calls, ['http://127.0.0.1:9999/asr']);
+  }
 });

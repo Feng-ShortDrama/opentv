@@ -270,7 +270,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   // Keyboard zoom shortcuts: Cmd/Ctrl + =/+, Cmd/Ctrl + -, Cmd/Ctrl + 0
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.metaKey && !e.ctrlKey) return;
+      if (e.altKey || (!e.metaKey && !e.ctrlKey)) return;
       if (e.target instanceof HTMLElement) {
         const tag = e.target.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable) {

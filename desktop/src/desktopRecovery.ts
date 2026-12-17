@@ -38,12 +38,13 @@ export function desktopRecovery(options: {
   });
 
   async function open(win: BrowserWindow, afterCanvasSave: ReturnType<typeof guardCanvasLeave>, {
-    closing, initialUrl, launch, splash,
+    closing, initialUrl, launch, loaded, splash,
   }: {
     splash?: string;
     closing?: () => boolean;
     initialUrl?: (origin: string) => string;
-    launch?: { sidecarReady(): void; loaded(): void; failed(error: unknown): void };
+    loaded?: () => void;
+    launch?: { sidecarReady(): void; failed(error: unknown): void };
   } = {}) {
     const live = () => !shuttingDown() && !closing?.() && !win.isDestroyed();
     // Only the first window has a launch. Until both milestones, failStartup
@@ -122,7 +123,7 @@ export function desktopRecovery(options: {
       }
       if (!live() || attempt !== navigation) return;
       if (service.url !== url || paused) return;
-      if (!loadedUrl) launch?.loaded();
+      if (!loadedUrl) loaded?.();
       loadedUrl = url;
       needsLoad = false;
       options.ready();

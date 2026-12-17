@@ -1,5 +1,6 @@
 import { BRAND } from '@shared/brand';
-import { useCallback, useEffect, useState } from 'react';
+import { ModalDialog, ModalTitle } from './ModalDialog';
+import { useCallback, useState } from 'react';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
@@ -59,18 +60,6 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
     closeModal();
   }, [activeProjectId, closeModal, effectiveHookId, entryId]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        handleDismiss();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handleDismiss]);
-
   const budgetVideos = CURATED_MODELS.filter(
     (m) => m.modality === 'video' && m.costTier === 'budget-10x',
   ).slice(0, 4);
@@ -87,12 +76,11 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
   const shot = h3 && quoteModelGenerationCostUsd(h3, { durationSec: 5, resolution: '720p' });
 
   return (
-    <div className="otv-modal-backdrop" onClick={handleDismiss} data-testid="pricing-modal">
-      <div className="otv-modal otv-modal-membership" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog onDismiss={handleDismiss} className="otv-modal otv-modal-membership" testId="pricing-modal">
         <div className="otv-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
             <RiVipDiamondLine size={16} style={{ color: 'var(--otv-member-ink)' }} />
-            <h2 className="otv-modal-title">{t.modals.pricingTitle}</h2>
+            <ModalTitle className="otv-modal-title">{t.modals.pricingTitle}</ModalTitle>
           </div>
           <Button variant="plain"
             type="button"
@@ -362,7 +350,6 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
             </div>
           </section>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

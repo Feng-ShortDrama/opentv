@@ -988,7 +988,7 @@ export const api = {
   ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(patch.telemetryEnabled === undefined ? patch : { ...patch, usageOnly: true }),
       ...(options?.keepalive ? { keepalive: true } : {}),
       ...(options?.uiPreferenceSource
         ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }

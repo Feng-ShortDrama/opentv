@@ -3,7 +3,7 @@ import type { UpdateStatus } from '../../shared/update-status.ts';
 import type { StorageAction } from '../../shared/storage.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 import type { UpdateBannerSource, UpdateReadyState } from './updateBanner.ts';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 
 declare const __OPENTV_TEST_BUILD__: boolean;
 
@@ -34,10 +34,12 @@ export interface OpenTVDesktopBridge {
   canvasDrafts: import('../../shared/canvas-drafts.ts').DesktopDrafts;
   readonly startupLocale?: string;
   readonly resumeLocale: boolean;
+  pageZoom: () => number;
   storage: StorageAction;
   saveMedia: (source: string, title: string) => Promise<string | null | false>;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
+  getTrackingContext: () => Promise<{ install_id: string; tracert_session_id: string } | undefined>;
   checkForUpdates: () => Promise<void>;
   exportDiagnostics: (client?: unknown) => Promise<void>;
   openLogsDir: () => Promise<void>;
@@ -117,10 +119,12 @@ const bridge: OpenTVDesktopBridge = {
   canvasDrafts: request => ipcRenderer.invoke('opentv:canvas-drafts', request),
   resumeLocale: process.argv.includes('--opentv-resume-locale'),
   startupLocale: process.argv.find(arg => arg.startsWith('--opentv-startup-locale='))?.split('=')[1],
+  pageZoom: () => webFrame.getZoomFactor(),
   storage: (command, group) => ipcRenderer.invoke('opentv:storage', command, group),
   saveMedia: (source, title) => ipcRenderer.invoke('opentv:save-media', source, title),
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
+  getTrackingContext: () => ipcRenderer.invoke('opentv:tracking-context'),
   exportDiagnostics: client => ipcRenderer.invoke('opentv:export-diagnostics', client),
   openLogsDir: () => ipcRenderer.invoke('opentv:open-logs-dir'),
   rendererError: (reason, fault) => ipcRenderer.invoke('opentv:renderer-error', reason, fault),
@@ -139,7 +143,7 @@ const bridge: OpenTVDesktopBridge = {
     readyListeners.add(callback);
     void ipcRenderer.invoke('opentv:update-ready-state').then(state => {
       if (readyListeners.has(callback)) callback(state ?? null);
-    }, () => { /* fail-open: initial ready-state query is best-effort */ });
+    }, () => console.warn('Desktop update state unavailable'));
     return () => { readyListeners.delete(callback); };
   },
   updateReadyAction: (action, version, source) => ipcRenderer.invoke('opentv:update-ready-action', action, version, source),

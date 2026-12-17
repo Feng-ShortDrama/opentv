@@ -73,6 +73,20 @@ test('main keeps native and shared brand constants without shipping packaging me
     [CURRENT_MAC_HELPER, ...LEGACY_MAC_HELPERS, 'Electron Helper'], BRAND.legacy.storagePrefixes, BRAND.legacy.storagePrefixes]);
 });
 
+test('desktop update prompts exclude the web registries and memory sampling stays outside startup', async () => {
+  const { outputFiles } = await build({
+    entryPoints: ['updateTracking', 'memory-sampler'].map(name => path.resolve(import.meta.dirname, '../src/' + name + '.ts')),
+    platform: 'node', format: 'esm', bundle: true, splitting: true, write: false, outdir: 'out',
+  });
+  const chunk = outputFiles.find(file => file.text.includes('desktop_memory_sample'));
+  assert.ok(chunk);
+  const startup = outputFiles.filter(file => file !== chunk).map(file => file.text).join('\n');
+  assert.doesNotMatch(startup, /UI_CLICK_REGISTRY|UI_VIEW_REGISTRY|renderer_rss_bytes/);
+  assert.match(startup, /import\(.*memory-sample-/);
+  assert.match(startup, /element_clicked/);
+  assert.match(startup, /element_viewed/);
+});
+
 test('main smoke checks the first app call and evaluates the whole split entry', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-main-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -856,14 +870,21 @@ test('missing activation probes cannot authorize a protocol or infer idle status
 });
 
 test('Windows sidecar job reaps detached descendants even when the owner is hard-killed', {
-  skip: process.platform !== 'win32', timeout: 30_000,
+  skip: process.platform !== 'win32',
 }, async t => {
-  const { once } = await import('node:events');
-  const { spawn } = await import('node:child_process');
   const { buildWindowsTools } = await import('./windows-tools.mjs');
   const root = await mkdtemp(path.join(os.tmpdir(), 'sidecar tools '));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  // Finish cold MinGW compilation and import checks before starting the
+  // process budget. A build error still fails the parent test.
   buildWindowsTools(root);
+  await t.test('bind, spawn and reap the detached process tree', { timeout: 30_000 },
+    childTest => verifySidecarJob(childTest, root));
+});
+
+async function verifySidecarJob(t, root) {
+  const { once } = await import('node:events');
+  const { spawn } = await import('node:child_process');
   const grandchild = 'console.log(process.pid); setTimeout(() => {}, 15000)';
   const wrapper = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}],
     { detached: true, windowsHide: true, stdio: 'inherit' }); setTimeout(() => {}, 15000)`;
@@ -888,7 +909,7 @@ test('Windows sidecar job reaps detached descendants even when the owner is hard
   child.kill('SIGKILL');
   await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(Error('grandchild survived')), 5000).unref())]);
   assert.throws(() => process.kill(pid, 0));
-});
+}
 
 test('desktop tools reject MinGW runtime dependencies and unreadable import tables', async () => {
   const { checkWindowsImports } = await import('./windows-tools.mjs');

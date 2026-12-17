@@ -22,7 +22,9 @@ import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
 import { rendererPolicy } from './renderer-policy.ts';
-import { createAdaptorServer } from '@hono/node-server';
+import { getRequestListener } from '@hono/node-server';
+import { createServer as createHttpServer, type Server } from 'node:http';
+import { httpShutdown } from './http-shutdown.ts';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { readFile, rm, stat } from 'node:fs/promises';
@@ -238,7 +240,7 @@ export interface ServerOptions {
 export interface OpenTvServerHandle {
   apiToken?: string;
   app: Hono;
-  server: ReturnType<typeof createAdaptorServer>;
+  server: Server;
   port: number;
   host: string;
   url: string;
@@ -425,6 +427,9 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const server = createHttpServer(getRequestListener(app.fetch));
+  const http = httpShutdown(server);
+  app.use('*', http.guard);
   const children = new ChildProcessRegistry();
   app.use('*', (c, next) => children.run(() => withTraceSampling(c.req.raw.headers.get('traceparent'),
     () => !extractRequestTrackingContext(c.req.raw).dnt && tracker.isActive(), next)));
@@ -432,7 +437,7 @@ export async function createServer(
   if (mcpToken) app.use('/mcp', mcpSession(mcpToken));
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
-  const { afterProxy, markPending } = deferDesktopNetwork(app, options.initialProxy);
+  const { afterProxy, markPending, proxyPending } = deferDesktopNetwork(app, options.initialProxy, () => http.signal);
   const api = new Hono();
 
   // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
@@ -596,13 +601,9 @@ export async function createServer(
     if (!canReadProject(c, c.req.param('id'))) return c.notFound();
     await next();
   });
-  // Electron keeps the renderer alive until its sidecar has stopped. End
-  // subscriptions ourselves so HTTP shutdown never waits for pagehide.
-  let eventsShutdown = new AbortController();
-
   api.get('/events', (c) => {
     // A reconnect on an in-flight keep-alive socket can outlive server.close().
-    if (eventsShutdown.signal.aborted) return c.body(null, 204, { Connection: 'close' });
+    if (http.signal.aborted) return c.body(null, 204, { Connection: 'close' });
     const scope = c.req.query('projectId');
     if (scope && !allowed(c, scope)) return c.notFound();
     const prefix = basePath(c);
@@ -664,7 +665,7 @@ export async function createServer(
           }
         }, process.env.OPENTV_DESKTOP_APP === '1' ? 60_000 : 15_000);
 
-        closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
+        closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
       },
       cancel() {
         cleanup();
@@ -2742,6 +2743,7 @@ export async function createServer(
         changed.push({ modality, modelId });
       }
       if (changed.length > 0) {
+        if (http.signal.aborted && proxyPending()) return c.body(null, 503);
         const catalog = await providers.listModels({});
         for (const { modality, modelId } of changed) {
           const sameModality = catalog.find((m) => m.id === modelId && m.modality === modality);
@@ -2768,7 +2770,7 @@ export async function createServer(
       }
     }
     const settings = await providers.updateUserSettings(body, { uiPreferenceSource: parseUiPreferenceSource(source) });
-    if (body.telemetryEnabled !== undefined) {
+    if (body.telemetryEnabled !== undefined || body.diagnosticsEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
       desktopConsentChanged();
     }
@@ -3137,7 +3139,7 @@ export async function createServer(
     if (!initial) return c.json({ error: 'Session not found' }, 404);
 
     // A reconnect on an in-flight keep-alive socket can outlive server.close().
-    if (eventsShutdown.signal.aborted) return c.body(null, 204, { Connection: 'close' });
+    if (http.signal.aborted) return c.body(null, 204, { Connection: 'close' });
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -3169,7 +3171,7 @@ export async function createServer(
             cleanup();
           }
         }, 15_000);
-        closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
+        closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
       },
       cancel: cleanup,
     });
@@ -3598,7 +3600,7 @@ export async function createServer(
       onFailure: failure('mcp'), peer: peerSocket(c),
       studioOrigin: currentBaseUrl,
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
-      eventsShutdown: eventsShutdown.signal,
+      eventsShutdown: http.signal,
       store, executor, providers, templateStore, adaptService,
       onProjectCreated: watchCreatedProject,
       skillStore, agentRuntime, tracker,
@@ -3742,15 +3744,13 @@ export async function createServer(
     });
   });
 
-  const server = createAdaptorServer({ fetch: app.fetch });
-
+  let closeTask: Promise<void> | undefined;
   let actualPort = configuredPort;
 
-  const listen = async (
-    portOverride?: number,
-    hostOverride?: string,
-  ): Promise<{ port: number; url: string }> => {
-    if (eventsShutdown.signal.aborted) eventsShutdown = new AbortController();
+  const listen = async (portOverride?: number, hostOverride?: string) => {
+    if (closeTask) await closeTask;
+    closeTask = undefined;
+    http.reset();
     const targetPort = portOverride ?? configuredPort;
     const targetHost = hostOverride ?? host;
     await new Promise<void>((resolve, reject) => {
@@ -3772,7 +3772,7 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
-    afterProxy(eventsShutdown.signal, () => runtime?.start());
+    afterProxy(http.signal, () => runtime?.start());
     if (shouldWriteRuntimeState) {
       const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
@@ -3832,23 +3832,22 @@ export async function createServer(
 
   const stopMonitor = desktopApp ? monitorDesktopStalls(diagnosticsRecorder) : undefined;
   const stopHeap = desktopApp ? monitorHeap(tracker) : undefined;
-  const close = async (): Promise<void> => {
+  const drain = async (): Promise<void> => {
+    const deadline = performance.now() + 3000;
+    // Agent shutdown cancels turns locally without new loopback MCP calls.
+    const stopped = http.close();
     stopMonitor?.();
     stopHeap?.();
-    eventsShutdown.abort();
-    const closeWatcher = maintenance.drain().then(() => watcher.closeAll());
+    const closeWatcher = Promise.all([maintenance.drain(), stopped]).finally(() => watcher.closeAll());
     cancelLocalH3(providers);
-    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
-    if (shouldWriteRuntimeState) {
-      await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
-    }
-    await tracker.shutdown(3000);
-    if (server.listening) {
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      });
-    }
+    const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
+    const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
+      children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
+    await providers.drainWrites();
+    await tracker.shutdown(Math.max(1, Math.ceil(deadline - performance.now())));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
   };
+  const close = () => closeTask ??= drain();
 
   return {
     app,

@@ -1,21 +1,21 @@
 import { mcpEn } from './mcp-session.ts';
+import { enTelemetry } from './telemetry.ts';
 import { enAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { enStageActors, enStageRecording } from './stage3d.ts';
-import { openskydiveEn, voiceLauncherEn } from './openskydive.ts';
+import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
-  exportTask: enExportTask,
-  editorSave: enEditorSave,
-  stageActors: enStageActors,
+  exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentStatus: {
     step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
     unread: (count: number) => `${count} unread`,
   },
+  desktopControls: { projects: 'Open projects', model: 'Model name', script: 'Model script' },
   transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
@@ -796,5 +796,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
-  openskydive: openskydiveEn,
+  voiceCompanion: voiceCompanionEn, openskydive: openskydiveEn, telemetry: enTelemetry,
 } as const;

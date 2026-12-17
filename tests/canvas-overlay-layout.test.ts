@@ -264,8 +264,10 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
 
       const quick = await newPage();
       await quick.goto(`${url}/featured`, { waitUntil: 'networkidle2' });
-      await quick.waitForSelector('[data-testid="remix-template-tpl-comic-changan-16x9"]');
-      await quick.click('[data-testid="remix-template-tpl-comic-changan-16x9"]');
+      // The lazy featured route may still be loading at networkidle2.
+      const remix = '[data-testid="remix-template-tpl-comic-changan-16x9"]';
+      await quick.waitForSelector(remix, { visible: true });
+      await quick.click(remix);
       await quick.waitForSelector('.otv-quick-edit', { visible: true });
       await quick.click('[data-testid="rail-sculta-3d-btn"]');
       await quick.waitForSelector('.otv-toast-stack > *', { visible: true });

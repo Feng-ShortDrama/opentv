@@ -194,7 +194,7 @@ const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const UTM_SOURCE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const UTM_VALUE_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const REFERRING_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const TRACKING_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const OPENTV_HOOK_ID_SET = /* @__PURE__ */ new Set<string>(OPENTV_HOOK_IDS);
 const OPENTV_TRACKING_PAGE_SET = /* @__PURE__ */ new Set<string>(OPENTV_TRACKING_PAGES);
@@ -849,7 +849,7 @@ export function generateTrackingUuid(): string {
 export function parseTrackingUuid(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+  return TRACKING_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
 export function parseOpenTvHookId(raw: unknown): OpenTvHookId | null {
@@ -1140,9 +1140,8 @@ export function isBillingDashboard(url: URL): boolean {
   return url.origin === endpoints.web && /^\/cloud\/dashboard\/?$/.test(url.pathname);
 }
 
-export function buildOpenDesignOutboundUrl(
-  input: OutboundAttributionInput,
-): BuiltOutboundLink {
+// Let mounted builds discard the entire standalone attribution writer.
+export function buildOpenDesignOutboundUrl(input: OutboundAttributionInput): BuiltOutboundLink {
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
   if (input.target === 'billing_plan' || input.target === 'billing_recharge') {
     const destination = new URL(input.billingUrl ? safeRechargeUrl(input.billingUrl) : cleanUrl);
@@ -1166,7 +1165,7 @@ export function buildOpenDesignOutboundUrl(
   const utmMedium = sanitizeSafeSegment(input.medium, defaultOutboundMedium(input.hookId));
   const utmCampaign = sanitizeSafeSegment(input.campaign, defaultOutboundCampaign(input.target));
 
-  if (input.telemetryEnabled === false) {
+  if ((typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) || input.telemetryEnabled === false) {
     return Object.freeze({
       url: cleanUrl,
       cleanUrl,

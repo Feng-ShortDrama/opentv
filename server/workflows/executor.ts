@@ -66,7 +66,7 @@ import {
 } from '../providers/opendesign.ts';
 import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
-import { emitEvent } from '../events.ts';
+import { emitEvent, type WorkflowOutcome } from '../events.ts';
 import {
   buildEditorSrt,
   ffmpegMedia,
@@ -520,7 +520,7 @@ export interface JobRetention {
 export class WorkflowExecutor {
   private retention: JobRetention;
   private finished = new Map<string, NodeJS.Timeout>();
-  private managed = new Set<string>();
+  private managed = new Map<string, WorkflowOutcome | undefined>();
   private settled = new Map<string, WorkflowJob>(); // Final state of an HTTP job until finishJob.
   onForget?: (id: string) => void;
 
@@ -775,7 +775,7 @@ export class WorkflowExecutor {
   }
 
   submitJob(job: WorkflowJob, controller: AbortController) {
-    this.managed.add(job.id);
+    this.managed.set(job.id, undefined);
     this.abortControllers.set(job.id, controller);
     return this.upsertJob(job);
   }
@@ -784,14 +784,16 @@ export class WorkflowExecutor {
 
   // HTTP completion is published only once its result is readable.
   finishJob(job: WorkflowJob) {
+    const outcome = this.managed.get(job.id);
     this.managed.delete(job.id);
     this.settled.delete(job.id);
     this.abortControllers.delete(job.id);
-    this.upsertJob(job);
+    this.upsertJob(job, outcome);
     this.retain(job.id);
   }
 
-  private upsertJob(job: WorkflowJob): WorkflowJob {
+  private upsertJob(job: WorkflowJob, outcome?: WorkflowOutcome): WorkflowJob {
+    if (outcome && this.managed.has(job.id)) this.managed.set(job.id, outcome);
     if (job.finishedAt && this.managed.has(job.id)) return this.settled.set(job.id, job), job;
     const current = this.jobs.get(job.id);
     if (current?.status === 'cancelled') {
@@ -809,7 +811,7 @@ export class WorkflowExecutor {
       nodeId: stamped.nodeId,
       jobId: stamped.id,
       payload: { job: stamped },
-    });
+    }, outcome);
     return stamped;
   }
 
@@ -4065,8 +4067,7 @@ export class WorkflowExecutor {
       incoming.set(edge.target, sources);
     }
     let executedNodes = 0;
-    let succeededNodes = 0;
-    let failedNodes = 0;
+    let succeededNodes = 0, failedNodes = 0, heldNodes = 0;
     let cancelledNodes = 0;
     let firstFailureError: unknown;
     let totalCostUsd = 0;
@@ -4141,6 +4142,7 @@ export class WorkflowExecutor {
             }
             const problem = message || '请先核对这一镜的首帧与相邻镜头。';
             unavailable.add(id);
+            heldNodes++;
             failures.push(problem);
             await this.setNodeStatus(project.id, initialCanvas.id, id, 'error', {
               adaptFrameReview: review, errorMessage: problem,
@@ -4604,7 +4606,7 @@ export class WorkflowExecutor {
         message: error ?? `工作流执行完成 (${succeededNodes}/${totalNodes})`,
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),
-      });
+      }, { failedNodes: failures.length, succeededNodes, cancelledNodes });
       const wfOutcome: 'success' | 'failure' | 'cancelled' =
         failedNodes > 0
           ? 'failure'
@@ -4628,8 +4630,7 @@ export class WorkflowExecutor {
       });
       return { canvas: finalCanvas, job };
     } catch (error) {
-      const isCancelled =
-        this.cancelledJobs.has(jobId) || signal.aborted;
+      const isCancelled = this.cancelledJobs.has(jobId) || signal.aborted;
       const msg = isCancelled
         ? '工作流已取消'
         : error instanceof Error
@@ -4640,9 +4641,8 @@ export class WorkflowExecutor {
         status: isCancelled ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
         progress: Math.round((succeededNodes / totalNodes) * 100),
         ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
-        message: msg,
-        finishedAt: new Date().toISOString(),
-      });
+        message: msg, finishedAt: new Date().toISOString(),
+      }, { failedNodes: failedNodes + heldNodes, succeededNodes, cancelledNodes });
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
         this.tracker?.trackWorkflowRunFinished({
           workId: project.id,

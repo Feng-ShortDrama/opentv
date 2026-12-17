@@ -92,6 +92,8 @@ async function loadSidecarTools() {
   }
 }
 
+type StopResult = { code: number | null; signal: NodeJS.Signals | null; forced: boolean };
+
 interface SidecarDiagnostics {
   logger: DesktopLogger;
   ready: () => void;
@@ -133,7 +135,7 @@ export class DesktopSidecarManager {
   readonly isPackaged: boolean;
   private readonly onFocusStudio?: (payload: FocusStudioMessage) => void;
   private readonly cacheDir?: string;
-  private readonly onSpawn?: () => void;
+  private readonly onSpawn?: (child: ChildProcess) => void;
   private readonly extraCa?: string;
   private readonly proxyOptions?: ProxyOptions;
   private readonly resolveProxy?: ResolveProxy;
@@ -141,7 +143,7 @@ export class DesktopSidecarManager {
   private child: ChildProcess | null = null;
   private stopping = false;
   onUnexpectedExit?: () => void;
-  private stopTask?: Promise<void>;
+  private stopTask?: Promise<StopResult | undefined>;
   private lastPort?: number;
   private sessionToken?: string;
   private _origin = '';
@@ -154,7 +156,7 @@ export class DesktopSidecarManager {
 
   constructor(options: {
     cacheDir?: string;
-    onSpawn?: () => void;
+    onSpawn?: (child: ChildProcess) => void;
     diagnostics?: SidecarDiagnostics;
     storage?: DesktopStorage;
     extraCa?: string;
@@ -326,7 +328,7 @@ export class DesktopSidecarManager {
     watchSidecarGroups(child);
     this.child = child;
     this.network = network;
-    this.onSpawn?.();
+    this.onSpawn?.(child);
 
     if (this.storage) attachSecretBridge(child, this.storage);
     if (devTools) {
@@ -398,7 +400,7 @@ export class DesktopSidecarManager {
     if (!this.stopping && this.child?.connected) this.child.send('opentv:refresh-projects', () => {});
   }
 
-  async stop(timeoutMs = 3_500): Promise<void> {
+  async stop(timeoutMs = 3_500) {
     this.stopping = true;
     if (this.stopTask) return this.stopTask;
     this.stopTask = this.stopChild(timeoutMs).finally(() => { this.stopTask = undefined; });
@@ -407,19 +409,30 @@ export class DesktopSidecarManager {
 
   private async stopChild(timeoutMs: number) {
     const child = this.child;
-    if (!child || child.exitCode !== null || child.signalCode != null) {
+    if (!child) return;
+    if (child.exitCode !== null || child.signalCode != null) {
       this.child = null;
-      return;
+      return { code: child.exitCode, signal: child.signalCode, forced: child.signalCode === 'SIGKILL' };
     }
-    await new Promise<void>((resolve, reject) => {
+    return new Promise<StopResult>((resolve, reject) => {
       let settled = false;
+      let forced = false;
+      const force = (reason: string) => {
+        forced = true;
+        this.diagnostics?.logger.log('sidecar', 'warn', 'forced_stop', { reason });
+        killSidecarTree(child);
+      };
       let killTimer: ReturnType<typeof setTimeout> | undefined;
-      const done = () => {
+      const done = (code = child.exitCode, signal = child.signalCode) => {
         if (settled) return;
         settled = true;
         clearTimeout(killTimer);
         if (this.child === child) this.child = null;
-        resolve();
+        const result = { code, signal, forced: forced || signal === 'SIGKILL' };
+        if (result.forced || code !== 0 || signal) this.diagnostics?.logger.log('sidecar', 'warn', 'abnormal_stop', result);
+        // A confirmed exit still releases the installer. Only a live child
+        // after the confirmation deadline rejects the handoff.
+        resolve(result);
       };
       child.once('exit', done);
       // Windows SIGTERM terminates immediately. Ask the server to flush
@@ -427,7 +440,7 @@ export class DesktopSidecarManager {
       const terminate = () => {
         if (settled) return;
         try {
-          if (process.platform === 'win32' && child.pid) killSidecarTree(child);
+          if (process.platform === 'win32' && child.pid) force('ipc_unavailable');
           else child.kill('SIGTERM');
         } catch {
           // The process may already be exiting.
@@ -442,15 +455,18 @@ export class DesktopSidecarManager {
       } else {
         terminate();
       }
+      if (settled) return;
       killTimer = setTimeout(() => {
         try {
-          killSidecarTree(child);
+          force('shutdown_deadline');
         } catch {
           // Process already exited.
         }
         if (!settled) killTimer = setTimeout(() => {
           if (child.exitCode !== null || child.signalCode != null) return done();
+          settled = true;
           child.removeListener('exit', done);
+          this.diagnostics?.logger.log('sidecar', 'error', 'stop_unconfirmed');
           reject(new Error('Sidecar did not exit after SIGKILL'));
         }, 1_500);
       }, timeoutMs);

@@ -397,6 +397,7 @@ exports[`local HTTP methods and paths 1`] = `
     "POST /api/voice-companion/open-permission-pane",
     "POST /api/voice-companion/recover",
     "POST /api/voice-companion/request-os-permission",
+    "POST /api/voice-companion/status",
     "POST /api/voice-companion/system-action",
     "POST /api/voice-companion/transcribe",
     "POST /api/voice-companion/turn",

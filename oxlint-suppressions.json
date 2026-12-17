@@ -238,7 +238,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "desktop/src/permissionGuide.ts": {
@@ -329,11 +329,6 @@
     }
   },
   "desktop/src/sidecarSupervisor.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "desktop/src/startup.ts": {
     "od/no-swallowed-catch": {
       "count": 1
     }
@@ -943,7 +938,7 @@
       "count": 7
     },
     "od/no-process-env": {
-      "count": 18
+      "count": 17
     },
     "od/no-swallowed-catch": {
       "count": 41
@@ -1346,7 +1341,7 @@
       "count": 58
     },
     "od/no-process-env": {
-      "count": 12
+      "count": 11
     },
     "od/no-swallowed-catch": {
       "count": 6
@@ -3815,10 +3810,10 @@
   },
   "web/src/main.tsx": {
     "od/no-cjk-literal": {
-      "count": 2
+      "count": 1
     },
     "od/no-locale-branch": {
-      "count": 2
+      "count": 1
     },
     "od/no-window-bus": {
       "count": 2

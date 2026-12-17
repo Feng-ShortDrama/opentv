@@ -172,6 +172,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       (window as unknown as Record<string, unknown>).__OPENTV_DESKTOP__ = {
         platform: 'darwin',
         insetLeft: 76,
+        pageZoom: () => 0.5,
       };
     });
 
@@ -191,11 +192,15 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       assert.equal(await fill(active), selected, group);
       return { hover, selected };
     };
+    const pageZoomAvailable = () => page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
+      key: '=', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+    })));
     const open = async ({ checkFills = false } = {}) => {
       await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, {
         waitUntil: 'domcontentloaded',
       });
       await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
+      assert.ok(await pageZoomAvailable(), 'The canvas must leave the page zoom accelerator available');
       const canvasFills = checkFills ? await toggleFills('.otv-canvas-bottom-bar-track') : null;
       // Initial canvas layout can move the card after it becomes visible.
       // Let the locator wait for a stable bounding box before clicking.
@@ -205,6 +210,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
         const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
         return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
       });
+      assert.ok(await pageZoomAvailable(), 'The timeline must leave the page zoom accelerator available');
       if (canvasFills) assert.deepEqual(await toggleFills('.otv-ve-seg-group'), canvasFills);
     };
     return { tmp, handle, project, canvas, page, open, probe };

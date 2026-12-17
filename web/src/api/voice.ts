@@ -20,7 +20,17 @@ export interface VoiceStatus {
 }
 
 export function getVoiceStatus(locale: string, signal: AbortSignal, speechOnly = false, duplex = false): Promise<VoiceStatus | null> {
-  return apiFetch(`/voice-companion/status?locale=${encodeURIComponent(locale)}${speechOnly ? '&speech=1' : ''}${duplex ? '&duplex=1' : ''}`, { signal })
+  const path = `/voice-companion/status?locale=${encodeURIComponent(locale)}${speechOnly ? '&speech=1' : ''}${duplex ? '&duplex=1' : ''}`;
+  const request = async () => {
+    if (speechOnly) {
+      const response = await apiFetch(path, {
+        method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      if (response.status !== 404 && response.status !== 405) return response;
+    }
+    return apiFetch(path, { signal, cache: 'no-store' });
+  };
+  return request()
     .then(r => r.ok ? r.json() : null)
     .catch(() => null); // fail-open: Keep text controls available when speech is offline.
 }

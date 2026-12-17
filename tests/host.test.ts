@@ -297,3 +297,13 @@ test('unknown update status locales fall back to the English dictionary', async 
   assert.equal(updateStatusFor('fr-FR'), updateStatusFor('en-US'));
   assert.notEqual(updateStatusFor('ja-JP'), updateStatusFor('en-US'));
 });
+
+test('desktop page zoom follows changes without scaling the legacy inset twice', () => {
+  let zoom = 1;
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'darwin', insetLeft: 76, pageZoom: () => zoom } });
+  assert.equal(host.insets?.paddingLeft, 76);
+  zoom = 0.5;
+  assert.equal(host.insets?.paddingLeft, 152);
+  zoom = 1;
+  assert.equal(host.insets?.paddingLeft, 76);
+});
