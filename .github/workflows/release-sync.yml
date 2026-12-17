@@ -90,6 +90,8 @@ concurrency:
 jobs:
   sync:
     if: github.repository_id == '1496612577'
+    # Real syncs write production R2 and send the Feishu card. Dry runs need no approval.
+    environment: ${{ !(inputs.dry_run || false) && 'desktop-production-release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:

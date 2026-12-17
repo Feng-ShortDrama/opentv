@@ -425,7 +425,7 @@ function isTaskSummaryUnchanged(a: AgentTaskSummary, b: AgentTaskSummary): boole
     Boolean(a.pinned) === Boolean(b.pinned) &&
     a.messageCount === b.messageCount &&
     a.queuedCount === b.queuedCount &&
-    a.lastTurnId === b.lastTurnId &&
+    a.lastTurnId === b.lastTurnId && a.readTurnId === b.readTurnId &&
     a.activeLabel === b.activeLabel &&
     a.canvasId === b.canvasId
   );

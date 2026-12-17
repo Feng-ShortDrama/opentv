@@ -445,7 +445,7 @@ require `runner.environment` to be `github-hosted`, so every public
 attestation passes `gh attestation verify --deny-self-hosted-runners`.
 Blacksmith's `blacksmith-6vcpu-macos-15` and the persistent
 `opentv-macos-arm64` Mac minis remain available for candidates but never
-mint public attestations. PR previews keep
+mint public attestations. Persistent minis reject signed builds and never write the R2 release cache. PR previews keep
 GitHub's `macos-15`. [Verify release attestations](../docs/releasing-desktop.md#验证安装包来源和-sbom)
 against the candidate workflow and the main branch.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and

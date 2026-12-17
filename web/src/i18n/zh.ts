@@ -1,13 +1,20 @@
+import { zhAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
+import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh } from './openskydive.ts';
 
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
   exportTask: zhExportTask,
   editorSave: zhEditorSave,
+  stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
+  agentStatus: {
+    step: '逐步确认', auto: '自动放行', change: '点击切换确认策略',
+    unread: (count: number) => `${count} 条未读`,
+  },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',
@@ -15,18 +22,7 @@ export const zh = {
     providerReady: '模型服务已就绪',
     sendFailed: '发送消息失败',
     chooseModel: '请重新选择模型',
-    toolTitles: {
-      opentv_write_canvas_file: '写入或覆盖画布脚本',
-      opentv_build_3d_sculta: '在本机运行 Sculta（可能下载软件）',
-      opentv_render_3d_views: '渲染 3D 视图（可能下载并运行 Sculta）',
-      opentv_stage_update: '更新 3D 舞台（可能下载并运行 Sculta）',
-      opentv_run_node: '运行画布节点',
-      opentv_run_workflow: '运行画布工作流',
-      opentv_extract_entities: '提取故事实体',
-      opentv_delete_node: '删除画布节点',
-      opentv_disconnect_nodes: '断开节点连线',
-      opentv_batch_build_workflow: '替换现有工作流',
-    },
+    toolTitles: zhAgentToolTitles,
     openFailed: '无法打开充值页面',
     stopped: '已停止生成。',
     dshMissingProvider: '请为 Agent 选择模型和服务商后重试。',
@@ -213,9 +209,7 @@ export const zh = {
   workspace: {
     portraitHint: '含写实人脸的参考图可能受到限制。',
     editRejectedInput: '修改输入',
-    cameraRecorded: '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成',
-    cameraRecordingFailed: '录制 3D 运镜白模失败',
-    cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
+    ...zhStageRecording,
     matchFirstFrame: '跟随首帧',
     firstFrameRatioHint: '输出比例跟随首帧图片。',
     matchSourceVideo: '跟随原片',
