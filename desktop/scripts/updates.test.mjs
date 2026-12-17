@@ -857,6 +857,7 @@ describe('desktop update entry points', () => {
           } else {
             assert.equal(options.show, true);
             assert.equal(options.webPreferences.v8CacheOptions, 'bypassHeatCheck');
+            this.arguments = options.webPreferences.additionalArguments;
             window = this;
           }
         }
@@ -1810,7 +1811,7 @@ describe('desktop update entry points', () => {
       for (const [locale, systemZh, zh] of [
         ['zh-CN', false, true], ['en-US', true, false],
         ['system', true, true], ['system', false, false],
-        [null, false, false], [null, true, true], // no valid saved preference
+        [null, false, true], [null, true, true], // existing config without a valid language
       ]) {
         const fixture = await desktopFixture(t, platform, systemZh, 'show', {}, locale);
         const { menu, bridge, dialogs, result } = fixture;

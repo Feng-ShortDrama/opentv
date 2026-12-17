@@ -1,3 +1,4 @@
+import { nativeStrings } from '../src/i18n.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -5,22 +6,39 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 export function testStartupLocale(desktopFixture) {
-  test('first launch follows the OS and upgrades preserve current and legacy language settings', async t => {
-    for (const [config, systemLocale, text] of [
-      [null, 'ja-JP', '起動中…'],
-      [{ settings: {} }, 'ko_KR', '시작 중…'],
-      [{ settings: { locale: 'invalid' } }, 'fr-FR', 'Starting…'],
-      [{ settings: { locale: 'zh-CN' } }, 'en-US', '正在启动…'],
-      [{ settings: { locale: 'system' } }, 'ja-JP', '起動中…'],
-      [{ preferences: { language: 'ko' } }, 'zh-CN', '시작 중…'],
-      [{ locale: 'ja', settings: { locale: 'en-US' } }, 'zh-CN', 'Starting…'],
-    ]) {
+  for (const [scenario, systemLocale, config, expected] of [
+    ['existing installation without a language keeps Chinese on an English OS', 'en-US', { settings: { theme: 'light' } }, 'zh-CN'],
+    ['new installation on an English OS chooses English', 'en-US', null, 'en-US'],
+    ['new installation on a Chinese OS chooses Chinese', 'zh-Hant', null, 'zh-CN'],
+    ['explicit English survives an upgrade on a Chinese OS', 'zh-CN', { settings: { locale: 'en-US' } }, 'en-US'],
+    ['unsupported system language falls back to English', 'fr-FR', null, 'en-US'],
+    ['invalid locale in existing config keeps Chinese', 'fr-FR', { settings: { locale: 'invalid' } }, 'zh-CN'],
+    ['existing empty settings keep Chinese', 'ko_KR', { settings: {} }, 'zh-CN'],
+    ['old language field survives an upgrade', 'zh-CN', { preferences: { language: 'ko' } }, 'ko-KR'],
+    ['canonical preference overrides the old locale field', 'zh-CN', { locale: 'ja', settings: { locale: 'en-US' } }, 'en-US'],
+    ['an explicit system choice still follows the OS', 'ja-JP', { settings: { locale: 'system' } }, 'ja-JP'],
+  ]) {
+    test(scenario, async t => {
       const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config, systemLocale });
-      assert.ok(decodeURIComponent(f.splashes[0]).includes(text), text);
+      assert.ok(decodeURIComponent(f.splashes[0]).includes(nativeStrings[expected].starting));
+      assert.deepEqual([...f.window.arguments], ['--opentv-startup-locale=' + expected]);
       const file = path.join(f.home, 'config.json');
       if (config) assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), config);
       else assert.equal(existsSync(file), false);
-    }
+    });
+  }
+
+  test('Electron profile data alone preserves the previous default on upgrade', async t => {
+    const f = await desktopFixture(t, 'win32', false, 'silent', {}, null, { config: null });
+    assert.ok(decodeURIComponent(f.splashes[0]).includes(nativeStrings['zh-CN'].starting));
+    assert.ok(f.menu.some(item => item.label === '编辑'));
+  });
+
+  test('first launch keeps its concrete language after an interrupted startup and OS change', async t => {
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null });
+    const again = await desktopFixture(t, 'linux', true, 'silent', {}, null, { config: null, previousHome: f.home });
+    assert.ok(decodeURIComponent(again.splashes[0]).includes('Starting…'));
+    assert.deepEqual([...again.window.arguments], ['--opentv-startup-locale=en-US']);
   });
 
   test('the splash follows the native locale before the workspace loads', async t => {
