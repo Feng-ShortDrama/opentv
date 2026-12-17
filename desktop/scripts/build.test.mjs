@@ -146,6 +146,24 @@ test('builder keeps the NSIS install identity and expands the renamed artifacts'
   }
 });
 
+test('Windows toast registration and NSIS use the same channel-specific Start Menu name', async () => {
+  // check-media requires native builds. Exercise the Windows config on every host.
+  const channel = require('./channel.cjs');
+  for (const [api, feed, name] of [
+    ['prod', 'stable', BRAND.displayName],
+    ['prod', 'test', BRAND.candidateDisplayName],
+    ['test', 'none', BRAND.candidateDisplayName],
+  ]) {
+    const config = channel({ platform: 'win32', env: { OPENTV_API_ENV: api, OPENTV_UPDATE_CHANNEL: feed } });
+    const builder = new Packager({ projectDir: path.resolve(import.meta.dirname, '..'), config });
+    await builder.validateConfig();
+    const win = new WinPackager(builder);
+    assert.equal(win.appInfo.productName, name);
+    assert.equal(builder.config.nsis.shortcutName, name);
+    assert.equal(win.appInfo.productFilename, BRAND.internal.winExecutableName);
+  }
+});
+
 test('a prod API build on the test feed also uses candidate handlers and the matching NSIS identity', t => {
   const { UUID } = require('builder-util-runtime');
   const old = { OPENTV_API_ENV: process.env.OPENTV_API_ENV, OPENTV_UPDATE_CHANNEL: process.env.OPENTV_UPDATE_CHANNEL };
