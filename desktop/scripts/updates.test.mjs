@@ -965,7 +965,9 @@ describe('desktop update entry points', () => {
       './sidecar.ts': { DesktopSidecarManager: class {
         origin = 'http://localhost';
         constructor(options) {
-          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics, resolveProxy: this.resolveProxy } = options);
+          sidecarDir = options.projectsDir;
+          sidecarDiagnostics = options.diagnostics;
+          this.resolveProxy = url => options.proxyOptions.ready.then(() => options.resolveProxy(url));
           startup.onFocus?.(options.onFocusStudio);
         }
         async stop() {
