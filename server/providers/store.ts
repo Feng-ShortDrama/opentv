@@ -787,7 +787,7 @@ export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retryAt: number; request: number }>();
+  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
   private modelCatalogEpoch = 0;
   private catalogRequest = 0;
@@ -1476,7 +1476,7 @@ export class ProviderService {
     const cached = this.modelCatalogCache.get(cacheKey);
     if (!opts.refresh && !opts.signal) {
       if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
-        (now < cached.retryAt || opts.retry === 'background')) {
+        (opts.retry === 'background' || cached.retries.every(deadline => now < deadline()))) {
         return cached.result;
       }
       const inFlight = this.modelCatalogInFlight.get(flightKey);
@@ -1487,9 +1487,9 @@ export class ProviderService {
     const request = ++this.catalogRequest;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      let retryAt = Infinity;
+      const retries: Array<() => number> = [];
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
-        deadline => { retryAt = Math.min(retryAt, deadline); });
+        deadline => retries.push(deadline));
       for (const provider of providers) {
         if (provider.credentialError) result.warnings.push({
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
@@ -1498,7 +1498,7 @@ export class ProviderService {
       // A slower partial lookup must not overwrite a recovered catalog.
       if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
       if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retryAt });
+        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retries });
       }
       return result;
     })();
@@ -1532,7 +1532,7 @@ export class ProviderService {
     const cacheKey = '||';
     const cached = this.modelCatalogCache.get(cacheKey);
     if (cached) {
-      if (Date.now() >= cached.retryAt || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+      if (cached.retries.some(deadline => Date.now() >= deadline()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
         void this.listModelsWithWarnings({}).catch(() => {});
       }
       return cached.result.models;
@@ -1555,13 +1555,13 @@ export class ProviderService {
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
     opts: CatalogQuery,
-    onCatalogFailure?: (retryAt: number) => void,
+    onCatalogFailure?: (retryAt: () => number) => void,
   ): Promise<ModelCatalog> {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
-        const reportFailure = (_error?: unknown, retryAt?: number) => {
-          onCatalogFailure?.(retryAt ?? Infinity);
+        const reportFailure = (_error?: unknown, retryAt?: () => number) => {
+          if (retryAt) onCatalogFailure?.(retryAt);
           if (opts.refresh) warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });

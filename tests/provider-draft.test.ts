@@ -386,3 +386,18 @@ test('a cancelled waiter cannot cache an empty catalog ahead of the shared fetch
   result.resolve(Response.json({ data: [{ id: 'available' }] }));
   assert.equal((await api.providers.listModels(opts))[0]?.id, 'available');
 });
+
+test('a successful connection test releases partial aggregate catalogs before their deadline', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'recovered' }] });
+  });
+  const lookup = () => api.providers.listModels({ providerId: 'relay' });
+  assert.deepEqual(await lookup(), []);
+  assert.equal((await api.providers.testProvider('relay')).ok, true);
+  assert.equal((await lookup())[0]?.id, 'recovered');
+});

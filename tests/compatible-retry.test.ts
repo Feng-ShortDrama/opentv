@@ -134,3 +134,19 @@ test('a successful probe cannot revive a catalog invalidated by a failed refresh
   assert.equal((await testCompatibleConnection(opts)).ok, true);
   assert.equal((await listCompatibleModels(opts))[0].id, 'new');
 });
+
+test('cancelling the last waiter aborts the network request without starting backoff', async t => {
+  const opts = { providerId: 'cancel-last', baseUrl };
+  const controller = new AbortController();
+  let network: AbortSignal | undefined;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (network) return Response.json({ data: [{ id: 'fresh' }] });
+    network = init.signal!;
+    return new Promise<Response>((_, reject) => network!.addEventListener('abort', () => reject(network!.reason)));
+  });
+  const first = listCompatibleModels({ ...opts, signal: controller.signal });
+  controller.abort();
+  assert.deepEqual(await first, []);
+  assert.equal(network?.aborted, true);
+  assert.equal((await listCompatibleModels(opts))[0]?.id, 'fresh');
+});
