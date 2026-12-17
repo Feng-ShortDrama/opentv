@@ -202,7 +202,8 @@ export function createUiPreferencesSync(options: {
     // Update the menu before rendering instead of waiting for a React effect.
     void host.invoke(nativeLocale, 'setLocale', { locale: resolved });
   }
-  const initializeLocale = desktop && !bootstrappedUi.values.locale && !uiPrefVersions.locale;
+  const legacyLocale = initialLegacyBackfill.locale ??
+    (bootstrappedUi.sources.locale === 'migrated' ? initialExplicitSync.locale : undefined);
 
   if (Object.keys(initialSyncedUpdates).length > 0) {
     writeSyncedMap(preferences, initialSyncedUpdates);
@@ -306,6 +307,24 @@ export function createUiPreferencesSync(options: {
         if (uiPrefVersions[key] > 0) continue;
         const serverVal = loadedSettings[key];
         const storageKey = storageKeys[key];
+        if (desktop && key === 'locale' && (legacyLocale || (!bootstrappedUi.values.locale && !serverVal))) {
+          // A concurrent manual choice can win the config lock. Only cache
+          // the confirmed locale, never the provisional startup fallback.
+          const source = legacyLocale ? 'legacy-locale' : 'initial-locale';
+          schedulePersist({ locale: choice }, source, confirmed => {
+            try {
+              preferences.set(storageKey, confirmed);
+            } catch {
+              // fail-open: config.json already contains the confirmed language.
+            }
+            if (confirmed !== choice) {
+              const locale = confirmed === 'system' ? systemLocale() : confirmed;
+              callbacks.applyPatch({ languagePreference: confirmed, locale });
+              callbacks.applyLocale(locale);
+            }
+          });
+          continue;
+        }
         if (initialExplicitSync[key] !== undefined) {
           const localSerialized = serializeUiPreferenceValue(key, initialExplicitSync[key]);
           const serverSerialized = serverVal !== undefined ? serializeUiPreferenceValue(key, serverVal) : null;
@@ -375,22 +394,6 @@ export function createUiPreferencesSync(options: {
           ) {
             (explicitSyncPatch as Record<string, unknown>)[key] = parsedLocal;
           }
-        } else if (key === 'locale' && initializeLocale) {
-          // A concurrent manual choice can win the config lock. Only cache
-          // the confirmed locale, never the provisional startup fallback.
-          const source = initialLegacyBackfill.locale ? 'legacy-locale' : 'initial-locale';
-          schedulePersist({ locale: choice }, source, confirmed => {
-            try {
-              preferences.set(storageKey, confirmed);
-            } catch {
-              // fail-open: config.json already contains the confirmed language.
-            }
-            if (confirmed !== choice) {
-              const locale = confirmed === 'system' ? systemLocale() : confirmed;
-              callbacks.applyPatch({ languagePreference: confirmed, locale });
-              callbacks.applyLocale(locale);
-            }
-          });
         } else if (initialLegacyBackfill[key] !== undefined) {
           (backfillPatch as Record<string, unknown>)[key] = initialLegacyBackfill[key];
         }

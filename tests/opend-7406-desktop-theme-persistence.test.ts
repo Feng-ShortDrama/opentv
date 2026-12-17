@@ -403,6 +403,45 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     await start(new Map([['opentv.locale', 'en-US']]), 'ja-JP');
   });
 
+  it('does not promote a rediscovered legacy language over a newer manual choice', async t => {
+    const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
+    const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+    t.after(bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux', startupLocale: 'zh-CN' } })));
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-race-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const service = new ProviderService(path.join(dir, 'config.json'));
+    await service.updateUserSettings({ locale: 'zh-CN' }, { uiPreferenceSource: 'initial-locale' });
+    const { values, sources } = await service.getBootstrappedUiPreferences();
+    bootstrapDocument({ ...values }, sources);
+    const { preferences } = createMemoryPreferences({ locale: 'ja-JP' });
+    const original = api.updateSettings;
+    t.after(() => { api.updateSettings = original; });
+    api.updateSettings = service.updateUserSettings.bind(service);
+    const persisted: string[] = [];
+    const sync = createUiPreferencesSync({
+      preferences,
+      storageKeys: {
+        theme: 'theme', locale: 'locale', canvasInputMode: 'canvasInputMode',
+        canvasScrollbarMode: 'canvasScrollbarMode', canvasMinimapVisible: 'canvasMinimapVisible',
+        drawerPinned: 'drawerPinned',
+      },
+      signal: new AbortController().signal,
+      onPersistedUiPrefs(value: UserSettingsConfig) { if (value.locale) persisted.push(value.locale); },
+    });
+    assert.equal(sync.initial.languagePreference, 'ja-JP');
+    const stale = await service.getUserSettings();
+    await service.updateUserSettings({ locale: 'en-US' });
+    const applied: string[] = [];
+    sync.reconcileSettings(stale, {
+      applyPatch() {}, applyTheme: assert.fail, applyLocale(value: string) { applied.push(value); },
+    });
+    await waitForCondition(() => persisted.length > 0, 'expected a confirmed language');
+    assert.equal((await service.getUserSettings()).locale, 'en-US');
+    assert.deepEqual(applied, ['en-US']);
+    assert.equal(preferences.get('locale'), 'en-US');
+    assert.equal(JSON.parse(preferences.get(UI_PREFERENCES_SYNCED_STORAGE_KEY)!).locale, 'en-US');
+  });
+
   for (const phase of ['settings load', 'initial write']) {
     it('respects a manual language saved elsewhere during ' + phase, async t => {
       const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);

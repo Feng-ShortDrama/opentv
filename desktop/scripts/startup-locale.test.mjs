@@ -1,7 +1,8 @@
 import { nativeStrings } from '../src/i18n.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -33,6 +34,18 @@ export function testStartupLocale(desktopFixture) {
     assert.ok(decodeURIComponent(f.splashes[0]).includes(nativeStrings['zh-CN'].starting));
     assert.ok(f.menu.some(item => item.label === '编辑'));
   });
+
+  for (const testApi of [false, true]) {
+    test('old local storage alone identifies an upgrade before choosing a port (testApi=' + testApi + ')', async t => {
+      const previousHome = await mkdtemp(path.join(os.tmpdir(), 'opentv-storage-'));
+      t.after(() => rm(previousHome, { recursive: true, force: true }));
+      const profile = path.join(previousHome, 'appData', testApi ? 'OpenTV Test' : 'OpenTV');
+      const session = testApi ? path.join(profile, 'Partitions', 'opentv-candidate-test') : profile;
+      await mkdir(path.join(session, 'Local Storage'), { recursive: true });
+      const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null, previousHome, testApi });
+      assert.deepEqual([...f.window.arguments], ['--opentv-startup-locale=zh-CN']);
+    });
+  }
 
   test('first launch keeps its concrete language after an interrupted startup and OS change', async t => {
     const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null });

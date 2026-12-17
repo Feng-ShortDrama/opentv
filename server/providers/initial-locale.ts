@@ -4,7 +4,11 @@ import type { OpenTvConfigFile } from './store.ts';
 // Called inside the provider file lock. A delayed first launch must never
 // replace a manual selection or materialize unrelated settings defaults.
 export function initializeLocale(config: OpenTvConfigFile, locale: UiLocale | undefined, automatic: boolean): OpenTvConfigFile | null {
-  if (!locale || extractConfigUiPreferences(config).locale) return null;
+  if (!locale) return null;
+  const current = extractConfigUiPreferences(config).locale;
+  // A rediscovered local choice may replace only an inferred or migrated value.
+  // Recheck under the lock even if the HTML and settings GET both saw it.
+  if (current && (automatic || (config.desktopLocaleDefault !== current && config.uiPreferenceSources?.locale !== 'migrated'))) return null;
   for (const field of [config.settings, config.uiPreferenceSources]) {
     if (field !== undefined && (!field || typeof field !== 'object' || Array.isArray(field))) return null;
   }
