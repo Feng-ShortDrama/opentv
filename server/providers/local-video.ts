@@ -1,9 +1,9 @@
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { bundledH3, bundledMediaEnv, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
-import { verifiedWeights } from '../../scripts/local-h3/weights.mjs';
+import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,8 +219,23 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
   const exeName = process.platform === 'win32' ? 'h3.exe' : 'h3';
   const defaultInstallDir = path.join(os.homedir(), '.opentv', 'local-h3');
 
+  // v0.1.2 registered the locally built CLI and its sibling model directory
+  // together. Never infer this opt-in from a stray binary or a missing receipt.
+  const bundled = hasBundledH3();
+  if (bundled && notesMap.h3cmodeldir && path.isAbsolute(notesMap.h3cmodeldir)) {
+    const root = path.dirname(path.dirname(notesMap.h3cmodeldir));
+    const legacy = path.join(root, 'h3.c', 'h3');
+    if (notesMap.h3cbin === legacy && notesMap.h3cmodeldir === path.join(root, 'models', 'MiniMax-H3') &&
+        baseUrl === 'h3c://' + notesMap.h3cmodeldir && !existsSync(receiptPath(root)) &&
+        lstatSync(path.dirname(legacy), { throwIfNoEntry: false })?.isDirectory()) {
+      const info = lstatSync(legacy, { throwIfNoEntry: false });
+      if (info?.isFile() && info.nlink === 1 && (info.mode & 0o111)) {
+        return { bin: legacy, modelDir: notesMap.h3cmodeldir };
+      }
+    }
+  }
   const binCandidates = [
-    hasBundledH3() ? bundledH3 : undefined,
+    bundled ? bundledH3 : undefined,
     notesMap.h3cbin,
     path.join(defaultInstallDir, 'h3.c', exeName),
     path.join(os.homedir(), 'h3.c', exeName),
