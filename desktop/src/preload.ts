@@ -30,7 +30,9 @@ export interface OpenTVDesktopBridge {
   readonly isDesktop: true;
   readonly platform: DesktopPlatform;
   readonly insetLeft: number;
+  canvasDrafts: import('../../shared/canvas-drafts.ts').DesktopDrafts;
   storage: StorageAction;
+  saveMedia: (source: string, title: string) => Promise<string | null | false>;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
   checkForUpdates: () => Promise<void>;
@@ -101,7 +103,9 @@ const bridge: OpenTVDesktopBridge = {
   } : {}),
   platform,
   insetLeft: platform === 'darwin' ? 76 : 0,
+  canvasDrafts: request => ipcRenderer.invoke('opentv:canvas-drafts', request),
   storage: (command, group) => ipcRenderer.invoke('opentv:storage', command, group),
+  saveMedia: (source, title) => ipcRenderer.invoke('opentv:save-media', source, title),
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
   exportDiagnostics: client => ipcRenderer.invoke('opentv:export-diagnostics', client),

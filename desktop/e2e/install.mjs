@@ -1,3 +1,4 @@
+import { installedTests } from '../scripts/installed-tests.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { detach, json, readRuntime, tempDirectory, until, verifyInstalledWindow 
 import { fileURLToPath } from 'node:url';
 import { launchPackaged } from './launch.mjs';
 import security from '../scripts/security.cjs';
-import { alive, candidate, launchOptions, version } from './fixture.mjs';
+import { alive, launchOptions, version } from './fixture.mjs';
 import { windowTool } from './window.mjs';
 
 export const desktop = fileURLToPath(new URL('../', import.meta.url));
@@ -77,11 +78,11 @@ export async function verifyProject({ project, canvas }, config, origin) {
 }
 
 async function smoke(installer) {
+  const isPublic = process.argv.includes('--public');
   const target = await installation(installer);
   const { work, executable, install, remove } = target;
-  const options = launchOptions(executable, join(work, 'profile'));
+  const { config, ...options } = launchOptions(executable, join(work, 'profile'));
   const { env } = options;
-  const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate/test/config.json') : env.OPENTV_CONFIG_PATH;
   for (const dir of [dirname(config), env.APPDATA, env.LOCALAPPDATA]) await mkdir(dir, { recursive: true });
   await writeFile(config, JSON.stringify({ settings: { locale: 'en-US', telemetryEnabled: false } }));
   let seed;
@@ -90,7 +91,7 @@ async function smoke(installer) {
     try {
       await verifyInstalledWindow(page, {
         version, projectsDir: env.OPENTV_PROJECTS_DIR,
-        windows: win ? target.windows : undefined, isPublic: process.argv.includes('--public'),
+        windows: win ? target.windows : undefined, isPublic,
       });
       const origin = new URL(page.url()).origin;
       seed ??= await seedProject(origin);
@@ -112,7 +113,7 @@ async function smoke(installer) {
       console.log('Window helper ready in ' + (Date.now() - started) + ' ms');
     }
     await install();
-    if (!process.argv.includes('--public')) {
+    if (!isPublic) {
       await security.verify(win ? executable : target.root);
       if (win) target.windows('Rollback');
     }
@@ -121,9 +122,13 @@ async function smoke(installer) {
     await launch(win);
     if (win) await launch();
     // The public baseline can predate current menu and dialog labels.
-    const filter = process.argv.includes('--public') ? ['packaged.spec.mjs'] : [];
-    execFileSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '-c', 'e2e/playwright.config.ts', ...filter], {
-      cwd: desktop, stdio: 'inherit', env: { ...process.env, OPENTV_E2E_EXE: executable, OPENTV_E2E_REPORTS: reports },
+    const filter = isPublic ? ['packaged.spec.mjs'] : [];
+    execFileSync(process.execPath, installedTests(filter), {
+      cwd: desktop, stdio: 'inherit',
+      env: {
+        ...process.env, OPENTV_E2E_EXE: executable, OPENTV_E2E_REPORTS: reports,
+        OPENTV_E2E_PUBLIC_VERSION: isPublic ? version : '',
+      },
     });
   } finally {
     if (existsSync(executable)) await remove();

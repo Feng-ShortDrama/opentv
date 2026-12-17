@@ -75,9 +75,9 @@ on:
         default: auto
         options: [auto, stable, test, none]
       mac_arm64_runner:
-        description: Apple silicon runner (Blacksmith or GitHub-hosted for stable releases, Mac minis cannot attest)
+        description: Apple silicon runner (only GitHub-hosted runners attest stable releases)
         type: choice
-        default: blacksmith-6vcpu-macos-15
+        default: macos-15
         options:
           - opentv-macos-arm64
           - blacksmith-6vcpu-macos-15
@@ -124,8 +124,7 @@ jobs:
             inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
             inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
             vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true' &&
-            (inputs.mac_arm64_runner == 'blacksmith-6vcpu-macos-15' ||
-             inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') && 'true' || 'false' }}
+            (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') && 'true' || 'false' }}
       matrix: ${{ steps.plan.outputs.matrix }}
       update_channel: ${{ steps.channel.outputs.channel }}
       signing_ready: ${{ steps.signing.outputs.ready }}
@@ -233,6 +232,7 @@ jobs:
       }}
     timeout-minutes: 90
     env: &package_env
+      OPENTV_E2E_SHUFFLE: ${{ inputs.preview_id == 'nightly' }}
       OPENTV_API_ENV: ${{ inputs.api_env }}
       OPENTV_UPDATE_CHANNEL: ${{ inputs.profile == 'release' && inputs.sign && (matrix.certum || !startsWith(matrix.runner, 'windows')) && needs.validate.outputs.update_channel || 'none' }}
     steps: &package_steps
@@ -241,13 +241,10 @@ jobs:
         if: needs.validate.outputs.attest == 'true'
         shell: bash
         env:
-          # The Apple silicon scale set names its runners after the selected label.
+          # Only GitHub-hosted runners, so attestations pass --deny-self-hosted-runners.
           APPROVED: >-
-            ${{ (runner.environment == 'github-hosted' &&
-                 (!matrix.host || matrix.host == 'macos-15' || matrix.host == 'macos-26')) ||
-                (runner.environment == 'self-hosted' && matrix.host == 'blacksmith-6vcpu-macos-15' &&
-                 matrix.arch == 'arm64' && runner.os == 'macOS' && runner.arch == 'ARM64' &&
-                 startsWith(runner.name, 'blacksmith-6vcpu-macos-15-')) }}
+            ${{ runner.environment == 'github-hosted' &&
+                (!matrix.host || matrix.host == 'macos-15' || matrix.host == 'macos-26') }}
         run: |
           if [[ "$APPROVED" != true ]]; then
             echo "::error::Unexpected runner for release signing and attestations."
@@ -460,11 +457,30 @@ jobs:
           if ((Get-AuthenticodeSignature -FilePath release/*-setup.exe).Status -ne 'NotSigned') {
             throw 'Unexpected signature on unsigned NSIS candidate.'
           }
+      # The cached ZIP is checked against signing.json before use. Restore and
+      # save both run before any Certum credential reaches the job.
+      - name: Restore pinned ssign archive
+        id: ssign_cache
+        if: matrix.certum
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          key: ssign-windows-${{ hashFiles('scripts/windows-signing/signing.json') }}
       - name: Prepare pinned ssign and Windows SDK SignTool
         id: tools
         if: matrix.certum
         shell: pwsh
+        env:
+          SSIGN_ARCHIVE: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          # Optional same-SHA-256 copy of the release ZIP, tried before the crates.io source build.
+          SSIGN_MIRROR_URL: ${{ vars.SSIGN_MIRROR_URL }}
         run: ./scripts/windows-signing/Setup-Tools.ps1
+      - name: Save pinned ssign archive
+        if: matrix.certum && steps.ssign_cache.outputs.cache-hit != 'true' && steps.tools.outputs.cache == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          key: ${{ steps.ssign_cache.outputs.cache-primary-key }}
       - name: Sign Windows app, uninstaller and NSIS installer
         if: matrix.certum
         working-directory: desktop
@@ -730,6 +746,8 @@ jobs:
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
           printf '%s\n' "$OPENTV_UPDATE_CHANNEL" > candidate-update-channel.txt
+      - name: Check final package sizes and resource changes
+        run: node desktop/scripts/check-package.mjs
       - name: Generate desktop CycloneDX SBOM
         if: inputs.profile == 'release'
         id: sbom

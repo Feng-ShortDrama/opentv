@@ -1,3 +1,4 @@
+import { ExportCancel, downloadExport, exportStage } from '../common/ExportJobActions';
 import { use, useEffect, useId, useRef, useState } from 'react';
 import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -29,6 +30,7 @@ import {
   exportSizes,
   fileStem,
   resolveDefaultExportAspectRatio,
+  sourceVideoVersions,
   type ExportAspectRatio,
 } from './exportPlan';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
@@ -69,8 +71,11 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const [manualRatio, setManualRatio] = useState<ExportAspectRatio | null>(null);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [jobId, setJobId] = useState<string>();
+  const job = useAppStore(s => s.jobs.find(j => j.id === jobId));
   const [failed, setFailed] = useState(false);
   const [result, setResult] = useState<AssetItem>();
+  const bundleJob = useAppStore(s => s.jobs.find(j => j.projectId === project?.id && j.kind === 'export' && !j.finishedAt));
   const [bundleMode, setBundleMode] = useState<ProjectArchiveMode>('full');
   const [includeSessions, setIncludeSessions] = useState(false);
   const chatHintId = useId();
@@ -130,17 +135,6 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
     }
   }, [project?.id, refreshProjectAssets]);
 
-  // Disabling the focused button can move focus to the document. Keep Escape
-  // from dismissing an in-flight export through the global workspace shortcut.
-  useEffect(() => {
-    if (!busy) return;
-    const guard = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') e.stopPropagation();
-    };
-    window.addEventListener('keydown', guard, true);
-    return () => window.removeEventListener('keydown', guard, true);
-  }, [busy]);
-
   useEffect(() => {
     if (!exportEnabled && !busy && !result) close();
   }, [exportEnabled, busy, result, close]);
@@ -166,6 +160,10 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const finished = videos.filter(a => a.category === 'final' || a.role === 'final');
   const originals = videos.filter(a => a.category !== 'final' && a.role !== 'final');
+  const groups = [
+    finished.map(asset => ({ asset, download: asset.name, version: undefined })),
+    sourceVideoVersions(originals),
+  ];
   const canvasCount = project.canvases?.length ?? (canvas ? 1 : 0);
   const bundleStem = fileStem(project.name) || project.id;
   const bundleFilename = `${bundleStem}.opendesign-tv.zip`;
@@ -176,25 +174,24 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
       option_value: destination === 'local' ? 'local' : 'editor_node',
       work_id: project.id,
     });
+    let submittedId: string | undefined;
+    setJobId(undefined);
     setBusy(true);
     setFailed(false);
     try {
       // Keep server-generated unique paths. The editable name belongs to the download only.
       const asset = await stitchCanvas({
-        aspectRatio: ratio, clipPaths: sources.map(a => a.relativePath), nodeId: editor?.id,
+        downloadName: local ? file : undefined, aspectRatio: ratio, clipPaths: sources.map(a => a.relativePath), nodeId: editor?.id,
         // Rendering to an editor still uses the size and frame rate shown in this dialog.
         ...(editor ? { resolution: ratio === '16:9' ? '720p' : '1080p', fps: 24 } : {}),
-      });
+      }, submitted => { submittedId = submitted.id; setJobId(submitted.id); });
       if (!asset) {
-        setFailed(true);
+        setFailed(!useAppStore.getState().jobs.some(j => j.id === submittedId && j.status === 'cancelled'));
         return;
       }
       setResult(asset);
       if (local) {
-        const link = document.createElement('a');
-        link.href = url(asset);
-        link.download = file;
-        link.click();
+        downloadExport(url(asset), file);
       }
     } finally {
       setBusy(false);
@@ -219,7 +216,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
     >
         <div className="otv-modal-header">
           <Dialog.Title className="otv-modal-title" id="export-title">{modalTitle}</Dialog.Title>
-          <IconButton type="button" variant="ghost" size="xs" aria-label={t.app.close} disabled={busy}
+          <IconButton type="button" variant="ghost" size="xs" aria-label={t.app.close}
             icon={<RiCloseLine size={16} aria-hidden="true" />} onClick={closeWithTracking} />
         </div>
         <div className="otv-modal-body">
@@ -512,13 +509,20 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   <PopoverContent container={portalContainer} positionerClassName="otv-od-positioner"
                     className="otv-export-files" placement="top-start" arrow={false}>
                     <PopoverTitle>{zh ? '项目视频' : 'Project videos'}</PopoverTitle>
-                    {[finished, originals].map((group, i) => group.length > 0 && (
+                    {groups.map((group, i) => group.length > 0 && (
                       <div key={i}>
                         <strong>{i ? (zh ? '视频素材' : 'Source videos') : (zh ? '历史成片' : 'Previous exports')}</strong>
-                        {group.map(a => <div className="otv-form-row" key={a.id}>
-                          <span className="otv-tab-label" title={a.name}>{a.name}</span>
-                          <a href={url(a)} download={a.name} aria-label={`${zh ? '下载' : 'Download'} ${a.name}`}>{zh ? '下载' : 'Download'}</a>
-                        </div>)}
+                        {group.map(({ asset, version, download }) => {
+                          const badge = version ? `${t.review.version} ${version}` : '';
+                          const title = [asset.name, badge].filter(Boolean).join(' · ');
+                          return (
+                            <div className="otv-form-row" key={asset.id}>
+                              <span className="otv-tab-label" title={title}>{asset.name}</span>
+                              {badge && <span className="otv-export-version">{badge}</span>}
+                              <a href={url(asset)} download={download} aria-label={`${t.review.download} ${title}`}>{t.review.download}</a>
+                            </div>
+                          );
+                        })}
                       </div>
                     ))}
                   </PopoverContent>
@@ -528,12 +532,13 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 <Button type="button" variant="primary" size="sm" onClick={close}>{zh ? '完成' : 'Done'}</Button>
               ) : (
                 <>
-                  <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={closeWithTracking}>
-                    {sources.length ? t.app.cancel : (zh ? '返回画布' : 'Back to canvas')}
+                  <Button type="button" variant="secondary" size="sm" onClick={closeWithTracking}>
+                    {busy ? t.exportTask.background : sources.length ? t.app.cancel : (zh ? '返回画布' : 'Back to canvas')}
                   </Button>
+                  {busy && <ExportCancel job={job} />}
                   <Button type="button" variant="primary" size="sm" data-testid="export-confirm"
                     disabled={busy || blocked} loading={busy} onClick={handleExport}>
-                    {busy ? (zh ? '正在导出…' : 'Exporting…') : failed ? (zh ? '重试' : 'Retry') : action}
+                    {busy ? exportStage(job, t.exportTask) : failed ? (zh ? '重试' : 'Retry') : action}
                   </Button>
                 </>
               )}
@@ -544,7 +549,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 {bundleFilename}
               </span>
               <Button type="button" variant="secondary" size="sm" onClick={closeWithTracking}>
-                {t.app.cancel}
+                {bundleJob ? t.exportTask.background : t.app.cancel}
               </Button>
               <ProjectDownload
                 projectId={project.id}
@@ -563,13 +568,13 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   };
 
   return (
-    <Dialog.Root open disablePointerDismissal={busy} onOpenChange={open => { if (!open && !busy) dismissDialog(); }}>
+    <Dialog.Root open onOpenChange={open => { if (!open) dismissDialog(); }}>
       <LazyStyle id="export-modal" css={exportModalCss} />
       <Dialog.Portal container={portalContainer}>
         <Dialog.Viewport
           className="otv-modal-backdrop"
           data-testid="export-modal"
-          onClick={event => { if (!busy && event.target === event.currentTarget) dismissDialog(); }}
+          onClick={event => { if (event.target === event.currentTarget) dismissDialog(); }}
         >
           {popup}
         </Dialog.Viewport>

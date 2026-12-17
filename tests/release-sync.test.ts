@@ -48,7 +48,7 @@ test('desktop candidates default to signed and notarized Mac builds with Intel a
   const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
   assert.equal(inputs.sign.default, true);
   assert.equal(inputs.notarize.default, true);
-  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
+  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
   assert.deepEqual(inputs.mac_arm64_runner.options, ['opentv-macos-arm64', 'blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']);
   assert.equal(inputs.include_mac_x64.default, false);
   assert.equal(inputs.include_linux.default, false);
@@ -148,10 +148,27 @@ const snapshot = readFileSync(new URL('./fixtures/release-v0.1.1.json', import.m
 const published: Parameters<typeof inspectRelease>[0] & { body: string } = JSON.parse(snapshot);
 const releaseBody = published.body;
 const stableManifest = inspectRelease(published);
-const releaseUrl = 'https://github.com/nexu-io/opentv/releases/tag/v0.1.1';
+const cardEnv = { GITHUB_REPOSITORY: 'nexu-io/renamed' };
+const releasesUrl = `https://github.com/${cardEnv.GITHUB_REPOSITORY}/releases`;
+const releaseUrl = releasesUrl + '/tag/v0.1.1';
+
+test('Feishu release and installer links follow valid repository names and reject malformed paths', () => {
+  for (const GITHUB_REPOSITORY of ['example.io/desktop-test_2', undefined, '', 'org/repo/extra', 'org/repo?x', './repo', '../repo', 'org/.', 'org/..']) {
+    const expected = GITHUB_REPOSITORY === 'example.io/desktop-test_2' ? GITHUB_REPOSITORY : 'nexu-io/opentv';
+    const releases = `https://github.com/${expected}/releases`;
+    const { card } = buildCard(stableManifest, false, null, undefined, undefined, { GITHUB_REPOSITORY });
+    const buttons = card.body.elements.filter(element => 'behaviors' in element);
+    assert.ok(buttons.length);
+    for (const button of buttons) {
+      assert.ok(button.behaviors[0].default_url.startsWith(`${releases}/download/${stableManifest.tag}/`));
+    }
+    const footer = card.body.elements.at(-1);
+    assert.ok(footer && 'content' in footer && footer.content.endsWith(`(${releases}/tag/${stableManifest.tag})`));
+  }
+});
 
 function highlights(body: string | null) {
-  const [first] = buildCard(stableManifest, true, body).card.body.elements;
+  const [first] = buildCard(stableManifest, true, body, undefined, undefined, cardEnv).card.body.elements;
   assert.ok('content' in first);
   return first.content;
 }
@@ -163,11 +180,11 @@ test('unsigned card preview reads the published v0.1.1 body and uses its first s
   writeFileSync(join(dir, 'latest.json'), JSON.stringify(stableManifest));
   writeFileSync(join(dir, 'github.json'), snapshot);
   const result = spawnSync(process.execPath, ['scripts/release/sync.ts', 'card'], {
-    encoding: 'utf8', env: { RUNNER_TEMP: root, SYNCED: 'true' },
+    encoding: 'utf8', env: { RUNNER_TEMP: root, SYNCED: 'true', ...cardEnv },
   });
   assert.equal(result.status, 0, result.stderr);
   const preview = readFileSync(join(dir, 'card.json'), 'utf8');
-  assert.deepEqual(JSON.parse(preview), buildCard(stableManifest, true, releaseBody));
+  assert.deepEqual(JSON.parse(preview), buildCard(stableManifest, true, releaseBody, undefined, undefined, cardEnv));
   assert.equal(highlights(releaseBody), [
     '**本次更新**', '- 下载提速。', '- 随时检查更新。', '- 名称与语言。', '- 画布生成。', '- 短剧改编。', '- 导演分镜。',
     `[查看完整说明](${releaseUrl})`,
@@ -332,7 +349,7 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
     const manifest = plan({ ...release, tag_name: tag, prerelease }, 'https://cdn.example.org/');
     const channel = prerelease ? 'test' : 'stable';
     for (const synced of [true, false]) {
-      const { card } = buildCard(manifest, synced, releaseBody, undefined, mirror);
+      const { card } = buildCard(manifest, synced, releaseBody, undefined, mirror, cardEnv);
       assert.equal(card.schema, '2.0');
       assert.equal(card.header.title.content, `OpenDesign TV ${tag}${prerelease ? ' 测试版' : ''} 已发布`);
       assert.equal(card.header.template, prerelease ? 'blue' : 'green');
@@ -342,13 +359,13 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(text.includes('仅接收测试渠道更新'), prerelease);
       assert.doesNotMatch(text, /UTC|curl|install\.sh|安装提示|xattr|chmod|历史版本/);
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
+        : `${releasesUrl}/download/${tag}`;
       assert.deepEqual(buttons.map(b => b.text.content), ['macOS Apple 芯片', 'macOS Intel', 'Windows 安装版', 'Linux AppImage']);
       const footer = card.body.elements.at(-1);
       assert.ok(footer && 'text_size' in footer && footer.text_size === 'notation');
       assert.doesNotMatch(footer.content, /<\/?font/);
       assert.match(footer.content, /^内网镜像下载 .* · \[GitHub 发布页\]/);
-      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opentv/releases/tag/${tag})`));
+      assert.ok(footer.content.endsWith(`(${releasesUrl}/tag/${tag})`));
       buttons.forEach((button, i) => {
         assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
         assert.equal(button.type, i ? 'default' : 'primary_filled');
@@ -557,7 +574,7 @@ test('manual backfills are silent by default and previews use the requested comm
   assert.equal(inputs.feeds_only.default, false);
   assert.equal(inputs.staging_percentage.type, 'string');
   assert.equal(inputs.rollback_to.type, 'string');
-  assert.match(workflow.jobs.sync.steps.at(-1).if, /steps.upload.outputs.full == 'true'/);
+  assert.match(workflow.jobs.sync.steps.at(-1).if, /steps.upload.outputs.pointers_updated == 'true'/);
   assert.equal(inputs.dry_run.default, true);
   assert.equal(workflow.concurrency.queue, 'max');
   const steps = workflow.jobs.sync.steps;
@@ -924,6 +941,91 @@ test('release API calls follow the current repository name from Actions', () => 
   }
 });
 
+test('a historical backfill needs build evidence before seeding an empty version directory', async t => {
+  const { manifest, store, root, objects, prefix } = existingChannel();
+  const dir = temp(t);
+  const files = join(dir, 'files');
+  mkdirSync(files);
+  for (const file of manifest.files) {
+    writeFileSync(join(files, file.name), objects.get(prefix + file.name)!);
+    objects.delete(prefix + file.name);
+  }
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, tag: 'v0.1.1', version: '0.1.1' }));
+  const writes: string[] = [];
+  const writable = { ...store, put(key: string, path: string) {
+    writes.push(key);
+    objects.set(key, readFileSync(path, 'utf8'));
+  } };
+  for (const latest of [false, true]) {
+    await assert.rejects(publish(manifest, dir, writable, latest, undefined, undefined, promoting => {
+      assert.equal(promoting, false);
+      throw new Error('missing historical evidence');
+    }), /missing historical evidence/);
+    assert.deepEqual(writes, []);
+  }
+  // A previously trusted checksum list permits later repair after Actions artifacts expire.
+  objects.set(prefix + sums, readFileSync(join(files, sums), 'utf8'));
+  const result = await publish(manifest, dir, writable, false, undefined, undefined, () => assert.fail());
+  assert.equal(result.pointersUpdated, false);
+  assert.ok(writes.length && writes.every(key => key.startsWith(prefix)));
+});
+
+test('an empty version directory cannot be poisoned before checking the candidate evidence', async t => {
+  const { manifest, store, root, objects, events, prefix } = existingChannel();
+  const dir = temp(t);
+  const files = join(dir, 'files');
+  mkdirSync(files);
+  for (const file of manifest.files) {
+    writeFileSync(join(files, file.name), objects.get(prefix + file.name)!);
+    objects.delete(prefix + file.name);
+  }
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, tag: 'v0.0.9', version: '0.0.9' }));
+  await assert.rejects(publish(manifest, dir, store, true, undefined, undefined, () => {
+    throw new Error('wrong candidate');
+  }), /wrong candidate/);
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+  let checked = false;
+  const writable = { ...store, put(key: string, path: string) {
+    assert.ok(checked && key.startsWith(prefix));
+    objects.set(key, readFileSync(path, 'utf8'));
+  } };
+  await assert.rejects(publish(manifest, dir, writable, true, undefined, undefined, () => {
+    if (checked) throw new Error('Latest changed during upload');
+    checked = true;
+  }), /Latest changed during upload/);
+  assert.equal(objects.has(prefix + sums), true);
+  assert.equal(JSON.parse(objects.get(root + 'latest.json')!).version, '0.0.9');
+});
+
+test('new releases and staged promotion recheck the baseline before changing any channel pointer', async t => {
+  const { manifest, store, root, objects, events, prefix } = existingChannel();
+  const dir = temp(t);
+  const files = join(dir, 'files');
+  mkdirSync(files);
+  for (const file of manifest.files) writeFileSync(join(files, file.name), objects.get(prefix + file.name)!);
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, tag: 'v0.0.9', version: '0.0.9' }));
+  const stale = () => { throw new Error('stale baseline'); };
+  for (const percentage of [10, 100]) {
+    await assert.rejects(publish(manifest, dir, store, true, percentage, undefined, stale), /stale baseline/);
+  }
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+  await publish(manifest, dir, store, true, 10);
+  events.length = 0;
+  const options = { channel: 'stable', feedsOnly: true, tag: manifest.tag };
+  await assert.rejects(updatePointers(dir, { ...options, preflight(_, promoting) {
+    if (promoting) stale();
+  } }, store), /stale baseline/);
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+  await updatePointers(dir, options, store);
+  // latest.json can be written before a failed alias copy or GitHub Latest update.
+  events.length = 0;
+  await assert.rejects(publish(manifest, dir, store, true, undefined, undefined, stale, () => true), /stale baseline/);
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
+  // A completed promotion can still be repaired.
+  await publish(manifest, dir, store, true, undefined, undefined, stale);
+  await updatePointers(dir, { ...options, preflight(_, promoting) { assert.equal(promoting, false); } }, store);
+});
+
 test('independent OS staging preserves both public download pointers until full promotion', async t => {
   const { manifest, store, root, objects, events, prefix } = existingChannel();
   const dir = temp(t);
@@ -981,13 +1083,36 @@ test('public withdrawal preview and rollback agree, clear the rollout and ignore
   assert.equal(preview.previous, '0.1.3');
   assert.deepEqual(preview.manifest.revokedVersions, ['0.1.3']);
   assert.deepEqual(events, []);
+  // A same-version withdrawal can follow a failure between latest.json and GitHub Latest.
+  await assert.rejects(updatePointers(temp(t), { ...options, preflight(_, promoting, sameVersion) {
+    if (promoting || sameVersion) throw new Error('pending GitHub promotion');
+  } }, store), /pending GitHub promotion/);
+  assert.ok(!events.some(e => /^(put|copy) /.test(e)));
   const withdrawn = await updatePointers(temp(t), options, store);
   assert.equal(withdrawn.previous, preview.previous);
   assert.deepEqual(JSON.parse(objects.get(rolloutKey)!), { active: false });
   objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.1.2' }));
-  const second = await updatePointers(temp(t), { ...options, fromVersion: '0.1.2' }, store);
+  const second = await updatePointers(temp(t), { ...options, fromVersion: '0.1.2',
+    preflight(_, promoting, sameVersion) { assert.equal(promoting || sameVersion, false); },
+  }, store);
   assert.deepEqual(second.manifest.revokedVersions, ['0.1.2']);
   assert.equal(second.previous, '0.1.2');
+});
+
+test('a rollback retry preserves the revoked version after the manifest write but before the alias copy', async t => {
+  const { manifest, store, root, objects } = existingChannel();
+  const options = { channel: 'stable', feedsOnly: false, rollbackTo: manifest.tag };
+  objects.set(root + 'latest.json', JSON.stringify({ ...manifest, version: '0.1.5', tag: 'v0.1.5' }));
+  await assert.rejects(updatePointers(temp(t), { ...options, fromVersion: '0.1.5' },
+    { ...store, copy() { throw new Error('interrupted alias copy'); } }), /interrupted alias copy/);
+  const retry = await updatePointers(temp(t), { ...options, fromVersion: manifest.version,
+    preflight(target, promoting, sameVersion) {
+      assert.equal(sameVersion, true);
+      assert.equal(promoting, false);
+      assert.deepEqual(target.revokedVersions, ['0.1.5']);
+    },
+  }, store);
+  assert.deepEqual(retry.manifest.revokedVersions, ['0.1.5']);
 });
 
 test('rollback verifies and restores the published tag even without a v prefix', async t => {

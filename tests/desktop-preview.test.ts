@@ -10,12 +10,15 @@ import { comment, evidence, plan, repo } from '../.github/scripts/desktop-previe
 import { handoff, workItem } from '../scripts/ci/preview-plane.ts';
 
 const sha = 'a'.repeat(40);
+const original = 'org/original';
 const pr = {
   labels: [{ name: 'preview:mac' }], number: 32, user: { login: 'author' }, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
-  base: { ref: 'main' }, head: { repo: { full_name: repo }, ref: 'feature/preview', sha },
+  base: { ref: 'main', repo: { id: 1496612577 } }, head: { repo: { full_name: original }, ref: 'feature/preview', sha },
 };
+// The CLI and comment handler use the module's resolved repository. plan() has its own fixture environment.
+const cliPr = { ...pr, head: { ...pr.head, repo: { full_name: repo } } };
 const env = {
-  GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: 'issue_comment',
+  GITHUB_REPOSITORY: original, GITHUB_REPOSITORY_ID: '1496612577', GITHUB_EVENT_NAME: 'issue_comment',
   GITHUB_ACTOR: 'developer', GITHUB_TRIGGERING_ACTOR: 'developer',
 };
 const request = {
@@ -24,7 +27,7 @@ const request = {
 };
 const signal = {
   event: 'pull_request', conclusion: 'success', path: '.github/workflows/desktop-preview-label.yml',
-  head_repository: { full_name: repo }, head_sha: sha, head_branch: pr.head.ref,
+  head_repository: { full_name: original }, head_sha: sha, head_branch: pr.head.ref,
   display_title: 'preview:mac #32', actor: { login: 'developer' }, triggering_actor: { login: 'developer' },
 };
 const label = { workflow_run: signal };
@@ -41,6 +44,10 @@ const artifacts = [
   { id: 10, name: `test-pr-32-${sha}-OpenDesign-TV-windows-2025-x64`, digest, expired: false },
   { id: 11, name: 'ui-smoke-screenshots-stage-Windows-x64', digest, expired: false },
 ];
+
+test('the original, renamed and fork repositories in plan fixtures are distinct', () => {
+  assert.equal(new Set([env.GITHUB_REPOSITORY, 'nexu-io/renamed', 'fork/repo']).size, 3);
+});
 
 test('label and command select only the requested test platforms at an immutable head', () => {
   assert.deepEqual(plan(request, env, grant), { id: 'pr-32', sha, platforms: ['windows'] });
@@ -65,6 +72,30 @@ test('label relay requires the expected successful same-repository run, current 
   }
   assert.equal(plan(label, target, path => path === 'pulls/32' ? { ...pr, labels: [] } : grant(path)), undefined);
   assert.equal(plan(label, target, path => path === 'pulls/32' ? { ...pr, head: { ...pr.head, repo: null } } : grant(path)), undefined);
+});
+
+test('preview requires the canonical repository ID and follows a rename for PR and run heads', () => {
+  for (const GITHUB_REPOSITORY_ID of [undefined, '123']) {
+    assert.equal(plan(request, { ...env, GITHUB_REPOSITORY_ID }, () => assert.fail('unexpected API call')), undefined);
+    const output = execFileSync(process.execPath, ['.github/scripts/desktop-preview.ts', 'comment'], {
+      encoding: 'utf8', env: { GITHUB_REPOSITORY: original, GITHUB_REPOSITORY_ID },
+    });
+    assert.match(output, /Skipping preview: Unexpected repository ID/);
+  }
+  const renamed = { full_name: 'nexu-io/renamed' };
+  const lookup = (path: string) => path === 'pulls/32' ? { ...pr, head: { ...pr.head, repo: renamed } } : grant(path);
+  assert.equal(plan(request, { ...env, GITHUB_REPOSITORY: renamed.full_name }, lookup)?.sha, sha);
+  const run = { workflow_run: { ...signal, head_repository: renamed } };
+  assert.equal(plan(run, { ...target, GITHUB_REPOSITORY: renamed.full_name }, lookup)?.sha, sha);
+  assert.equal(plan(label, { ...target, GITHUB_REPOSITORY: renamed.full_name }, lookup), undefined);
+});
+
+test('preview rejects dot segments when resolving the repository', () => {
+  for (const GITHUB_REPOSITORY of ['./repo', '../repo', 'org/.', 'org/..']) {
+    const lookup = (path: string) => path === 'pulls/32'
+      ? { ...pr, head: { ...pr.head, repo: { full_name: 'nexu-io/opentv' } } } : grant(path);
+    assert.equal(plan(request, { ...env, GITHUB_REPOSITORY }, lookup)?.sha, sha);
+  }
 });
 
 test('reject forks, stale approvals, issue comments outside PRs and unauthorized actors including reruns', () => {
@@ -111,6 +142,9 @@ test('preview workflow isolates signing, comment permissions and optional test-c
   assert.match(jobs.build.secrets.APPLE_TEAM_ID, /matrix.platform == 'mac-arm64'/);
   assert.equal(jobs.build.secrets.OPENTV_TEST_ENDPOINTS, '${{ secrets.OPENTV_TEST_ENDPOINTS }}');
   assert.match(jobs.build.secrets.APPLE_SIGNING_CERTIFICATE_BASE64, /matrix.platform == 'mac-arm64'/);
+  for (const job of [jobs.request, jobs.comment]) {
+    assert.equal(job.steps.at(-1).env.GITHUB_REPOSITORY_ID, '${{ github.repository_id }}');
+  }
   assert.equal(jobs.comment.permissions['pull-requests'], 'write');
   assert.equal(jobs.request.permissions['pull-requests'], 'read');
   assert.equal(jobs.request.permissions.actions, 'read');
@@ -123,7 +157,7 @@ test('preview workflow isolates signing, comment permissions and optional test-c
 test('PR comment uses GitHub artifact digests and only updates the bot’s platform comment', () => {
   const actions: string[][] = [];
   const api = (path: string, ...args: string[]) => {
-    if (path === 'pulls/32') return pr;
+    if (path === 'pulls/32') return cliPr;
     if (path.startsWith('actions/')) return { artifacts };
     if (path.startsWith('contents/')) return { content: Buffer.from('{"version":"1.2.3"}').toString('base64') };
     if (path.includes('?per_page')) return [[{ id: 7, user: { login: 'user' }, body: '<!-- desktop-preview:windows -->' },
@@ -144,7 +178,7 @@ test('PR comment uses GitHub artifact digests and only updates the bot’s platf
 });
 
 function github(path: string) {
-  if (path === 'pulls/32') return pr;
+  if (path === 'pulls/32') return cliPr;
   if (path === 'actions/runs/99') return {
     event: 'issue_comment', head_repository: { full_name: repo }, run_attempt: 1,
     path: '.github/workflows/pr-desktop-preview.yml', conclusion: 'success',
@@ -155,6 +189,31 @@ function github(path: string) {
   ] };
   return { jobs: ['OpenTV checks', 'Windows platform tests'].map(name => ({ name, conclusion: 'success' })) };
 }
+
+test('Plane rejects foreign or missing base repository IDs before reading evidence or contacting Plane', () => {
+  for (const baseRepo of [{ id: 123 }, null, undefined]) {
+    const get = (path: string) => {
+      assert.equal(path, 'pulls/32');
+      return { ...cliPr, base: { ...cliPr.base, repo: baseRepo } };
+    };
+    for (const apply of [undefined, 'OPEND-45']) {
+      assert.throws(() => handoff(32, '99', apply, get, () => assert.fail('unexpected Plane call')), /same-repository/);
+    }
+  }
+});
+
+test('Plane rechecks the repository ID before writing even if the PR head is unchanged', () => {
+  let reads = 0;
+  const get = (path: string) => path === 'pulls/32' && ++reads === 2
+    ? { ...cliPr, base: { ...cliPr.base, repo: { id: 123 } } } : github(path);
+  const send = (...args: string[]) => {
+    if (args[0] === 'state') return [{ name: '开发中', id: 'dev' }, { name: '待测试', id: 'qa' }];
+    if (args[1] === 'get') return { state: 'dev' };
+    if (args[1] === 'list') return [];
+    assert.fail('unexpected Plane write');
+  };
+  assert.throws(() => handoff(32, '99', 'OPEND-45', get, send), /PR changed/);
+});
 
 test('Plane handoff requires a unique key, current artifacts and both actual checks', () => {
   assert.equal(workItem('Fix', 'Plane: OPEND-23'), 'OPEND-23');

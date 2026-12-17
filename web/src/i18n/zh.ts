@@ -1,6 +1,13 @@
+import { credentialsZh } from './credentials.ts';
+import { zhEditorSave } from './editor-save.ts';
+import { zhExportTask } from './export-task.ts';
 import { openskydiveZh } from './openskydive.ts';
 
 export const zh = {
+  review: { captions: '字幕', version: '版本', download: '下载' },
+  exportTask: zhExportTask,
+  editorSave: zhEditorSave,
+  editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',
@@ -53,10 +60,12 @@ export const zh = {
     undoFailed: '未能恢复节点，请刷新画布后重试。',
   },
   app: {
+    mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: 'OpenDesign TV',
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',
     adaptDrama: '短剧改编',
+    interactiveFilm: '互动影游',
     backToCreate: '返回创作页',
     projects: '项目',
     assets: '资产',
@@ -73,7 +82,6 @@ export const zh = {
     apiBalanceLabel: 'API 余额',
     cloudBalance: '云端可用余额',
     usageDetails: '用量明细',
-    creditsCost: '积分与成本',
     memberCenter: '会员中心',
     settings: '设置',
     feedback: '问题反馈',
@@ -103,6 +111,8 @@ export const zh = {
     copied: '已复制',
     close: '关闭',
     cancel: '取消',
+    noStaleNodes: '当前画布没有需要重新生成的节点',
+    runOtherBranches: (count: number) => `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`,
     confirm: '确认',
     save: '保存',
     delete: '删除',
@@ -134,6 +144,10 @@ export const zh = {
     composerPlaceholder: '说出你的创意，或选下方灵感让助手帮你搭画布…',
     composerLaunch: '立即创作',
     examples: '创作示例',
+    appendExample: '追加到末尾',
+    replaceExample: '替换内容',
+    undoAppend: '撤销追加',
+    undoReplacement: '撤销替换',
     scrollLeft: '向左滚动',
     scrollRight: '向右滚动',
     recentTasks: '最近任务',
@@ -197,6 +211,8 @@ export const zh = {
     },
   },
   workspace: {
+    portraitHint: '含写实人脸的参考图可能受到限制。',
+    editRejectedInput: '修改输入',
     cameraRecorded: '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成',
     cameraRecordingFailed: '录制 3D 运镜白模失败',
     cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
@@ -337,6 +353,7 @@ export const zh = {
     },
   },
   settings: {
+    ...credentialsZh,
     personal: '个人',
     general: '通用',
     notifications: '通知',
@@ -401,6 +418,8 @@ export const zh = {
   },
   remake: {
     studio: {
+      editedPortraitAuto: '编辑过的写实人像可能触发当前视频模型的审核，自动拍摄已暂停。请在模型设置中换用其他模型，或手动指定当前模型。',
+      editedPortraitFixed: '如果首帧包含编辑过的写实人像，当前模型可能拒绝生成。建议先试拍或更换视频模型。',
       title: '短剧改编',
       subtitle: '从视频或故事中拆解人物与剧情，选择改编方向，制作你的短剧。',
       sources: '参考素材来源',
@@ -411,6 +430,9 @@ export const zh = {
       clearDraft: '清空草稿', clearDraftHint: '清空后无法恢复，其他素材来源的草稿会保留。',
       storyTitle: '短篇标题', optionalTitle: '标题（可选）', storyBody: '短篇正文',
       storyHint: '粘贴短篇小说、剧本或剧情大纲',
+      previewExample: '预览示例',
+      replaceStoryHint: '使用后将替换当前标题和正文。',
+      useExample: '使用此示例',
       example: '示例', minLength: '至少 {min} 字', remaining: '已写 {count} 字，还差 {remaining} 字',
       count: '{count} / {max} 字', over: '超出 {count} 字，请精简至 {max} 字以内',
       loadingSamples: '正在加载样片…', noSamples: '暂时没有可用的样片', sampleError: '样片加载失败',

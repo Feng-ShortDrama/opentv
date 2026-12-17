@@ -47,7 +47,7 @@ import type {
 } from '@shared/remake-types';
 import { productMediaUrl } from '../../api/transport';
 import { formatCopy, remakeApi, remakeErrorMessage } from '../../api/remake';
-import { LIVE_ACTION_STYLE, liveGenre, preferDirectScene, recommendProductionVideo, supportsCastPortrait } from '@shared/adapt-production';
+import { editedPortraitRisk, hasLiveCast, LIVE_ACTION_STYLE, liveGenre, preferDirectScene, recommendProductionVideo, recommendScriptVideo, supportsCastPortrait } from '@shared/adapt-production';
 import {
   episodeLimitWarning, MAX_EPISODE_SEC, planShotTiming, runtimeSec, supportsTimedTakes, timingNote,
 } from '@shared/adapt-timing';
@@ -60,11 +60,11 @@ import { clearSourceDraft, sourceDraftStore, type SourceTab } from './source-dra
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { FEATURED_CANVAS_CASES, remixMetaLine } from '../../data/featuredCases';
 import { defaultProjectCover } from '../home/CardCover';
-import { PillRail } from '../home/PillRail';
+import { StoryExamples } from './StoryExamples';
 import { RecentProjectTrack } from '../home/RecentProjects';
 import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
 import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
-import { focusComposerExample } from '../common/composerMotion';
+import { useExampleReplacement } from '../common/useExampleReplacement';
 import { trackUiClick } from '../../tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { AdaptProductionStage } from './AdaptProductionStage';
@@ -1224,9 +1224,8 @@ export function AdaptStudio() {
   );
 
   const selectedSug = useCustomOnly ? undefined : analysis?.suggestions.find(s => s.id === selectedSugId);
-  const defaultId = recommendProductionVideo(catalog.videoModel, {
-    preferredId: liveAction ? undefined : selectedSug?.recommendedVideoModel,
-  })?.id ?? '';
+  const defaultId = recommendScriptVideo(catalog.videoModel, liveAction, liveAction ? undefined : selectedSug?.recommendedVideoModel)?.id ?? '';
+  const liveCast = hasLiveCast(draft);
   const scriptVideo = catalog.videoModel.find(m => m.id === (scriptModelId ?? defaultId));
 
   const sceneDurations = draft?.shots.some(s => s.lines !== undefined)
@@ -1246,16 +1245,14 @@ export function AdaptStudio() {
     ? recommendProductionVideo(catalog.videoModel, {
         durations: sceneDurations,
         direct: effectiveDirect,
-        requireFrames: lockedCastCount > 0,
+        requireFrames: !effectiveDirect, liveCast,
         requireAudio: effectiveAudioSyncMode === 'native',
         preferredId: chosen.videoModel,
       })
     : undefined;
   const production: AdaptProductionSettings = {
-    ...chosen,
-    videoModel: resolvedAutoVideo?.id ?? chosen.videoModel,
-    audioSyncMode: effectiveAudioSyncMode,
-    directVideo: effectiveDirect,
+    ...chosen, videoModel: resolvedAutoVideo?.id ?? chosen.videoModel,
+    audioSyncMode: effectiveAudioSyncMode, directVideo: effectiveDirect,
   };
 
   const reuseMatch = !analyzing && lookup && lookup.key === lookupKey ? lookup.match : null;
@@ -1277,6 +1274,8 @@ export function AdaptStudio() {
     draftStore.setState(change);
     setAnalyzeError(null);
   };
+  const example = useExampleReplacement(draftStore, { title: storyTitle, text: storyText },
+    next => editSource({ storyTitle: next.title, storyText: next.text }));
   const changeSource = (tab: SourceTab) => {
     editSource({ sourceTab: tab });
     setDropActive(false);
@@ -1399,8 +1398,8 @@ export function AdaptStudio() {
       adoptDraft(result);
       setActiveRunId(result.runId ?? null);
       setWorkflow(null);
-      setPreferences({ ...productionDefaults(catalog, scriptVideo.id), videoModel: scriptVideo.id,
-        videoModelMode: result.videoModelMode });
+      setPreferences({ ...productionDefaults(catalog, result.recommendedVideoModel),
+        videoModel: result.recommendedVideoModel, videoModelMode: result.videoModelMode });
       setActiveShotIdx(0);
       setActiveStep(2);
       refreshLibrary();
@@ -1614,7 +1613,7 @@ export function AdaptStudio() {
         'success',
       );
     } catch (err) {
-      setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。'));
+      setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。', { PORTRAIT_INPUT_REVIEW: t.editedPortraitAuto }));
     } finally {
       setBuilding(false);
     }
@@ -1795,10 +1794,14 @@ export function AdaptStudio() {
                 <input
                   className="adp-story-title"
                   type="text"
+                  onKeyDown={example.onKeyDown}
                   value={storyTitle}
                   disabled={busy}
                   maxLength={256}
-                  onChange={(e) => editSource({ storyTitle: e.target.value })}
+                  onChange={(e) => {
+                    example.recordEdit({ title: e.target.value, text: storyText });
+                    editSource({ storyTitle: e.target.value });
+                  }}
                   placeholder={t.optionalTitle}
                   aria-label={t.storyTitle}
                 />
@@ -1842,9 +1845,13 @@ export function AdaptStudio() {
                 <textarea
                   ref={storyRef}
                   className="adp-story-text"
+                  onKeyDown={example.onKeyDown}
                   value={storyText}
                   disabled={busy}
-                  onChange={(e) => editSource({ storyText: e.target.value })}
+                  onChange={(e) => {
+                    example.recordEdit({ title: storyTitle, text: e.target.value });
+                    editSource({ storyText: e.target.value });
+                  }}
                   placeholder={t.storyHint}
                   aria-label={t.storyBody}
                   aria-describedby="adp-source-status"
@@ -2007,28 +2014,7 @@ export function AdaptStudio() {
             </div>
 
             {sourceTab === 'story' && (
-              <PillRail>
-                <span className="adp-note">{t.example}</span>
-                {t.demos.map((demo) => {
-                  const selected = storyTitle === demo.title && storyText === demo.text;
-                  return (
-                    <Button
-                      key={demo.title}
-                      type="button"
-                      variant="plain"
-                      className={`otv-composer-query-pill${selected ? ' active' : ''}`}
-                      aria-pressed={selected}
-                      disabled={busy}
-                      onClick={() => {
-                        editSource({ storyTitle: demo.title, storyText: demo.text });
-                        focusComposerExample(storyRef.current, !selected);
-                      }}
-                    >
-                      <span>{demo.label}</span>
-                    </Button>
-                  );
-                })}
-              </PillRail>
+              <StoryExamples draft={sourceDraft} storyRef={storyRef} example={example} busy={busy} />
             )}
           </div>
         </section>
@@ -2118,7 +2104,8 @@ export function AdaptStudio() {
     !fitsScene(draftVideo, sceneDurations) && (production.directVideo || !requiresDirect(draftVideo));
   const timings = draft?.shots.map(shot => planShotTiming(shot, replan ? undefined : draftVideo)) ?? [];
   const draftRuntime = runtimeSec(timings);
-  const limitWarning = !draftVideo ? '原视频模型当前不可用，请在「模型与声音设置」更换模型。' :
+  const portraitRisk = editedPortraitRisk(production.videoModel, liveCast, production.directVideo);
+  const limitWarning = portraitRisk && production.videoModelMode === 'auto' ? t.editedPortraitAuto : !draftVideo ? '原视频模型当前不可用，请在「模型与声音设置」更换模型。' :
     !production.directVideo && requiresDirect(draftVideo) ? '定妆后需首帧生视频，请更换支持首帧的视频模型。' :
     sceneDurations && !fitsScene(draftVideo, sceneDurations)
       ? (replan ? '' : '请在「模型与声音设置」选择支持原声及本剧本时长的视频模型。')
@@ -2484,6 +2471,7 @@ export function AdaptStudio() {
                 defaultId={defaultId} busy={drafting} onChange={setScriptModelId} />
               <span className="adp-note">
                 {!scriptVideo ? (catalog.videoModel.length ? '所选模型不可用，请重新选择' : '请先登录或在设置中启用视频模型') :
+                  editedPortraitRisk(scriptVideo, liveAction, requiresDirect(scriptVideo)) ? t.editedPortraitFixed :
                   scriptModelId ? '全剧使用所选模型，按其支持的时长分镜' :
                     '推荐 ' + scriptVideo.displayName + '，全剧使用同一视频模型'}
               </span>
@@ -2933,11 +2921,12 @@ export function AdaptStudio() {
               {production.directVideo && directVideoNotice}{reviewNotice(production)}
             </p>
           )}
-          {limitWarning && <Alert variant="error" description={limitWarning} />}
+          {limitWarning ? <Alert variant="error" description={limitWarning} /> :
+            portraitRisk && <Alert variant="neutral" description={t.editedPortraitFixed} />}
           {buildError && <Alert variant="error" description={buildError} />}
 
           <footer className="adp-dock">
-            <ProductionSettings stage="draft" list={catalog} value={production}
+            <ProductionSettings stage="draft" list={catalog} value={production} liveCast={liveCast}
               sourceLocked={lockedCastCount > 0} sceneDurations={sceneDurations} busy={castBusy}
               onChange={next => {
                 setBuildError(null);
@@ -2974,7 +2963,7 @@ export function AdaptStudio() {
           <AdaptProductionStage
             key={workflow.projectId}
             analysisId={analysis?.id}
-            workflow={workflow}
+            workflow={workflow} liveCast={liveCast}
             onSettings={setPreferences}
             onOpenDraft={draft ? () => setActiveStep(2) : undefined}
             copiedBrief={copiedBrief}

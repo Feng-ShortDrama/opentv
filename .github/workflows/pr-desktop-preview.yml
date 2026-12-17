@@ -74,6 +74,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
         run: node .github/scripts/desktop-preview.ts plan
 
   build:
@@ -118,6 +119,7 @@ jobs:
           package-manager-cache: false
       - env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
           PREVIEW_SHA: ${{ needs.request.outputs.sha }}
           PREVIEW_ID: ${{ needs.request.outputs.id }}
           PLATFORMS: ${{ needs.request.outputs.platforms }}

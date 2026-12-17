@@ -1,3 +1,4 @@
+import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -15,7 +16,9 @@ import type { Preferences } from './preferences';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
-import { reconcileCanvas, rememberCanvasBase } from './reconcileCanvas';
+import { canvasPersistence } from './canvasPersistence';
+import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
+import { rememberCanvasBase } from './canvasBase';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
   isSessionSnapshotStale,
@@ -37,9 +40,6 @@ import {
 import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
-  findDownstreamNodeIds,
-  getDirectorBranches,
-  getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
 } from '@shared/canvas-graph';
@@ -85,7 +85,6 @@ import type {
   CanvasNode,
   CanvasNodeData,
   ConsistencyLock,
-  EditorTimelineState,
   LocalAgentInfo,
   MentionItem,
   MaterialPreset,
@@ -189,6 +188,7 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
 }
 
 export interface CanvasHistorySnapshot {
+  fields?: Pick<CanvasDocument, 'name' | 'viewport' | 'consistencyLock'>;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
 }
@@ -753,9 +753,10 @@ export function confirmCanvasLeave() {
 }
 
 
-export interface AppState {
+export interface AppState extends ConfirmationState {
   canvasSaves: ReturnType<typeof createCanvasSaves>;
   confirmCanvasLeave: () => Promise<boolean>;
+  restoreCanvasDraft: (key: DraftKey, draft: CanvasDraft, expected: CanvasDocument) => boolean;
   uiEvents: EventTarget;
   preferences: Preferences;
   theme: ThemeMode;
@@ -966,21 +967,8 @@ export interface AppState {
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
   updateCanvasConsistencyLock: (patch: Partial<ConsistencyLock>) => Promise<void>;
-  stitchCanvas: (opts?: {
-    nodeId?: string;
-    clipPaths?: string[];
-    audioPaths?: string[];
-    aspectRatio?: AspectRatio;
-    outputName?: string;
-    subtitles?: Array<{ startSec: number; endSec: number; text: string }>;
-    generateSrt?: boolean;
-    burnSubtitles?: boolean;
-    timeline?: EditorTimelineState;
-    keepClipAudio?: boolean;
-    resolution?: '720p' | '1080p';
-    fps?: number;
-    silentToast?: boolean;
-  }) => Promise<AssetItem | undefined>;
+  stitchCanvas: (opts?: NonNullable<Parameters<typeof api.stitchCanvas>[2]> & { silentToast?: boolean },
+    onSubmitted?: (job: WorkflowJob) => void) => Promise<AssetItem | undefined>;
 
   refreshTemplates: () => Promise<RefreshTemplatesResult>;
   saveTemplate: (input: {
@@ -1017,7 +1005,7 @@ export interface AppState {
   refreshModels: (opts?: { manual?: true | string; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
-  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;
+  loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string; inlineError?: boolean }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
@@ -1283,7 +1271,6 @@ function createAppStore(
   // Link an immutable local edit only to its own PUT response. A server conflict
   // may be recoverable for editing but must not silently retarget a pending turn.
   const acknowledged = new WeakMap<CanvasDocument, CanvasDocument>();
-  const rebased = new WeakMap<CanvasDocument, CanvasDocument>();
 
   const { hasUnsavedChanges } = canvasSaves;
   let pendingAccountChange: Promise<unknown> | undefined;
@@ -1302,45 +1289,13 @@ function createAppStore(
 
   let leaving: Promise<boolean> | undefined;
   function confirmCanvasLeave() {
-    return leaving ??= canvasSaves.canLeave(() => {
-      if (signal.aborted) return false;
-      const state = store.getState();
-      const discard = window.confirm(state.locale === 'zh-CN'
-        ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
-        : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.');
-      if (!discard) return false;
-
-      // Closing another project tab can reactivate this one directly from cache.
-      // Clear the undo history immediately, but evict the active snapshot only on departure.
-      const { activeProjectId, activeCanvasId } = state;
-      const canvases = { ...state.canvases };
-      const historyPast = { ...state.historyPast };
-      const historyFuture = { ...state.historyFuture };
-      for (const key of Object.keys(canvases)) {
-        if (!hasUnsavedChanges(key)) continue;
-        if (activeProjectId && activeCanvasId && key === canvasKey(activeProjectId, activeCanvasId)) {
-          // Creating/linking the next workspace can fail. Keep the editor mounted
-          // until a reload replaces this snapshot or navigation actually commits.
-          const discarded = canvases[key];
-          const unsubscribe = store.subscribe(next => {
-            if (next.canvases[key] !== discarded) {
-              unsubscribe();
-            } else if (next.route !== 'workspace' || next.activeProjectId !== activeProjectId || next.activeCanvasId !== activeCanvasId) {
-              unsubscribe();
-              const remaining = { ...next.canvases };
-              delete remaining[key];
-              store.setState({ canvases: remaining });
-            }
-          });
-          queueMicrotask(() => refreshRemoteCanvas(activeProjectId, activeCanvasId, true));
-        } else {
-          delete canvases[key];
-        }
-        delete historyPast[key];
-        delete historyFuture[key];
-      }
-      store.setState({ canvases, historyPast, historyFuture, canUndo: false, canRedo: false });
-      return true;
+    let discard: (keys: string[]) => void;
+    return leaving ??= canvasSaves.canLeave(async () => {
+      const { discardCanvas, confirmCanvasDiscard } = await import('./discardCanvas');
+      discard = keys => discardCanvas(store, keys, canvasKey, refreshRemoteCanvas);
+      return () => !signal.aborted && confirmCanvasDiscard(store);
+    }, keys => {
+      discard(keys);
     }).finally(() => { leaving = undefined; });
   }
 
@@ -1371,6 +1326,7 @@ function createAppStore(
     if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId, canvas.revision);
     const current = store.getState().canvases[key];
     if (current && canvas.updatedAt < current.updatedAt) return;
+    rememberCanvasBase(undefined, canvas);
     store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
     const active = store.getState();
     if (active.activeProjectId === projectId && active.activeCanvasId === canvasId) {
@@ -1385,8 +1341,10 @@ function createAppStore(
     const original = store.getState().canvases[key];
     void api.getCanvas(projectId, canvasId).then(canvas => {
       if (store.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
-        if (discard) store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
-        else applyRemoteCanvas(projectId, canvasId, canvas);
+        if (discard) {
+          rememberCanvasBase(undefined, canvas);
+          store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
+        } else applyRemoteCanvas(projectId, canvasId, canvas);
       }
     }).catch(() => {});
   }
@@ -1412,15 +1370,11 @@ function createAppStore(
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
   }
 
-  // Refresh and Run From Here expand a selection implicitly. Keep deliberate
-  // node selections exact, but flag additional branches before these shortcuts.
-  function confirmOtherBranches(canvas: CanvasDocument, ids: string[]) {
-    const branches = getDirectorBranches(canvas.nodes, canvas.edges);
-    if (!branches) return true;
-    const count = ids.filter(id => branches.other.has(id)).length;
-    return !count || window.confirm(store.getState().locale === 'zh-CN'
-      ? `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`
-      : `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`);
+  async function runExpandedWorkflow(nodeId?: string) {
+    const canvas = store.getState().getActiveCanvas();
+    if (!canvas) return;
+    const actions = await import('./workflowActions');
+    if (stillOnCanvas(canvas)) await actions.runExpandedWorkflow(workflowContext, canvas, nodeId);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -1747,6 +1701,7 @@ function createAppStore(
       : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
+  requestConfirmation: createConfirmationRequest(() => store, signal),
   confirmCanvasLeave,
   // Standalone also accepts existing browser integration events on window.
   preferences,
@@ -2096,6 +2051,7 @@ function createAppStore(
 
       set((state) => {
         const key = canvasKey(projectId, targetCanvasId);
+        if (canvasMap[key]) rememberCanvasBase(undefined, canvasMap[key]);
         return {
           route: 'workspace',
           projects: state.projects.some((p) => p.id === project.id)
@@ -2337,6 +2293,7 @@ function createAppStore(
       }
       set((state) => {
         const key = canvasKey(projectId, canvasId);
+        rememberCanvasBase(undefined, canvas);
         return {
           route: 'workspace',
           activeProjectId: projectId,
@@ -2517,6 +2474,7 @@ function createAppStore(
     const prev = past[past.length - 1];
     const nextPast = past.slice(0, -1);
     const currentSnap: CanvasHistorySnapshot = structuredClone({
+      fields: prev.fields && recoveryFields(current),
       nodes: current.nodes,
       edges: current.edges,
     });
@@ -2532,6 +2490,7 @@ function createAppStore(
           ...state.canvases,
           [key]: {
             ...current,
+            ...(prev.fields && recoveryFields(prev.fields)),
             nodes: restoredNodes,
             edges: structuredClone(prev.edges),
             updatedAt: new Date().toISOString(),
@@ -2560,6 +2519,7 @@ function createAppStore(
     const next = future[0];
     const nextFuture = future.slice(1);
     const currentSnap: CanvasHistorySnapshot = structuredClone({
+      fields: next.fields && recoveryFields(current),
       nodes: current.nodes,
       edges: current.edges,
     });
@@ -2575,6 +2535,7 @@ function createAppStore(
           ...state.canvases,
           [key]: {
             ...current,
+            ...(next.fields && recoveryFields(next.fields)),
             nodes: restoredNodes,
             edges: structuredClone(next.edges),
             updatedAt: new Date().toISOString(),
@@ -3398,53 +3359,7 @@ function createAppStore(
     void get().saveCanvas(projectId, canvasId, true);
   },
 
-  saveActiveCanvas: async (immediate = false) => {
-    const { activeProjectId, activeCanvasId } = get();
-    if (activeProjectId && activeCanvasId) await get().saveCanvas(activeProjectId, activeCanvasId, immediate);
-  },
-
-  saveCanvas: async (activeProjectId, activeCanvasId, immediate = false) => {
-    const key = canvasKey(activeProjectId, activeCanvasId);
-    const doc = get().canvases[key];
-    if (signal.aborted || !doc || deletingCanvases.has(key)) return;
-    let queued = doc;
-    canvasSaves.enqueue(key, async () => {
-      // An earlier PUT may have advanced the revision since enqueue. Read
-      // the latest snapshot only when this write reaches the head of the queue.
-      let sent = get().canvases[key];
-      // Never replay a failed write against a reloaded or replaced document.
-      if (sent !== queued && rebased.get(queued) !== sent) return;
-      queued = sent;
-      let saved: CanvasDocument;
-      try {
-        saved = await api.saveCanvas(activeProjectId, sent, clientSaveId);
-      } catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
-        const latest = await api.getCanvas(activeProjectId, activeCanvasId, AbortSignal.timeout(6000));
-        const current = get().canvases[key];
-        const merged = reconcileCanvas(current, latest);
-        rebased.set(current, merged);
-        set(state => ({ canvases: { ...state.canvases, [key]: merged } }));
-        // A newer queued write owns the merged snapshot. Otherwise retry once
-        // immediately, leaving further conflicts to the bounded backoff.
-        if (current !== sent) throw error;
-        queued = sent = merged;
-        saved = await api.saveCanvas(activeProjectId, sent, clientSaveId);
-      }
-      set(state => {
-        const current = state.canvases[key];
-        if (current === sent) {
-          if (queued === doc) acknowledged.set(doc, saved);
-          return { canvases: { ...state.canvases, [key]: saved } };
-        }
-        if (!current || saved === sent) return state;
-        const next = reconcileCanvas(current, saved, sent);
-        rebased.set(current, next);
-        return { canvases: { ...state.canvases, [key]: next } };
-      });
-    });
-    if (immediate) await canvasSaves.flush(key);
-  },
+  ...canvasPersistence({ get, set, signal, canvasSaves, clientSaveId, deletingCanvases, acknowledged, hosted: Boolean(host), canvasKey }),
 
   runNode: async (nodeId, overrides) => {
     const { activeProjectId, activeCanvasId } = get();
@@ -3462,34 +3377,16 @@ function createAppStore(
     return runWorkflow(workflowContext, target);
   },
 
-  runStaleNodes: async () => {
-    const canvas = get().getActiveCanvas();
-    if (!canvas) return;
-    const staleIds = getStaleNodeIds(canvas.nodes);
-    if (staleIds.length === 0) {
-      get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
-        'info',
-      );
-      return;
-    }
-    if (confirmOtherBranches(canvas, staleIds)) await get().runWorkflow({ nodeIds: staleIds });
-  },
+  runStaleNodes: () => runExpandedWorkflow(),
+  runFromNode: nodeId => runExpandedWorkflow(nodeId),
 
-  runFromNode: async (nodeId) => {
-    const canvas = get().getActiveCanvas();
-    if (!canvas) return;
-    const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    if (confirmOtherBranches(canvas, downstream)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
-  },
-
-  stitchCanvas: async (opts) => {
+  stitchCanvas: async (opts, onSubmitted) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     const { silentToast, ...stitchOpts } = opts ?? {};
     try {
-      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined);
+      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }
@@ -4056,8 +3953,8 @@ function createAppStore(
     if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
-      if (localLogin) set({ loginNotice: 'network_error' });
-      else reportCapabilityError(result.error);
+      if (localLogin) set({ loginNotice: opts?.inlineError ? undefined : 'network_error' });
+      else if (!opts?.inlineError) reportCapabilityError(result.error);
       return false;
     }
     const { account, started } = result.data;

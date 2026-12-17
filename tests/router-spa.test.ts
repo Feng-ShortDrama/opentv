@@ -1,3 +1,4 @@
+import { answerAppConfirmation, dismissUnload } from './helpers/app-confirmation.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -972,18 +973,14 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         } else void request.continue();
       });
       const prompts: string[] = [];
+      const expectUnload = async (action: () => Promise<unknown>) => prompts.push(await dismissUnload(page, action));
+      const answerPrompt = async (answer: 'confirm' | 'cancel') => {
+        await answerAppConfirmation(page, answer);
+        prompts.push('confirm');
+      };
       const expectPrompt = async (action: () => Promise<unknown>) => {
-        const dismissed = Promise.withResolvers<void>();
-        const timer = setTimeout(() => dismissed.reject(new Error('Missing leave prompt')), 5000);
-        page.once('dialog', dialog => {
-          prompts.push(dialog.type());
-          void dialog.dismiss().then(dismissed.resolve, dismissed.reject);
-        });
-        try {
-          await Promise.all([action(), dismissed.promise]);
-        } finally {
-          clearTimeout(timer);
-        }
+        await action();
+        await answerPrompt('cancel');
       };
       const input = '.otv-node-clean-textarea';
       const retry = '[data-testid="retry-canvas-save"]';
@@ -1023,13 +1020,8 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('[data-testid="link-folder-modal"]', { hidden: true });
       assert.equal(new URL(page.url()).pathname, path);
       await expectPrompt(() => page.click('.otv-tab-pill.active .otv-tab-close'));
-      await expectPrompt(() => page.evaluate(() => location.reload()));
-      await expectPrompt(() => page.close({ runBeforeUnload: true }));
-      let discard = false;
-      page.on('dialog', dialog => {
-        prompts.push(dialog.type());
-        void (discard ? dialog.accept() : dialog.dismiss());
-      });
+      await expectUnload(() => page.evaluate(() => location.reload()));
+      await expectUnload(() => page.close({ runBeforeUnload: true }));
       assert.deepEqual(prompts, [...Array(6).fill('confirm'), 'beforeunload', 'beforeunload']);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'QA CHANGED');
       offline = false;
@@ -1058,10 +1050,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       offline = true;
       await page.keyboard.type('discard me');
       await page.waitForSelector(retry);
-      discard = true;
+
       failCreate = true;
       const failed = page.waitForResponse(r => r.url().endsWith(`${standaloneApiPrefix}/projects`) && r.status() === 503);
       await menu('new-project');
+      await answerPrompt('confirm');
       await failed;
       await page.waitForFunction(() =>
         document.querySelector<HTMLTextAreaElement>('.otv-node-clean-textarea')?.value === 'final');
@@ -1074,6 +1067,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         && r.request().method() === 'POST' && r.ok());
       await page.click('[data-testid="tab-switcher-btn"]');
       await page.locator('[data-testid="tab-add-project-btn"]').click();
+      await answerPrompt('confirm');
       const { project: created } = await (await creating).json();
       await page.waitForFunction(({ id, name }) => location.pathname.includes('/' + id + '/')
         && document.querySelector('.otv-tab-pill.active')?.getAttribute('title') === name,
@@ -1095,6 +1089,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       failRead = true;
       const rejected = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'GET' && r.status() === 503);
       await menu('open-settings');
+      await answerPrompt('confirm');
       await rejected;
       await page.waitForFunction(() => location.pathname.startsWith('/settings'));
       await page.waitForSelector(input, { hidden: true });
@@ -1830,11 +1825,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Restored community & commercialization entries must render in sidebar and user popover
+      // Usage remains directly routable, but only Pricing belongs in the billing navigation.
+      assert.equal(await page.$('.otv-sidebar-footer a[href="/usage"]'), null);
       for (const restoredTestId of [
         'nav-academy',
         'nav-challenge',
-        'nav-usage',
         'nav-pricing',
       ]) {
         assert.ok(

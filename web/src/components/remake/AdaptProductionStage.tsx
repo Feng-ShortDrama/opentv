@@ -20,7 +20,7 @@ import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import type { AdaptWorkflowResult } from '@shared/remake-types';
 import type { AdaptProductionSettings, CanvasDocument, CanvasNode } from '@shared/types';
-import { audioModeLocked, configureProduction, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
+import { audioModeLocked, configureProduction, editedPortraitRisk, readProduction, directVideoLocked, supportsDirectVideo } from '@shared/adapt-production';
 import { episodeLimitWarning, planShotTiming } from '@shared/adapt-timing';
 import { sanitizeUserErrorMessage } from '@shared/media-limit';
 import { api, ApiError } from '../../api/client';
@@ -29,6 +29,7 @@ import { ProductionAccountError, productionScope } from './production-scope';
 import { remakeApi, remakeErrorMessage } from '../../api/remake';
 import { ElapsedTime, sourceClock } from './ElapsedTime';
 import { currentObservation, directVideoNotice, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
+import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
@@ -37,6 +38,7 @@ import { ProductionSettings, useProductionModels } from './ProductionSettings';
 interface AdaptProductionStageProps {
   analysisId?: string;
   workflow: AdaptWorkflowResult;
+  liveCast?: boolean;
   onSettings: (next: AdaptProductionSettings) => void;
   copiedBrief: boolean;
   onOpenCanvas: () => void;
@@ -115,7 +117,7 @@ function nodePrimaryAssetUrl(projectId: string, node?: CanvasNode): string | nul
 }
 
 export function AdaptProductionStage({
-  analysisId, workflow,
+  analysisId, workflow, liveCast = false,
   onSettings,
   copiedBrief,
   onOpenCanvas,
@@ -125,6 +127,7 @@ export function AdaptProductionStage({
   onAdaptAgain,
 }: AdaptProductionStageProps) {
   const catalog = useProductionModels();
+  const t = useI18n().remake.studio;
   const pushToast = useAppStore((s) => s.pushToast);
   const displayedAccount = useAppStore(s => s.accountStatus);
   const resolveScope = async () => {
@@ -291,6 +294,8 @@ export function AdaptProductionStage({
 
   const settings = readProduction(canvas?.nodes ?? []);
   const direct = Boolean(settings.directVideo);
+  const portraitRisk = editedPortraitRisk(settings.videoModel, liveCast, direct);
+  const autoRisk = portraitRisk && settings.videoModelMode === 'auto';
   const denied = canvas?.nodes.filter(n => n.type === 'video' && n.data.status === 'error' &&
     n.data.errorCode === 'tier_limit_exceeded').map(n => n.data.model).filter((id): id is string => !!id);
   const activeModelDenied = Boolean(settings.videoModel && denied?.includes(settings.videoModel));
@@ -473,6 +478,10 @@ export function AdaptProductionStage({
       setStageError(null);
       return;
     }
+    if (nodeIds.some(id => nodeMap.get(id)?.type === 'video')) {
+      if (autoRisk) return setStageError(t.editedPortraitAuto);
+      if (activeModelDenied) return setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
+    }
     setStageError(null);
     setRunningMode(mode);
     try {
@@ -529,10 +538,6 @@ export function AdaptProductionStage({
     if (!latest) return;
     if (blockedShot) return showBlockedShot();
     const ids = collectPendingNodeIds();
-    if (activeModelDenied && ids.some(id => nodeMap.get(id)?.type === 'video')) {
-      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
-      return;
-    }
     if (ids.length === 0 && editorNode) {
       await handleStitchOnly();
       return;
@@ -546,10 +551,6 @@ export function AdaptProductionStage({
     if (state?.hasActiveJob || state?.canvas.nodes.some((n) => n.data.status === 'running')) return;
     if (blockedShot && blockedShot.num <= 2) return showBlockedShot();
     const ids = collectPendingNodeIds(Math.min(2, shotCards.length));
-    if (activeModelDenied && ids.some(id => nodeMap.get(id)?.type === 'video')) {
-      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
-      return;
-    }
     if (ids.length === 0) return;
     await runBatch('preview', ids);
   };
@@ -558,10 +559,6 @@ export function AdaptProductionStage({
     if (busy) return;
     if (blockedShot) return showBlockedShot();
     const failedIds = stats.failedNodes.map((n) => n.id);
-    if (activeModelDenied && failedIds.some(id => nodeMap.get(id)?.type === 'video')) {
-      setStageError('当前工作区套餐不含此视频模型。请先在「模型与声音设置」更换模型后继续，已完成的素材会保留。');
-      return;
-    }
     if (failedIds.length === 0) return;
     await runBatch('retry', failedIds);
   };
@@ -588,6 +585,7 @@ export function AdaptProductionStage({
   const handleRunSingleNode = async (
     nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string },
   ) => {
+    if (autoRisk && nodeMap.get(nodeId)?.type === 'video' && !overrides?.model) return setStageError(t.editedPortraitAuto);
     setStageError(null);
     setBusyNodeId(nodeId);
     try {
@@ -900,7 +898,7 @@ export function AdaptProductionStage({
           </div>
 
           <div className="adp-row">
-            {canvas && <ProductionSettings stage="prod"
+            {canvas && <ProductionSettings stage="prod" liveCast={liveCast}
               sceneDurations={workflow.shots.some(s => s.lines) ? workflow.shots.map(s => s.requestedDurationSec ?? s.durationSec) : undefined}
               onOpenDraft={onOpenDraft} sourceLocked={!canSwitchSource} list={catalog} value={settings} busy={busy} excluded={denied}
               locked={audioModeLocked(canvas.nodes)} onChange={next => void changeSettings(next)} />}
@@ -980,6 +978,7 @@ export function AdaptProductionStage({
           </div>
         )}
 
+        {portraitRisk && !stageError && <Alert variant="neutral" description={autoRisk ? t.editedPortraitAuto : t.editedPortraitFixed} />}
         {stageError && !(pendingCheck && stageError.includes('首帧待确认')) && (
           <Alert variant="error" description={stageError} />
         )}

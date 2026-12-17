@@ -1,3 +1,4 @@
+import { useI18n } from '../../../store/useI18n';
 import React from 'react';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -17,6 +18,7 @@ import { cn } from 'open-design-ui/cn';
 import type {
   EditorFilterPreset,
   EditorSubtitleItem,
+  SubtitleStyleKind,
   EditorTimelineClip,
   EditorTimelineState,
   EditorTrackKind,
@@ -34,7 +36,6 @@ import {
   MIN_CLIP_DURATION_SEC,
   roundSec,
   splitClipAtTime,
-  type SubtitleStyleKind,
 } from './timelineUtils';
 
 export interface EditorInspectorProps {
@@ -42,11 +43,8 @@ export interface EditorInspectorProps {
   selection: EditorSelection;
   playheadSec: number;
   isZh: boolean;
-  subtitleStyles: Record<string, SubtitleStyleKind>;
-  defaultSubtitleStyle: SubtitleStyleKind;
   onChangeTimeline: (next: EditorTimelineState, recordHistory?: boolean) => void;
-  onChangeSubtitleStyle: (subId: string, style: SubtitleStyleKind) => void;
-  onChangeDefaultSubtitleStyle: (style: SubtitleStyleKind) => void;
+  onApplyStyleToAll: (style: SubtitleStyleKind) => void;
   onSelect: (selection: EditorSelection) => void;
 }
 
@@ -93,13 +91,11 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
   selection,
   playheadSec,
   isZh,
-  subtitleStyles,
-  defaultSubtitleStyle,
   onChangeTimeline,
-  onChangeSubtitleStyle,
-  onChangeDefaultSubtitleStyle,
+  onApplyStyleToAll,
   onSelect,
 }) => {
+  const { editorCaptions } = useI18n();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const selectedClip =
     selection?.kind === 'clip'
@@ -174,7 +170,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
 
   // 1. Subtitle Inspector
   if (selectedSubtitle) {
-    const activeStyle = subtitleStyles[selectedSubtitle.id] ?? defaultSubtitleStyle;
+    const activeStyle = selectedSubtitle.style ?? timeline.defaultSubtitleStyle ?? 'classic';
     const dur = Math.max(0.3, roundSec(selectedSubtitle.endSec - selectedSubtitle.startSec));
 
     return (
@@ -223,14 +219,16 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
                   className="otv-editor-toggle"
                   aria-pressed={activeStyle === st.id}
                   onClick={() => {
-                    onChangeSubtitleStyle(selectedSubtitle.id, st.id);
-                    onChangeDefaultSubtitleStyle(st.id);
+                    if (activeStyle !== st.id) updateSubtitle(selectedSubtitle.id, { style: st.id }, true);
                   }}
                 >
                   {isZh ? st.zh : st.en}
                 </Button>
               ))}
             </div>
+            <Button type="button" size="xs" variant="secondary" onClick={() => onApplyStyleToAll(activeStyle)}>
+              {editorCaptions.applyAll}
+            </Button>
           </div>
 
           <details className="otv-ve-disclosure">
@@ -1210,11 +1208,7 @@ export const EditorInspector: React.FC<EditorInspectorProps> = ({
 
           <label
             className="otv-ve-toggle-row"
-            title={
-              isZh
-                ? '合成 MP4 时同步写入字幕流并生成 .srt 字幕文件'
-                : 'Mux subtitle track into MP4 and save sidecar .srt'
-            }
+            title={editorCaptions.burnHint}
           >
             <span className="otv-ve-toggle-label-group">
               <input

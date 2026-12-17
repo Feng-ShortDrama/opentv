@@ -1,3 +1,4 @@
+import type { StitchOptions } from './stitch-options';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
@@ -23,7 +24,6 @@ import type {
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
-  EditorTimelineState,
   ImportedBlockedNode,
   LocalAgentInfo,
   LocalH3DoctorReport,
@@ -315,8 +315,8 @@ export function observeJobs(observer: typeof reportJob) {
   reportJob = observer;
 }
 
-function requestJob<T>(url: string, init?: RequestInit): Promise<T> {
-  return pollJob<T>(request, url, init, reportJob);
+function requestJob<T>(url: string, init?: RequestInit, onSubmitted?: (job: WorkflowJob) => void): Promise<T> {
+  return pollJob<T>(request, url, init, reportJob, undefined, onSubmitted);
 }
 
 function unwrap<T>(data: unknown, key: string): T {
@@ -436,13 +436,14 @@ export const api = {
     projectId: string,
     signal?: AbortSignal,
     options?: ProjectExportOptions,
+    onSubmitted?: (job: WorkflowJob) => void,
   ): Promise<{ downloadUrl: string; filename: string }> {
     const init: RequestInit = { signal, method: 'POST', cache: 'no-store' };
     if (options) {
       init.headers = { 'Content-Type': 'application/json' };
       init.body = JSON.stringify(options);
     }
-    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, init);
+    return requestJob(`/projects/${encodeURIComponent(projectId)}/export`, init, onSubmitted);
   },
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> {
@@ -627,25 +628,17 @@ export const api = {
   async stitchCanvas(
     projectId: string,
     canvasId: string,
-    opts?: {
-      nodeId?: string;
-      clipPaths?: string[];
-      audioPaths?: string[];
-      aspectRatio?: AspectRatio;
-      outputName?: string;
-      subtitles?: Array<{ startSec: number; endSec: number; text: string }>;
-      generateSrt?: boolean;
-      burnSubtitles?: boolean;
-      timeline?: EditorTimelineState;
-      keepClipAudio?: boolean;
-      resolution?: '720p' | '1080p';
-      fps?: number;
-    },
+    opts?: StitchOptions,
+    onSubmitted?: (job: WorkflowJob) => void,
   ): Promise<{ job?: WorkflowJob; asset?: AssetItem; canvas?: CanvasDocument }> {
     return requestJob(`/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/stitch`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
-    });
+    }, onSubmitted);
+  },
+
+  exportJobResult<T>(job: WorkflowJob) {
+    return request<{ result?: T }>(`/jobs/${encodeURIComponent(job.id)}?projectId=${encodeURIComponent(job.projectId)}`, { cache: 'no-store' });
   },
 
   async listJobs(projectId: string): Promise<WorkflowJob[]> {

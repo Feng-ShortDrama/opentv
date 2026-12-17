@@ -25,7 +25,6 @@ export function validPayload(url: unknown, version: string, platform: NodeJS.Pla
   if (typeof url !== 'string' || !url.startsWith(version + '/')) return false;
   const name = url.slice(version.length + 1);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,239}$/.test(name) || name.includes('..')) return false;
-  if (name.startsWith('OpenTV-') && version !== '0.1.0') return false;
   if (platform === 'win32') return name.endsWith('-win-' + arch + '-setup.exe');
   // The same manifest serves both architectures. MacUpdater selects the
   // native ZIP, including when running the x64 build under Rosetta.

@@ -377,6 +377,11 @@ export async function bindNewNodeModel(
     aspectRatio: dataPatch.aspectRatio,
     resolution: dataPatch.resolution,
     durationSec: dataPatch.durationSec,
+    generateAudio: dataPatch.generateAudio,
+    imageInputCount: dataPatch.inputAssets?.filter(asset => asset.kind === 'image').length,
+    hasFirstFrame: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role !== 'reference' && asset.role !== 'end_frame'),
+    hasLastFrame: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'end_frame'),
+    hasReferenceImages: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'reference'),
   });
   if (binding.clearModel) {
     dataPatch.model = undefined;

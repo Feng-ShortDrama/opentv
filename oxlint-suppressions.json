@@ -3171,10 +3171,10 @@
   },
   "web/src/components/drawers/AssetLibraryDrawer.tsx": {
     "od/no-cjk-literal": {
-      "count": 42
+      "count": 41
     },
     "od/no-locale-branch": {
-      "count": 33
+      "count": 32
     },
     "od/no-raw-fetch": {
       "count": 1
@@ -3348,7 +3348,7 @@
   },
   "web/src/components/modals/ExportModal.tsx": {
     "od/no-cjk-literal": {
-      "count": 65
+      "count": 63
     },
     "od/no-raw-storage": {
       "count": 2
@@ -3580,10 +3580,10 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 181
+      "count": 180
     },
     "od/no-locale-branch": {
-      "count": 167
+      "count": 166
     },
     "od/no-swallowed-catch": {
       "count": 1

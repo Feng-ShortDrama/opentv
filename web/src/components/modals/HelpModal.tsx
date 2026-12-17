@@ -1,6 +1,7 @@
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import { IconButton } from 'open-design-ui/icon-button';
+import { CommunityChat } from '../common/CommunityChat';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 
@@ -51,6 +52,9 @@ export function HelpModal() {
                 : 'Use the built-in Agent or local CLIs with @mentions and built-in MCP tools.'}
             </span>
           </div>
+        </div>
+        <div className="otv-modal-footer">
+          <CommunityChat />
         </div>
       </div>
     </div>
