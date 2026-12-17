@@ -578,3 +578,24 @@ test('locked tarballs must match signed registry metadata on every platform', as
   assert.ok(audit.steps.some((step: { run?: string }) =>
     step.run === 'node --experimental-strip-types scripts/ci/verify-lockfile-signatures.ts "$PROJECT/package-lock.json"'));
 });
+
+test('SBOM follows peer edges, scopes native packages to the target platform and keeps legacy licenses', async () => {
+  const { desktopSbom } = await import('../scripts/release/sbom.ts');
+  const sources = Array.from(read('desktop/scripts/media.sh').matchAll(/^fetch (\S+) ([\da-f]{64}) /gm),
+    ([, file, digest]) => `${digest}  ${file}  https://example.invalid/${file}`).join('\n');
+  type Component = { name: string; scope: string; 'bom-ref': string; licenses?: unknown[] };
+  const bom = (platform: string) => desktopSbom('.', sources, platform);
+  const find = (b: ReturnType<typeof bom>, name: string) => (b.components as Component[]).find(c => c.name === name)!;
+  const mac = bom('darwin-arm64');
+  const graph = new Map((mac.dependencies as { ref: string; dependsOn: string[] }[]).map(d => [d.ref, d.dependsOn]));
+  for (const [from, to] of [['@openfeature/web-sdk', '@openfeature/core'], ['@lexical/yjs', 'yjs']]) {
+    assert.ok(graph.get(find(mac, from)['bom-ref'])?.includes(find(mac, to)['bom-ref']), `${from} -> ${to}`);
+  }
+  const vela = (b: ReturnType<typeof bom>, target: string) => find(b, '@powerformer/vela-cli-' + target).scope;
+  assert.equal(vela(mac, 'darwin-arm64'), 'required');
+  for (const other of ['darwin-x64', 'linux-x64', 'linux-arm64', 'win32-x64']) assert.equal(vela(mac, other), 'excluded', other);
+  const windows = bom('win32-x64');
+  assert.equal(vela(windows, 'win32-x64'), 'required');
+  assert.equal(vela(windows, 'darwin-arm64'), 'excluded');
+  for (const name of ['busboy', 'streamsearch']) assert.deepEqual(find(mac, name).licenses, [{ expression: 'MIT' }], name);
+});

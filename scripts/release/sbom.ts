@@ -10,6 +10,9 @@ interface LockedPackage {
   dev?: boolean;
   devOptional?: boolean;
   dependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  os?: string[];
+  cpu?: string[];
   optionalDependencies?: Record<string, string>;
 }
 
@@ -48,6 +51,29 @@ function resolveLocked(packages: Record<string, LockedPackage>, from: string, na
   }
 }
 
+// npm os/cpu lists: entries are allowed values, or "!value" exclusions.
+function supports(list: string[] | undefined, value: string) {
+  if (!list?.length) return true;
+  if (list.includes('!' + value)) return false;
+  const allowed = list.filter(entry => !entry.startsWith('!'));
+  return !allowed.length || allowed.includes(value);
+}
+
+// Lockfiles omit legacy `licenses` arrays. The installed manifest matches the locked integrity.
+function installedLicense(dir: string) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+      license?: unknown; licenses?: { type?: unknown }[];
+    };
+    if (typeof manifest.license === 'string') return manifest.license;
+    const types = (manifest.licenses ?? []).map(entry => entry?.type).filter(type => typeof type === 'string');
+    return types.length ? types.join(' OR ') : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
 const MEDIA_LICENSES: Record<string, string> = { ffmpeg: 'LGPL-2.1-or-later', openh264: 'BSD-2-Clause', zlib: 'Zlib' };
 // electron-builder embeds the Electron runtime from devDependencies.
 const SHIPPED_DEV_PACKAGES = new Set(['electron']);
@@ -69,12 +95,14 @@ export function desktopSbom(root: string, sources: string, platform: string) {
     const name = pkg.name ?? path.split('node_modules/').at(-1)!;
     return { name, purl: 'pkg:npm/' + name.replace(/^@/, '%40') + '@' + encodeURIComponent(pkg.version) };
   };
-  for (const { packages } of [lock(join(root, 'package-lock.json')), desktop]) {
+  const [targetOs, targetCpu] = platform.split('-');
+  for (const [prefix, { packages }] of [['', lock(join(root, 'package-lock.json'))], ['desktop', desktop]] as const) {
     for (const [path, pkg] of Object.entries(packages)) {
       const ref = path ? purlOf(path, pkg).purl : app;
       const edges = graph.get(ref) ?? new Set<string>();
       graph.set(ref, edges);
-      for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...(path ? {} : (pkg as { devDependencies?: object }).devDependencies) })) {
+      // Peers are edges too when the lockfile installed them.
+      for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies, ...(path ? {} : (pkg as { devDependencies?: object }).devDependencies) })) {
         const target = resolveLocked(packages, path, dep);
         if (target) edges.add(purlOf(target, packages[target]).purl);
       }
@@ -84,11 +112,15 @@ export function desktopSbom(root: string, sources: string, platform: string) {
       if (previous?.integrity && pkg.integrity && previous.integrity !== pkg.integrity) {
         throw new Error('Conflicting integrity for ' + purl);
       }
-      let scope: Scope = pkg.dev && !SHIPPED_DEV_PACKAGES.has(name) ? 'excluded' : pkg.devOptional ? 'optional' : 'required';
+      // Packages for other operating systems or CPUs stay in the inventory but are never installed.
+      const installable = supports(pkg.os, targetOs) && supports(pkg.cpu, targetCpu);
+      let scope: Scope = !installable || (pkg.dev && !SHIPPED_DEV_PACKAGES.has(name)) ? 'excluded'
+        : pkg.devOptional ? 'optional' : 'required';
       // The same package in both lockfiles keeps its widest scope.
       if (previous && rank[previous.scope] > rank[scope]) scope = previous.scope;
-      if (!previous || pkg.integrity) npm.set(purl, { ...pkg, name, scope });
-      else previous.scope = scope;
+      const license = pkg.license ?? previous?.license ?? installedLicense(join(root, prefix, path));
+      if (!previous || pkg.integrity) npm.set(purl, { ...pkg, name, scope, license });
+      else Object.assign(previous, { scope, license });
     }
   }
   const components = [...npm].map(([purl, { name, version, integrity, license, scope }]) => ({
