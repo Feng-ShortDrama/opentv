@@ -2525,6 +2525,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       style={promptExpanded ? undefined : anchorStyle}
       onClick={(e) => e.stopPropagation()}
     >
+      {embedded && <LazyStyle id="dock-semantics" css={dockSemanticsCss} />}
       <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock')} data-catalog-state={nodeModelCheck.catalogState}>
         <input
           ref={uploadRef}
