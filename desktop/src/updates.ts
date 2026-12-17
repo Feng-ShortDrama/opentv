@@ -1,9 +1,12 @@
 import type { UpdateStatus } from '../../shared/update-status.ts';
 import type { MacLocation } from './macInstall.ts';
-import type { AppUpdater, Logger } from 'electron-updater';
+import type { Logger } from 'electron-updater';
 import type { UpdateChannel } from './updatePolicy.ts';
 
-import { classifyTrackingError } from '../../shared/tracking-config.ts';
+import { updateErrorCategory, type Updater, type QuitGuard, type InstallPreparation } from './shutdown.ts';
+export { createShutdown, failure, updateErrorCategory, type Updater, type QuitGuard, type InstallPreparation } from './shutdown.ts';
+import type { RuntimeConfig } from '../../shared/runtime-config.ts';
+import { requiresUpdate } from './updateFeed.ts';
 import type { UpdateEvent, UpdateTrigger } from './updateTracking.ts';
 import { notificationErrorCategory } from './notificationErrors.ts';
 
@@ -11,140 +14,8 @@ export { notificationErrorCategory };
 
 type Report = (event: UpdateEvent) => void;
 
-export function updateErrorCategory(error: unknown): Extract<UpdateStatus, { failure: string }>['failure'] {
-  const { code, message, statusCode } = (error ?? {}) as NodeJS.ErrnoException & { statusCode?: number };
-  const detail = `${code ?? ''} ${typeof error === 'string' ? error : message ?? ''}`;
-  if (/checksum|sha(?:2|256|512).*mismatch|digest mismatch/i.test(detail)) return 'checksum';
-  if (/signature|code ?sign|not signed|unsigned|signed incorrectly/i.test(detail)) return 'signature';
-  if (/\b(ENOSPC|EDQUOT|EACCES|EPERM|EROFS|EIO)\b|no space|disk full|out of space/i.test(detail)) return 'disk';
-  if (statusCode || /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENET|EHOST|ERR_(?:PROXY|INTERNET|TUNNEL|CONNECTION|NETWORK|NAME_NOT_RESOLVED)|net::ERR_|offline|http error|socket hang up/i.test(detail)) return 'network';
-  return ['network', 'timeout'].includes(classifyTrackingError(error)) ? 'network' : 'other';
-}
-
-export function failure(error?: unknown) {
-  return { outcome: 'failure', error_category: updateErrorCategory(error) } as const;
-}
-
-export type Updater = Pick<AppUpdater, 'logger' | 'allowDowngrade' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
-  'allowPrerelease' | 'isUpdateSupported' | 'setFeedURL' | 'once' | 'on' | 'checkForUpdates' | 'quitAndInstall'>;
-
-interface InstallTracking {
-  beforeRestart?: (version: string) => void;
-  report: (event: UpdateEvent, afterStop?: boolean) => void;
-  flush: () => Promise<unknown> | undefined;
-  staged: () => { updater: Updater; target: string } | undefined;
-}
-
-export type QuitGuard = () => Promise<boolean>;
-
-export type InstallPreparation =
-  | { status: 'ready' | 'withdrawn' | 'move' | 'cancelled' }
-  | { status: 'offline' | 'failed'; error: unknown };
-
-export function createShutdown(
-  stop: () => Promise<void>, quit: (automatic?: ReturnType<InstallTracking['staged']> | null) => void, showInstallError: (reason?: InstallPreparation['status']) => void, tracking?: InstallTracking,
-  prepareInstall?: (mode: 'quit' | 'restart', beforeNative?: QuitGuard) => Promise<InstallPreparation>,
-) {
-  let quitRequested = false;
-  let state: 'running' | 'stopping' | 'stopped' = 'running';
-
-  async function shutdown(restart?: Updater, version?: string, canQuit?: QuitGuard) {
-    if (state !== 'running') return;
-    state = 'stopping';
-    quitRequested = false;
-    const mode = restart ? 'restart' : 'quit';
-    let failed = false;
-    let prepared = !prepareInstall;
-    let committed = false;
-    async function drainAndStop() {
-      if (tracking) await tracking.flush();
-      await stop();
-    }
-    const fail = (error: unknown) => {
-      if (failed) return;
-      failed = true;
-      state = 'stopped';
-      if (restart) {
-        // NSIS also listens for normal quit. A failed restart must not install.
-        restart.autoInstallOnAppQuit = false;
-        if (version) tracking?.report({ type: 'install_finished', target: version, mode, ...failure(error) });
-        showInstallError();
-        if (committed) return quit(null);
-      }
-      quit();
-    };
-    try {
-      if (prepareInstall) {
-        const target = version ?? tracking?.staged()?.target;
-        // Squirrel cannot undo a native handoff. For automatic Mac quits,
-        // check for new work after the feed refresh and stop the service
-        // before native verification can stage a ZIP.
-        const result = await prepareInstall(mode, canQuit && (async () => {
-          if (!await canQuit()) return false;
-          committed = true; // Stopping aborts supervision even if cleanup rejects.
-          await drainAndStop();
-          return true;
-        }));
-        prepared = result.status === 'ready';
-        if (!prepared) {
-          if (target && 'error' in result && (restart || result.status !== 'offline')) {
-            tracking?.report({ type: 'install_finished', target, mode, ...failure(result.error) });
-          }
-          if (restart) {
-            restart.autoInstallOnAppQuit = false;
-            state = 'running';
-            showInstallError(result.status);
-            return;
-          }
-        }
-        if (canQuit && !committed && !quitRequested) {
-          state = 'running';
-          return result.status;
-        }
-      }
-      if (!committed) await drainAndStop();
-      // A download can finish during shutdown. Use the pinned version, never
-      // the metadata from a later scheduled check.
-      const staged = restart || !prepared ? undefined : tracking?.staged();
-      const target = version ?? staged?.target;
-      if (target) tracking?.report({ type: 'install_started', target, mode }, true);
-
-      // Allow the final before-quit from Electron or Squirrel through.
-      state = 'stopped';
-      if (!restart) {
-        if (staged) {
-          // The native quit hook runs too late to await a network flush.
-          staged.updater.once('error', error => tracking?.report({
-            type: 'install_finished', target: staged.target, mode: 'quit', ...failure(error),
-          }));
-        }
-        if (committed) return quit(staged ?? null);
-        return quit();
-      }
-
-      // Squirrel can report an error after quitAndInstall returns.
-      committed = true;
-      restart.on('error', fail);
-      // NSIS needs silent mode plus explicit relaunch. Squirrel ignores both arguments.
-      if (version) tracking?.beforeRestart?.(version);
-      restart.quitAndInstall(true, true);
-    } catch (error) {
-      fail(error);
-    }
-  }
-
-  return {
-    get active() { return state !== 'running'; },
-    quit: (canQuit?: QuitGuard) => shutdown(undefined, undefined, canQuit),
-    beforeQuit(event: { preventDefault(): void }) {
-      if (state === 'stopped') return;
-      event.preventDefault();
-      if (state === 'stopping') quitRequested = true;
-      void shutdown();
-    },
-    async restartAndInstall(updater: Updater, version: string) { await shutdown(updater, version); },
-  };
-}
+export type Reminder = { minimum: string; offer?: 'download' | 'manual' | 'restart' };
+type Policy = Pick<RuntimeConfig, 'minAppVersion' | 'recommendedMinVersion' | 'killSwitches'>;
 
 export type UpdateNotice = 'move' | 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
 
@@ -158,7 +29,7 @@ export interface UpdateOptions {
   invalidated?: () => void;
   // The staged version or the minimum-version requirement changed.
   changed?: () => void;
-  required?: (version: string, ready: boolean, url: string, move?: boolean) => Promise<'retry' | 'wait' | 'quit' | 'restart' | undefined>;
+  required?: (version: string, ready: boolean, url: string, options?: { move?: boolean; reminder?: Reminder }) => Promise<'retry' | 'wait' | 'quit' | 'restart' | 'later' | undefined>;
   userData: string;
   report?: Report;
   promptRelease: (version: string, shown: () => void) => Promise<'open' | 'skip' | 'later' | undefined>;
@@ -189,16 +60,42 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
   let cleaning: Promise<void> | undefined;
   let manual = false;
   let stopped = false;
+  let started = false;
+  let policyCheck = false;
+  let minimum: string | undefined;
+  let recommended: string | undefined;
+  let background = true;
+
+  function resumePolicyCheck() {
+    if (!started || !policyCheck || stopped || pending || engine?.closing) return;
+    policyCheck = false;
+    if (minimum || recommended) void check('scheduled');
+  }
+
+  function applyRuntimeConfig(config: Policy) {
+    if (!enabled) return;
+    const needed = (value?: string) => value && requiresUpdate(options.currentVersion ?? '', value, value) ? value : undefined;
+    const next = needed(config.minAppVersion);
+    const suggestion = needed(config.recommendedMinVersion);
+    if (started && ((next && next !== minimum) || (suggestion && suggestion !== recommended))) policyCheck = true;
+    minimum = next;
+    recommended = suggestion;
+    background = config.killSwitches?.autoUpdateDownload !== false;
+    engine?.applyPolicy(minimum, background);
+    if (!minimum && !engine?.mandatory) clearTimeout(retry);
+    resumePolicyCheck();
+  }
 
   async function run(source: UpdateTrigger) {
     if (!enabled) return 'development' as const;
     const [module] = await Promise.all([engine ? undefined : loadEngine(), options.initialize?.()]);
     if (stopped) return;
     if (module) {
-      engine = module.createUpdateEngine(options, () => manual, delay => {
-        retry = setTimeout(() => { void check('scheduled'); }, delay);
+      engine = module.createUpdateEngine(options, () => manual, (delay, trigger) => {
+        retry = setTimeout(() => { void check(trigger); }, delay);
         retry.unref();
-      });
+      }, () => { policyCheck = false; });
+      engine.applyPolicy(minimum, background);
     }
     return engine!.run(source);
   }
@@ -231,7 +128,7 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
       .then(async result => {
         // One metadata-only check can invalidate an older download. The
         // second check runs without a staged package and can fetch the new one.
-        if (result === 'refresh') result = await run(source);
+        if (result === 'refresh') result = await run(manual ? 'manual' : source);
         return result === 'refresh' ? 'failed' as const : result;
       })
       .catch(error => {
@@ -246,12 +143,14 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
       .finally(() => {
         pending = undefined;
         manual = false;
+        resumePolicyCheck();
       });
     return pending;
   }
 
   function start(monitor: Pick<typeof import('electron').powerMonitor, 'on' | 'removeListener'>) {
     if (!enabled) return () => {};
+    started = true;
     startup = setTimeout(() => { void check('startup').catch(() => {}); }, 12_000);
     const recheck = () => { void check('scheduled').catch(() => {}); };
     const schedule = (): ReturnType<typeof setTimeout> => setTimeout(() => {
@@ -267,6 +166,7 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
     monitor.on('resume', resume);
     return () => {
       clearTimeout(startup);
+      started = false;
       clearTimeout(interval);
       clearTimeout(retry);
       clearTimeout(wake);
@@ -275,9 +175,10 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
   }
 
   return {
-    check, start, canCleanCache, reserveCache,
+    check, start, canCleanCache, reserveCache, applyRuntimeConfig,
+    get minimum() { return minimum; },
     prepareInstall(mode: 'quit' | 'restart' = 'restart', beforeNative?: QuitGuard): Promise<InstallPreparation> {
-      if (engine) return engine.prepareInstall(mode, beforeNative);
+      if (engine) return engine.prepareInstall(mode, beforeNative).finally(resumePolicyCheck);
       if (mode === 'quit') stopped = true;
       return Promise.resolve({ status: 'withdrawn' });
     },

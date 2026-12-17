@@ -11,6 +11,7 @@ import { installTests } from './update-install.test.mjs';
 import './permissionGuide.test.mjs';
 import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
 import { testShutdownHealth } from './shutdown-health.mjs';
+import { testDesktopPolicy } from './runtime-updates.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -746,6 +747,7 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
   registerIpcContracts(desktopFixture);
+  testDesktopPolicy(desktopFixture);
   async function desktopFixture(t, platform, zh, notification, env = {}, locale = 'system', startup = {}) {
     const { readiness = [], responses = [], channel = 'stable', testApi = false } = startup;
     const handlers = new Map();
@@ -756,20 +758,18 @@ describe('desktop update entry points', () => {
     const splashes = [];
     const electronReady = Promise.withResolvers();
     let starts = 0;
-    const navigations = [];
-    const pages = [];
+    const navigations = [], pages = [];
     const errors = [];
     let window;
     let updates;
     let menuCount = 0;
     let activate;
     let toast;
-    let sidecarDir;
-    let sidecarDiagnostics;
+    let sidecarDir, sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
     const defaultSession = { fetch: startup.sessionFetch, webRequest: { onBeforeSendHeaders() {} },
       async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
-      setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
+      setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler(fn) { this.check = fn; },
     };
     const sender = Object.assign(new EventEmitter(), {
       session: defaultSession,
@@ -963,7 +963,7 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       get './storage.ts'() { return startup.loadStorage?.(); },
-      electron, ...startup.mocks,
+      electron, './permissionGuide.ts': startup.guide, ...startup.mocks,
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
@@ -984,7 +984,7 @@ describe('desktop update entry points', () => {
         : channel === 'test' ? await import('../src/updateTracking.ts')
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
-        origin = 'http://localhost';
+        origin = 'http://localhost'; runtimeConfig = startup.runtimeConfig;
         constructor(options) {
           ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics } = options);
           this.resolveProxy = url => options.proxyOptions.ready.then(() => options.resolveProxy(url));
@@ -1014,7 +1014,7 @@ describe('desktop update entry points', () => {
         createDesktopUpdates: options => {
           startup.onUpdateOptions?.(options);
           return updates = createDesktopUpdates({
-            ...options, macLocation: async () => startup.location ?? 'applications', platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
+            ...options, macLocation: async () => startup.location ?? 'applications', platform, env: startup.updateEnv ?? { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
           });
         },
       },
@@ -1026,7 +1026,7 @@ describe('desktop update entry points', () => {
     const rethrows = [];
     if (startup.dom) mocks['node:os'] = { ...os, homedir: () => home, tmpdir: () => home };
     if (startup.dom) mocks['./cursorOverlay.ts'] = { updateSystemCursorOverlay(payload) { assert.equal(payload.action, 'hide'); } };
-    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'nativeWindow', 'diagnostic-export', 'updateDialogs', 'main']) {
+    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'nativeWindow', 'diagnostic-export', 'updatePrompts', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
@@ -1046,7 +1046,7 @@ describe('desktop update entry points', () => {
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
         // Expose a spyable copy of the lazy guide's read-only ESM exports.
-        mocks['./' + entry + '.ts'] = entry === 'permissionGuide' ? { ...module.exports } : module.exports;
+        mocks['./' + entry + '.ts'] ??= entry === 'permissionGuide' ? { ...module.exports } : module.exports;
       } catch (error) {
         if (error !== exited) throw error;
         await new Promise(resolve => setImmediate(resolve));
@@ -1073,7 +1073,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(names, platform === 'win32' ? [BRAND.displayName] : [profileName, BRAND.displayName]);
     return {
       launches, splashes, proxyCalls, get starts() { return starts; },
-      handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      handlers, event, bridge, dialogs, result, updater, get updates() { return updates; }, actions, sidecarDir,
       permissionGuide: mocks['./permissionGuide.ts'],
       home, electron, pages, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
       app: electron.app, get window() { return window; }, navigations, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
@@ -1430,10 +1430,10 @@ describe('desktop update entry points', () => {
       const imports = [];
       const f = await desktopFixture(t, 'darwin', false, 'silent', {}, locale,
         { readiness: ['unavailable'], responses: ['escape', 'escape'], channel: 'test', onImport: id => imports.push(id) });
-      assert.ok(!imports.includes('./updateDialogs.ts'));
+      assert.ok(!imports.includes('./updatePrompts.ts'));
       f.result.resolve(requiredOffer);
       await f.updates.check('startup');
-      assert.equal(imports.filter(id => id === './updateDialogs.ts').length, 1);
+      assert.equal(imports.filter(id => id === './updatePrompts.ts').length, 1);
       assert.equal(f.dialogs[0].buttons[0], label);
     }
   });

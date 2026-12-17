@@ -3,7 +3,7 @@ import templates from './install-messages.json' with { type: 'json' };
 import type { MacLocation } from './macInstall.ts';
 import type { UpdateTrigger } from './updateTracking.ts';
 import { manualInstaller, requiresUpdate } from './updateFeed.ts';
-import { failure, updateErrorCategory, type InstallPreparation, type QuitGuard, type UpdateNotice, type UpdateOptions, type Updater } from './updates.ts';
+import { failure, updateErrorCategory, type InstallPreparation, type QuitGuard, type UpdateNotice, type UpdateOptions, type Reminder, type Updater } from './updates.ts';
 
 const installMessages = Object.fromEntries(Object.entries(templates).map(([locale, { title, detail }]) => [
   locale, { title: title.replace('{app}', BRAND.displayName), detail: detail.replace('{app}', BRAND.displayName) },
@@ -19,7 +19,7 @@ export function createUpdateEngine({
   showReady, nativeMacUpdater, report, logger, macLocation, status,
   platform = process.platform, arch = process.arch, env = process.env, signed = async () => (await import('./macInstall.ts')).hasDeveloperId(),
   load = async () => (await import('./updateDownloads.ts')).loadUpdater(platform, env, channel),
-}: UpdateOptions, manual: () => boolean, retry: (delay: number) => void) {
+}: UpdateOptions, manual: () => boolean, retry: (delay: number, trigger: UpdateTrigger) => void, policyPrompt: () => void) {
   let developerId: Promise<boolean> | undefined;
   let updater: Updater | undefined;
   let downloaded: string | undefined;
@@ -29,10 +29,42 @@ export function createUpdateEngine({
   let transferred: number | undefined;
   let total: number | undefined;
   let closing = false;
-  let mandatoryTarget: string | undefined;
-  let prompts: ReturnType<typeof import('./updatePrompts.ts').createUpdatePrompts> | undefined;
+  let nativeHandoff = false;
+  let reminded: string | undefined;
+  let promptTarget: string | undefined;
+  let feedTarget: string | undefined;
+  let minimum: string | undefined;
+  let background = true;
+  let recheckTransfer: (() => void) | undefined;
+  let backgroundCheck = false;
+  let prompts: ReturnType<typeof import('./updateOffers.ts').createUpdatePrompts> | undefined;
   const enabled = packaged && channel !== 'none';
   const installer = manualInstaller(channel, platform, arch);
+
+  function belowMinimum(version: string) {
+    return minimum && !requiresUpdate(currentVersion, version, minimum);
+  }
+
+  function updateRequirement(nextFeed: string | undefined) {
+    const target = minimum && (!nextFeed || belowMinimum(nextFeed)) ? minimum : nextFeed;
+    if (promptTarget !== target || feedTarget !== nextFeed) {
+      feedTarget = nextFeed;
+      promptTarget = target;
+      changed?.();
+    }
+  }
+
+  function applyPolicy(next: string | undefined, allowBackground: boolean) {
+    if (next !== minimum) reminded = undefined;
+    minimum = next;
+    background = allowBackground;
+    if (!background && backgroundCheck && updater) {
+      updater.autoDownload = updater.autoInstallOnAppQuit = false;
+    }
+    recheckTransfer?.();
+    if (!nativeHandoff && downloaded && belowMinimum(downloaded)) invalidate();
+    updateRequirement(feedTarget);
+  }
 
   function payloadIdentity(info: { files?: { url: string; sha512: string }[] }) {
     return JSON.stringify(info.files?.map(file => [file.url, file.sha512]));
@@ -105,6 +137,8 @@ export function createUpdateEngine({
           cancelled = true;
           return { status: 'cancelled' };
         }
+        if (!downloaded || belowMinimum(downloaded)) return { status: 'withdrawn' };
+        nativeHandoff = true;
         if (!await verifyMacUpdate(nativeMacUpdater)) {
           reason = 'withdrawn';
           return { status: 'withdrawn' };
@@ -120,6 +154,7 @@ export function createUpdateEngine({
     } finally {
       clearTimeout(timer);
       if (!armed) {
+        nativeHandoff = false;
         if (mode === 'restart' || beforeNative) closing = false;
         if (reason && !(mode === 'restart' && reason === 'offline')) report?.({ type: 'install_skipped', target: downloaded, reason, ...(reason === 'location' && { install_location: location }) });
         if (downloaded && !offline && !cancelled) invalidate();
@@ -135,15 +170,26 @@ export function createUpdateEngine({
     if (updater) updater.autoInstallOnAppQuit = false;
   }
 
-  async function enforce(target: string, move = false) {
+  async function enforce(target: string, move = false, offer?: Reminder['offer']) {
     if (!required || closing) return;
-    const choice = move ? await required(target, false, installer, true) : await required(target, downloaded === target, installer);
-    if (choice === 'quit' || !choice || closing) return;
+    policyPrompt();
+    const reminder = !feedTarget && minimum ? { minimum, offer } : undefined;
+    if (reminder && !manual() && reminded === reminder.minimum) return;
+    if (downloaded && !belowMinimum(downloaded) && (!reminder || offer === 'restart')) target = downloaded;
+    const ready = !move && (reminder ? offer === 'restart' : downloaded === target);
+    const choice = reminder || move
+      ? await required(target, ready, installer, { reminder, move })
+      : await required(target, ready, installer);
+    if (reminder && minimum !== reminder.minimum) return;
+    if (choice === 'later') {
+      reminded = minimum;
+      return;
+    }
+    if (choice === 'quit' || !choice || closing || !promptTarget) return;
     if (choice === 'restart' && updater && downloaded === target) await restartAndInstall(updater, target);
-    // End this check before retrying. A cancelled canvas save or an aborted
-    // install must leave the updater usable and the requirement in force.
-    if (!closing && mandatoryTarget) {
-      retry(choice === 'retry' ? 1000 : 30_000);
+    if (!closing && promptTarget && (!reminder || choice === 'retry')) {
+      if (choice === 'retry') retry(1000, 'manual');
+      else retry(30_000, 'scheduled');
     }
   }
 
@@ -151,13 +197,15 @@ export function createUpdateEngine({
     if (!enabled) return 'development';
     const portable = platform === 'win32' && Boolean(env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR);
     const canInstall = (platform === 'darwin' && await (developerId ??= signed())) || (platform === 'win32' && !portable);
-    if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return 'unsupported';
+    if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return promptTarget ? enforce(promptTarget) : 'unsupported';
 
     const location = platform === 'darwin' ? await macLocation?.() : undefined;
     // An unsupported location blocks the payload, never the minimum-version policy.
     const blocked = location && location !== 'applications';
     if (blocked && downloaded) invalidate();
-    const check = { trigger, ...(location && { install_location: location }), metadata_only: !canInstall || Boolean(blocked || downloaded) };
+    backgroundCheck = trigger !== 'manual';
+    const paused = () => backgroundCheck && !background;
+    const check = { trigger, ...(location && { install_location: location }), metadata_only: !canInstall || Boolean(blocked || downloaded || paused()) };
     report?.({ type: 'check_started', ...check });
     let result;
     try {
@@ -188,6 +236,7 @@ export function createUpdateEngine({
         }
       }
       if (closing) return;
+      if (paused()) check.metadata_only = true;
       // NSIS registers its exit hook during download. Mac remains unarmed.
       updater.autoInstallOnAppQuit = !check.metadata_only && platform === 'win32';
       transferred = total = undefined;
@@ -200,7 +249,7 @@ export function createUpdateEngine({
       if (updater && !downloaded) updater.autoInstallOnAppQuit = false;
       if (!downloaded || manual()) status?.({ failure: updateErrorCategory(error) });
       report?.({ type: 'check_finished', ...check, ...failure(error) });
-      if (mandatoryTarget) return enforce(mandatoryTarget, blocked);
+      if (promptTarget) return enforce(promptTarget, blocked);
       return 'failed';
     }
     const version = displayVersion(result?.updateInfo?.version);
@@ -219,30 +268,42 @@ export function createUpdateEngine({
     }
     if (result && version) {
       const floor = (result.updateInfo as { minVersion?: unknown }).minVersion;
-      const previous = mandatoryTarget;
-      mandatoryTarget = requiresUpdate(currentVersion, version, floor)
-        ? (result.isUpdateAvailable ? version : String(floor)) : undefined;
-      if (previous !== mandatoryTarget) changed?.();
+      updateRequirement(requiresUpdate(currentVersion, version, floor)
+        ? (result.isUpdateAvailable ? version : String(floor)) : undefined);
     }
     if (blocked) {
       if (result?.isUpdateAvailable && version) {
         report?.({ type: 'install_skipped', target: version, reason: 'location', install_location: location });
       }
-      if (mandatoryTarget) return enforce(mandatoryTarget, true);
+      if (promptTarget) return enforce(promptTarget, true);
       if (!result || (result.isUpdateAvailable && !version)) return 'failed';
       return result.isUpdateAvailable ? 'move' : 'current';
     }
-    if (downloaded) return mandatoryTarget ? enforce(mandatoryTarget) : manual() ? prompts!.offerRestart(updater, downloaded) : undefined;
-    if (mandatoryTarget && !result?.isUpdateAvailable) return enforce(mandatoryTarget);
+    if (downloaded) return promptTarget ? enforce(promptTarget, false, result?.isUpdateAvailable ? 'restart' : undefined) : manual() ? prompts!.offerRestart(updater, downloaded) : undefined;
+    if (promptTarget && !result?.isUpdateAvailable) return enforce(promptTarget);
     if (!result) return 'failed';
     if (!result.isUpdateAvailable) return 'current';
+    if (canInstall && check.metadata_only) {
+      const available = version && !belowMinimum(version);
+      if (manual() && backgroundCheck && available) return 'refresh';
+      return promptTarget ? enforce(promptTarget, false, available ? 'download' : undefined) : undefined;
+    }
     if (canInstall) {
       const start = performance.now();
       const metrics = () => ({
         type: 'download_finished', target: version, duration_ms: Math.round(performance.now() - start), differential,
         transferred_bytes: transferred, total_bytes: total,
       } as const);
+      let cancelled = false;
+      const token = result.cancellationToken;
       try {
+        recheckTransfer = () => {
+          if (cancelled || (!paused() && (!version || !belowMinimum(version)))) return;
+          cancelled = true;
+          updater!.autoInstallOnAppQuit = false;
+          token?.cancel();
+        };
+        recheckTransfer();
         report?.({ type: 'download_started', target: version });
         if (!result.downloadPromise) throw new Error('Missing download');
         status?.({ percent: 0 });
@@ -250,6 +311,11 @@ export function createUpdateEngine({
         status?.(null);
         report?.({ ...metrics(), outcome: 'success' });
         if (closing) return;
+        if (cancelled || !version || belowMinimum(version)) {
+          updater.autoInstallOnAppQuit = false;
+          if (cancelled && manual() && backgroundCheck && version && !belowMinimum(version)) return 'refresh';
+          return promptTarget ? enforce(promptTarget) : undefined;
+        }
         downloaded = version;
         payloads = payloadIdentity(result.updateInfo);
         changed?.();
@@ -257,10 +323,14 @@ export function createUpdateEngine({
         updater.autoInstallOnAppQuit = false;
         status?.({ failure: updateErrorCategory(error) });
         report?.({ ...metrics(), ...failure(error) });
-        return mandatoryTarget ? enforce(mandatoryTarget) : 'download';
+        if (cancelled && manual() && backgroundCheck && version && !belowMinimum(version)) return 'refresh';
+        return promptTarget ? enforce(promptTarget) : 'download';
+      } finally {
+        recheckTransfer = undefined;
       }
     }
-    if (mandatoryTarget) return enforce(mandatoryTarget);
+    if (promptTarget) return enforce(promptTarget, false,
+      downloaded ? 'restart' : version && !belowMinimum(version) ? 'manual' : undefined);
     if (!version) return 'failed';
     if (canInstall) {
       if (manual()) return prompts!.offerRestart(updater, version);
@@ -270,10 +340,16 @@ export function createUpdateEngine({
     return prompts!.offerRelease(version);
   }
 
+  async function check(trigger: UpdateTrigger) {
+    try { return await run(trigger); } finally { backgroundCheck = false; }
+  }
+
   return {
-    run, prepareInstall, prepareRelaunch, installMessages,
-    get cacheBusy() { return Boolean(downloaded || mandatoryTarget || closing); },
-    get mandatory() { return Boolean(mandatoryTarget); },
+    run: check, prepareInstall, prepareRelaunch, installMessages,
+    get cacheBusy() { return Boolean(downloaded || promptTarget || closing); },
+    get mandatory() { return Boolean(feedTarget); },
+    get closing() { return closing; },
+    applyPolicy,
     get staged() {
       return downloaded && updater ? { target: downloaded, updater } : undefined;
     },

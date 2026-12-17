@@ -18,6 +18,7 @@ import {
   type FreefallModelOption,
   type GuideAnnotation,
 } from './freefallClient';
+import { useVoiceMedia } from './useVoiceMedia';
 import { FreefallOverlay } from './FreefallOverlay';
 import { createDelegateQueue, resampleToInt16, startAmphionLiveSession, type AmphionLiveHandle, type DelegateQueue } from './amphionLiveClient';
 import { captureDesktopWindowDataUrl, OpenSkydiveCursorSvg, sendDesktopCursorOverlay } from './OpenSkydiveCursorSvg';
@@ -184,6 +185,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const amphionRef = useRef<AmphionLiveHandle | null>(null);
   const delegateQueueRef = useRef<DelegateQueue | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const { capture, stopScreen, screenStreamRef, screenVideoRef, stopAudio } = useVoiceMedia();
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const micDesiredRef = useRef(false);
   const chunksRef = useRef<Float32Array[]>([]);
@@ -226,8 +228,6 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const yieldedRef = useRef(false);
   const freefallAbortRef = useRef<AbortController | null>(null);
   const guideClearTimerRef = useRef<number | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastClickedElRef = useRef<HTMLElement | null>(null);
   const incompleteClauseRef = useRef(false);
   const executedClauseCountRef = useRef(0);
@@ -924,18 +924,15 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       return true;
     }
     try {
-      const displayOpts = {
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 5 } },
-        audio: false,
-        preferCurrentTab: true,
-      } as DisplayMediaStreamOptions;
-      const stream = await navigator.mediaDevices.getDisplayMedia(displayOpts);
+      const stream = await capture(true);
+      if (!stream) return false;
       const video = document.createElement('video');
       video.srcObject = stream;
       video.muted = true;
       video.playsInline = true;
       await video.play();
       await waitUntil(() => video.videoWidth > 0 && video.videoHeight > 0, 1500, 30);
+      if (screenStreamRef.current !== stream) return false;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         screenStreamRef.current = null;
         screenVideoRef.current = null;
@@ -943,18 +940,18 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         setControlMode('bridge');
         setEouStatus(skT.screenShareEnded);
       });
-      screenStreamRef.current = stream;
       screenVideoRef.current = video;
       setScreenReady(true);
       return true;
     } catch {
+      stopScreen();
       setScreenReady(false);
       setControlMode('bridge');
       setEouStatus(skT.screenShareDenied);
       useAppStore.getState().pushToast(skT.screenShareDenied, 'info');
       return false;
     }
-  }, [skT]);
+  }, [skT, capture, stopScreen, screenStreamRef, screenVideoRef]);
 
   const captureViewportJpeg = useCallback(async (): Promise<string | null> => {
     const video = screenVideoRef.current;
@@ -969,14 +966,14 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       }
     }
     return captureDesktopWindowDataUrl();
-  }, []);
+  }, [screenVideoRef]);
 
   const captureScreenFrameAndThumb = useCallback(async () => {
     const fromVideo = captureFrameAndThumb(screenVideoRef.current, 800, 450, 0.72);
     if (fromVideo) return fromVideo;
     const shot = await captureDesktopWindowDataUrl();
     return shot ? captureFrameAndThumbFromDataUrl(shot, 800, 450, 0.72) : null;
-  }, []);
+  }, [screenVideoRef]);
 
   // Helper: write text cleanly into either a rich contenteditable editor (e.g. PromptMentionEditor) or native input/textarea.
   const writeTextToElement = useCallback((el: HTMLElement | null, text: string) => {
@@ -1732,14 +1729,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         setPhase(micDesiredRef.current ? 'listening' : 'idle');
       }
     },
-    [armWatcher, ensureScreenCapture, resolveCommandAnnotation, runSingleFreefallCommand],
+    [armWatcher, backendStatus?.visionModels, ensureScreenCapture, isZh, locale, resolveCommandAnnotation, runSingleFreefallCommand, screenVideoRef],
   );
 
   const toggleControlMode = useCallback(async () => {
     if (controlMode === 'dexter') {
-      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-      screenVideoRef.current = null;
+      stopScreen();
       setScreenReady(false);
       setControlMode('bridge');
       writeOpenSkydivePrefs({ screenControl: false });
@@ -1752,7 +1747,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       writeOpenSkydivePrefs({ screenControl: true });
       setEouStatus(skT.screenControlOn);
     }
-  }, [controlMode, ensureScreenCapture, skT]);
+  }, [controlMode, ensureScreenCapture, skT, stopScreen]);
 
   const submitTurn = useCallback(
     async (transcript: string, isFinalPause: boolean, localOnly = false): Promise<boolean> => {
@@ -1892,10 +1887,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+    stopAudio();
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
     chunksRef.current = [];
     preRollRef.current = [];
     browserAccumRef.current = '';
@@ -1911,7 +1905,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     setPhase('idle');
     setLevels([4, 6, 8, 5, 7, 5, 4]);
     setEouStatus('已停止收音 · 点击「一键连麦」或按 ⌥Space');
-  }, [cancelSpeculative, cancelStart, clearBrowserTimers, setMicNotice]);
+  }, [cancelSpeculative, cancelStart, clearBrowserTimers, setMicNotice, stopAudio]);
 
   const transcribeCurrentBuffer = useCallback(async (purpose: 'speech' | 'polish' = 'speech'): Promise<{ text: string; ms: number } | null> => {
     const ctx = audioCtxRef.current;
@@ -1934,14 +1928,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
 
   const startWaveformVisualizer = useCallback(async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const stream = await capture();
+      if (!stream) return;
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       const source = ctx.createMediaStreamSource(stream);
       const processor = ctx.createScriptProcessor(2048, 1, 1);
-      streamRef.current = stream;
       audioCtxRef.current = ctx;
       processor.onaudioprocess = (ev) => {
         const input = ev.inputBuffer.getChannelData(0);
@@ -1964,7 +1956,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     } catch {
       // Waveform is optional when using browser speech recognition.
     }
-  }, []);
+  }, [capture]);
 
   const startBrowserStt = useCallback(async () => {
     const Ctor = getSpeechRecognitionCtor();
@@ -2644,7 +2636,6 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     stopMic,
     submitTurn,
     transcribeCurrentBuffer,
-    tryExecuteFinishedClauses,
   ]);
 
   // Stay bidirectionally synced with SettingsCenter -> OpenSkydive.
@@ -2785,7 +2776,11 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isZh, micActive, pendingMic, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
-  useEffect(() => stopMic, [stopMic]);
+  useEffect(() => () => {
+    yieldedRef.current = true;
+    freefallAbortRef.current?.abort();
+    stopMic();
+  }, [stopMic]);
 
   // Deliver the first shortcut once, after StrictMode's setup/cleanup cycle.
   useEffect(() => { onMounted(true); }, [onMounted]);
@@ -3119,7 +3114,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
                   setGuideAnnotations([]);
                 }}
               >
-                {isZh ? '取消' : 'Cancel'}
+                {t.app.cancel}
               </Button>
             </div>
           </div>

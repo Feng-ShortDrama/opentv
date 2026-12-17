@@ -13,7 +13,7 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
   const url = new URL('../src/permissionGuide.ts', import.meta.url);
   const require = createRequire(url);
   const { code } = transformSync(await readFile(url, 'utf8'), {
-    loader: 'ts', format: 'cjs', platform: 'node',
+    loader: 'ts', format: 'cjs', platform: 'node', supported: { 'dynamic-import': false },
   });
   let accessibility = false;
   let screenCapture = false;
@@ -64,10 +64,15 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
     desktopCapturer: { getSources: async () => sources },
   };
   const mod = { exports: {} };
+  let overlayVisible = false;
+  const overlay = {
+    updateSystemCursorOverlay() { overlayVisible = true; },
+    closeCursorOverlayWindow() { overlayVisible = false; },
+  };
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
-    require: id => (id === 'electron' ? electronMock : require(id)),
+    require: id => id === './cursorOverlay.ts' ? overlay : id === 'electron' ? electronMock : require(id),
     process: { platform: 'darwin', execPath: `/Applications/${BRAND.internal.macBundleBaseName}.app/Contents/MacOS/${BRAND.internal.macExecutableName}` },
     setTimeout, clearTimeout, setInterval, clearInterval,
   });
@@ -156,6 +161,38 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
   handlePermissionIpc(host, 'close-permission-guide', guideEvent2, [false]);
   assert.equal(guideWindows[2].isDestroyed(), true);
   assert.equal(focused.length, 1);
+
+  await t.test('a policy close cancels a guide still opening settings or loading its page', async () => {
+    const options = { pane: 'screen', preloadPath: host.preloadPath, electronApi };
+    const opening = openPermissionGuideWindow({ ...options, openSettings: async () => {} });
+    closePermissionGuideWindow();
+    await opening;
+    assert.equal(guideWindows.length, 3);
+
+    class InterruptedWindow extends MockGuideWindow {
+      async loadURL() { closePermissionGuideWindow(); }
+    }
+    await openPermissionGuideWindow({
+      ...options, electronApi: { ...electronApi, BrowserWindow: InterruptedWindow }, openSettings: async () => {},
+    });
+    assert.equal(guideWindows[3].isDestroyed(), true);
+    assert.equal(guideWindows[3].shown, undefined);
+  });
+  await t.test('disabling voice revokes a pending window capture and closes or cancels cursor overlays', async () => {
+    mainWin.webContents = { capturePage: async () => ({
+      isEmpty: () => false, getSize: () => ({ width: 100 }), toJPEG: () => Buffer.from('image'),
+    }) };
+    const verified = { ...host, fromMain: () => true };
+    const show = () => handlePermissionIpc(verified, 'cursor-overlay', guideEvent, [{ action: 'move' }]);
+    await show();
+    assert.equal(overlayVisible, true);
+    const frame = handlePermissionIpc(verified, 'capture-window', guideEvent, []);
+    const pending = show();
+    mod.exports.stopVoiceWindows();
+    await pending;
+    assert.equal(overlayVisible, false);
+    assert.equal(await frame, null);
+  });
 });
 
 async function loadGuideModule({ electron = {} } = {}) {

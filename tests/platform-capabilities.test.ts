@@ -758,3 +758,22 @@ test('late account bootstrap cannot restore telemetry after a local opt-out', as
   assert.equal(tracking.getTrackingRuntimeStatus().configured, true);
   assert.equal(tracking.getTrackingRuntimeStatus().active, false);
 });
+
+test('cold CLI sessions retain their own model when automatic discovery is disabled', async t => {
+  const { store, useAgentTextModels } = await storeFixture(t);
+  t.mock.method(React, 'useSyncExternalStore', (_subscribe: unknown, read: () => unknown) => read());
+  store.useAppStore.setState({
+    runtimeConfig: { ...store.useAppStore.getState().runtimeConfig, killSwitches: { localAgentsAutoDetect: false } },
+    localAgents: [], userSettings: { defaultAgent: { agentId: 'codex', modelId: 'saved' } },
+  });
+  function model(agentId: string, selected?: string) {
+    function Probe() {
+      return useAgentTextModels(agentId, selected, undefined, 'session').selectedModelId;
+    }
+    return renderToStaticMarkup(React.createElement(Probe));
+  }
+  assert.equal(model('claude', 'bound-claude'), 'bound-claude');
+  assert.equal(model('codex', 'bound-codex'), 'bound-codex');
+  assert.equal(model('codex', 'default'), 'saved');
+  assert.equal(model('claude'), '');
+});

@@ -801,6 +801,7 @@ export interface AppState extends ConfirmationState {
   billing: BillingSummary;
   standalone: boolean;
   runtimeConfig: RuntimeConfig;
+  restoringAgents?: boolean;
   canLogin: boolean;
   canLogout: boolean;
   modelDefaults: Record<string, string>;
@@ -1004,7 +1005,7 @@ export interface AppState extends ConfirmationState {
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string; inlineError?: boolean }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
-  refreshAgents: (refresh?: boolean) => Promise<void>;
+  refreshAgents: (refresh?: boolean) => Promise<boolean>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
   deleteCustomAgent: (agentId: string) => Promise<void>;
   refreshMcpConfig: (reason?: 'boot' | 'recovered') => Promise<void>;
@@ -3994,15 +3995,9 @@ function createAppStore(
 
   refreshAgents: async (refresh) => {
     try {
-      const discovered = await api.listLocalAgents(refresh);
-      set({
-        localAgents: selectableAgents(discovered),
-        allLocalAgents: discovered,
-        customAgents: discovered.filter(a => a.isCustom),
-      });
-    } catch {
-      // ignore
-    }
+      const { refreshAgents } = await import('./agentInspect');
+      return await refreshAgents(store, selectableAgents, refresh);
+    } catch { return false; }
   },
 
   addCustomAgent: async (agent) => {
@@ -4011,8 +4006,8 @@ function createAppStore(
   },
 
   deleteCustomAgent: async (agentId) => {
-    await api.deleteCustomAgent(agentId);
-    await get().refreshAgents(true);
+    const { deleteCustomAgent } = await import('./agentInspect');
+    await deleteCustomAgent(store, agentId);
   },
 
   refreshMcpConfig: async (reason) => {
@@ -4163,15 +4158,8 @@ function createAppStore(
   },
 
   addCustomAgentModel: async (agentId, modelId) => {
-    const trimmed = modelId.trim();
-    if (!trimmed) return;
-    const prevMap = get().userSettings.customAgentModels ?? {};
-    const prevList = prevMap[agentId] ?? [];
-    if (prevList.includes(trimmed)) return;
-    await get().updateUserSettings({
-      customAgentModels: { ...prevMap, [agentId]: [...prevList, trimmed] },
-    });
-    await get().refreshAgents(true);
+    const { addCustomAgentModel } = await import('./agentInspect');
+    await addCustomAgentModel(store, agentId, modelId);
   },
 
   syncSettingsRoute: (section) => {
