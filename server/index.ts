@@ -7,6 +7,7 @@ import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/s
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
+import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts';
@@ -136,11 +137,7 @@ import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
 import { buildH3NcnnConnectMeta } from './providers/h3-ncnn.ts';
-import {
-  DEFAULT_LOCAL_H3_URL,
-  runLocalH3Doctor,
-  verifyLocalH3Engine,
-} from './providers/local-video.ts';
+import { DEFAULT_LOCAL_H3_URL, runLocalH3Doctor, verifyLocalH3Engine } from './providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -217,6 +214,7 @@ export interface ServerOptions {
   host?: string;
   projectsDir?: string;
   templatesPath?: string;
+  membershipConfig?: Parameters<typeof membershipRoutes>[2];
   prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
   configPath?: string;
   webDistDir?: string;
@@ -2541,7 +2539,7 @@ export async function createServer(
   api.post('/models/estimate', async (c) => {
     try {
       const costUsd = await providers.estimateMediaCostUsd(await c.req.json(), c.req.header('X-OpenTV-Account-Scope'));
-      return c.json({ costUsd: costUsd ?? null });
+      return c.json(typeof costUsd === 'object' ? costUsd : { costUsd: costUsd ?? null });
     } catch {
       return c.json({ costUsd: null, error: 'estimate_unavailable' });
     }
@@ -3646,6 +3644,7 @@ export async function createServer(
     // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
+  app.route(standaloneApiPrefix + '/billing', membershipRoutes(providers, failure('pricing_sync'), options.membershipConfig));
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {

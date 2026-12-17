@@ -3,12 +3,13 @@ import { computeEstimatedCostUsd, isLiteModelId, quoteModelGenerationCostUsd } f
 import { isLocalCodingAgentModel } from '@shared/local-agent-models';
 import { normalizeImageMode, resolveCanvasVideoMode } from '@shared/node-validation';
 import type { CanvasDocument, CanvasNode, ModelDescriptor } from '@shared/types';
+import { tvMembership } from '@/i18n/tvMembership';
 import { apiFetch } from '@/api/transport';
 import { useAppStore } from '@/store/useAppStore';
 import { canQuoteAudioModel } from './nodeModelAvailability';
 
 function estimateBody(node: CanvasNode, model: ModelDescriptor, canvas?: CanvasDocument, projectRatio?: string) {
-  if (model.priceUnit || isLiteModelId(model.id)) return;
+  if ((model.priceUnit && node.type !== 'video') || isLiteModelId(model.id)) return;
   const { resolution, durationSec, generateAudio, aspectRatio, mode, inputAssets } = node.data;
   if (!resolution) return;
   const hasMedia = inputAssets?.length || canvas?.edges.some(edge => edge.target === node.id &&
@@ -25,11 +26,13 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
   const scope = useAppStore(state => state.accountStatus?.accountScope);
   const ratio = useAppStore(state => state.getActiveProject()?.aspectRatio);
   const body = model && estimateBody(node, model, canvas, ratio);
-  const [quote, setQuote] = useState<{ scope: string; body: string; costUsd: number }>();
+  const [quote, setQuote] = useState<{ scope: string; body: string; costUsd: number; concurrency?: number; until?: number }>();
+  const [nonce, retry] = useState(0);
   useEffect(() => {
     setQuote(undefined);
     if (!scope || !body) return;
     const controller = new AbortController();
+    let expiry: number | undefined;
     const timer = window.setTimeout(async () => {
       try {
         const response = await apiFetch('/models/estimate', {
@@ -37,18 +40,24 @@ function useMediaEstimate(node: CanvasNode, model: ModelDescriptor | undefined, 
           headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
         });
         if (response.status !== 200) return;
-        const { costUsd } = await response.json();
-        if (!controller.signal.aborted && Number.isFinite(costUsd) && costUsd > 0) setQuote({ scope, body, costUsd });
+        const { costUsd, concurrency, expiresAt } = await response.json();
+        if (controller.signal.aborted) return;
+        const until = Date.parse(expiresAt);
+        if (costUsd === 0 && Number.isSafeInteger(concurrency) && concurrency > 0 && until > Date.now()) {
+          setQuote({ scope, body, costUsd, concurrency, until });
+          expiry = window.setTimeout(() => retry(n => n + 1), Math.min(until - Date.now(), 60000));
+        } else if (Number.isFinite(costUsd) && costUsd > 0) setQuote({ scope, body, costUsd });
       } catch {
         if (!controller.signal.aborted) setQuote(undefined);
       }
     }, 150);
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(expiry);
       controller.abort();
     };
-  }, [scope, body]);
-  return quote && quote.scope === scope && quote.body === body ? quote.costUsd : undefined;
+  }, [scope, body, nonce]);
+  return quote && quote.scope === scope && quote.body === body && (!quote.until || quote.until > Date.now()) ? quote : undefined;
 }
 
 interface DockQuote {
@@ -70,6 +79,7 @@ export function useDockCostLabel({
   const lite = isLiteModelId(modelId ?? '');
   const media = node.type === 'image' || node.type === 'video';
   const online = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
+  const text = tvMembership[useAppStore(s => s.locale)];
   if (blocked || node.type === 'editor') return '';
   if (isLocalCodingAgentModel(modelId, model?.providerId)) return '';
   const audio = node.type === 'audio';
@@ -78,8 +88,9 @@ export function useDockCostLabel({
   if ((cloud && (!catalogReady || !model)) || (lite && model && !isLiteModelId(model.id))) return '';
   const { durationSec, resolution, batchCount } = node.data;
   const count = Math.max(1, Math.min(4, Math.round(batchCount ?? 1)));
+  if (online?.concurrency) return count === 1 ? text.cost + ' $0 · ' + text.concurrent(online.concurrency) : '';
   const unitCost = model
-    ? online ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
+    ? online?.costUsd ?? quoteModelGenerationCostUsd(model, { durationSec, resolution, charCount: promptLength })
     : modelId && computeEstimatedCostUsd(modelId, { durationSec });
   const cost = unitCost ? unitCost * count : 0;
   if (cost) return `~$${cost < 0.001 ? Number(cost.toPrecision(3)) : cost.toFixed(3)}`;

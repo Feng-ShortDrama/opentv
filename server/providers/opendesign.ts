@@ -1,3 +1,4 @@
+import { confirmedWaiver } from '../../shared/tv-membership.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
 import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
@@ -641,7 +642,7 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-type AccountRequestOptions = { signal?: AbortSignal; intent?: { target: string } };
+type AccountRequestOptions = { workspaceId?: string; signal?: AbortSignal; intent?: { target: string } };
 
 function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
   const account = input.kind === 'account' ? input : undefined;
@@ -649,8 +650,8 @@ function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url:
     method: account?.intent ? 'POST' : 'GET',
     body: account?.intent ? JSON.stringify(account.intent) : undefined,
     headers: account ? {
-      Authorization: `Bearer ${account.token}`,
-      Accept: 'application/json',
+      ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}),
+      Accept: 'application/json', ...buildOpenDesignWorkspaceHeaders(account.workspaceId),
       ...(account.intent ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
     signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
@@ -2300,7 +2301,7 @@ async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string
   const cost = await fetchExactMediaUsd(auth, {
     model: stripProviderPrefix(model.id), resolution, ...(video ? { duration } : { size: resolution }),
   });
-  if (!cost) return;
+  if (!cost || typeof cost !== 'number') return;
   model.priceUsd = cost / duration;
   model.priceUnit = video ? 'second' : 'image';
   model.priceUsdByResolution = { [resolution.toLowerCase()]: model.priceUsd };
@@ -2316,18 +2317,16 @@ export async function fetchExactMediaUsd(
   try {
     const response = await fetch(`${auth.apiUrl}/api/v1/media/pricing/estimate`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
-      },
+      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json',
+        ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
       body: JSON.stringify({ ...spec, mode: 'exact' }),
       redirect: 'error', signal: AbortSignal.timeout(3_000),
     });
     if (response.status !== 200) return;
-    const { exact, credits, range } = await response.json();
-    if (exact !== true || range || !Number.isSafeInteger(credits) || credits <= 0) return;
-    if (!expectedScope || cachedStatus?.status.accountScope === expectedScope) return credits / CREDITS_PER_USD;
+    const raw = await response.json();
+    if (expectedScope && cachedStatus?.status.accountScope !== expectedScope) return;
+    if (raw.credits === 0) return confirmedWaiver(raw, auth.workspaceId, spec.model, Date.now());
+    if (raw.exact === true && !raw.range && Number.isSafeInteger(raw.credits) && raw.credits > 0) return raw.credits / CREDITS_PER_USD;
   } catch {
     return;
   }

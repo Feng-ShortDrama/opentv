@@ -1,0 +1,133 @@
+{
+  "plans": [
+    {
+      "tier": "pro",
+      "name": "Pro",
+      "queue": "standard",
+      "tone": "neutral"
+    },
+    {
+      "tier": "max",
+      "name": "Max",
+      "queue": "fast",
+      "tone": "green"
+    },
+    {
+      "tier": "ultra_200",
+      "name": "Ultra",
+      "queue": "fast",
+      "tone": "neutral"
+    }
+  ],
+  "models": [
+    {
+      "id": "example-standard",
+      "name": "Seedance 2.6",
+      "isNew": true
+    }
+  ],
+  "campaign": {
+    "id": "example-launch",
+    "title": "Seedance 2.6 上线",
+    "subtitle": "指定规格无限用仅限云端和 TV 桌面端，每个工作区一次生成一条。按量充值不参与本活动。",
+    "startsAt": "2026-12-18T00:00:00+08:00",
+    "endsBefore": "2026-12-25T00:00:00+08:00",
+    "models": [
+      "example-standard"
+    ],
+    "terms": [
+      {
+        "tier": "pro",
+        "model": "example-standard",
+        "discountPercent": 50,
+        "discountDays": 7,
+        "unlimited": {
+          "resolution": "480p",
+          "durationSeconds": 5,
+          "month": 7,
+          "year": 14
+        }
+      },
+      {
+        "tier": "max",
+        "model": "example-standard",
+        "discountPercent": 50,
+        "discountDays": 7,
+        "unlimited": {
+          "resolution": "720p",
+          "durationSeconds": 10,
+          "month": 7,
+          "year": 30
+        }
+      },
+      {
+        "tier": "ultra_200",
+        "model": "example-standard",
+        "discountPercent": 50,
+        "discountDays": 7,
+        "unlimited": {
+          "resolution": "1080p",
+          "durationSeconds": 20,
+          "month": 14,
+          "year": 90
+        }
+      }
+    ]
+  },
+  "outputExamples": [
+    {
+      "name": "Seedance 2.6",
+      "specification": "1080p · 无视频输入",
+      "unit": "second",
+      "microsPerUnit": 602640
+    },
+    {
+      "name": "Seedance 2.5",
+      "specification": "720p · 参考视频",
+      "unit": "second",
+      "microsPerUnit": 138240
+    },
+    {
+      "name": "MAGI-2",
+      "specification": "1080p · 原生音频",
+      "unit": "second",
+      "microsPerUnit": 80000
+    },
+    {
+      "name": "HappyWan",
+      "specification": "720p",
+      "unit": "second",
+      "microsPerUnit": 82513
+    },
+    {
+      "name": "Kling 4.5",
+      "specification": "480p",
+      "unit": "second",
+      "microsPerUnit": 55600
+    },
+    {
+      "name": "Nano Banana 3",
+      "specification": "1K",
+      "unit": "image",
+      "microsPerUnit": 33600
+    },
+    {
+      "name": "GPT Image 2.6",
+      "specification": "中等质量 · 生图",
+      "unit": "image",
+      "microsPerUnit": 14536
+    },
+    {
+      "name": "Seedream 5.5",
+      "specification": "1K · 1:1",
+      "unit": "image",
+      "microsPerUnit": 20000
+    },
+    {
+      "name": "Seedream 5.0",
+      "specification": "标准",
+      "unit": "image",
+      "microsPerUnit": 35000
+    }
+  ]
+}

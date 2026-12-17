@@ -50,6 +50,7 @@ export interface OpenTvPricingCmsConfig {
   source: 'prism' | 'fallback';
   environment: PricingPrismEnv;
   locale: string;
+  membershipResourceId?: string;
   presetsUsd: number[];
   minCustomUsd: number;
   largeAmountThresholdUsd: number;
@@ -304,6 +305,7 @@ const desktopModelRateSchema = z.object({
  * Prism resource hosted under the `od-motion` workspace.
  */
 export const desktopPricingResourceSchema = z.object({
+  membershipResourceId: z.uuid().optional().catch(undefined),
   presetsUsd: z.array(z.number().int().min(DEFAULT_MIN_CUSTOM_USD)).min(1).max(10).optional(),
   minCustomUsd: z.number().int().min(1).max(10_000).transform(value => Math.max(DEFAULT_MIN_CUSTOM_USD, value)).optional(),
   largeAmountThresholdUsd: z.number().int().min(100).optional(),

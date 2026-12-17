@@ -1,3 +1,4 @@
+import { MembershipView } from '../components/billing/MembershipView';
 import { apiFetch } from '../api/transport';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -193,6 +194,7 @@ export default function PricingPage() {
     a.provider.localeCompare(b.provider) || b.name.split(' ')[0].localeCompare(a.name.split(' ')[0]));
   return <section className="tv-pricing">
     <LazyStyle id="pricing" css={pricingCss} />
+    <MembershipView busy={busy}>
     <div className="tv-title">
       <div className="tv-title-heading">
         <h1>{t.title}</h1>
@@ -337,5 +339,6 @@ export default function PricingPage() {
         </tr>)}</tbody>
       </table>
     </div>
+    </MembershipView>
   </section>;
 }

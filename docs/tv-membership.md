@@ -1,0 +1,21 @@
+# TV desktop membership
+
+The standalone Pricing page keeps API top-ups separate from subscriptions. Membership is opt-in. Set `membershipResourceId` in the shared Pricing Prism resource or its desktop override to the UUID of the separate localized membership resource. Use [the test fixture](../tests/fixtures/tv-membership.json) as a shape example only. Replace example model IDs, campaign ID, dates and copy before publishing. The resource is public and contains no workspace records. Missing configuration keeps the original recharge view.
+
+Membership banners use the TV brand gradient and contain no actions for either new or existing members. Set the campaign title to the launch headline and subtitle to the usage restrictions. The banner groups plans with identical discounts and durations from campaign terms. The banner shows the lowest eligible effective rate. Cards show each verified 1080p rate and its monthly capacity at regular and promo rates. The membership tab suppresses the global marketing announcement while keeping runtime notices visible. The countdown shows enrollment time remaining, independently of personal expiry. Switching to the API wallet hides the banner.
+
+The launch fixture only includes Seedance 2.6. Both the discount and Unlimited require its exact public model ID. Never expand a launch to sibling models by prefix.
+
+The model order comes from `models`. Each plan/model pair has one resolution and duration cap, with distinct monthly and annual Unlimited day counts. The campaign uses an inclusive start and exclusive end. An expired banner cannot revoke a workspace grant.
+
+The cards reuse TV’s hosted generation, batch queue and local key benefits. Subscribe opens the existing Cloud flow. The separate regular monthly capacity table uses the localized membership resource’s `outputExamples` and only the plan’s monthly media grant. Each row divides the full grant by its regular price in microdollars per second or image and rounds down. Rows are alternatives. Do not include temporary discounts, Unlimited, text grants or API recharge bonuses. Review example prices and validate supported resolutions before enabling any campaign.
+
+## Cloud dependencies
+
+- Workspace commerce catalog supplies current tier, purchasable actions, checkout prices and renewal prices. Pricing links open existing Cloud plan management. The billing service remains responsible for payment and fulfillment.
+- Public pricing supplies published personal plan amounts and monthly-equivalent grants where present. For tiers absent there, the optional commerce plan field `monthlyPaygCredits` must be expressed in 10,000 credits per USD. Missing amounts stay blank.
+- The workspace snapshot supplies the plan period and plan grant balance. The model-discounts endpoint supplies model discounts without expiry. These alone cannot establish campaign enrollment.
+- Proposed optional snapshot fields `mediaBenefits` and `mediaQuotes` must match [the validated contract](../shared/tv-membership.ts). Do not publish customer price comparisons until verified. When fields are missing, no active campaign, personal deadline or comparison price is inferred from tier.
+- A zero-cost estimate requires an exact zero quote plus `waiver_applied`, `workspace_id`, `model`, `quote_expires_at` and `max_concurrent_tasks`. Never infer free usage from a zero alone.
+
+The desktop does not backfill grants. Before enabling the campaign, validate effective eligibility at launch in AMR, grant both benefits once per applicable workspace, retain later expiries, and compare real workspace quotes with settlement.
