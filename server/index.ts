@@ -111,6 +111,7 @@ import {
   type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { reviewCaptions } from './media/review-captions.ts';
 import { assetThumbnail } from './media/thumbnails.ts';
 import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
 import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
@@ -1423,6 +1424,8 @@ export async function createServer(
     return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
   });
 
+  api.get('/projects/:id/assets/captions.vtt', c => reviewCaptions(store, c.req.param('id'), c.req.raw));
+
   api.get('/projects/:id/assets/thumb', c => assetThumbnail(store, c.req.param('id'), c.req.raw));
 
   api.get('/projects/:id/assets/file', async (c) => {
@@ -1436,10 +1439,7 @@ export async function createServer(
     try {
       absPath = await store.resolveAssetAbsolutePath(projectId, relPath);
     } catch (err) {
-      return c.json(
-        { error: err instanceof Error ? err.message : 'Forbidden path' },
-        403,
-      );
+      return c.json({ error: err instanceof Error ? err.message : 'Forbidden path' }, 403);
     }
 
     if (!existsSync(absPath)) {

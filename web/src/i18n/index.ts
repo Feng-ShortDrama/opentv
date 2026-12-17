@@ -4,7 +4,9 @@ import type { Locale } from './locale';
 export type { Locale } from './locale';
 export type TranslationDict = typeof zh;
 
-const ja = { ...en, app: { ...en.app,
+const ja = { ...en,
+  review: { captions: '字幕', version: 'バージョン', download: 'ダウンロード' },
+  app: { ...en.app,
   mediaPreview: { original: 'オリジナルをプレビュー', insertHint: 'キャンバスにドラッグするか、＋をクリックして追加', add: 'キャンバスに追加', saved: '保存しました', failed: 'ファイルを保存できませんでした。もう一度お試しください。' },
   cloudBalanceLabel: 'クラウド残高', apiBalanceLabel: 'API 残高',
   home: 'ホーム', projects: 'プロジェクト', assets: '素材', plugins: 'プラグイン',
@@ -13,7 +15,9 @@ const ja = { ...en, app: { ...en.app,
   signOut: 'ログアウト', byokMode: 'ローカル API キー', help: 'ヘルプ', shortcuts: 'ショートカット',
   darkMode: 'ダークモード', lightMode: 'ライトモード', newProject: '新規プロジェクト', projectSwitcher: 'プロジェクトを切り替える',
 } };
-const ko = { ...en, app: { ...en.app,
+const ko = { ...en,
+  review: { captions: '자막', version: '버전', download: '다운로드' },
+  app: { ...en.app,
   mediaPreview: { original: '원본 미리보기', insertHint: '캔버스로 드래그하거나 +를 클릭하여 추가', add: '캔버스에 추가', saved: '저장됨', failed: '파일을 저장하지 못했습니다. 다시 시도해 주세요.' },
   cloudBalanceLabel: '클라우드 잔액', apiBalanceLabel: 'API 잔액',
   home: '홈', projects: '프로젝트', assets: '에셋', plugins: '플러그인',

@@ -168,6 +168,11 @@
   margin-top: var(--od-space-8);
 }
 
+.otv-export-version {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .otv-export-files a {
   white-space: nowrap;
 }
