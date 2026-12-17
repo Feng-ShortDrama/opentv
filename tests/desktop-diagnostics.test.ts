@@ -237,7 +237,7 @@ test('recovery never borrows the new incident or forwards untrusted duration and
       sessionId: '00000000-0000-4000-8000-000000000000', startedAt: 1, current_version: '0.1.3',
       release_channel: 'stable', arch: 'x64', state: 'exited', ...extra,
     }));
-    const session = createSessionHealth(tracker, dir, '0.1.4', 'stable', () => 0, 'ABCD-EFGH');
+    const session = createSessionHealth(tracker, dir, '0.1.4', 'stable', { elapsed: () => 0, incidentId: 'ABCD-EFGH' });
     await session.recovered;
     session.end();
   }
@@ -260,7 +260,7 @@ test('unclean exit after a recovered renderer crash uses the last observed crash
       if (event === 'desktop_session_ended' && props) events.push(props);
     },
   };
-  const launch = () => createSessionHealth(tracker, dir, '0.1.4', 'stable', () => elapsed);
+  const launch = () => createSessionHealth(tracker, dir, '0.1.4', 'stable', { elapsed: () => elapsed });
   const session = launch();
   session.windowRevealed();
   session.loaded();

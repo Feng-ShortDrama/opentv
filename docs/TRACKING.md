@@ -49,6 +49,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
 - 浏览器与桌面渲染器仅发送 `type=capture` 且 `event` 非空白的事件。首次绑定账号时继续调用 `identify(userId)` 更新 SDK 本地身份，后续事件保留 `identity.user_id`，登出照常重置。SDK 的 `type=identify` 身份消息按协议没有 `event`，在 `beforeSend` 丢弃，不再单独上送 `previous_identity` 与账号属性。跨登录分析可用同一匿名 ID 或会话 ID 关联。历史事件统计应筛选 `type=capture`。
+- 桌面主进程与渲染端按 `context.custom.install_id` 关联安装，再按 `context.custom.tracert_session_id` 关联一次启动。两端保留各自的 SDK 身份。仅在渲染端设置加载成功并允许采集后，通过受信任的主窗口 IPC 获取这两个 UUID，主进程返回前复核授权。复用原有安装文件和进程会话，不新增持久化，不写入 HTML 或公共配置接口。正式版沿用原有配置和安装身份。使用 Prod API 的测试更新渠道与 sidecar 共用隔离目录 `~/.opentv/desktop-candidate/prod/` 中的授权和安装身份，不迁入正式版标识。旧壳或 IPC 不可用时省略安装键，回退到 SDK 会话。上次启动的补报使用原会话 ID。
 - 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一会话与归因链路。
 
 ### AMR 请求关联
@@ -93,7 +94,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_recovery_event` | 稳定性 | Electron 主进程 | 空白窗口请求重载，每进程抽样 5%，每分钟最多一次 | [白屏探针](../desktop/src/blank-window.ts) | 自动恢复尝试 |
 | `daemon-health` | 性能 | Desktop sidecar | 每进程抽样 5%，每分钟最多一次 | [看门狗](../server/desktop-watchdog.ts) | V8 堆压力 |
 | `desktop_fps_sample` | 性能 | Desktop 前端 | 每页抽样 5%，前台每分钟最多一次 | [帧采样](../web/src/tracking/fps.ts) | 前台帧率 |
-| `desktop_memory_sample` | 性能 | Electron 主进程 | 首次采样后每 60 秒 | [内存采样](../desktop/src/memory-sampler.ts) | 分进程 RSS |
+| `desktop_memory_sample` | 性能 | Electron 主进程 | 按主进程抽样 5%，每分钟最多一条 | [内存采样](../desktop/src/memory-sampler.ts) | 分进程 RSS |
 | `desktop_launch_finished` | 业务事实 | Electron 主进程 | 进程首次启动成功或失败、补报上次启动、进程内重开或唤起窗口 | [会话健康](../desktop/src/sessionHealth.ts) | 冷启动成功率、分阶段耗时、热启动次数 |
 | `desktop_session_ended` | 业务事实 | Electron 主进程 | 下次启动回报上次运行终态 | 同上 | 无崩溃会话和设备占比、异常退出率 |
 | `agent_connect_finished` | 业务事实 | Node 服务端 | 本机 Agent 检测、MCP 检查、配置、手动同步或启动自动连接完成 | [连接结果](../server/connection-tracking.ts) | 连接成功率 |
@@ -132,13 +133,18 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `build_channel` | `string` | `source` 源码或未打包开发进程，`stable` 正式更新渠道桌面包，`candidate` 测试渠道或关闭更新的桌面包。按构建配置判定，浏览器沿用服务端来源，外部 MCP 运行打包版时沿用包渠道 | `properties.build_channel` |
 | `is_packaged` | `boolean` | `stable` 和 `candidate` 为 true，`source` 为 false。统计正式包登录时筛选 `build_channel=stable` 且 `context.environment=prod`。旧服务端缺少构建信息时浏览器省略两项，不按源码统计 | `properties.is_packaged` |
 | `surface` | `string` | `'web' \| 'desktop' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
-| `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，优先取事件自身 `context.page.path` 防软路由切页串位），17 值闭集：`home \| projects \| canvas \| storyboard \| interactive \| featured \| remake \| academy \| challenge \| skills \| assets \| mcp \| plugins \| pricing \| usage \| settings \| other` | `properties.page` |
+| `install_id` | `string` | 桌面安装 UUID，复用 `tracking-identity.json` 的 `installation_id`，普通网页不提供 | `context.custom.install_id` |
+| `tracert_session_id` | `string` | 桌面渲染端与主进程共用进程会话 UUID。普通网页和由请求头关联的桌面 API 事件取 SDK 会话（仅复制合法 UUID）。请求缺少合法会话头时省略此字段，`identity.session_id` 仍保留原有回退规则 | `context.custom.tracert_session_id` |
+| `platform` / `arch` | `string` | Node、HTTP / Stdio MCP 和桌面主进程的运行平台与架构，取 Node 的 `process.platform` 和 `process.arch`。桌面补报上次会话时沿用当时的架构 | `context.custom` 和 `properties` 同名字段，另写 `context.device.os` |
+| `release_channel` | `string` | 稳定更新包为 `stable`，测试渠道或关闭更新的桌面包为 `candidate`，独立运行的服务端和 MCP 为 `standalone`。候选包切到 Prod API 后仍为 `candidate` | `context.custom.release_channel` / `properties.release_channel` |
+| `os_version` | `string` | 操作系统内核版本，仅取 `os.release()` 开头至多四段数字，无法解析时为 `unknown`，不传构建后缀 | `context.custom.os_version` / `context.device.os_version` / `properties.os_version` |
+| `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，空值和非法值按事件自身路径、规范路径、当前路由依次回退，无法识别时用 `other`），17 值闭集：`home \| projects \| canvas \| storyboard \| interactive \| featured \| remake \| academy \| challenge \| skills \| assets \| mcp \| plugins \| pricing \| usage \| settings \| other` | `properties.page` |
 | `scene` | `string` | 可选，多子页路由自动注入的受控子场景（如设置中心 `/settings/models` → `'providers'`、`/settings/feedback` → `'help'`，白名单闭集） | `properties.scene` |
 | `ui_tier` | `string` | **注册表自动注入**（仅 `element_viewed` / `element_clicked`），3 级信号分层：`core`（核心创作/商业化/转化/反馈） \| `navigation`（导航/抽屉/标签切换/入口路由） \| `utility`（画布微操作：撤销/缩放/平移/布局/小地图/折叠/主题语言），供 BI 大盘一键降噪 | `properties.ui_tier` |
 | `nav_target` | `string` | 可选（点击跳转去向，优先取注册表默认值或动态路由目标）：`page` 枚举 \| `'modal'` \| `'drawer'` \| `'popover'` \| `'external'` \| `'none'` | `properties.nav_target` |
 | `work_id` | `string` | 项目级关联键（经 `toTrackingWorkId` 匿名化；工作区路由 `/projects/:id/...` 下所有浏览器事件自动注入，贯穿前后端与 `page_view`） | `properties.work_id` |
 | `chat_id` / `turn_id` | `string` | Agent 会话与轮次关联键（串联 `turn_finished`、`feedback_submitted` 与 Agent 触发的 `generation_finished` / `workflow_run_finished`） | `properties.chat_id` / `properties.turn_id` |
-| `locale` | `string` | `'zh-CN' \| 'en-US' \| 'ja-JP' \| 'ko-KR'`（仅浏览器端） | `context.browser.locale` |
+| `locale` | `string` | `'zh-CN' \| 'en-US' \| 'ja-JP' \| 'ko-KR'`（含首次自动浏览。Lens 的 browser scope 合并到事件属性，Tracert v1 无旧文档所列的 `context.browser.locale`。体检读取 `properties_json` 的 `$.locale`，空字符串或 null 都算缺失） | `properties.locale` / `context.page.locale` |
 | `environment` | `string` | `'prod' \| 'test'` | `context.environment` |
 | `app_version` | `string` | 来自 `OPENTV_APP_VERSION` 或 `package.json`（上限 128 字符） | `context.app_version` |
 | `sdk.name` | `string` | `'tracert-browser'` / `'tracert-node'` / `'tracert-mcp-stdio'` | `context.sdk.name` |
@@ -331,7 +337,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。`prompt_kind=notification` 时 `error_category` 只取有界类别：`notification_disabled`（Windows 设置或应用能力阻止通知 0x803E0111 / 0x803E0112 / 0x803E0114，macOS 未授权通知）、`platform_unavailable`（通知平台不可用 0x803E0105 或权限不足 0x803E0208）、`dropped`（未展示即被丢弃 0x803E0207），其余为 `other`；不上报 Electron 返回的原文。通知失败或系统不支持通知时，应用内就绪卡片照常显示。 |
 | `desktop_update_install_skipped` | `reason=location / offline / withdrawn`。位置不符合且有可用更新时才记 location 跳过。macOS 预检和检查事件携带有界 `install_location=applications / volume / translocated / outside / read_only`，无本地路径。退出复检离线或 3 秒超时只跳过安装。立即重启时仍按原口径上报复检错误。 |
 | `desktop_update_install_started` | 同进程内成功下载后再安装时附 `time_since_download_ms`（单调时钟整数毫秒，含缓存命中后的等待时间）。停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 记录目标版本、方式、来源版本、开始时间和必要的补报状态。安装前复查不通过时取消安装。退出安装和重启安装均在停止服务前排空一次。停服失败不记开始，成功后将开始事件和下载等待时间写入固定用户目录，下一进程按原 ID 依次补报开始和结果。没有标记时不补报。开始和完成事件各自持久化随机 UUID，重试沿用相同的 SDK 事件 ID，采集端可按 ID 去重。 |
-| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。附 `from_version` 和从安装开始到首启或报错的 `duration_ms`（含用户等待时间，时钟回拨按零计）。旧标记无来源时记 unknown，缺时间则不传耗时。下次启动消费标记并立即排空，运行版本匹配才记成功。首次启动先原子写入独立的 `pending-update-results.json`，保留最近 8 次首次观察结果和时间供补报。每个结果最多在 3 次启动中尝试，超过上限后丢弃并记日志。确认排空或撤回授权后删除，不覆盖新安装标记。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败或停止服务失败直接记录失败。停服后发生的安装错误沿用原 ID 记入标记，下次启动补报。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。退出钩子内的安装错误只追加白名单类别，留待下次启动上报一次失败。未确认的安装没有终态。 |
+| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。附 `from_version` 和从安装开始到首启或报错的 `duration_ms`（含用户等待时间，时钟回拨按零计）。旧标记无来源时记 unknown，缺时间则不传耗时。下次启动消费标记并立即排空，运行版本匹配才记成功。首次启动先原子写入独立的 `pending-update-results.json`，保留最近 8 次首次观察结果和时间供补报。每个结果最多在 3 次启动中尝试，超过上限后丢弃并记日志。确认排空或撤回授权后删除，不覆盖新安装标记。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败或停止服务失败直接记录失败。停服后发生的安装错误沿用原 ID 记入标记，下次启动补报。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。停服后补发的安装开始和已知错误使用原进程会话，首启观察的结果保留首次观察时的会话。旧标记缺少会话或 UUID 无效时仍保留失败事实，`identity.session_id` 为 null，省略 `context.custom.tracert_session_id`。未确认的安装没有终态。 |
 
 ### 4.7 桌面启动与会话健康
 
@@ -360,7 +366,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 稳定版主进程复用原生更新的 `OpenTvTracker`、授权和环境检查，两项事件都带 `platform`、`arch` 和 `surface=desktop`。开发版、候选版和自动化测试不发送。无项目内容、路径、PID、堆快照或新增持久标识。
 
 - `desktop_startup` 每个进程最多一次。以 Node 单调时钟原点为零，记录 `process_entry_ms`、`electron_ready_ms`、`sidecar_spawn_ms`、`sidecar_ready_ms`、`window_shown_ms`、`home_interactive_ms`，单位为毫秒。窗口创建即显示，服务与窗口的先后顺序可变。首页或画布挂载并经过两帧、元素可见时记录最后一项，作为可交互近似值。首个窗口加载后 30 秒内未观察到这两类页面时不计入。启动前已有 Chromium Preferences 时 `startup_type=warm`，否则为 `cold`，仅区分已有和新建配置，无法判断 OS 页缓存。
-- `desktop_memory_sample` 首次在初始化采样器 30 秒后，每 60 秒一次。记录 `uptime_ms` 和以字节计的 `main_rss_bytes`、`renderer_rss_bytes`、`gpu_rss_bytes`、`utility_rss_bytes`、`sidecar_rss_bytes`。同类 Chromium 进程按工作集求和，缺失的项省略。主进程只在授权时请求子进程 RSS，等待期间撤回授权也会丢弃本次采样。
+- `desktop_memory_sample` 在主进程启动时以 5% 的概率抽样一次，整个进程沿用同一结果。未命中时不启动定时器、不加载采样模块。命中的进程在采样器初始化 30 秒后首次尝试。每次尝试结束后至少等待 60 秒，每个主进程每分钟最多上报一条。记录 `uptime_ms` 和以字节计的 `main_rss_bytes`、`renderer_rss_bytes`、`gpu_rss_bytes`、`utility_rss_bytes`、`sidecar_rss_bytes`。同类 Chromium 进程按工作集求和，缺失的项省略。遥测关闭或授权撤回后立即停采停报。主进程在加载模块前后和子进程 RSS 返回后复核授权，丢弃等待期间失去授权的样本。恢复授权后沿用原抽样结果，不补发。
 
 ---
 

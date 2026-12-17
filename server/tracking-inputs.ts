@@ -1,5 +1,54 @@
-import type { TrackingBillingRoute, TrackingCaller, TrackingRunScope } from '../shared/tracking-config.ts';
-import type { RequestTrackingContext } from './tracking.ts';
+import type { TrackingBillingRoute, TrackingCaller, TrackingRunScope, TrackingSurface, UtmHeaderScope, UtmTouch } from '../shared/tracking-config.ts';
+
+export interface TrackingIdentity {
+  readonly installation_id: string;
+  readonly utm_source: string | null;
+  readonly utm_medium?: string | null;
+  readonly utm_campaign?: string | null;
+  readonly utm_content?: string | null;
+  readonly utm_term?: string | null;
+  readonly ref?: string | null;
+  readonly created_at: string;
+}
+
+export interface SaveInstallationAttributionOptions {
+  readonly configFilePath?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly execArgv?: readonly string[];
+  readonly forceAllowInTests?: boolean;
+}
+
+export interface RequestTrackingContext {
+  readonly fromRequest?: boolean;
+  readonly sessionArch?: string;
+  readonly sessionId?: string | null; // null means an unattributed replay, undefined uses this process.
+  readonly anonymousId?: string;
+  readonly userId?: string | null;
+  readonly surface?: TrackingSurface;
+  readonly dnt?: boolean;
+  readonly firstTouch?: UtmTouch | null;
+  readonly utm?: UtmTouch | null;
+  readonly utmScope?: UtmHeaderScope;
+}
+
+export interface OpenTvTrackerOptions {
+  readonly configDir?: string;
+  readonly configFilePath?: string;
+  readonly appVersion?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly execArgv?: readonly string[];
+  readonly argv?: readonly string[];
+  readonly spmA?: string | number | null;
+  readonly endpoint?: string | null;
+  readonly environment?: string | null;
+  readonly forceAllowInTests?: boolean;
+  readonly fetch?: typeof fetch;
+  readonly flushIntervalMs?: number;
+  readonly batchSize?: number;
+  readonly sdkName?: string;
+  readonly initialTelemetryEnabled?: boolean;
+  readonly getUserId?: () => string | null;
+}
 
 export interface TurnFinished {
   ttftMs?: number;

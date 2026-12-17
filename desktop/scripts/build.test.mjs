@@ -73,6 +73,20 @@ test('main keeps native and shared brand constants without shipping packaging me
     [CURRENT_MAC_HELPER, ...LEGACY_MAC_HELPERS, 'Electron Helper'], BRAND.legacy.storagePrefixes, BRAND.legacy.storagePrefixes]);
 });
 
+test('desktop update prompts exclude the web registries and memory sampling stays outside startup', async () => {
+  const { outputFiles } = await build({
+    entryPoints: ['updateTracking', 'memory-sampler'].map(name => path.resolve(import.meta.dirname, '../src/' + name + '.ts')),
+    platform: 'node', format: 'esm', bundle: true, splitting: true, write: false, outdir: 'out',
+  });
+  const chunk = outputFiles.find(file => file.text.includes('desktop_memory_sample'));
+  assert.ok(chunk);
+  const startup = outputFiles.filter(file => file !== chunk).map(file => file.text).join('\n');
+  assert.doesNotMatch(startup, /UI_CLICK_REGISTRY|UI_VIEW_REGISTRY|renderer_rss_bytes/);
+  assert.match(startup, /import\(.*memory-sample-/);
+  assert.match(startup, /element_clicked/);
+  assert.match(startup, /element_viewed/);
+});
+
 test('main smoke checks the first app call and evaluates the whole split entry', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-main-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));

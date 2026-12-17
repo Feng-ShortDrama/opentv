@@ -44,6 +44,7 @@ interface Preload {
   selectFolder?: SelectFolder;
   saveMedia?: (source: string, title: string) => Promise<string | null | false>;
   getAppInfo?: () => Promise<unknown>;
+  getTrackingContext?: () => Promise<unknown>;
   openLogsDir?: () => Promise<void>;
   exportDiagnostics?: (client?: unknown) => Promise<void>;
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
@@ -92,6 +93,7 @@ export const apiEnvironment = 'opentv.apiEnvironment@1';
 export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
 export const storage = 'opentv.storage@1';
+export const trackingContext = 'opentv.trackingContext@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
@@ -215,6 +217,10 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       ],
     });
   }
+  const getTrackingContext = desktop?.getTrackingContext;
+  if (typeof getTrackingContext === 'function') providers.push({
+    id: trackingContext, methods: { get: async () => hostOk(await getTrackingContext()) },
+  });
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
   if (typeof setLocale === 'function') {
     providers.push({

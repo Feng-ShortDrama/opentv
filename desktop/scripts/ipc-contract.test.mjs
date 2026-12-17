@@ -90,6 +90,7 @@ export function registerIpcContracts(desktopFixture) {
       isDesktop: true, platform: 'linux', arch: 'x64', appVersion: '0.1.0', isPackaged: true,
       electronVersion: '', chromeVersion: '', nodeVersion: '', projectsDir,
     }],
+    ['getTrackingContext', 'tracking-context', []],
     ['canvasDrafts', 'canvas-drafts', [{ action: 'list', scope: 'local' }], { keys: [] }],
     ['selectFolder', 'select-folder', [], null],
     ['saveMedia', 'save-media', ['https://example.org/video.mp4', 'Video'], false],

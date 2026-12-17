@@ -38,6 +38,7 @@ import { createDesktopUpdates, createShutdown, updateErrorCategory as requireUpd
 import { createUpdateBanner } from '../src/updateBanner.ts';
 import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
 import * as updateActivation from '../src/updateActivation.ts';
+import { testTrackingProfile } from './tracking-profile.mjs';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
 const toastUri = 'opentv-update://restart/' + toastId;
@@ -973,7 +974,7 @@ describe('desktop update entry points', () => {
       './updateActivation.ts': { ...updateActivation, updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: (_root, _version, trackerHome) => ({
         profile: startup.onTrackerHome?.(trackerHome),
-        isActive: () => startup.active ?? true, flush: async timeout => { actions.push(`flush:${timeout}`); },
+        getDesktopTrackingContext: () => undefined, isActive: () => startup.active ?? true, flush: async timeout => { actions.push(`flush:${timeout}`); },
         capture: (event, facts, context) => (event === 'desktop_startup' ? launches : healthEvents)
           .push({ event, ...facts, sessionId: context.sessionId }),
       }) },
@@ -1039,7 +1040,7 @@ describe('desktop update entry points', () => {
           module, require: id => {
             startup.onImport?.(id);
             if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
-            return startup.loadModule?.(id, electron) ?? startup.modules?.[id] ?? mocks[id] ?? require(id);
+            return startup.loadModule?.(id, electron) ?? startup.modules?.[id] ?? startup.mocks?.[id] ?? mocks[id] ?? require(id);
           }, process: runtime, URL, setTimeout, performance: startup.clock ?? performance,
           console: startup.console ?? console,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
@@ -1085,9 +1086,8 @@ describe('desktop update entry points', () => {
 
   nativeWindowTests(desktopFixture);
   testStartupLocale(desktopFixture);
-
+  testTrackingProfile(desktopFixture);
   testLaunchTracking(desktopFixture);
-
   testShutdownHealth(desktopFixture);
   test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
     const { electron, logs, handlers, event, bridge } = await desktopFixture(t, 'linux', false);

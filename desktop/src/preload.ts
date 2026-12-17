@@ -39,6 +39,7 @@ export interface OpenTVDesktopBridge {
   saveMedia: (source: string, title: string) => Promise<string | null | false>;
   selectFolder: () => Promise<string | null>;
   getAppInfo: () => Promise<DesktopAppInfo>;
+  getTrackingContext: () => Promise<{ install_id: string; tracert_session_id: string } | undefined>;
   checkForUpdates: () => Promise<void>;
   exportDiagnostics: (client?: unknown) => Promise<void>;
   openLogsDir: () => Promise<void>;
@@ -123,6 +124,7 @@ const bridge: OpenTVDesktopBridge = {
   saveMedia: (source, title) => ipcRenderer.invoke('opentv:save-media', source, title),
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
   getAppInfo: () => ipcRenderer.invoke('opentv:get-app-info'),
+  getTrackingContext: () => ipcRenderer.invoke('opentv:tracking-context'),
   exportDiagnostics: client => ipcRenderer.invoke('opentv:export-diagnostics', client),
   openLogsDir: () => ipcRenderer.invoke('opentv:open-logs-dir'),
   rendererError: (reason, fault) => ipcRenderer.invoke('opentv:renderer-error', reason, fault),

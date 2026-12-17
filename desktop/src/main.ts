@@ -251,9 +251,9 @@ async function drainActivations(): Promise<void> {
     draining = false;
   }
 }
-const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', undefined, diagnostics.incidentId, warmProfile);
+const health = tracker && createSessionHealth(
+  tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', { sessionId: tracker.processSessionId, warm: warmProfile, incidentId: diagnostics.incidentId });
 app.on('quit', () => health?.end());
-// Launch health and performance are independent of lazy update tracking.
 const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
 let updateTracking: ReturnType<typeof createUpdateTracking> | undefined;
 let loadingTracking: Promise<void> | undefined;
@@ -405,7 +405,7 @@ function registerIpc(): void {
     return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, session, diagnostics.logger))
       .catch(() => false);
   });
-
+  handle('opentv:tracking-context', () => tracker?.getDesktopTrackingContext());
   ipcMain.handle('opentv:canvas-drafts', draftHandler(() => mainWindow,
     async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {

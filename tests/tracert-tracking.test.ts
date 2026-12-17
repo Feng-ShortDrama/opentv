@@ -1,4 +1,3 @@
-import { checkUpdateReplay } from './helpers/update-telemetry.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -18,13 +17,16 @@ import { reportHome } from '../desktop/src/firstFrame.ts';
 import { startupTiming } from '../desktop/src/startup.ts';
 import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
 import { createSessionHealth } from '../desktop/src/sessionHealth.ts';
-import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
 import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
-import { OpenTvTracker, readTrackingIdentitySync, saveInstallationAttribution } from '../server/tracking.ts';
+import {
+  OpenTvTracker, extractRequestTrackingContext,
+  readTrackingIdentitySync,
+  saveInstallationAttribution,
+} from '../server/tracking.ts';
 import { publicSkillTrackingId } from '../shared/skill-catalog.ts';
 import {
   buildOpenDesignOutboundUrl,
@@ -68,12 +70,11 @@ const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-checkUpdateReplay(startMockCollector);
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
-    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const events: Array<{ event: string; properties?: Record<string, unknown> }> = [];
-    let active = true;
+    let active = true, requests = 0;
     const tracker = {
       isActive: () => active,
       capture(event: string, properties?: Record<string, unknown>, ctx?: { surface?: string }) {
@@ -96,12 +97,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       process_entry_ms: 0, sidecar_spawn_ms: 1, electron_ready_ms: 2, window_shown_ms: 3,
       sidecar_ready_ms: 4, home_interactive_ms: 5, startup_type: 'cold', platform: process.platform, arch: process.arch,
     });
-    let requests = 0;
+    t.mock.method(Math, 'random', () => 0, { times: 1 });
     const stop = startMemorySampler(tracker, () => ['Tab', 'Tab', 'GPU', 'Utility', 'private'].map(type =>
       ({ type, pid: 12345, memory: { workingSetSize: 10 } })), async () => { requests++; return 123; });
-    const tick = async (ms: number) => { t.mock.timers.tick(ms); await Promise.resolve(); };
+    const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
     await tick(29_999);
     assert.equal(requests, 0);
+    await import('../desktop/src/memory-sample.ts');
     await tick(1);
     assert.equal(events[1].event, 'desktop_memory_sample');
     const props = events[1].properties!;
@@ -120,170 +122,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     await tick(60_000);
     assert.equal(requests, 2);
     assert.equal(events.length, 3);
-  });
-
-  it('sends only bounded desktop update facts and consumes an install marker once across launches', async t => {
-    const collector = await startMockCollector();
-    const dir = await makeTempDir('opentv-update-tracking-');
-    const configFilePath = path.join(dir, 'config.json');
-    const marker = path.join(dir, 'pending-update.json');
-    const tracker = new OpenTvTracker({
-      configFilePath, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
-      env: {}, flushIntervalMs: 60_000,
-    });
-    t.after(async () => {
-      await tracker.shutdown();
-      await collector.close();
-    });
-    const launch = (version: string) => createUpdateTracking(dir, dir, version, tracker);
-    const target = '0.2.0';
-    const install = { type: 'install_started', mode: 'restart', target } as const;
-    const { report, flush } = launch('0.1.0');
-    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
-    report(install);
-    report({ type: 'check_started', trigger: 'manual', metadata_only: false });
-    await writeFile(configFilePath, '{');
-    report(install);
-    assert.equal(existsSync(marker), false);
-    assert.equal(existsSync(path.join(dir, 'tracking-identity.json')), false);
-    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
-    report({ type: 'check_started', trigger: 'scheduled', metadata_only: false });
-    report({ type: 'check_finished', trigger: 'scheduled', metadata_only: false, target, outcome: 'available' });
-    report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true, transferred_bytes: 2048, total_bytes: 4096 });
-    report({ type: 'prompt_shown', target, prompt: 'restart' });
-    report({ type: 'prompt_choice', target, prompt: 'restart', choice: 'restart_install' });
-    report(install);
-    const { startedAt, startId, finishId, ...saved } = JSON.parse(await readFile(marker, 'utf8'));
-    assert.ok(Number.isSafeInteger(startedAt) && startId !== finishId && [startId, finishId].every(id => /^[0-9a-f-]{36}$/.test(id)));
-    assert.deepEqual(saved, { target, mode: 'restart', from: '0.1.0' });
-    report({ type: 'install_finished', mode: 'restart', target, outcome: 'failure', error_category: 'signature' });
-    assert.equal(existsSync(marker), false);
-    await flush(); // The restart failure drains before the next simulated process.
-    report(install);
-    launch('0.1.0');
-    launch('0.1.0');
-    assert.equal(existsSync(marker), false);
-    report({ ...install, mode: 'quit' });
-    launch(target);
-    launch(target);
-    assert.equal(existsSync(marker), false);
-    const unsafe = { type: 'prompt_failed', target: '0.2.0+alice', prompt: 'release', action: 'open',
-      outcome: 'failure', error_category: 'other', debug: '/Users/alice https://invalid.test?private' } as const;
-    report(unsafe);
-    report({ type: 'check_finished', trigger: 'manual', metadata_only: false, outcome: 'failure', error_category: 'network', target: unsafe.debug });
-    await flush();
-    const events = collector.events;
-    assert.deepEqual(events.map(e => e.event), [
-      'desktop_update_check_started', 'desktop_update_check_finished', 'desktop_update_download_finished',
-      'element_viewed', 'element_clicked', 'desktop_update_install_started', 'desktop_update_install_finished',
-      'desktop_update_install_started', 'desktop_update_install_finished',
-      'desktop_update_install_started', 'desktop_update_install_finished',
-      'desktop_update_prompt_failed', 'desktop_update_check_finished',
-    ]);
-    const props = events.map(e => e.properties!);
-    for (const p of props) {
-      assert.equal(p.product, 'opentv');
-      assert.equal(p.surface, 'desktop');
-      assert.equal(p.platform, process.platform);
-      assert.equal(p.arch, process.arch);
-      assert.equal(p.update_source, 'stable');
-      assert.equal(p.release_channel, 'stable');
-    }
-    assert.equal(props[0].metadata_only, false);
-    assert.equal(props[0].trigger, 'scheduled');
-    assert.equal(props[1].target_version, target);
-    assert.equal(props[2].duration_ms, 123);
-    assert.equal(props[2].differential, true);
-    assert.equal(props[2].transferred_bytes, 2048);
-    assert.equal(props[2].total_bytes, 4096);
-    for (const p of props.slice(3, 5)) {
-      assert.equal(p.area, 'desktop_update');
-      assert.equal(p.element, 'prompt');
-      assert.equal(p.ui_tier, 'utility');
-      assert.equal(p.prompt_kind, 'restart');
-    }
-    assert.equal(props[4].option_value, 'restart_install');
-    assert.equal(props[5].install_mode, 'restart');
-    assert.equal(props[6].error_category, 'signature');
-    assert.equal(props[8].outcome, 'failure');
-    assert.equal(props[8].error_category, 'not_applied');
-    assert.equal(props[8].current_version, '0.1.0');
-    assert.equal(props[8].target_version, target);
-    assert.equal(props[8].install_mode, 'restart');
-    assert.equal(props[10].outcome, 'success');
-    assert.equal(props[10].install_mode, 'quit');
-    assert.equal(props[10].current_version, target);
-    assert.equal(props[10].target_version, target);
-    assert.equal(props[11].target_version, 'unknown');
-    assert.equal(props[12].target_version, 'unknown');
-    assert.doesNotMatch(JSON.stringify(events), /alice|private|invalid\.test/);
-    collector.reset();
-    // Squirrel may reject the ZIP before shutdown creates an install marker.
-    report({ type: 'install_finished', mode: 'restart', target, outcome: 'failure', error_category: 'signature' });
-    await flush();
-    assert.equal(existsSync(marker), false);
-    assert.deepEqual(events.map(e => e.event), ['desktop_update_install_finished']);
-    assert.equal(events[0].properties?.error_category, 'signature');
-
-    collector.reset();
-    report({ ...install, mode: 'quit' });
-    report({ type: 'install_finished', mode: 'quit', target, outcome: 'failure', error_category: 'disk' });
-    await flush();
-    assert.deepEqual(events.map(e => e.event), ['desktop_update_install_started']);
-    launch('0.1.0');
-    launch('0.1.0');
-    await writeFile(marker, JSON.stringify({ target, mode: 'quit', error_category: '/Users/alice' }));
-    launch(target);
-    await flush();
-    assert.deepEqual(events.map(e => e.event), ['desktop_update_install_started', 'desktop_update_install_finished']);
-    assert.equal(events[1].properties?.error_category, 'disk');
-    assert.equal(events[1].properties?.install_mode, 'quit');
-
-    report(install);
-    await flush();
-    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
-    launch(target);
-    assert.equal(existsSync(marker), false);
-    await writeFile(configFilePath, '{}');
-    launch(target);
-    await flush();
-    assert.equal(events.length, 3);
-
-    // The in-app ready card and the Settings restart share the prompt events.
-    collector.reset();
-    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
-    report({ type: 'prompt_shown', target, prompt: 'banner' });
-    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
-    report({ type: 'prompt_shown', target, prompt: 'banner' });
-    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'later' });
-    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'restart_install' });
-    report({ type: 'prompt_choice', target, prompt: 'settings', choice: 'restart_install' });
-    await flush();
-    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.option_value ?? null]), [
-      ['element_viewed', 'banner', null],
-      ['element_clicked', 'banner', 'later'],
-      ['element_clicked', 'banner', 'restart_install'],
-      ['element_clicked', 'settings', 'restart_install'],
-    ]);
-    for (const event of events) {
-      assert.equal(event.properties?.area, 'desktop_update');
-      assert.equal(event.properties?.element, 'prompt');
-      assert.equal(event.properties?.target_version, target);
-    }
-    assert.ok(events.slice(1).every(e => e.properties?.nav_target === 'none'));
-
-    // Ready notification failures carry only a bounded category.
-    collector.reset();
-    for (const category of ['notification_disabled', 'platform_unavailable', 'dropped', 'other'] as const) {
-      report({ type: 'prompt_failed', target, prompt: 'notification', action: 'show', outcome: 'failure', error_category: category });
-    }
-    await flush();
-    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.error_category]), [
-      ['desktop_update_prompt_failed', 'notification', 'notification_disabled'],
-      ['desktop_update_prompt_failed', 'notification', 'platform_unavailable'],
-      ['desktop_update_prompt_failed', 'notification', 'dropped'],
-      ['desktop_update_prompt_failed', 'notification', 'other'],
-    ]);
   });
 
   it('resolves desktop attribution from the selected profile, environment and packaged markers in order', async () => {
@@ -314,6 +152,60 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     `, dir], { cwd: REPO_ROOT, env: { OPENTV_CONFIG_PATH: 'data/config.json', OPENTV_TELEMETRY: '0' } });
   });
 
+  it('shares the active desktop installation and launch only with a consented renderer', async t => {
+    const collector = await startMockCollector();
+    const dir = await makeTempDir('opentv join-');
+    const configFilePath = path.join(dir, 'config.json');
+    const tracker = new OpenTvTracker({
+      configFilePath, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+    });
+    t.after(async () => { await tracker.shutdown(); await collector.close(); });
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
+    assert.equal(tracker.getDesktopTrackingContext(), undefined);
+    assert.equal(readTrackingIdentitySync(dir), null);
+    await writeFile(configFilePath, '{}');
+    const join = tracker.getDesktopTrackingContext()!;
+    assert.equal(join.install_id, readTrackingIdentitySync(dir)?.installation_id);
+    assert.ok(join.tracert_session_id);
+    assert.doesNotMatch(JSON.stringify(tracker.getBrowserRuntimeConfig()), /install_id|tracert_session_id/);
+    const launch = createSessionHealth(tracker, dir, '0.1.4', 'stable', { sessionId: tracker.processSessionId });
+    launch.windowRevealed();
+    launch.loaded();
+    tracker.capture('desktop_startup', {}, { surface: 'desktop' });
+    await tracker.flush();
+    assert.equal(collector.events.length, 2);
+    for (const event of collector.events) {
+      assert.equal(event.context?.custom?.install_id, join.install_id);
+      assert.equal(event.context?.custom?.tracert_session_id, join.tracert_session_id);
+      assert.equal(event.identity?.session_id, join.tracert_session_id);
+    }
+    const sdkSession = randomUUID();
+    for (const header of [undefined, 'legacy-session', sdkSession]) {
+      const headers = new Headers({ 'X-OpenTV-Surface': 'desktop' });
+      if (header) headers.set('X-Tracert-Session-Id', header);
+      tracker.capture('work_created', {}, extractRequestTrackingContext(new Request('http://localhost/', { headers })));
+      await tracker.flush();
+      const api = collector.events.at(-1)!;
+      assert.equal(api.event, 'work_created');
+      assert.equal(api.identity?.session_id, header ?? tracker.processSessionId);
+      assert.equal(api.context?.custom?.install_id, join.install_id);
+      assert.equal(api.context?.custom?.tracert_session_id, header === sdkSession ? sdkSession : undefined);
+    }
+    launch.end();
+    const marker = path.join(dir, 'desktop-session.json');
+    const previousArch = process.arch === 'arm64' ? 'x64' : 'arm64';
+    await writeFile(marker, JSON.stringify({ ...JSON.parse(await readFile(marker, 'utf8')), arch: previousArch }));
+    const next = createSessionHealth(tracker, dir, '0.1.4', 'stable');
+    await next.recovered;
+    next.end();
+    await tracker.flush();
+    const recovered = collector.events.find(e => e.event === 'desktop_session_ended');
+    assert.equal(recovered?.properties?.arch, previousArch);
+    assert.equal(recovered?.context?.custom?.arch, previousArch);
+    await writeFile(configFilePath, '{');
+    assert.equal(tracker.getDesktopTrackingContext(), undefined);
+  });
+
   it('attributes cold and warm launches to one session and keeps the original release on exit', async t => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv-health-');
@@ -326,7 +218,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       await collector.close();
     });
     let ms = 0;
-    const start = (version: string) => createSessionHealth(tracker, dir, version, 'stable', () => ms, 'ABCD-EFGH');
+    const start = (version: string) => createSessionHealth(tracker, dir, version, 'stable', { elapsed: () => ms, incidentId: 'ABCD-EFGH' });
     const first = start('v0.1.0');
     ms = 12;
     first.electronReady();
@@ -388,6 +280,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.ok(ids[0]);
     assert.deepEqual(ids.slice(1, 3), [ids[0], ids[0]]);
     assert.notEqual(ids[0], ids[3]);
+    for (const e of events) assert.equal(e.context?.custom?.tracert_session_id, e.identity?.session_id);
     assert.doesNotMatch(JSON.stringify(events), /alice|secret/);
   });
   it('separates interrupted launches, crash evidence and unexplained exits, ignoring untrusted marker data', async () => {
@@ -401,7 +294,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       isActive: () => true, flush: async () => null,
       capture: (_event: string, props?: Record<string, unknown>) => { if (props) facts.push(props); },
     };
-    const start = () => createSessionHealth(tracker, dir, '0.1.3-test.3', 'candidate', () => 0);
+    const start = () => createSessionHealth(tracker, dir, '0.1.3-test.3', 'candidate', { elapsed: () => 0 });
     const run = async () => {
       const session = start();
       await session.recovered;
@@ -1452,6 +1345,35 @@ exec sleep 30`);
     assert.deepEqual(collector.events.filter(e => e.event === 'account_sign_in_result').map(e => e.properties?.outcome), ['cancelled']);
   });
 
+  it('stamps platform context on all terminal events for Node and stdio MCP', async t => {
+    const collector = await startMockCollector();
+    t.after(() => collector.close());
+    const configDir = await makeTempDir('opentv-platform-');
+    const names = [
+      'generation_finished', 'turn_finished', 'tool_call_finished', 'workflow_run_finished',
+      'export_finished', 'work_created', 'account_sign_in_result',
+    ];
+    for (const sdkName of ['tracert-node', 'tracert-mcp-stdio']) {
+      const tracker = new OpenTvTracker({
+        configDir, sdkName, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+      });
+      for (const name of names) tracker.capture(name);
+      await tracker.shutdown();
+      const events = collector.events.filter(e => e.context?.sdk?.name === sdkName);
+      assert.deepEqual(events.map(e => e.event), names);
+      for (const e of events) {
+        assert.equal(e.context?.device?.os, process.platform);
+        assert.equal(e.context?.device?.os_version, e.properties?.os_version);
+        for (const fields of [e.context?.custom, e.properties]) {
+          assert.equal(fields?.platform, process.platform);
+          assert.equal(fields?.arch, process.arch);
+          assert.equal(fields?.release_channel, 'standalone');
+          assert.equal(fields?.os_version, os.release().match(/^\d+(?:\.\d+){0,3}/)?.[0] ?? 'unknown');
+        }
+      }
+    }
+  });
+
   it('reports server & MCP events to mock Tracert Collector with session correlation and opt-out gate', async () => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-proj-');
@@ -1905,7 +1827,11 @@ exec sleep 30`);
           },
         };
 
+        const clearOnDisable = process.env.OPENTV_TEST_CLEAR_ON_DISABLE === '1';
+        let ipcCalls = 0;
+        const join = { install_id: crypto.randomUUID(), tracert_session_id: crypto.randomUUID() };
         globalThis.window = {
+          __OPENTV_DESKTOP__: clearOnDisable ? undefined : { getTrackingContext: async () => { ipcCalls++; return join; } },
           location: {
             search: '?utm_source=transient_ph&utm_campaign=retry_launch',
             hostname: '127.0.0.1',
@@ -1926,7 +1852,6 @@ exec sleep 30`);
 
         const mod = await import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert.ts')).href);
         mod.registerTrackingLoader(() => import(pathToFileURL(path.join(repoRoot, 'web', 'src', 'tracking', 'tracert-client.ts')).href));
-        const clearOnDisable = process.env.OPENTV_TEST_CLEAR_ON_DISABLE === '1';
 
         await mod.initWebTracking({
           telemetryEnabled: false,
@@ -1936,6 +1861,7 @@ exec sleep 30`);
         assert.equal(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY), null);
         assert.deepEqual(mod.getTrackingAttributionHeaders(), {});
 
+        assert.equal(ipcCalls, 0);
         // Simulate SPA navigation stripping query string before settings recover.
         globalThis.window.location.search = '';
         await mod.initWebTracking({ telemetryEnabled: true, locale: 'ja-JP' });
@@ -1971,6 +1897,18 @@ exec sleep 30`);
         const cfg = lensMod.lastWebLensConfig;
         const pluginOpts = syncMod.lastSyncPluginOptions;
         const beforeSend = pluginOpts?.extraConfig?.beforeSend;
+        const auto = beforeSend({
+          type: 'capture', event: 'page_engagement', identity: { sessionId: 'INVALID_SESSION' },
+          context: { page: { canonicalPath: '/plugins' }, custom: { app: 'opentv' } },
+          properties: { page: null, locale: '' },
+        });
+        assert.deepEqual({
+          page: auto.properties.page, locale: auto.properties.locale, calls: ipcCalls,
+          custom: auto.context.custom, pageLocale: auto.context.page.locale,
+        }, {
+          page: 'plugins', locale: 'en-US', calls: clearOnDisable ? 0 : 1,
+          custom: { app: 'opentv', ...(clearOnDisable ? {} : join) }, pageLocale: 'en-US',
+        });
         const draft = { type: 'capture', event: 'page_view', context: {} };
         const stampedDraft = beforeSend({ ...draft, properties: { area: 'test', prompt: 'SECRET_MUST_STRIP' } });
         assert.equal(beforeSend({ type: 'identify', context: {} }), null);
@@ -2264,6 +2202,12 @@ exec sleep 30`);
         (e) => e.event === 'page_view' && e.context?.page?.path === '/',
       );
       assert.ok(firstPageView);
+      assert.ok(firstPageView.properties?.locale);
+      assert.ok(Object.hasOwn(firstPageView.properties, 'locale'));
+      assert.match(firstPageView.properties.locale as string, /^(zh-CN|en-US|ja-JP|ko-KR)$/);
+      assert.equal(firstPageView.context?.page?.locale, firstPageView.properties.locale);
+      assert.equal(firstPageView.context?.custom?.tracert_session_id, firstPageView.identity?.session_id);
+      assert.equal(firstPageView.context?.custom?.install_id, undefined);
       assert.equal(firstPageView.properties?.utm_source, 'xcom');
       assert.equal(firstPageView.properties?.od_utm_source, 'xcom');
       assert.equal(firstPageView.properties?.utm_medium, 'social');
