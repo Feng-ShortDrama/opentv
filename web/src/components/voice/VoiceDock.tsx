@@ -1,3 +1,4 @@
+import { useProfilePillPosition } from './openSkydivePosition';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router';
 import { getHost } from '../../host';
@@ -47,6 +48,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
   const [pillPos, setPillPos] = position;
   const [isDraggingPill, setIsDraggingPill] = useState(false);
   const hudRootRef = useRef<HTMLDivElement | null>(null);
+  const rememberPillPos = useProfilePillPosition(pillPos, setPillPos, hudRootRef);
   const dragMovedRef = useRef(false);
 
   const resetPosition = () => {
@@ -57,6 +59,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     } catch {
       // fail-open: reset the position in memory when storage is read-only.
     }
+    rememberPillPos(null);
   };
 
   // Smooth drag-to-reposition for the OpenSkydive floating capsule (clamped inside viewport, persisted in localStorage).
@@ -100,6 +103,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
           } catch {
             // fail-open: keep the new position for this session.
           }
+          rememberPillPos(saved);
         }
         window.setTimeout(() => {
           dragMovedRef.current = false;
@@ -109,7 +113,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-  }, [setPillPos]);
+  }, [setPillPos, rememberPillPos]);
 
   // Keep dragged pill within viewport bounds on window resize.
   useEffect(() => {

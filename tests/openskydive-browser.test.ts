@@ -12,8 +12,13 @@ declare global {
     setPlatform(platform: string): void;
     readOpenSkydivePrefs(): { collapsed: boolean };
     writeOpenSkydivePrefs(prefs: { hidden: boolean; collapsed?: boolean }): void;
+    settingsPatches: { patch: { openSkydivePosition?: unknown }; migrated: boolean }[];
   }
 }
+
+const chrome = process.env.CHROME_PATH;
+// How the fixture's /api/settings behaves for one launch.
+interface Server { down?: boolean; delay?: number; patch?: 'ok' | 'down' | 'ignored' }
 
 async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 'fail'>, failLauncher = false) {
   const result = await build({
@@ -34,7 +39,7 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 
     '/' + asset.fileName, asset.type === 'chunk' ? asset.code : asset.source,
   ]));
   const browser = await launchBrowser(t, {
-    executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-gpu'],
+    executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'],
   });
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -54,18 +59,27 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 
     const body = files.get(name);
     return body ? request.respond({ contentType: 'text/javascript', body }) : request.abort();
   });
-  await page.goto('http://127.0.0.1/');
-  if (failLauncher) {
-    await page.waitForSelector('[data-testid="voice-retry"]');
-    const retry = await page.$eval('[data-testid="voice-retry"]', button => button.getBoundingClientRect().bottom);
-    assert.ok(retry <= page.viewport()!.height - 54, 'keep the home help button accessible');
-    failLauncher = false;
-    await page.click('[data-testid="voice-retry"]');
+  // Every port is a separate origin with its own localStorage, as for desktop test builds.
+  async function launch(port = 80, profile: object = {}, server: Server = {}) {
+    await page.evaluateOnNewDocument((profile, server) => {
+      Object.assign(window, {
+        __profile: profile, __settingsDown: server.down, __settingsDelay: server.delay ?? 0, __patch: server.patch ?? 'ok',
+      });
+    }, profile, server);
+    await page.goto(`http://127.0.0.1:${port}/`);
+    if (failLauncher) {
+      await page.waitForSelector('[data-testid="voice-retry"]');
+      const retry = await page.$eval('[data-testid="voice-retry"]', button => button.getBoundingClientRect().bottom);
+      assert.ok(retry <= page.viewport()!.height - 54, 'keep the home help button accessible');
+      failLauncher = false;
+      await page.click('[data-testid="voice-retry"]');
+    }
+    assert.deepEqual(errors, []);
+    await page.waitForSelector('.otv-sk-mini-orb');
   }
-  assert.deepEqual(errors, []);
-  await page.waitForSelector('.otv-sk-mini-orb');
+  await launch();
   assert.deepEqual(engineRequests, [], 'idle orb must not fetch the voice engine');
-  return { page, errors, engineRequests };
+  return { page, errors, engineRequests, launch };
 }
 
 const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
@@ -370,5 +384,178 @@ test('OpenSkydive distinguishes downloaded, verifying and damaged weights', brow
   assert.match(rows.find(row => row?.includes('Qwen2.5-VL-7B')) ?? '', /Verifying|校验中|検証中|검증 중/);
   assert.match(rows.find(row => row?.includes('AmphionLive-1.0-9B')) ?? '', /Downloaded|已下载|ダウンロード済み|다운로드됨/);
   assert.match(rows.find(row => row?.includes('Whisper')) ?? '', /Repair required|需要修复|修復が必要です|복구 필요/);
+  assert.deepEqual(errors, []);
+});
+
+test('a dragged OpenSkydive orb keeps its place when the app relaunches on another port', {
+  skip: !chrome, timeout: 60_000,
+}, async t => {
+  const { page, errors, launch } = await openCompanion(t);
+  // The fixture ships no stylesheet; mirror the layout rules the drag math relies on.
+  const style = () => page.addStyleTag({ content: `
+    .otv-vc-root { position: fixed; bottom: 16px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; }
+    .otv-vc-root.is-custom-pos { bottom: auto; right: auto; align-items: center; transform: translateX(-50%); }
+    .otv-sk-mini-orb { display: inline-flex; width: 48px; height: 48px; }` });
+  const position = () => page.$eval('.otv-vc-root', el => {
+    const { left, top } = (el as HTMLElement).style;
+    return left && top ? { x: parseFloat(left), y: parseFloat(top) } : null;
+  });
+  const patches = () => page.evaluate(() => window.settingsPatches);
+  // A short settings delay lets the test stylesheet apply before the restore, like the real chunk CSS.
+  const relaunch = async (port: number, profile: object, server: Server = {}) => {
+    await launch(port, profile, { delay: 150, ...server });
+    await style();
+    // The mount reads /api/settings once; let it settle.
+    await new Promise(resolve => setTimeout(resolve, 450));
+  };
+  // Let the PATCH response land (and clear the retry marker) before navigating away.
+  const saved = async (count: number) => {
+    await page.waitForFunction(count => window.settingsPatches.length === count, {}, count);
+    await new Promise(resolve => setTimeout(resolve, 200));
+  };
+  const placed = () => page.waitForFunction(() => (document.querySelector('.otv-vc-root') as HTMLElement).style.left !== '');
+  await page.setViewport({ width: 1280, height: 800 });
+  await relaunch(80, {});
+  assert.equal(await position(), null);
+
+  // Dragging saves to the profile settings, not only to this origin's storage.
+  const box = (await (await page.$('.otv-sk-mini-orb'))!.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 200, box.y - 300, { steps: 6 });
+  await placed();
+  await page.mouse.up();
+  await saved(1);
+  const [{ patch, migrated }] = await patches();
+  const dragged = patch.openSkydivePosition as { x: number; y: number };
+  assert.equal(migrated, false);
+  assert.deepEqual(dragged, await position());
+
+  // Relaunch on another port: this origin has no storage, the profile restores the spot.
+  await relaunch(4173, { openSkydivePosition: dragged });
+  await placed();
+  assert.deepEqual(await position(), dragged);
+  assert.deepEqual(await patches(), []);
+
+  // A spot saved in a larger window stays reachable after relaunching in a smaller one.
+  await page.setViewport({ width: 800, height: 600 });
+  await relaunch(4174, { openSkydivePosition: { x: 1200, y: 900 } });
+  await placed();
+  const width = await page.$eval('.otv-vc-root', el => (el as HTMLElement).offsetWidth);
+  assert.deepEqual(await position(), { x: 800 - width / 2 - 12, y: 538 });
+  await page.setViewport({ width: 1280, height: 800 });
+
+  // Double-click snaps back and records the reset.
+  await page.click('.otv-sk-mini-orb', { count: 2 });
+  await saved(1);
+  assert.deepEqual(await patches(), [{ patch: { openSkydivePosition: null }, migrated: false }]);
+  assert.equal(await position(), null);
+
+  // Back on the first origin, its stale cache must not undo that reset.
+  await relaunch(80, { openSkydivePosition: null });
+  await page.waitForFunction(() => (document.querySelector('.otv-vc-root') as HTMLElement).style.left === '');
+  assert.deepEqual(await patches(), []);
+
+  // Upgrading from 0.1.2/0.1.3 (no profile value yet): the cached spot is backfilled once.
+  await relaunch(80, {});
+  await page.waitForFunction(() => window.settingsPatches.length === 1);
+  assert.deepEqual(await patches(), [{ patch: { openSkydivePosition: dragged }, migrated: true }]);
+  assert.deepEqual(await position(), dragged);
+
+  // A settings response that arrives mid-drag never yanks the orb or replaces the drop.
+  await launch(4175, { openSkydivePosition: { x: 900, y: 300 } }, { delay: 700 });
+  await style();
+  const start = (await (await page.$('.otv-sk-mini-orb'))!.boundingBox())!;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x - 300, start.y - 200, { steps: 6 });
+  await placed();
+  await new Promise(resolve => setTimeout(resolve, 900));
+  const midDrag = await position();
+  assert.notDeepEqual(midDrag, { x: 900, y: 300 });
+  await page.mouse.up();
+  await saved(1);
+  assert.deepEqual(await patches(), [{ patch: { openSkydivePosition: midDrag }, migrated: false }]);
+  assert.deepEqual(await position(), midDrag);
+
+  // Pressing the orb, before any drag threshold, also wins over a slow response.
+  await launch(4176, { openSkydivePosition: { x: 900, y: 300 } }, { delay: 700 });
+  await style();
+  const held = (await (await page.$('.otv-sk-mini-orb'))!.boundingBox())!;
+  await page.mouse.move(held.x + held.width / 2, held.y + held.height / 2);
+  await page.mouse.down();
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal(await position(), null);
+  await page.mouse.up();
+  assert.deepEqual(await patches(), []);
+
+  // A first backfill in a smaller window is clamped into view before it is saved.
+  await relaunch(4177, {});
+  const corner = (await (await page.$('.otv-sk-mini-orb'))!.boundingBox())!;
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(1180, 700, { steps: 6 });
+  await placed();
+  await page.mouse.up();
+  await saved(1);
+  const wide = await position();
+  await page.setViewport({ width: 800, height: 600 });
+  await relaunch(4177, {});
+  await page.waitForFunction(() => window.settingsPatches.length === 1);
+  const narrow = await page.$eval('.otv-vc-root', el => (el as HTMLElement).offsetWidth);
+  const clamped = { x: 800 - narrow / 2 - 12, y: 538 };
+  assert.ok(wide!.x > clamped.x && wide!.y > clamped.y);
+  assert.deepEqual(await patches(), [{ patch: { openSkydivePosition: clamped }, migrated: true }]);
+  assert.deepEqual(await position(), clamped);
+  await page.setViewport({ width: 1280, height: 800 });
+
+  // A drag the server did not confirm is retried on the next launch of this origin.
+  await relaunch(4178, { openSkydivePosition: { x: 300, y: 200 } }, { patch: 'down' });
+  const before = (await (await page.$('.otv-sk-mini-orb'))!.boundingBox())!;
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(before.x + 260, before.y + 180, { steps: 6 });
+  await page.waitForFunction(() => (document.querySelector('.otv-vc-root') as HTMLElement).style.left !== '300px');
+  await page.mouse.up();
+  await page.waitForFunction(() => window.settingsPatches.length === 1);
+  const unsaved = (await patches())[0].patch.openSkydivePosition;
+  await relaunch(4178, { openSkydivePosition: { x: 300, y: 200 } });
+  await saved(1);
+  assert.deepEqual(await patches(), [{ patch: { openSkydivePosition: unsaved }, migrated: false }]);
+  assert.deepEqual(await position(), unsaved);
+  await relaunch(4178, { openSkydivePosition: unsaved });
+  assert.deepEqual(await patches(), []);
+
+  // A 200 that did not store the move (unreadable config) keeps it for a retry.
+  const drag = async (dx: number, dy: number) => {
+    const from = (await (await page.$('.otv-sk-mini-orb'))!.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + dx, from.y + dy, { steps: 6 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await page.mouse.up();
+    await saved(1);
+    return (await patches())[0].patch.openSkydivePosition;
+  };
+  await relaunch(4179, { openSkydivePosition: { x: 300, y: 200 } }, { patch: 'ignored' });
+  const ignored = await drag(200, 150);
+  await relaunch(4179, { openSkydivePosition: { x: 300, y: 200 } });
+  await saved(1);
+  assert.deepEqual(await patches(), [{ patch: { openSkydivePosition: ignored }, migrated: false }]);
+
+  // An unconfirmed move never undoes a newer one made on another port.
+  await relaunch(4180, { openSkydivePosition: { x: 300, y: 200 } }, { patch: 'down' });
+  await drag(220, 120);
+  await relaunch(4180, { openSkydivePosition: { x: 640, y: 320 } });
+  await placed();
+  assert.deepEqual(await position(), { x: 640, y: 320 });
+  assert.deepEqual(await patches(), []);
+  await relaunch(4180, { openSkydivePosition: { x: 300, y: 200 } });
+  assert.deepEqual(await patches(), []);
+
+  // Unreadable settings never trigger a backfill.
+  await relaunch(80, {}, { down: true });
+  assert.deepEqual(await patches(), []);
+  assert.deepEqual(await position(), dragged);
   assert.deepEqual(errors, []);
 });

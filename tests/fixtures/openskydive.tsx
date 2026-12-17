@@ -19,10 +19,31 @@ Object.assign(window, { SpeechRecognition: class { start() {} stop() {} } });
 navigator.mediaDevices.getUserMedia = async () => { throw new Error('No microphone in this fixture'); };
 
 const statusRequests: (AbortSignal | null | undefined)[] = [];
+// The profile config.json outlives the page; tests seed it before each launch.
+const { __profile: seeded = {}, __settingsDown: settingsDown = false, __settingsDelay: settingsDelay = 0, __patch: patchMode = 'ok' } =
+  window as unknown as {
+    __profile?: Record<string, unknown>; __settingsDown?: boolean; __settingsDelay?: number;
+    // 'down' fails the PATCH; 'ignored' answers 200 without storing it, like an unreadable config.
+    __patch?: 'ok' | 'down' | 'ignored';
+  };
+let profile = seeded;
+const settingsPatches: { patch: Record<string, unknown>; migrated: boolean }[] = [];
 window.fetch = async (input, init) => {
   if (String(input).startsWith('/api/voice-companion/status')) {
     statusRequests.push(init?.signal);
     return Response.json({ visionModels: [], defaultVisionModel: 'fixture-model' });
+  }
+  if (String(input).endsWith('/api/settings')) {
+    if (settingsDown) return Response.json({ error: 'unavailable' }, { status: 500 });
+    if (init?.method !== 'PATCH') await new Promise(resolve => setTimeout(resolve, settingsDelay));
+    if (init?.method === 'PATCH') {
+      const patch = JSON.parse(String(init.body));
+      const migrated = new Headers(init.headers).get('X-OpenTV-Settings-Source') === 'migrated';
+      settingsPatches.push({ patch, migrated });
+      if (patchMode === 'down') return Response.json({ error: 'unavailable' }, { status: 500 });
+      if (patchMode === 'ok' && (!migrated || !('openSkydivePosition' in profile))) profile = { ...profile, ...patch };
+    }
+    return Response.json({ settings: profile });
   }
   return Response.json({});
 };
@@ -39,4 +60,4 @@ function setPlatform(platform: string) {
   bindHost(createStandaloneHost({ navigator: { platform, userAgent: 'Fixture' } }));
 }
 render();
-Object.assign(window, { stops, statusRequests, render, setPlatform, readOpenSkydivePrefs, writeOpenSkydivePrefs });
+Object.assign(window, { stops, statusRequests, render, setPlatform, readOpenSkydivePrefs, writeOpenSkydivePrefs, settingsPatches });
