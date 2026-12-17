@@ -462,6 +462,56 @@ test('external source maps and deterministic Debug IDs stay separate from instal
   }
 });
 
+test('NSIS preflights the selected directory and silent upgrades before the old uninstaller runs', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const page = hook.split('Function preserveInstallLocation')[1].split('FunctionEnd')[0];
+  assert.match(page, /Call instFilesPre[\s\S]*Call checkInstallSpace/);
+  const init = hook.split('!macro customInit')[1].split('!macroend')[0];
+  assert.match(init, /\$\{If\} \$\{Silent\}[\s\S]*Call checkInstallSpace/);
+  assert.match(hook, /GetDiskFreeSpaceExW/);
+  assert.match(hook, /APP_64_UNPACKED_SIZE/);
+  assert.match(hook, /SetErrorLevel 112\s+Quit/);
+});
+
+test('NSIS compiles the x64 space check for paths with spaces and a separate staging volume', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv nsis-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const result = spawnSync('makensis', ['-V2', '-WX', '-'], {
+    cwd: path.join(import.meta.dirname, '../build'), encoding: 'utf8',
+    input: `
+      Unicode true
+      OutFile "${dir}/space-probe.exe"
+      !define APP_ID io.opentv.desktop
+      !define APP_FILENAME OpenTV
+      !define INSTALL_REGISTRY_KEY "Software\\Test"
+      !define APP_64_UNPACKED_SIZE 1200000
+      !include "installer.nsh"
+      Var installMode
+      Var hasPerMachineInstallation
+      !macro setInstallModePerAllUsers
+        StrCpy $installMode all
+      !macroend
+      Function instFilesPre
+        StrCpy $INSTDIR "D:\\应用 文件\\OpenTV"
+      FunctionEnd
+      !insertmacro customPageAfterChangeDir
+      Function .onInit
+        StrCpy $installMode CurrentUser
+        StrCpy $hasPerMachineInstallation 0
+        !insertmacro customInit
+      FunctionEnd
+      Section
+        Call preserveInstallLocation
+        Call checkInstallSpace
+        DetailPrint "$previousUserInstall"
+      SectionEnd
+    `,
+  });
+  if (result.error?.code === 'ENOENT') return t.skip('makensis unavailable');
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test('NSIS removes only the previous owner’s full command on a scope switch or uninstall', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   const cleanup = hook.split('!macro removeOwnedProtocol hive key directory')[1].split('!macroend')[0];

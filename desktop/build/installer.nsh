@@ -55,6 +55,26 @@
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
 !macroend
 
+# Compare in KiB, preserving the 64-bit quota returned for this user. A
+# redirected or inaccessible volume may not report space. In that case let
+# the normal installer handle it rather than blocking on an unknown value.
+!macro checkVolume root needed
+  ${If} ${root} != ""
+    System::Call 'kernel32::GetDiskFreeSpaceExW(w "${root}", *l .r7, p 0, p 0) i.r8'
+    ${If} $8 != 0
+      System::Int64Op $7 / 1024
+      Pop $7
+      System::Int64Op $7 < ${needed}
+      Pop $8
+      ${If} $8 != 0
+        MessageBox MB_OK|MB_ICONSTOP "${root}$\r$\n$(^SpaceRequired)${needed} KiB$\r$\n$(^SpaceAvailable)$7 KiB" /SD IDOK
+        SetErrorLevel 112
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 # The assisted installer appends APP_FILENAME to a selected directory.
 # An earlier silent /D install can have any name. Keep its recorded path
 # when the user accepts it, and use the normal guard for new destinations.
@@ -66,6 +86,52 @@
     ${OrIf} $0 != $INSTDIR
       Call instFilesPre
     ${EndIf}
+    Call checkInstallSpace
+  FunctionEnd
+
+  Function checkInstallSpace
+    System::Store S
+    # Resolve mount points even for a destination that doesn't exist yet.
+    StrCpy $0 ""
+    StrCpy $1 ""
+    StrCpy $2 ""
+    System::Call 'kernel32::GetVolumePathNameW(w "$INSTDIR", w .r0, i ${NSIS_MAX_STRLEN}) i'
+    System::Call 'kernel32::GetVolumePathNameW(w "$TEMP", w .r1, i ${NSIS_MAX_STRLEN}) i'
+    SetShellVarContext current
+    System::Call 'kernel32::GetVolumePathNameW(w "$LOCALAPPDATA", w .r2, i ${NSIS_MAX_STRLEN}) i'
+    ${If} $installMode == "all"
+      SetShellVarContext all
+    ${EndIf}
+
+    # Builder 26 stages the embedded archive and a full 7z-out tree in
+    # TEMP, copies the tree to INSTDIR and caches the setup EXE locally.
+    # Round the setup size up and reserve space for metadata on each path.
+    StrCpy $3 0
+    ClearErrors
+    FileOpen $4 "$EXEPATH" r
+    ${IfNot} ${Errors}
+      FileSeek $4 0 END $3
+      FileClose $4
+    ${EndIf}
+    IntOp $3 $3 >>> 10
+    IntOp $3 $3 + 1024
+    IntOp $4 ${APP_64_UNPACKED_SIZE} + 16384
+    IntOp $5 $4 + $3
+    ${If} $2 == $0
+      IntOp $4 $4 + $3
+    ${ElseIf} $2 == $1
+      IntOp $5 $5 + $3
+    ${Else}
+      !insertmacro checkVolume $2 $3
+    ${EndIf}
+    ${If} $1 == $0
+      IntOp $4 $4 + $5
+    ${Else}
+      !insertmacro checkVolume $1 $5
+    ${EndIf}
+    !insertmacro checkVolume $0 $4
+    System::Store L
+    ClearErrors
   FunctionEnd
 !macroend
 
@@ -94,6 +160,14 @@
   ReadRegStr $previousUserInstall HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
   ClearErrors
   !insertmacro openTvStage "install-init"
+  # Silent upgrades skip all page callbacks. If both scopes exist, the
+  # installer section selects the machine scope even when HKCU is present.
+  ${If} ${Silent}
+    ${If} $hasPerMachineInstallation == "1"
+      !insertmacro setInstallModePerAllUsers
+    ${EndIf}
+    Call checkInstallSpace
+  ${EndIf}
 !macroend
 !macro customUnInit
   !insertmacro openTvStage "uninstall-init"
