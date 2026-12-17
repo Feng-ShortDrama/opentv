@@ -59,7 +59,7 @@
    - 为技能目录配置专用的 `CLOUDFLARE_R2_SKILLS_*`，并删除它对 `CLOUDFLARE_R2_RELEASES_*` 的回退。
    - 相应修改这三个工作流读取的 Secret 名称。
    - 这一步完成前，不要删除仓库级 `CLOUDFLARE_R2_RELEASES_*`。
-2. 在 **Settings → Environments** 中为每个环境添加同名 Secret。环境级与仓库级同名时环境级优先，直接读取 Secret 的工作流不用改。`desktop-release.yml` 调用 `release-sync.yml` 时已用 `secrets: inherit` 转交 Secret，它的 `sync` 作业也能读到环境级 Secret。
+2. 在 **Settings → Environments** 中为每个环境添加同名 Secret。环境级与仓库级同名时环境级优先，直接读取 Secret 的工作流不用改。`desktop-release.yml` 调用 `release-sync.yml` 时按名称显式转交 6 项 Secret；被调的 `sync` 作业声明了 `desktop-production-release`，这些名称同样解析到环境级 Secret，且环境级优先，所以也不用改。
    - `macos-signing`：`APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。
    - `desktop-production-release`：`CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK`、`FEISHU_DESKTOP_NOTIFY_WEBHOOK`、`FEISHU_DESKTOP_NOTIFY_SECRET`、`OPENTV_MIRROR_URL`（如有）。
    - `runtime-config-stable`：
