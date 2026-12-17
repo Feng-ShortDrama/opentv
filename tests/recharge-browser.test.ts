@@ -679,14 +679,15 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
         return { ok: true };
       },
     } });
-    // Compress 5s/15s/30s/60s checkout polling delays so the 60s cap finishes within ~100ms in test.
+    // Compress 5s/15s/30s/60s checkout polling delays so the 60s cap finishes within ~100ms in test,
+    // without accelerating the 4200ms info toast auto-dismiss timer.
     const realDateNow = Date.now.bind(Date);
     let virtualOffset = 0;
     Date.now = () => realDateNow() + virtualOffset;
     const realSetTimeout = window.setTimeout.bind(window);
     window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
       const ms = typeof delay === 'number' ? delay : 0;
-      if (ms >= 4_000 && ms <= 60_000) {
+      if (ms >= 4_300 && ms <= 60_000) {
         return realSetTimeout(() => {
           virtualOffset += ms;
           if (typeof fn === 'function') fn(...args);
@@ -717,8 +718,8 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
   await webPage.bringToFront();
   await pollPage.bringToFront();
-  await pollPage.waitForSelector('.otv-toast[data-variant="info"]');
-  assert.match(await pollPage.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? ''), /Payment is being confirmed/);
+  await pollPage.waitForFunction(() =>
+    /Payment is being confirmed/.test(document.querySelector('.otv-toast[data-variant="info"]')?.textContent ?? ''));
   assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
 });
 
@@ -941,6 +942,8 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
   let balanceError: 'account_changed' | 'workspace_changed' | null = null;
   let rechargeMode: 'direct' | 'already_paid_pending' | 'account_changed' | 'workspace_changed' = 'direct';
   let pollCount = 0;
+  const allowSettle = Promise.withResolvers<void>();
+  t.after(() => allowSettle.resolve());
   page.on('request', req => {
     const target = new URL(req.url());
     const respond = (data: unknown, status = 200) =>
@@ -967,11 +970,16 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
     }
     if (target.pathname === `/api/billing/recharge/${OP_PREV}` && req.method() === 'GET') {
       pollCount += 1;
-      if (pollCount >= 2) {
-        balanceCents = 2000;
-        return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'applied' });
+      if (pollCount === 1) {
+        // Hold the first poll until info-toast assertions finish so fast test timers cannot
+        // advance past the 60s window or prematurely replace the info toast on slow runners.
+        void allowSettle.promise.then(() => respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'pending' })).catch(() => {
+          // fail-open: ignore intercepted request cleanup if the test exits early.
+        });
+        return;
       }
-      return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'pending' });
+      balanceCents = 2000;
+      return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'applied' });
     }
     void req.continue();
   });
@@ -983,13 +991,14 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
         return { ok: true };
       },
     } });
+    // Compress 5s/15s/30s/60s checkout polling delays without accelerating the 4200ms info toast auto-dismiss timer.
     const realDateNow = Date.now.bind(Date);
     let virtualOffset = 0;
     Date.now = () => realDateNow() + virtualOffset;
     const realSetTimeout = window.setTimeout.bind(window);
     window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
       const ms = typeof delay === 'number' ? delay : 0;
-      if (ms >= 4_000 && ms <= 60_000) {
+      if (ms >= 4_300 && ms <= 60_000) {
         return realSetTimeout(() => {
           virtualOffset += ms;
           if (typeof fn === 'function') fn(...args);
@@ -1010,11 +1019,12 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
   await page.evaluate(() => { delete document.documentElement.dataset.opened; });
   rechargeMode = 'already_paid_pending';
   await page.click('.tv-packs article:nth-child(2) .tv-pay');
-  await page.waitForSelector('.otv-toast[data-variant="info"]');
-  assert.match(await page.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? ''), /Payment is being confirmed/);
+  await page.waitForFunction(() =>
+    /Payment is being confirmed/.test(document.querySelector('.otv-toast[data-variant="info"]')?.textContent ?? ''));
   assert.equal(await page.$('.otv-toast[data-variant="success"]'), null);
   assert.equal(await page.evaluate(() => document.documentElement.dataset.opened), undefined);
-  // Active polling continues automatically (without blur/focus) and credits when poll #2 returns paid+applied.
+  // Release gated polling so poll #1 returns paid+pending and poll #2 settles paid+applied automatically without blur/focus.
+  allowSettle.resolve();
   await page.waitForSelector('.otv-toast[data-variant="success"]');
   await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$20.00'));
   assert.ok(pollCount >= 2);
