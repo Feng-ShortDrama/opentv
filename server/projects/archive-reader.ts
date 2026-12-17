@@ -54,11 +54,14 @@ export async function archiveEntries(zip: ZipFile) {
     entries.push(entry);
   }
   if (!entries.length) throw new Error(`Invalid ${BRAND.displayName} archive: no files found`);
-  const prefix = entries.some(e => e.fileName === 'project.json') ? '' : entries[0].fileName.split('/')[0] + '/';
+  const prefix = projectPrefix(entries);
   const files = new Map<string, Entry>();
   for (const entry of entries) {
-    if (!entry.fileName.startsWith(prefix)) throw new Error(`Invalid ${BRAND.displayName} archive: missing project.json`);
-    const name = entry.fileName.slice(prefix.length);
+    // Hand-made bundles can carry a loose README beside the project folder.
+    // It is still path-checked below but never extracted.
+    const loose = prefix && !entry.fileName.includes('/');
+    if (!loose && !entry.fileName.startsWith(prefix)) throw new Error(`Invalid ${BRAND.displayName} archive: missing project.json`);
+    const name = loose ? entry.fileName : entry.fileName.slice(prefix.length);
     // Old uploads could end in a dot. Allow it only on an asset leaf, keeping
     // the original path for references but rejecting Windows aliases in either order.
     const target = name.startsWith('assets/') && name.endsWith('.') ? name.slice(0, -1) : name;
@@ -67,10 +70,20 @@ export async function archiveEntries(zip: ZipFile) {
       throw new Error('Unsafe path in archive: ' + name);
     }
     // Only this project may populate its URL-keyed cache, never an imported bundle.
-    if (/^assets\/\.template-media(?:\/|$)/i.test(target)) continue;
+    if (loose || /^assets\/\.template-media(?:\/|$)/i.test(target)) continue;
     files.set(name, entry);
   }
   return files;
+}
+
+function projectPrefix(entries: Entry[]) {
+  if (entries.some(e => e.fileName === 'project.json')) return '';
+  const folders = [...new Set(entries.filter(e => /^[^/]+\/project\.json$/.test(e.fileName))
+    .map(e => e.fileName.slice(0, -'project.json'.length)))].sort();
+  if (folders.length > 1) {
+    throw new Error('Invalid OpenDesign TV archive: multiple project folders (' + folders.join(', ') + '); import one project at a time');
+  }
+  return folders[0] ?? entries[0].fileName.split('/')[0] + '/';
 }
 
 export async function readDocument(zip: ZipFile, entry: Entry) {

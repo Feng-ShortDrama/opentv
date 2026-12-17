@@ -363,3 +363,36 @@ test('unsafe entries still fail before skipping extras or extracting normalized 
   await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' })), /Unsafe path/);
   assert.deepEqual((await store.listProjects()).map(p => p.id), [project.id]);
 });
+
+test('a project folder imports beside loose files at the archive root', async t => {
+  const { store } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Loose root files' });
+  const zip = new JSZip();
+  zip.file('README-from-user.txt', 'notes');
+  zip.file('说明 文件.md', 'notes');
+  zip.file('__MACOSX/._README-from-user.txt', 'fork');
+  zip.file('.DS_Store', 'finder');
+  zip.file('我的 项目/project.json', JSON.stringify(project));
+  zip.file('我的 项目/' + project.canvases[0].file, JSON.stringify(canvas));
+  zip.file('我的 项目/assets/draft', 'kept');
+  const copy = await importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' }));
+  assert.equal(copy.canvas.id, canvas.id);
+  assert.equal(await fs.readFile(path.join(copy.project.rootDir, 'assets/draft'), 'utf8'), 'kept');
+  for (const name of ['README-from-user.txt', '说明 文件.md']) {
+    await assert.rejects(fs.stat(path.join(copy.project.rootDir, name)), { code: 'ENOENT' });
+  }
+
+  zip.file('README-from-user.txt:stream', 'invalid', { createFolders: false });
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), /Unsafe path/);
+  zip.remove('README-from-user.txt:stream');
+  zip.file('../escape', 'invalid', { createFolders: false });
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })),
+    /Unsafe path|invalid relative path/);
+  zip.remove('../escape');
+  zip.file('other/notes.txt', 'unrelated folder');
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), /missing project\.json/);
+  zip.remove('other');
+  zip.file('second/project.json', JSON.stringify(project));
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })),
+    /Invalid OpenDesign TV archive: multiple project folders \(second\/, 我的 项目\/\)/);
+});
