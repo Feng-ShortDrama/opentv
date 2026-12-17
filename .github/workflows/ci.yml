@@ -130,7 +130,7 @@ jobs:
               esac
 
               case "$file" in
-                web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
+                desktop/visual/*|desktop/package*.json|web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
                   run_browser=true
                   ;;
                 tests/*)
@@ -563,6 +563,13 @@ jobs:
         uses: ./.github/actions/offline-history
         with:
           suite: browser-${{ matrix.shard }}
+      - name: Compare renderer screenshots with Linux baselines
+        if: matrix.shard == 1
+        working-directory: desktop
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/playwright install --only-shell chromium
+          node_modules/.bin/playwright test -c visual/playwright.config.mjs --output="$RUNNER_TEMP/test-results/visual"
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,86 @@
+import { expect, test } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+
+const origin = 'http://127.0.0.1:4173';
+const dist = new URL('../../web/dist/', import.meta.url);
+const date = '2026-01-01T12:00:00.000Z';
+const canvas = {
+  id: 'scene', projectId: 'film', name: 'Scene 1', schemaVersion: 1, revision: '1',
+  nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 }, createdAt: date, updatedAt: date,
+};
+const project = {
+  id: 'film', name: 'The Last Train', kind: 'video', schemaVersion: 1, rootDir: '/projects/film',
+  createdAt: date, updatedAt: date, activeCanvasId: canvas.id, aspectRatio: '16:9',
+  canvases: [{ id: canvas.id, name: canvas.name, file: 'scene.json', nodeCount: 0 }],
+  tags: [], totalCostUsd: 0, linkedExternal: false,
+};
+
+async function offlineStudio(page, theme) {
+  const responses = {
+    '/tracking/config': { spmA: null, enabled: false },
+    '/assets': { assets: [] },
+    '/projects/film/assets': { assets: [] },
+    '/health': { ok: true, version: '0.0.0', projectsDir: '/projects' },
+    '/settings': { settings: {
+      theme, locale: 'en-US', telemetryEnabled: false, defaultModels: {}, defaultAgent: { agentId: 'local' },
+      defaultAspectRatio: '16:9', defaultResolution: '720p', customAgentModels: {},
+    } },
+    '/account/status': { account: { signedIn: false } },
+    '/projects': { projects: [project] },
+    '/projects/film': { project, activeCanvas: canvas, canvases: [canvas] },
+    '/projects/film/canvases/scene': { canvas },
+    '/projects/film/agent/sessions': { sessions: [] },
+    '/jobs': { jobs: [] },
+    '/github-stars': { count: 12345 },
+    '/providers': { providers: [] },
+    '/models': { models: [], warnings: [] },
+    '/templates': { templates: [] },
+    '/agent/tasks': { tasks: [] },
+    '/agents': { agents: [] },
+    '/mcp/config': { newHosts: [] },
+  };
+  await page.clock.setFixedTime(new Date('2026-01-02T12:00:00Z'));
+  await page.route('**/*', route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname.startsWith('/api/')) {
+      const path = url.pathname.slice(4);
+      if (path === '/events') return route.fulfill({ status: 204 });
+      if (!Object.hasOwn(responses, path)) {
+        throw new Error('Missing visual fixture for ' + path);
+      }
+      return route.fulfill({ json: responses[path] });
+    }
+    const file = request.isNavigationRequest() ? 'index.html' : url.pathname.slice(1);
+    const asset = new URL(file, dist);
+    if (!asset.href.startsWith(dist.href)) return route.abort();
+    return route.fulfill({ path: fileURLToPath(asset) });
+  });
+}
+
+for (const [name, path, selector, theme] of [
+  ['home', '/', '[data-testid="new-canvas-card"]', 'light'],
+  ['projects', '/projects', '[data-testid="project-card-film"]', 'dark'],
+  ['about', '/settings/about', '.otv-sc-about-hero', 'light'],
+  ['help', '/settings/help', '.otv-sc-page-title', 'dark'],
+  ['canvas', '/projects/film/canvas/scene', '.otv-rail', 'dark'],
+]) {
+  test(name + ' in ' + theme + ' mode', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await offlineStudio(page, theme);
+    await page.goto(origin + path);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator(selector)).toBeVisible();
+    if (name === 'about') {
+      // The version mask must keep the same bounds across release channels.
+      await page.addStyleTag({ content: '.otv-sc-about-hero .otv-sc-pill { width: 144px; }' });
+    }
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page).toHaveScreenshot(name + '-' + theme + '.png', {
+      mask: [page.locator('.otv-sc-about-hero .otv-sc-pill')],
+    });
+    expect(errors).toEqual([]);
+  });
+}
