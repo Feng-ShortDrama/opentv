@@ -213,6 +213,7 @@ const KNOWN_PROVIDER_IDS = /* @__PURE__ */ new Set([
   'gemini',
   'deepseek',
   'comfyui',
+  'local-agent',
   'local-minimax-h3',
   'sculta',
   'openai-compatible',
@@ -568,15 +569,8 @@ export function resolveTrackingBillingRoute(
   if (pid === 'opendesign-account' || pid === 'opendesign' || kind === 'opendesign-account') {
     return 'platform';
   }
-  if (
-    pid === 'local-minimax-h3' ||
-    pid === 'local-h3' ||
-    pid === 'comfyui' ||
-    pid === 'sculta' ||
-    kind === 'local-video'
-  ) {
-    return 'local';
-  }
+  const local = ['local-agent', 'local-minimax-h3', 'local-h3', 'comfyui', 'sculta'];
+  if (kind === 'local-video' || local.includes(pid)) return 'local';
   return 'byok';
 }
 
@@ -595,15 +589,19 @@ export function normalizeTrackingProvider(
   return 'custom_byok';
 }
 
+// The mounted product delegates analytics to its host and never sends model IDs.
+declare const __OPENTV_MOUNTED__: boolean;
 export function normalizeTrackingModelId(
   modelId?: string | null,
   billingRoute?: TrackingBillingRoute,
   providerId?: string | null,
 ): string | undefined {
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return undefined;
   if (typeof modelId !== 'string') return undefined;
   const trimmed = modelId.trim();
   if (!trimmed) return undefined;
   const provider = normalizeTrackingProvider(providerId);
+  if (provider === 'local-agent' || (!provider && trimmed.startsWith('local-agent/'))) return 'local-agent';
   if (provider === 'custom_byok' || provider === 'openai-compatible') {
     return 'custom_model';
   }

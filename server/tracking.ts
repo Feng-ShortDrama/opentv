@@ -1,3 +1,4 @@
+import type { TurnFinished, ToolCallFinished, GenerationFinished, ExportFinished, WorkCreated, WorkflowRunFinished } from './tracking-inputs.ts';
 import { AUTH_STAGES, LOGIN_ERRORS, type AuthStage, type LoginError } from '../shared/account-login.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
@@ -51,11 +52,8 @@ import {
   type BrowserTrackingRuntimeConfig,
   type OpenTvHookId,
   type TracertEnvironment,
-  type TrackingBillingRoute,
-  type TrackingCaller,
   type TrackingConfigFile,
   type TrackingLockReason,
-  type TrackingRunScope,
   type TrackingSurface,
   type UtmHeaderScope,
   type UtmTouch,
@@ -859,8 +857,37 @@ export class OpenTvTrackingClient {
   }
 }
 
+// Bound bursts without sampling the pre-existing terminal cost and outcome events.
+// Keep counters per tracker and event, never per user, project or execution ID.
+function createStartSampler() {
+  let resetAt = 0;
+  let attempts = 0;
+  let sent = 0;
+  return (now: number) => {
+    if (now >= resetAt) {
+      resetAt = now + 60_000;
+      attempts = 0;
+      sent = 0;
+    }
+    if (sent >= 120) return false;
+    attempts++;
+    if (attempts > 60 && attempts % 10 !== 0) return false;
+    sent++;
+    return true;
+  };
+}
+
 // Keep the event builders and their validation tables out of the desktop startup bundle.
 export class OpenTvTracker extends OpenTvTrackingClient {
+  private readonly starts = { generation_started: createStartSampler(), export_started: createStartSampler() };
+
+  override capture(event: string, properties?: Record<string, unknown>, ctx?: RequestTrackingContext): void {
+    if (event === 'generation_started' || event === 'export_started') {
+      if (ctx?.dnt || !this.isActive() || !this.starts[event](performance.now())) return;
+    }
+    super.capture(event, properties, ctx);
+  }
+
   trackAccountSignInFinished(input: {
     hookId?: OpenTvHookId | string;
     entryId?: string;
@@ -898,17 +925,9 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     );
   }
 
-  trackWorkCreated(input: {
-    workId?: string;
-    source: 'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt';
-    kind?: string;
-    templateId?: string;
-    isOfficialTemplate?: boolean;
-    aspectRatio?: string;
-    caller?: TrackingCaller;
-    ctx?: RequestTrackingContext;
-  }): void {
+  trackWorkCreated(input: WorkCreated): void {
     const workId = toTrackingWorkId(input.workId);
+    const draftId = input.source === 'home_prompt' ? parseTrackingUuid(input.draftId) : undefined;
     const templateId = normalizeTrackingTemplateId(
       input.templateId,
       input.isOfficialTemplate ?? true,
@@ -918,6 +937,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
       {
         ...(workId ? { work_id: workId } : {}),
         source: input.source,
+        ...(draftId ? { draft_id: draftId } : {}),
         caller: input.caller ?? 'ui',
         ...(input.kind ? { project_kind: input.kind } : {}),
         ...(templateId ? { template_id: templateId } : {}),
@@ -927,45 +947,41 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     );
   }
 
-  trackGenerationFinished(input: {
-    workId?: string;
-    chatId?: string;
-    turnId?: string;
-    nodeType?: string;
-    model?: string;
-    modelProvider?: string;
-    billingRoute?: TrackingBillingRoute;
-    attemptNo?: number;
-    caller?: TrackingCaller;
-    runScope?: TrackingRunScope;
-    durationMs: number;
-    estimatedCostUsd?: number;
-    outcome: 'success' | 'failure' | 'cancelled';
-    error?: unknown;
-    ctx?: RequestTrackingContext;
-  }): void {
+  trackGenerationFinished(input: GenerationFinished): void {
     const workId = toTrackingWorkId(input.workId);
-    const provider = normalizeTrackingProvider(input.modelProvider);
+    const provider = normalizeTrackingProvider(input.modelProvider, input.providerKind);
+    // A known kind does not make a custom provider's model names public.
     const model = normalizeTrackingModelId(input.model, input.billingRoute, input.modelProvider);
+    const reason = input.outcome !== 'success' ? input.outcome :
+      !input.modelProvider && (!input.model || input.model === 'local:previous-frame') ? 'no_model_required' : 'not_reported';
     this.capture(
       'generation_finished',
       {
+        generation_id: input.generationId,
+        task_id: input.taskId ?? input.generationId,
+        task_id_source: input.taskId ? 'platform' : 'local',
+        http_status: input.httpStatus,
+        requeue_429_count: input.requeues,
+        t1_ms: input.stages[0], t2_ms: input.stages[1], t3_ms: input.stages[2],
+        t4_ms: input.stages[3], t5_ms: input.stages[4],
         ...(workId ? { work_id: workId } : {}),
         ...(input.chatId ? { chat_id: input.chatId } : {}),
         ...(input.turnId ? { turn_id: input.turnId } : {}),
         ...(input.nodeType ? { node_type: input.nodeType } : {}),
-        ...(model ? { model } : {}),
-        ...(provider ? { model_provider: provider } : {}),
-        ...(input.billingRoute ? { billing_route: input.billingRoute } : {}),
+        model: model ?? 'unknown',
+        model_provider: provider ?? 'unknown',
+        ...(!model ? { model_unknown_reason: input.model ? 'redacted' : reason } : {}),
+        ...(!provider ? { model_provider_unknown_reason: reason } : {}),
+        billing_route: input.billingRoute ?? 'unknown',
         ...(typeof input.attemptNo === 'number' && input.attemptNo >= 1
           ? { attempt_no: Math.round(input.attemptNo) }
           : {}),
         caller: input.caller ?? 'ui',
         run_scope: input.runScope ?? 'single_node',
         duration_ms: Math.max(0, Math.round(input.durationMs)),
-        ...(typeof input.estimatedCostUsd === 'number' && Number.isFinite(input.estimatedCostUsd)
+        ...(typeof input.estimatedCostUsd === 'number' && Number.isFinite(input.estimatedCostUsd) && input.estimatedCostUsd >= 0
           ? { estimated_cost_usd: Number(input.estimatedCostUsd.toFixed(6)) }
-          : {}),
+          : { estimated_cost_usd: 'unknown', estimated_cost_usd_unknown_reason: input.outcome === 'success' ? 'not_priced' : input.outcome }),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined
           ? { error_category: classifyTrackingError(input.error) }
@@ -975,21 +991,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     );
   }
 
-  trackWorkflowRunFinished(input: {
-    workId?: string;
-    chatId?: string;
-    turnId?: string;
-    caller?: TrackingCaller;
-    totalNodes: number;
-    executedNodes?: number;
-    succeededNodes?: number;
-    failedNodes?: number;
-    cancelledNodes?: number;
-    durationMs: number;
-    outcome: 'success' | 'failure' | 'cancelled';
-    error?: unknown;
-    ctx?: RequestTrackingContext;
-  }): void {
+  trackWorkflowRunFinished(input: WorkflowRunFinished): void {
     const workId = toTrackingWorkId(input.workId);
     this.capture(
       'workflow_run_finished',
@@ -1021,22 +1023,30 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     );
   }
 
-  trackExportFinished(input: {
-    workId?: string;
-    exportKind: 'video_stitch' | 'project_zip';
-    format?: 'mp4' | 'zip';
-    caller?: TrackingCaller;
-    durationMs: number;
-    outcome: 'success' | 'failure' | 'cancelled';
-    clipCount?: number;
-    hasSubtitles?: boolean;
-    error?: unknown;
-    ctx?: RequestTrackingContext;
-  }): void {
+  startExport(input: Pick<ExportFinished, 'workId' | 'exportKind' | 'caller' | 'ctx'>) {
+    const exportId = randomUUID();
+    const started = Date.now();
+    this.capture('export_started', {
+      export_id: exportId,
+      work_id: toTrackingWorkId(input.workId),
+      export_kind: input.exportKind,
+      format: input.exportKind === 'video_stitch' ? 'mp4' : 'zip',
+      caller: input.caller ?? 'ui',
+    }, input.ctx);
+    let finished = false;
+    return (result: Pick<ExportFinished, 'outcome' | 'error' | 'clipCount' | 'hasSubtitles'>) => {
+      if (finished) return;
+      finished = true;
+      this.trackExportFinished({ ...input, ...result, durationMs: Date.now() - started }, exportId);
+    };
+  }
+
+  trackExportFinished(input: ExportFinished, exportId?: string): void {
     const workId = toTrackingWorkId(input.workId);
     this.capture(
       'export_finished',
       {
+        export_id: exportId,
         ...(workId ? { work_id: workId } : {}),
         export_kind: input.exportKind,
         format: input.format ?? (input.exportKind === 'video_stitch' ? 'mp4' : 'zip'),
@@ -1053,26 +1063,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     );
   }
 
-  trackTurnFinished(input: {
-    workId?: string;
-    chatId?: string;
-    turnId?: string;
-    agentId?: string;
-    mode?: string;
-    modelId?: string;
-    modelProvider?: string;
-    billingRoute?: TrackingBillingRoute;
-    toolCallCount?: number;
-    toolFailureCount?: number;
-    attachmentCount?: number;
-    isWorkModified?: boolean;
-    hadChoiceCard?: boolean;
-    hadApprovalCard?: boolean;
-    durationMs: number;
-    outcome: 'success' | 'failure' | 'cancelled';
-    error?: unknown;
-    ctx?: RequestTrackingContext;
-  }): void {
+  trackTurnFinished(input: TurnFinished): void {
     const workId = toTrackingWorkId(input.workId);
     const modelId = normalizeTrackingModelId(input.modelId, input.billingRoute, input.modelProvider);
     this.capture(
@@ -1081,10 +1072,11 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         ...(workId ? { work_id: workId } : {}),
         ...(input.chatId ? { chat_id: input.chatId } : {}),
         ...(input.turnId ? { turn_id: input.turnId } : {}),
+        execution_turn_id: input.executionTurnId ?? input.turnId,
         agent_id: input.agentId || 'opentv-native',
         ...(input.mode ? { agent_mode: input.mode } : {}),
         ...(modelId ? { model_id: modelId } : {}),
-        ...(input.billingRoute ? { billing_route: input.billingRoute } : {}),
+        billing_route: input.billingRoute ?? 'unknown',
         ...(input.toolCallCount !== undefined
           ? { tool_call_count: Math.max(0, Math.round(input.toolCallCount)) }
           : {}),
@@ -1142,18 +1134,15 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     );
   }
 
-  trackToolCallFinished(input: {
-    toolName: string;
-    transport: 'http' | 'stdio';
-    durationMs: number;
-    outcome: 'success' | 'failure';
-    error?: unknown;
-    ctx?: RequestTrackingContext;
-  }): void {
+  trackToolCallFinished(input: ToolCallFinished): void {
     this.capture(
       'tool_call_finished',
       {
         tool_name: input.toolName,
+        client_app: input.clientApp ?? 'none',
+        work_id: toTrackingWorkId(input.workId) ?? 'none',
+        chat_id: input.chatId ?? 'none',
+        turn_id: input.turnId ?? 'none',
         transport: input.transport,
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,

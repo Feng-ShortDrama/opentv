@@ -1,3 +1,5 @@
+import { currentGeneration } from '../generation-tracking.ts';
+import type { OpenDesignVideoOptions } from './opendesign-video-options.ts';
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
 import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
@@ -76,7 +78,6 @@ import {
   getOpenDesignVideoQueue,
   parseRetryAfterMs,
   resetOpenDesignVideoQueue,
-  type OpenDesignVideoQueue,
   type VideoQueuePermit,
 } from './opendesign-video-queue.ts';
 
@@ -2790,6 +2791,7 @@ async function pollOpenDesignTask(
       if (signal?.aborted) throw err;
       continue;
     }
+    currentGeneration()?.response(res.status);
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) {
         const elapsedMs = Date.now() - startedAt;
@@ -2817,7 +2819,10 @@ async function pollOpenDesignTask(
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }
     const task = (await res.json()) as Record<string, any>;
-    if (task.status === 'succeeded') return task;
+    if (task.status === 'succeeded') {
+      currentGeneration()?.move('save');
+      return task;
+    }
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
       await onFailed?.();
       // Support can find failed media without collecting a prompt or credentials.
@@ -2973,6 +2978,7 @@ export async function generateOpenDesignImage(opts: {
     modelDesc,
   );
 
+  currentGeneration()?.move('submit');
   const submitRes = await submitImageWithRecovery(
     `${auth.apiUrl}${endpoint}`, headers, JSON.stringify(payload),
     async () => {
@@ -2996,6 +3002,7 @@ export async function generateOpenDesignImage(opts: {
   }
   if (!imageTaskId) throw new Error('OpenDesign did not return task_id');
 
+  currentGeneration()?.accepted(imageTaskId);
   opts.onProgress?.(18, '已提交云端，正在生成图片...');
   const task = await pollOpenDesignTask(
     `${auth.apiUrl}/api/v1/media/images/tasks/${encodeURIComponent(imageTaskId)}`,
@@ -3007,13 +3014,14 @@ export async function generateOpenDesignImage(opts: {
     undefined,
     opts.onProgress,
   );
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  currentGeneration()?.recordCharge(actualCostUsd);
   opts.onProgress?.(92, '图片已生成，正在下载...');
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign image task succeeded without assets');
   invalidateOpenDesignStatusCache(auth.workspaceId);
-  const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
     taskId: imageTaskId,
@@ -3243,35 +3251,7 @@ function buildRetryIdempotencyKey(baseKey: string, attempt: number): string {
   return `${baseKey.slice(0, maxPrefix)}-${digest}${suffix}`;
 }
 
-export async function generateOpenDesignVideo(opts: {
-  beforeDispatch?: BeforeVideoDispatch;
-  onDispatchRejected?: () => void;
-  onTerminalError?: (error: unknown) => void;
-  onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
-  onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
-  recoverableOrder?: boolean; // onReceipt is persisted as an order; recovery also needs the account identity.
-  onProgress?: (progress: number, message?: string) => void;
-  model: string;
-  mode?: string;
-  prompt: string;
-  image?: string | Buffer;
-  lastImage?: string | Buffer;
-  referenceImages?: Array<string | Buffer>;
-  video?: string | Buffer;
-  duration?: number;
-  resolution?: string;
-  aspectRatio?: string;
-  generateAudio?: boolean;
-  idempotencyKey?: string;
-  workspaceId?: string;
-  workspaceByUser?: Record<string, string>;
-  queueTicket?: number;
-  queueMaxConcurrency?: number;
-  queueAbortSignal?: AbortSignal;
-  onQueueEntered?: () => void;
-  videoQueue?: OpenDesignVideoQueue;
-  signal?: AbortSignal;
-}): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
+export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Promise<{ buffers: Buffer[]; taskId: string; actualCostUsd?: number; resolution?: string; duration?: number }> {
   const isExtension = canonicalizeVideoMode(opts.mode) === 'video-extend';
   if (isExtension && !opts.video) {
     throw new Error('OpenDesign video extension requires a source video.');
@@ -3328,6 +3308,7 @@ export async function generateOpenDesignVideo(opts: {
 
   while (true) {
     let waitedInQueue = false;
+    currentGeneration()?.move('queue');
     const permit = await queue.acquire({
       bucketKey,
       ticket,
@@ -3348,6 +3329,7 @@ export async function generateOpenDesignVideo(opts: {
         ).catch(() => undefined);
       },
     });
+    currentGeneration()?.move('prepare');
     activePermit = permit;
 
     try {
@@ -3466,6 +3448,7 @@ export async function generateOpenDesignVideo(opts: {
         'Idempotency-Key': buildRetryIdempotencyKey(baseTaskKey, attempt),
         ...buildOpenDesignWorkspaceHeaders(activeAuth.workspaceId),
       };
+      currentGeneration()?.move('submit');
       const submitRes = await fetch(`${activeAuth.apiUrl}/api/v1/media/videos/tasks`, {
         method: 'POST',
         headers: postHeaders,
@@ -3473,6 +3456,7 @@ export async function generateOpenDesignVideo(opts: {
         signal: opts.signal ?? AbortSignal.timeout(90_000),
       }).catch(unknownSubmission);
 
+      currentGeneration()?.response(submitRes.status);
       if (!submitRes.ok) {
         const errText = await submitRes.text().catch(() => '');
         const retryAfterMs = parseRetryAfterMs(submitRes.headers.get('retry-after'));
@@ -3499,6 +3483,7 @@ export async function generateOpenDesignVideo(opts: {
           });
           activePermit = undefined;
           if (decision.action === 'requeue' && attempt < queue.maxRequeuesPerRequest) {
+            currentGeneration()?.requeued();
             attempt += 1;
             if (decision.reason === 'cloud_lag_grace') {
               graceStartedAt ??= Date.now();
@@ -3517,6 +3502,7 @@ export async function generateOpenDesignVideo(opts: {
         submittedTaskId = submitted.task_id;
       }
 
+      currentGeneration()?.accepted(submittedTaskId!);
       permit.markAccepted();
       activePayload = payload;
       activeSpec = spec;
@@ -3582,6 +3568,7 @@ export async function generateOpenDesignVideo(opts: {
 
   invalidateOpenDesignStatusCache(activeAuth.workspaceId);
   const actualCostUsd = videoCost(task);
+  currentGeneration()?.recordCharge(actualCostUsd);
   await opts.onReceipt?.({ ...receipt, status: 'succeeded', actualCostUsd }, activeSpec!);
   opts.onProgress?.(92, '视频已生成，正在下载成片...');
   const buf = await downloadVideo(taskUrl, activeAuth, opts.signal,
@@ -3693,12 +3680,14 @@ export async function generateOpenDesignAudio(opts: {
 
   await opts.beforeDispatch?.();
   checkChargeAccount(cachedStatus?.status, auth.workspaceId);
+  currentGeneration()?.move('submit');
   const submitRes = await fetch(`${auth.apiUrl}${endpoint}`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(90_000),
   });
+  currentGeneration()?.response(submitRes.status);
   if (!submitRes.ok) {
     const errText = await submitRes.text().catch(() => '');
     const detail = !isSfx && !isMusic && submitRes.status === 400 && !errText.includes('"issues"')
@@ -3708,6 +3697,7 @@ export async function generateOpenDesignAudio(opts: {
   const submitted = (await submitRes.json()) as { task_id?: string };
   if (!submitted.task_id) throw new Error('OpenDesign did not return task_id');
 
+  currentGeneration()?.accepted(submitted.task_id);
   const task = await pollOpenDesignTask(
     `${auth.apiUrl}/api/v1/media/audio/tasks/${encodeURIComponent(submitted.task_id)}`,
     auth.token,
@@ -3716,12 +3706,13 @@ export async function generateOpenDesignAudio(opts: {
     auth.workspaceId,
     'audio',
   );
+  const actualCostUsd = extractUpstreamCostUsd(task);
+  currentGeneration()?.recordCharge(actualCostUsd);
   const urls = Array.isArray(task.assets)
     ? task.assets.map((a: any) => a?.url).filter((u: unknown): u is string => typeof u === 'string')
     : [];
   if (!urls.length) throw new Error('OpenDesign audio task succeeded without assets');
   invalidateOpenDesignStatusCache(auth.workspaceId);
-  const actualCostUsd = extractUpstreamCostUsd(task);
   return {
     urls,
     ...(voice ? { voiceId: voice } : {}),

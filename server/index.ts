@@ -1,5 +1,6 @@
 import { BRAND } from '../shared/brand.ts';
 import { installDesktopExtraCa } from './desktop-extra-ca.ts';
+import { GenerationTrace } from './generation-tracking.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry } from './child-processes.ts';
 import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
@@ -701,6 +702,7 @@ export async function createServer(
       description?: string;
       rootDir?: string;
       initialPrompt?: string;
+      draftId?: string;
       tags?: string[];
     };
 
@@ -744,11 +746,8 @@ export async function createServer(
 
     tracker.trackWorkCreated({
       workId: result.project.id,
-      source: body.rootDir?.trim()
-        ? 'link_folder'
-        : body.initialPrompt?.trim()
-          ? 'home_prompt'
-          : 'blank',
+      draftId: body.draftId,
+      source: body.rootDir?.trim() ? 'link_folder' : body.initialPrompt?.trim() ? 'home_prompt' : 'blank',
       kind: result.project.kind,
       aspectRatio: result.project.aspectRatio,
       caller: 'ui',
@@ -998,7 +997,7 @@ export async function createServer(
     const canAccessProject = (id: string) => allowed(c, id);
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'export', projectId, exportOptions: exportOpts, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
-      const startedAt = Date.now();
+      const finishExport = tracker.startExport({ workId: projectId, exportKind: 'project_zip', ctx });
       try {
         let result;
         if (jobId) {
@@ -1014,27 +1013,10 @@ export async function createServer(
             },
           });
         }
-        tracker.trackExportFinished({
-          workId: projectId,
-          exportKind: 'project_zip',
-          format: 'zip',
-          caller: 'ui',
-          durationMs: Date.now() - startedAt,
-          outcome: 'success',
-          ctx,
-        });
+        finishExport({ outcome: 'success' });
         return result;
       } catch (error) {
-        tracker.trackExportFinished({
-          workId: projectId,
-          exportKind: 'project_zip',
-          format: 'zip',
-          caller: 'ui',
-          durationMs: Date.now() - startedAt,
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx,
-        });
+        finishExport({ outcome: signal.aborted ? 'cancelled' : 'failure', error });
         throw error;
       }
     });
@@ -1776,6 +1758,7 @@ export async function createServer(
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'stitch', projectId, canvasId, exportOptions: body, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
       const stitchStartedMs = Date.now();
+      const finishExport = tracker.startExport({ workId: projectId, exportKind: 'video_stitch', ctx: stitchCtx });
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
       const sourceProbes = new Map<string, MediaProbeResult>();
@@ -1799,6 +1782,7 @@ export async function createServer(
         if (videoTimelineClips.length === 0) {
           const error = '没有可合并的视频或画面片段，请先添加片段到时间线。';
           if (submittedId) throw new Error(error);
+          finishExport({ outcome: 'failure', error, clipCount: 0 });
           return Response.json({ error }, { status: 400 });
         }
 
@@ -1853,6 +1837,7 @@ export async function createServer(
         if (Array.isArray(body.clipPaths) && body.clipPaths.length === 0) {
           const error = '没有已连接的视频或画面片段，请先连接素材节点到剪辑器。';
           if (submittedId) throw new NodeValidationError(error, 'editor_missing_media');
+          finishExport({ outcome: 'failure', error, clipCount: 0 });
           return Response.json({ error }, { status: 400 });
         }
         const resolved = await executor.resolveEditorStitchInputs(
@@ -1898,6 +1883,7 @@ export async function createServer(
             ? '没有已连接的视频或画面片段，请先连接素材节点后再合成。'
             : '没有可合并的视频或画面片段，请先生成镜头。';
           if (submittedId) throw new Error(error);
+          finishExport({ outcome: 'failure', error, clipCount: 0 });
           return Response.json({ error }, { status: 400 });
         }
 
@@ -2104,18 +2090,7 @@ export async function createServer(
         }
       } catch (error) {
         stitchTracked = true;
-        tracker.trackExportFinished({
-          workId: projectId,
-          exportKind: 'video_stitch',
-          format: 'mp4',
-          caller: 'ui',
-          durationMs: Date.now() - stitchStartedMs,
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          clipCount: absClips.length,
-          hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-          error,
-          ctx: stitchCtx,
-        });
+        finishExport({ outcome: signal.aborted ? 'cancelled' : 'failure', clipCount: absClips.length, hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length), error });
         throw error;
       }
 
@@ -2270,33 +2245,12 @@ export async function createServer(
       }
 
       stitchTracked = true;
-      tracker.trackExportFinished({
-        workId: projectId,
-        exportKind: 'video_stitch',
-        format: 'mp4',
-        caller: 'ui',
-        durationMs: Date.now() - stitchStartedMs,
-        outcome: 'success',
-        clipCount: absClips.length,
-        hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-        ctx: stitchCtx,
-      });
+      finishExport({ outcome: 'success', clipCount: absClips.length, hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length) });
 
       return { job: completedJob, asset, canvas, downloadName: body.downloadName };
       } catch (error) {
         if (!stitchTracked) {
-          tracker.trackExportFinished({
-            workId: projectId,
-            exportKind: 'video_stitch',
-            format: 'mp4',
-            caller: 'ui',
-            durationMs: Date.now() - stitchStartedMs,
-            outcome: signal.aborted ? 'cancelled' : 'failure',
-            clipCount: absClips.length,
-            hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length),
-            error,
-            ctx: stitchCtx,
-          });
+          finishExport({ outcome: signal.aborted ? 'cancelled' : 'failure', clipCount: absClips.length, hasSubtitles: Boolean(resolvedSrt || body.subtitles?.length), error });
         }
         throw error;
       }
@@ -2637,12 +2591,17 @@ export async function createServer(
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      const startedAt = Date.now();
+      const trace = new GenerationTrace(tracker, {
+        workId: projectId,
+        nodeType: 'stage3d', ctx,
+        caller: 'ui',
+        runScope: 'single_node',
+      });
       try {
         const { buildScultaAsset } = await import('./media/sculta.ts');
         const result = await buildScultaAsset(store, projectId, {
           signal,
-          onPersist: () => progress(90, '正在保存素材', false),
+          onPersist: () => { trace.move('save'); progress(90, '正在保存素材', false); },
           name: body.name,
           code: body.code,
           unit: body.unit,
@@ -2651,32 +2610,20 @@ export async function createServer(
           drawBlueprint: body.drawBlueprint,
           canvasId: body.canvasId,
         });
-        tracker.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
+        trace.finish({
           model: 'sculta-3d',
           modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: 'ui',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
           outcome: 'success',
-          ctx,
+          estimatedCostUsd: 0,
         });
         return result;
       } catch (error) {
-        tracker.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
+        trace.finish({
           model: 'sculta-3d',
           modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: 'ui',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
           outcome: signal.aborted ? 'cancelled' : 'failure',
           error,
-          ctx,
+          estimatedCostUsd: 0,
         });
         throw error;
       }
@@ -2696,43 +2643,36 @@ export async function createServer(
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      const startedAt = Date.now();
+      const trace = new GenerationTrace(tracker, {
+        workId: projectId,
+        nodeType: 'stage3d', ctx,
+        caller: 'ui',
+        runScope: 'single_node',
+      });
       try {
         const { renderScultaGlbView } = await import('./media/sculta.ts');
         const result = await renderScultaGlbView(store, projectId, {
           signal,
-          onPersist: () => progress(90, '正在保存素材', false),
+          onPersist: () => { trace.move('save'); progress(90, '正在保存素材', false); },
           glbRelativePath: body.glbRelativePath,
           views: body.views,
           outputName: body.outputName,
           canvasId: body.canvasId,
         });
-        tracker.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
+        trace.finish({
           model: 'sculta-3d',
           modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: 'ui',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
           outcome: 'success',
-          ctx,
+          estimatedCostUsd: 0,
         });
         return result;
       } catch (error) {
-        tracker.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
+        trace.finish({
           model: 'sculta-3d',
           modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: 'ui',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
           outcome: signal.aborted ? 'cancelled' : 'failure',
           error,
-          ctx,
+          estimatedCostUsd: 0,
         });
         throw error;
       }

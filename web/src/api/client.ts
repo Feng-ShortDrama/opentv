@@ -61,6 +61,7 @@ import type {
 import {
   detectClientSurface,
   getTrackingAttributionHeaders,
+  shouldCollectNow,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
 import { recordClientDiagnosticError, type ClientDiagnosticsPayload } from '../diagnostics/clientDiagnostics';
@@ -358,15 +359,14 @@ export const api = {
     aspectRatio?: AspectRatio;
     description?: string;
     rootDir?: string;
-    initialPrompt?: string;
+    initialPrompt?: string; draftId?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+    const { draftId, ...projectInput } = input;
     const data = await request<Record<string, unknown>>('/projects', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
     });
-    const project = unwrap<ProjectMetadata>(data, 'project');
-    const canvas = 'canvas' in data ? (data.canvas as CanvasDocument) : undefined;
-    return { project, canvas };
+    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas as CanvasDocument | undefined };
   },
 
   async getProject(projectId: string): Promise<{

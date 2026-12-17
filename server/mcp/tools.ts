@@ -1,4 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
+import { GenerationTrace } from '../generation-tracking.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -50,6 +51,7 @@ import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
   buildScultaAsset,
+  type BuildScultaOptions,
   getScultaStatus,
   renderScultaGlbView,
   SCULTA_PRESETS,
@@ -81,6 +83,7 @@ import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../provider
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import { createWorkflowProviderAdapter, getProviderService, ProviderService } from '../providers/store.ts';
 import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
+import { normalizeTrackingHostId } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
@@ -150,6 +153,16 @@ export function mcpServerInfo() {
 export const OPENTV_MCP_INSTRUCTIONS =
   `${BRAND.displayName} Headless MCP server for local-first AI short dramas, motion comics, reference-drama adaptation, and infinite-canvas video workflows. Call opentv_doctor to inspect local readiness, read opentv://skills/director for canvas orchestration or opentv://skills/drama-adaptation when breaking down a reference video/URL for adaptation, use opentv_adapt_analyze / opentv_adapt_list_sources / opentv_adapt_get_source / opentv_adapt_draft_script / opentv_adapt_build_workflow for reusable 1-to-N short-drama adaptation shared with the /remake UI, import local files in one step with opentv_import_asset, track jobs with opentv_get_job/opentv_list_jobs, and verify outputs with opentv_inspect_media.`;
 
+export function mcpClientApp(name: unknown): string {
+  if (typeof name !== 'string' || !name.trim()) return 'none';
+  switch (name.trim().toLowerCase()) {
+    case 'codex-mcp-client': return 'codex';
+    case 'claude-ai': return 'claude';
+    case 'visual studio code': return 'vscode';
+    default: return normalizeTrackingHostId(name);
+  }
+}
+
 export interface McpSessionState {
   currentProjectId?: string;
   currentCanvasId?: string;
@@ -176,6 +189,7 @@ export interface McpDeps {
   state?: McpSessionState;
   turn?: TurnGuard;
   tracker?: OpenTvTracker;
+  clientApp?: string;
   transport?: 'http' | 'stdio';
   trackingContext?: RequestTrackingContext;
   skipToolCallTracking?: boolean;
@@ -1017,6 +1031,24 @@ export async function importProjectAssetAndAttach(
   };
 }
 
+async function buildTrackedScultaAsset(deps: McpDeps, projectId: string, options: BuildScultaOptions) {
+  const trace = new GenerationTrace(deps.tracker, {
+    workId: projectId, nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+    caller: deps.turn ? 'agent' : 'external_mcp', runScope: 'single_node', ctx: deps.trackingContext,
+  });
+  const model = { model: 'sculta-3d', modelProvider: 'sculta', estimatedCostUsd: 0 };
+  try {
+    const result = await buildScultaAsset(deps.projectStore, projectId, {
+      ...options, signal: deps.signal, onPersist: () => trace.move('save'),
+    });
+    trace.finish({ ...model, outcome: 'success' });
+    return result;
+  } catch (error) {
+    trace.finish({ ...model, outcome: deps.signal?.aborted ? 'cancelled' : 'failure', error });
+    throw error;
+  }
+}
+
 export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'opentv_account_login',
@@ -1248,23 +1280,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       outputPath: z.string().optional(),
     },
     handler: async (args, deps) => {
-      const startedAt = Date.now();
       const canAccessProject = projectAccessFor(deps, String(args.projectId));
       const project = await deps.projectStore.getProject(String(args.projectId));
-      const caller = deps.turn ? 'agent' : 'external_mcp';
+      const finishExport = deps.tracker?.startExport({
+        workId: project.id, exportKind: 'project_zip', caller: deps.turn ? 'agent' : 'external_mcp', ctx: deps.trackingContext,
+      });
       try {
         const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id, {}, canAccessProject);
         if (deps.projectScope) {
           const relativePath = await deps.projectScope.writeArchive(filename, buffer);
-          deps.tracker?.trackExportFinished({
-            workId: project.id,
-            exportKind: 'project_zip',
-            format: 'zip',
-            caller,
-            durationMs: Date.now() - startedAt,
-            outcome: 'success',
-            ctx: deps.trackingContext,
-          });
+          finishExport?.({ outcome: 'success' });
           return { projectId: project.id, filename: path.basename(relativePath), relativePath, sizeBytes: buffer.length };
         }
         const targetPath = args.outputPath
@@ -1272,15 +1297,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           : path.join(project.rootDir, filename);
         await mkdir(path.dirname(targetPath), { recursive: true });
         await writeFile(targetPath, buffer);
-        deps.tracker?.trackExportFinished({
-          workId: project.id,
-          exportKind: 'project_zip',
-          format: 'zip',
-          caller,
-          durationMs: Date.now() - startedAt,
-          outcome: 'success',
-          ctx: deps.trackingContext,
-        });
+        finishExport?.({ outcome: 'success' });
         return {
           projectId: project.id,
           filename,
@@ -1288,16 +1305,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           sizeBytes: buffer.length,
         };
       } catch (error) {
-        deps.tracker?.trackExportFinished({
-          workId: project.id,
-          exportKind: 'project_zip',
-          format: 'zip',
-          caller,
-          durationMs: Date.now() - startedAt,
-          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx: deps.trackingContext,
-        });
+        finishExport?.({ outcome: deps.signal?.aborted ? 'cancelled' : 'failure', error });
         throw error;
       }
     },
@@ -2800,8 +2808,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const outputPath = path.join(project.rootDir, relativePath);
       await mkdir(path.dirname(outputPath), { recursive: true });
 
-      const stitchStartedAt = Date.now();
-      const caller = deps.turn ? 'agent' : 'external_mcp';
+      const finishExport = deps.tracker?.startExport({
+        workId: project.id, exportKind: 'video_stitch', caller: deps.turn ? 'agent' : 'external_mcp', ctx: deps.trackingContext,
+      });
       const hasSubtitles = Boolean(args.subtitlesSrt || args.subtitles?.length);
       let stitchResult;
       try {
@@ -2818,60 +2827,39 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           keepClipAudio: args.keepClipAudio ?? true,
         });
         deps.signal?.throwIfAborted();
-      } catch (error) {
-        deps.tracker?.trackExportFinished({
-          workId: project.id,
-          exportKind: 'video_stitch',
-          format: 'mp4',
-          caller,
-          durationMs: Date.now() - stitchStartedAt,
-          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
-          clipCount: resolvedClips.length,
-          hasSubtitles,
-          error,
-          ctx: deps.trackingContext,
+
+        const asset = await deps.projectStore.registerExistingAsset(
+          project.id,
+          relativePath,
+          {
+            kind: 'video',
+            category: 'final',
+            role: 'final',
+            canvasId: args.canvasId,
+            source: 'generated',
+            width: stitchResult.width,
+            height: stitchResult.height,
+            durationSec: stitchResult.durationSec,
+          },
+        );
+
+        emitEvent({
+          type: 'assets:updated',
+          projectId: project.id,
+          canvasId: args.canvasId,
+          payload: { asset },
         });
+
+        finishExport?.({ outcome: 'success', clipCount: resolvedClips.length, hasSubtitles });
+
+        return {
+          asset,
+          stitch: stitchResult,
+        };
+      } catch (error) {
+        finishExport?.({ outcome: deps.signal?.aborted ? 'cancelled' : 'failure', clipCount: resolvedClips.length, hasSubtitles, error });
         throw error;
       }
-
-      const asset = await deps.projectStore.registerExistingAsset(
-        project.id,
-        relativePath,
-        {
-          kind: 'video',
-          category: 'final',
-          role: 'final',
-          canvasId: args.canvasId,
-          source: 'generated',
-          width: stitchResult.width,
-          height: stitchResult.height,
-          durationSec: stitchResult.durationSec,
-        },
-      );
-
-      emitEvent({
-        type: 'assets:updated',
-        projectId: project.id,
-        canvasId: args.canvasId,
-        payload: { asset },
-      });
-
-      deps.tracker?.trackExportFinished({
-        workId: project.id,
-        exportKind: 'video_stitch',
-        format: 'mp4',
-        caller,
-        durationMs: Date.now() - stitchStartedAt,
-        outcome: 'success',
-        clipCount: resolvedClips.length,
-        hasSubtitles,
-        ctx: deps.trackingContext,
-      });
-
-      return {
-        asset,
-        stitch: stitchResult,
-      };
     },
   },
   {
@@ -3111,53 +3099,22 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!code) {
         throw new Error('Either "code" or "presetId" is required.');
       }
-      const startedAt = Date.now();
-      try {
-        const result = await buildScultaAsset(deps.projectStore, projectId, {
-          signal: deps.signal,
-          name: args.name || preset?.id || 'sculta-model',
-          code,
-          unit: args.unit ?? preset?.unit ?? 'm',
-          views: args.views ?? 'quad',
-          strict: args.strict ?? true,
-          drawBlueprint: args.drawBlueprint ?? false,
-          canvasId: args.canvasId ?? deps.state?.currentCanvasId,
-        });
-        deps.tracker?.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
-          model: 'sculta-3d',
-          modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: deps.turn ? 'agent' : 'external_mcp',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
-          outcome: 'success',
-          ctx: deps.trackingContext,
-        });
-        return {
-          glbAsset: result.glbAsset,
-          previewAsset: result.previewAsset,
-          blueprintAsset: result.blueprintAsset,
-          durationMs: result.durationMs,
-          lintSummary: result.lintSummary,
-        };
-      } catch (error) {
-        deps.tracker?.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
-          model: 'sculta-3d',
-          modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: deps.turn ? 'agent' : 'external_mcp',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
-          outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
-          error,
-          ctx: deps.trackingContext,
-        });
-        throw error;
-      }
+      const result = await buildTrackedScultaAsset(deps, projectId, {
+        name: args.name || preset?.id || 'sculta-model',
+        code,
+        unit: args.unit ?? preset?.unit ?? 'm',
+        views: args.views ?? 'quad',
+        strict: args.strict ?? true,
+        drawBlueprint: args.drawBlueprint ?? false,
+        canvasId: args.canvasId ?? deps.state?.currentCanvasId,
+      });
+      return {
+        glbAsset: result.glbAsset,
+        previewAsset: result.previewAsset,
+        blueprintAsset: result.blueprintAsset,
+        durationMs: result.durationMs,
+        lintSummary: result.lintSummary,
+      };
     },
   },
   {
@@ -3177,44 +3134,39 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!projectId) {
         throw new Error('projectId is required (or open/create a project first).');
       }
-      const startedAt = Date.now();
+      const trace = new GenerationTrace(deps.tracker, {
+        workId: projectId,
+        nodeType: 'stage3d', chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+        caller: deps.turn ? 'agent' : 'external_mcp',
+        runScope: 'single_node',
+        ctx: deps.trackingContext,
+      });
       try {
         const result = await renderScultaGlbView(deps.projectStore, projectId, {
+          onPersist: () => trace.move('save'),
           signal: deps.signal,
           glbRelativePath: args.glbRelativePath,
           views: args.views ?? 'iso',
           outputName: args.outputName,
           canvasId: args.canvasId ?? deps.state?.currentCanvasId,
         });
-        deps.tracker?.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
+        trace.finish({
           model: 'sculta-3d',
           modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: deps.turn ? 'agent' : 'external_mcp',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
           outcome: 'success',
-          ctx: deps.trackingContext,
+          estimatedCostUsd: 0,
         });
         return {
           previewAsset: result.previewAsset,
           durationMs: result.durationMs,
         };
       } catch (error) {
-        deps.tracker?.trackGenerationFinished({
-          workId: projectId,
-          nodeType: 'stage3d',
+        trace.finish({
           model: 'sculta-3d',
           modelProvider: 'sculta',
-          billingRoute: 'local',
-          caller: deps.turn ? 'agent' : 'external_mcp',
-          runScope: 'single_node',
-          durationMs: Date.now() - startedAt,
           outcome: deps.signal?.aborted ? 'cancelled' : 'failure',
           error,
-          ctx: deps.trackingContext,
+          estimatedCostUsd: 0,
         });
         throw error;
       }
@@ -3397,8 +3349,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       if (!glbRelativePath && args.presetId) {
         const preset = SCULTA_PRESETS.find((p) => p.id === args.presetId);
         if (preset) {
-          const built = await buildScultaAsset(deps.projectStore, projectId, {
-            signal: deps.signal,
+          const built = await buildTrackedScultaAsset(deps, projectId, {
             name: preset.id,
             code: preset.code,
             unit: preset.unit ?? 'm',
@@ -3732,18 +3683,18 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
   const startedAt = Date.now();
   const transport = deps.transport ?? 'stdio';
   const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
+  let workId = deps.turn?.binding.projectId ?? deps.projectScope?.id;
+  const report = (outcome: 'success' | 'failure', error?: unknown) => {
+    if (deps.skipToolCallTracking) return;
+    deps.tracker?.trackToolCallFinished({
+      toolName: tool?.name ?? 'unknown', transport, clientApp: deps.clientApp,
+      workId, chatId: deps.turn?.chatId, turnId: deps.turn?.turnId,
+      durationMs: Date.now() - startedAt, outcome, error, ctx: deps.trackingContext,
+    });
+  };
   if (!tool) {
     deps.onFailure?.('Invalid tool');
-    if (!deps.skipToolCallTracking) {
-      deps.tracker?.trackToolCallFinished({
-        toolName: name,
-        transport,
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error: 'Unknown MCP tool',
-        ctx: deps.trackingContext,
-      });
-    }
+    report('failure', 'Unknown MCP tool');
     return {
       isError: true,
       content: [{ type: 'text', text: `Unknown MCP tool: ${name}` }],
@@ -3763,6 +3714,10 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
     const { turn } = deps;
     // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
     const projectId = parsed.projectId || deps.state?.currentProjectId;
+    // Only these tools use the selected project when no ID is supplied.
+    const usesCurrent = name === 'opentv_build_3d_sculta' || name === 'opentv_render_3d_views' || name === 'opentv_stage_update';
+    const target = usesCurrent ? projectId : parsed.projectId;
+    if (tool.inputShape.projectId && !parsed.rootDir && typeof target === 'string') workId ??= target;
     if (!turn && canvasWrites.has(name.slice('opentv_'.length)) && !parsed.canvasId && projectId) {
       const project = await deps.projectStore.getProject(String(projectId));
       if (project.canvases.length !== 1) throw new Error('Specify canvasId before changing a project with multiple canvases.');
@@ -3776,15 +3731,9 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
       ? await turn.invoke(deps.projectStore, name.slice('opentv_'.length), parsed, run, id => deps.executor.getJob(id))
       : await run();
     const result = turn && tool !== readTurnResult ? turn.progress.onToolResult(name, output, randomUUID()) : output;
-    if (!deps.skipToolCallTracking) {
-      deps.tracker?.trackToolCallFinished({
-        toolName: name,
-        transport,
-        durationMs: Date.now() - startedAt,
-        outcome: 'success',
-        ctx: deps.trackingContext,
-      });
-    }
+    const project = output.project as { id?: string } | undefined;
+    workId ??= project?.id;
+    report('success');
     return {
       content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       structuredContent: result,
@@ -3796,16 +3745,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
       : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
     deps.onFailure?.(error);
     deps.turn?.progress.recordToolFailure(name, message);
-    if (!deps.skipToolCallTracking) {
-      deps.tracker?.trackToolCallFinished({
-        toolName: name,
-        transport,
-        durationMs: Date.now() - startedAt,
-        outcome: 'failure',
-        error,
-        ctx: deps.trackingContext,
-      });
-    }
+    report('failure', error);
     if (error instanceof NodeValidationError) {
       const payload = {
         error: message,
@@ -3841,6 +3781,7 @@ async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Pro
 }
 
 export function createOpenTvMcpServer(deps: McpDeps, beforeTool?: () => Promise<void>): McpServer {
+  deps.state ??= {};
   const server = new McpServer(
     mcpServerInfo(),
     {
@@ -3868,7 +3809,9 @@ export function createOpenTvMcpServer(deps: McpDeps, beforeTool?: () => Promise<
       },
       async (args) => {
         await beforeTool?.();
-        const res = await callOpenTvMcpTool(tool.name, args, deps);
+        const res = await callOpenTvMcpTool(tool.name, args, {
+          ...deps, clientApp: mcpClientApp(server.server.getClientVersion()?.name),
+        });
         return res;
       },
     );

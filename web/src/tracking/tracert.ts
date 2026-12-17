@@ -376,9 +376,9 @@ function isViteDevBlockedForProd(cfg: BrowserTrackingRuntimeConfig | null | unde
   }
 }
 
-function shouldCollectNow(): boolean {
+export function shouldCollectNow(): boolean {
   return Boolean(
-    loadTracking &&
+    !mounted && loadTracking &&
       runtimeConfig?.enabled &&
       runtimeConfig.tracert &&
       !runtimeConfig.locked &&
@@ -796,7 +796,7 @@ export function trackDraftEdited(
     area,
     draft_id: properties.draft_id,
     input_kind: inputKind,
-    ...(properties.work_id ? { work_id: properties.work_id } : {}),
+    work_id: properties.work_id ?? properties.draft_id,
   });
 }
 

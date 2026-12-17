@@ -41,7 +41,8 @@ import { useSkillsStore } from '../../store/useSkillsStore';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import slashSkillsCss from './slash-skills.css?inline';
 import { useI18n } from '../../store/useI18n';
-import { createTrackingEntryId, trackDraftEdited, trackUiClick } from '../../tracking/tracert';
+import { createHomeDraftTracking } from '../../tracking/homeDraft';
+import { trackDraftEdited, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import { spawnLocalFilesToCanvas } from '../../utils/importFilesToCanvas';
 import { needsProviderSetupForAgent } from '../../utils/providerReadiness';
@@ -113,8 +114,7 @@ export function HomeView() {
     catch { return null; }
   }, [drafts, storageKey]);
   const prompt = texts[scope] ?? savedPrompt ?? '';
-  const draftIdRef = useRef<string>(createTrackingEntryId());
-  const draftTrackedRef = useRef<boolean>(false);
+  const [draftTracking] = useState(createHomeDraftTracking);
   const composingRef = useRef<boolean>(false);
   const setPrompt = useCallback((next: React.SetStateAction<string>) => {
     const value = typeof next === 'function' ? next(prompt) : next;
@@ -124,25 +124,16 @@ export function HomeView() {
     updateTexts(prev => ({ ...prev, [scope]: value }));
   }, [scope, storageKey, drafts, prompt]);
   const example = useExampleReplacement(scope, { title: '', text: prompt }, next => setPrompt(next.text));
-  const resetDraftTracking = () => {
-    draftIdRef.current = createTrackingEntryId();
-    draftTrackedRef.current = false;
-  };
   const markDraftEditedIfNeeded = (value: string) => {
     if (composingRef.current) return;
-    if (!value.trim()) {
-      if (draftTrackedRef.current) resetDraftTracking();
-      return;
-    }
-    if (draftTrackedRef.current) return;
-    draftTrackedRef.current = true;
-    trackDraftEdited('home_composer', 'text', {
-      page: 'home',
-      draft_id: draftIdRef.current,
-    });
+    const draftId = draftTracking.edit(scope, value, stagedFiles.length);
+    if (draftId) trackDraftEdited('home_composer', 'text', { page: 'home', draft_id: draftId });
   };
   const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
   const stagedFiles = files[scope] ?? [];
+  useEffect(() => {
+    draftTracking.filesChanged(scope, prompt, stagedFiles.length);
+  }, [draftTracking, scope, prompt, stagedFiles.length]);
   const setStagedFiles = useCallback((next: React.SetStateAction<StagedLocalFile[]>) => {
     updateFiles(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
   }, [scope]);
@@ -530,10 +521,11 @@ export function HomeView() {
     const filesToUpload = stagedFiles.map((s) => s.file);
     if (busy || (!trimmedPrompt && filesToUpload.length === 0)) return;
     const safeModel = normalizeTrackingModelId(selectedModelId);
+    const draftId = draftTracking.id(scope);
     trackUiClick('home_composer', 'launch_prompt', {
       page: 'home',
       option_value: normalizeTrackingAgentId(selectedAgentId),
-      draft_id: draftIdRef.current,
+      draft_id: draftId,
       ...(filesToUpload.length > 0 ? { attachment_count: filesToUpload.length } : {}),
       ...(safeModel ? { model_id: safeModel } : {}),
     });
@@ -565,6 +557,7 @@ export function HomeView() {
           kind: 'provider-setup',
           pendingAction: {
             kind: 'home-launch',
+            draftId,
             draft: {
               content: effectivePrompt,
               mode: executionMode,
@@ -583,7 +576,7 @@ export function HomeView() {
             mentions: activeMentions,
             onAccepted: () => {
               setPrompt('');
-              resetDraftTracking();
+              draftTracking.reset(scope);
             },
           },
         },
@@ -610,6 +603,7 @@ export function HomeView() {
         aspectRatio,
         description: effectivePrompt,
         initialPrompt: effectivePrompt,
+        draftId,
         initialFiles: filesToUpload.length ? filesToUpload : undefined,
         launchAgent: true,
         agentId: selectedAgentId,
@@ -621,7 +615,7 @@ export function HomeView() {
         mentions: activeMentions,
       });
       setPrompt('');
-      resetDraftTracking();
+      draftTracking.reset(scope);
       setMentions([]);
       clearStagedFiles();
       const cid =
