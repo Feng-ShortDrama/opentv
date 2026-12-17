@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { MacLocation } from './macInstall.ts';
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createDesktopTracker, releaseVersion } from './desktopTracking.ts';
+import { createDesktopTracker, desktopVersion, releaseVersion } from './desktopTracking.ts';
 import { getUiClickSpec, getUiViewSpec } from '../../shared/tracking-registry.ts';
 
 export type UpdateTrigger = 'startup' | 'scheduled' | 'manual';
@@ -45,8 +45,7 @@ export function createUpdateTracking(
 ) {
   const receipts = path.join(userData, 'pending-update-results.json');
   const marker = path.join(userData, 'pending-update.json');
-  const updateVersion = (value?: string) => channel === 'test' && typeof value === 'string' &&
-    /^v?\d{1,9}\.\d{1,9}\.\d{1,9}-test\.\d{1,9}$/.test(value) ? value.replace(/^v/, '') : releaseVersion(value);
+  const updateVersion = channel === 'test' ? desktopVersion : releaseVersion;
   const current = updateVersion(version);
   let checkStart: number | undefined;
   let install: { target: string; mode: Install['mode']; from: string; startedAt: number; startId: string; finishId: string; retryStart?: boolean; downloadMs?: number } | undefined;

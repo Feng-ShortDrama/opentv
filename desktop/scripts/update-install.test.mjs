@@ -692,6 +692,10 @@ export function installTests({ nsisFixture, readyFixture, readyOffer, tick, desk
       f.result.resolve(readyOffer);
       await f.updates.check('startup');
       const notice = f.dialogs.at(-1);
+      for (const text of [notice.message, notice.detail]) {
+        assert.ok(text.includes(BRAND.displayName), text);
+        assert.doesNotMatch(text, /OpenDesign TV|\{app\}/);
+      }
       assert.ok(notice.detail.includes(word));
       assert.ok(notice.message.includes(word), notice.message);
       assert.notEqual(notice.message, nativeStrings[locale].checkFailed);

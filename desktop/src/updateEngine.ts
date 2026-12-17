@@ -1,8 +1,13 @@
-import installMessages from './install-messages.json' with { type: 'json' };
+import { BRAND } from '../../shared/brand.ts';
+import templates from './install-messages.json' with { type: 'json' };
 import type { MacLocation } from './macInstall.ts';
 import type { UpdateTrigger } from './updateTracking.ts';
 import { manualInstaller, requiresUpdate } from './updateFeed.ts';
 import { failure, updateErrorCategory, type InstallPreparation, type QuitGuard, type UpdateNotice, type UpdateOptions, type Updater } from './updates.ts';
+
+const installMessages = Object.fromEntries(Object.entries(templates).map(([locale, { title, detail }]) => [
+  locale, { title: title.replace('{app}', BRAND.displayName), detail: detail.replace('{app}', BRAND.displayName) },
+]));
 
 function displayVersion(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 64) return;
