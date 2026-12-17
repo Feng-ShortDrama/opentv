@@ -165,6 +165,34 @@ test('log cleanup reclaims only logger archives while all live streams append du
   await inventory.clean('logs', async () => assert.fail('no remaining archives'));
 });
 
+test('repeated cleanup requests while the confirmation is open never queue another prompt', async t => {
+  const { paths: { logs }, inventory } = await fixture(t);
+  const rotations = async () => (await readdir(logs)).filter(name => /^sidecar\.\d\.log$/.test(name));
+  for (const name of ['sidecar.1.log', 'sidecar.2.log']) await writeFile(path.join(logs, name), 'abc');
+  const prompts: number[] = [];
+  const confirm = (answer: boolean) => async (bytes: number) => {
+    prompts.push(bytes);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    return answer;
+  };
+  const first = inventory.clean('logs', confirm(true));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const repeats = [inventory.clean('logs', confirm(true)), inventory.clean('crashes', confirm(true)),
+    inventory.clean('logs', confirm(true))];
+  const results = await Promise.allSettled([first, ...repeats]);
+  assert.deepEqual(prompts, [6]);
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+  assert.deepEqual(await rotations(), []);
+
+  // A declined prompt does not block the next request from asking again.
+  await writeFile(path.join(logs, 'sidecar.1.log'), 'abc');
+  await inventory.clean('logs', confirm(false));
+  assert.deepEqual(await rotations(), ['sidecar.1.log']);
+  await inventory.clean('logs', confirm(true));
+  assert.deepEqual(prompts, [6, 3, 3]);
+  assert.deepEqual(await rotations(), []);
+});
+
 test('sidecar rotation during confirmation preserves replacement logs and permits other cleanup', async t => {
   const { paths: { logs }, inventory } = await fixture(t);
   const logger = new DesktopLogger(logs, 'info', 48);

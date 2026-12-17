@@ -132,7 +132,7 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
 type Storage = ReturnType<typeof initializeStorage>;
 
 export function createInventory({ paths, writable: isWritable }: Storage) {
-  return {
+  const inventory = {
     async scan() {
       const writable = isWritable();
       const groups = storageGroups.filter(group => group !== 'updates' || paths.updates);
@@ -182,6 +182,16 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
       }
     },
   };
+  // Native prompts queue behind each other. Repeated requests join the open
+  // one, so a second click can never stack another confirmation.
+  let cleaning: Promise<void> | undefined;
+  return {
+    ...inventory,
+    clean(group: StorageGroup, confirm: (bytes: number) => Promise<boolean>) {
+      cleaning ??= inventory.clean(group, confirm).finally(() => { cleaning = undefined; });
+      return cleaning;
+    },
+  };
 }
 
 interface StorageHost {
@@ -195,9 +205,16 @@ interface StorageHost {
   }) => Promise<{ response: number }>;
 }
 
+// IPC calls share the active confirmation, but each profile has its own inventory.
+const inventories = new WeakMap<Storage, ReturnType<typeof createInventory>>();
+
 export async function manageStorage(storage: Storage, command: StorageCommand, group: StorageGroup,
   { trusted, loadFailed, currentLocale, openPath, showMessageBox }: StorageHost) {
-  const inventory = createInventory(storage);
+  let inventory = inventories.get(storage);
+  if (!inventory) {
+    inventory = createInventory(storage);
+    inventories.set(storage, inventory);
+  }
   if (command === 'scan') return inventory.scan();
   if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
   if (command === 'reveal') {
