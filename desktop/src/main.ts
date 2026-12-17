@@ -16,11 +16,11 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
-import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
+import type { UpdateChannel } from './updatePolicy.ts';
 import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
 import { desktopTargetRoute, parseOpenTargetArgs, type DesktopOpenTarget } from './relaunchRoute.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory } from './updates.ts';
-import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
+import { ownsUpdateProtocol, toastRequest, updateProtocolFor, updateReadiness } from './updateActivation.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { observeHome, splashUrl, startupTiming } from './startup.ts';
@@ -850,10 +850,10 @@ app.on('window-all-closed', () => {
     app.quit();
   } else if (updates?.staged && !shutdown.active && !startupFailed) {
     const target = updates.staged.target;
-    void updateReadiness(sidecar.origin, sidecar.apiToken).then(async state => {
+    void updateReadiness(sidecar).then(async state => {
       if (state !== 'idle' || shutdown.active || mainWindow || opening || draining || pending.length || updates.staged?.target !== target) return;
       reopenRequested = false;
-      const result = await shutdown.quit(async () => await updateReadiness(sidecar.origin, sidecar.apiToken) === 'idle' &&
+      const result = await shutdown.quit(async () => await updateReadiness(sidecar) === 'idle' &&
         !reopenRequested && !mainWindow && !opening && !draining && !pending.length);
       if (!shutdown.active && (reopenRequested || pending.length)) void openMainWindow();
       if (result === 'withdrawn' && !shutdown.active && !updates.staged) void updates.check('scheduled').catch(() => diagnostics.logger.log('updater', 'warn', 'check_failed'));
@@ -878,7 +878,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   const win = mainWindow;
   void afterCanvasSave('quit', async () => {
-    if (updates?.mandatory && await updateReadiness(sidecar.origin, sidecar.apiToken) === 'busy') {
+    if (updates?.mandatory && await updateReadiness(sidecar) === 'busy') {
       const t = strings();
       const { response } = await dialog.showMessageBox(win, {
         type: 'warning', message: t.stopTasks,
@@ -895,7 +895,7 @@ app.on('before-quit', event => {
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
   if (shutdown.active || updates.staged?.target !== version) return;
   reopenRequested = false;
-  if (await updateReadiness(sidecar.origin, sidecar.apiToken) !== 'idle') {
+  if (await updateReadiness(sidecar) !== 'idle') {
     if (!updates.mandatory) dialog.showErrorBox(BRAND.displayName, strings().waitForTasks);
     return;
   }
@@ -954,7 +954,7 @@ function createUpdates() {
     },
     async required(version, ready, url, move) {
       const t = strings();
-      const state = await updateReadiness(sidecar.origin, sidecar.apiToken);
+      const state = await updateReadiness(sidecar);
       if (shutdown.active) return;
       const message = t.required(version);
       if (state === 'busy') {

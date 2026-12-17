@@ -34,7 +34,7 @@ import { updateReadiness } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory as requireUpdateCategory, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
 import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
-import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
+import * as updateActivation from '../src/updateActivation.ts';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
 const toastUri = 'opentv-update://restart/' + toastId;
@@ -952,7 +952,7 @@ describe('desktop update entry points', () => {
       },
       '../../server/config-path.ts': { resolveIsolatedDesktopHome: env => resolveIsolatedDesktopHome(env, home) },
       './import-bundle.ts': { uploadBundle: startup.uploadBundle },
-      './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
+      './updateActivation.ts': { ...updateActivation, updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: (_root, _version, trackerHome) => ({
         profile: startup.onTrackerHome?.(trackerHome),
         isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
@@ -2190,7 +2190,7 @@ describe('desktop update entry points', () => {
       const fixture = await desktopFixture(t, 'win32', false, 'show');
       const { app, result, actions } = fixture;
       const second = (...args) => app.emit('second-instance', {},
-        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', toastRequest(['--', ...args]));
+        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', updateActivation.toastRequest(['--', ...args]));
       second(toastUri);
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
       await fixture.updates.check('startup');
@@ -2267,7 +2267,7 @@ describe('desktop update entry points', () => {
     f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
     await f.updates.check('scheduled');
     assert.equal(f.updates.staged, undefined);
-    f.app.emit('second-instance', {}, argv, '', toastRequest(argv.slice(1)));
+    f.app.emit('second-instance', {}, argv, '', updateActivation.toastRequest(argv.slice(1)));
     f.toast.emit('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['notify']);
@@ -2303,17 +2303,17 @@ describe('desktop update entry points', () => {
       getApplicationInfoForProtocol: async () => ({ path: exe.toLowerCase() }),
       isDefaultProtocolClient: () => true,
     };
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => assert.fail('HKCU command matched')), true);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => assert.fail('HKCU command matched')), true);
     handler.isDefaultProtocolClient = () => false;
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), true);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), true);
     for (const value of [command + ' --extra', command.replace(' -- ', ' '), command.replace('安装', 'other'), '']) {
-      assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => value), false);
+      assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => value), false);
     }
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => { throw new Error('denied'); }), false);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => { throw new Error('denied'); }), false);
     handler.getApplicationInfoForProtocol = async () => ({ path: 'C:\\Other\\OpenTV.exe' });
     for (const user of [true, false]) {
       handler.isDefaultProtocolClient = () => user;
-      assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), false);
+      assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), false);
     }
   });
 

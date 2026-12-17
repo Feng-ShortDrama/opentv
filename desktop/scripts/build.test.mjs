@@ -814,7 +814,7 @@ test('preferred ports, project upload and authenticated update probes load outsi
     platform: 'node', format: 'esm', bundle: true, splitting: true, packages: 'external',
   });
   const outputs = Object.values(metafile.outputs);
-  for (const file of ['src/import-bundle.ts', '../server/loopback-fetch.ts', 'src/sidecar-ports.ts']) {
+  for (const file of ['src/import-bundle.ts', '../server/loopback-fetch.ts', 'src/sidecar-ports.ts', 'src/windowsUpdateToast.ts', 'src/updatePolicy.ts']) {
     assert.ok(outputs.some(output => output.entryPoint === file), file + ' must be a lazy entry');
   }
 });
@@ -834,6 +834,25 @@ test('a missing authenticated update chunk cannot fall back to an anonymous prob
   const probe = t.mock.method(globalThis, 'fetch', async () => Response.json({ idle: true }));
   assert.equal(await updateReadiness('http://127.0.0.1:1', 'fixture'), 'unavailable');
   assert.equal(probe.mock.callCount(), 0);
+});
+
+test('missing activation probes cannot authorize a protocol or infer idle status', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop activation '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { outputFiles } = await build({
+    entryPoints: [path.resolve(import.meta.dirname, '../src/updateActivation.ts')],
+    outdir: dir, outExtension: { '.js': '.mjs' }, platform: 'node', format: 'esm',
+    bundle: true, splitting: true, write: false,
+  });
+  const entry = outputFiles.find(file => file.path.endsWith('updateActivation.mjs'));
+  assert.ok(entry && outputFiles.length > 2);
+  await writeFile(entry.path, entry.contents);
+  const probes = await import(pathToFileURL(entry.path).href);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ idle: true }));
+  assert.equal(await probes.updateReadiness({ origin: 'http://127.0.0.1:1', apiToken: 'fixture' }), 'unavailable');
+  assert.equal(fetch.mock.callCount(), 0);
+  const handler = { getApplicationInfoForProtocol: async () => ({ path: 'app' }), isDefaultProtocolClient: () => true };
+  assert.equal(await probes.ownsUpdateProtocol(handler, 'app', 'opentv-update'), false);
 });
 
 test('Windows sidecar job reaps detached descendants even when the owner is hard-killed', {
