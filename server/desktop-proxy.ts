@@ -9,6 +9,10 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
   installDesktopExtraCa();
   const { env } = parent;
   if (!parent.connected || env.OPENTV_DESKTOP_APP !== '1' || env.OPENTV_NO_SYSTEM_PROXY === '1') return;
+  if (env.OPENTV_INSTALL_ENV_PROXY === '1') {
+    delete env.OPENTV_INSTALL_ENV_PROXY;
+    env.NODE_USE_ENV_PROXY = '1';
+  }
   const { setGlobalProxyFromEnv } = http as typeof http & {
     setGlobalProxyFromEnv?: (env: NodeJS.ProcessEnv) => () => void;
   };

@@ -39,16 +39,19 @@ function isolateNetwork(t: TestContext) {
 }
 
 test('managed sidecar receives the PAC result before Node starts and bypasses loopback', async t => {
+  const module = new URL('../server/desktop-proxy.ts', import.meta.url);
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-network-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import http from 'node:http';
-    const { OPENTV_EXTRA_CA_CERTS, HOST, PORT, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
+    const { OPENTV_EXTRA_CA_CERTS, HOST, PORT, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
+    (await import('${module.href}')).installDesktopNetwork(process);
+    const { NODE_USE_ENV_PROXY } = process.env;
     http.createServer((req, res) => res.end(JSON.stringify({
-      ok: true, pid: process.pid, OPENTV_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
+      ok: true, pid: process.pid, OPENTV_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY, flags: process.execArgv,
     }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
-    process.on('message', () => process.exit(0));
+    process.on('message', msg => { if (msg === 'opentv:shutdown') process.exit(0); });
   `);
   const extraCa = path.join(root, 'company roots.pem');
   await writeFile(extraCa, tls.rootCertificates[0]);
@@ -61,6 +64,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   const { apiOrigin } = await manager.start();
   assert.equal(await manager.healthy(), true);
   const env = await (await fetch(apiOrigin)).json();
+  assert.deepEqual(env.flags, [], 'packaged launch expects the entry immediately after the executable');
   assert.equal(env.OPENTV_EXTRA_CA_CERTS, extraCa);
   assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
   assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890');
@@ -495,4 +499,20 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
   await status('probe');
   assert.deepEqual(hits, ['first', 'first', 'second', 'second']);
   assert.equal(await manager.healthy(), true);
+
+  // Restart with an immediate PAC answer. Clearing it must restore direct
+  // agents even though the child inherited a proxy at spawn.
+  await manager.stop();
+  route = Promise.resolve('PROXY ' + first);
+  const restarted = await manager.start();
+  const probe = () => fetch(restarted.apiOrigin + '/probe').then(response => response.json());
+  assert.equal((await probe()).proxy, 'http://' + first);
+  route = Promise.resolve('DIRECT');
+  manager.refreshProxy();
+  for (let i = 0; i < 100; i++) {
+    if (!(await (await fetch(restarted.apiOrigin)).json()).proxy) break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal((await probe()).proxy, undefined);
+  assert.deepEqual(hits, ['first', 'first', 'second', 'second', 'first', 'first']);
 });

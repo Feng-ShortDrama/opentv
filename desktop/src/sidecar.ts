@@ -344,8 +344,9 @@ export class DesktopSidecarManager {
     // The sidecar installs the initial proxy itself so Node's restore()
     // always returns to direct agents, even when a proxy was set at launch.
     if (env.NODE_USE_ENV_PROXY === '1' && env.OPENTV_NO_SYSTEM_PROXY !== '1' &&
-        !env.OPENTV_NODE_BINARY && process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
-      args.unshift('--no-use-env-proxy');
+        (env.HTTP_PROXY || env.HTTPS_PROXY) && process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+      env.NODE_USE_ENV_PROXY = '0';
+      env.OPENTV_INSTALL_ENV_PROXY = '1';
     }
     const child = spawn(nodeBin, args, {
       cwd: this.appRoot,
