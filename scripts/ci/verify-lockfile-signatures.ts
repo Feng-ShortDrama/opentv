@@ -71,30 +71,50 @@ export function checkTarball(locked: LockedTarball, meta: RegistryVersion, keys:
 
 type Fetch = (url: string) => Promise<unknown>;
 
+export interface RawResponse { status: number; body: string; retryAfter?: string }
+
 function getOnce(url: string) {
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+  return new Promise<RawResponse>((resolve, reject) => {
     const request = get(url, { headers: { accept: 'application/json' }, timeout: 30_000 }, response => {
       let body = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { body += chunk; });
-      response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+      response.on('end', () => resolve({
+        status: response.statusCode ?? 0, body, retryAfter: response.headers['retry-after'] as string | undefined,
+      }));
     });
     request.on('timeout', () => request.destroy(new Error(`GET ${url} timed out`)));
     request.on('error', reject);
   });
 }
 
-// Registry reads only. Retries transient 5xx responses and network errors.
-async function fetchJson(url: string): Promise<unknown> {
-  for (let attempt = 1; ; attempt++) {
-    const result = await getOnce(url).catch((error: Error) => ({ status: 0, body: error.message }));
-    if (result.status === 200) return JSON.parse(result.body);
-    if (attempt >= 3 || (result.status >= 400 && result.status < 500)) {
-      throw new Error(`GET ${url} failed with ${result.status || result.body}`);
+// Rate limits, timeouts, server errors and network failures are transient.
+// Anything else, including a signature or integrity mismatch, fails at once.
+const retryable = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
+
+export function createFetchJson({
+  request = getOnce, sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
+  attempts = 5, baseDelayMs = 1000, maxDelayMs = 16_000,
+}: {
+  request?: (url: string) => Promise<RawResponse>; sleep?: (ms: number) => Promise<void>;
+  attempts?: number; baseDelayMs?: number; maxDelayMs?: number;
+} = {}) {
+  return async (url: string): Promise<unknown> => {
+    let last = '';
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const result = await request(url).catch((error: Error) => ({ status: 0, body: error.message, retryAfter: undefined }));
+      if (result.status === 200) return JSON.parse(result.body);
+      last = result.status ? `HTTP ${result.status}` : result.body;
+      if (!retryable(result.status)) throw new Error(`GET ${url} failed with ${last}`);
+      if (attempt === attempts) break;
+      const hinted = Number(result.retryAfter) * 1000;
+      await sleep(Math.min(Number.isFinite(hinted) && hinted > 0 ? hinted : baseDelayMs * 2 ** (attempt - 1), maxDelayMs));
     }
-    await new Promise(resolve => setTimeout(resolve, attempt * 1000));
-  }
+    throw new Error(`GET ${url} failed after ${attempts} attempts (last: ${last})`);
+  };
 }
+
+const fetchJson = createFetchJson();
 
 export async function verifyLockfiles(paths: string[], get: Fetch = fetchJson, concurrency = 16) {
   const all = new Map<string, LockedTarball>();

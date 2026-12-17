@@ -599,3 +599,55 @@ test('SBOM follows peer edges, scopes native packages to the target platform and
   assert.equal(vela(windows, 'darwin-arm64'), 'excluded');
   for (const name of ['busboy', 'streamsearch']) assert.deepEqual(find(mac, name).licenses, [{ expression: 'MIT' }], name);
 });
+
+test('registry reads retry only transient failures with bounded backoff', async () => {
+  const { createFetchJson, verifyLockfiles, REGISTRY } = await import('../scripts/ci/verify-lockfile-signatures.ts');
+  const delays: number[] = [];
+  const sleep = async (ms: number) => { delays.push(ms); };
+  const scripted = (responses: ({ status: number; body?: string; retryAfter?: string } | Error)[]) => {
+    const calls: string[] = [];
+    const request = async (url: string) => {
+      calls.push(url);
+      const next = responses.shift()!;
+      if (next instanceof Error) throw next;
+      return { status: next.status, body: next.body ?? '', retryAfter: next.retryAfter };
+    };
+    return { calls, request };
+  };
+
+  // 429 (honouring Retry-After), 408 and a network error recover.
+  const ok = scripted([{ status: 429, retryAfter: '2' }, { status: 408 }, new Error('socket hang up'), { status: 200, body: '{"ok":true}' }]);
+  assert.deepEqual(await createFetchJson({ request: ok.request, sleep })('u'), { ok: true });
+  assert.equal(ok.calls.length, 4);
+  assert.deepEqual(delays, [2000, 2000, 4000]);
+
+  // Persistent 5xx stops after the attempt limit with a clear message and capped delays.
+  delays.length = 0;
+  const down = scripted(Array.from({ length: 10 }, () => ({ status: 503 })));
+  await assert.rejects(createFetchJson({ request: down.request, sleep, attempts: 5 })('u'),
+    /GET u failed after 5 attempts \(last: HTTP 503\)/);
+  assert.equal(down.calls.length, 5);
+  assert.ok(delays.every(ms => ms <= 16_000));
+
+  // Other client errors fail at once.
+  const missing = scripted([{ status: 404 }, { status: 200, body: '{}' }]);
+  await assert.rejects(createFetchJson({ request: missing.request, sleep })('u'), /GET u failed with HTTP 404/);
+  assert.equal(missing.calls.length, 1);
+
+  // A signature or integrity mismatch is a verdict, not a transient error: one read, no retry.
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-lock-'));
+  try {
+    const integrity = 'sha512-' + Buffer.alloc(64, 1).toString('base64');
+    const tarball = REGISTRY + 'x/-/x-1.0.0.tgz';
+    writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({ packages: { 'node_modules/x': { version: '1.0.0', resolved: tarball, integrity } } }));
+    const reads: string[] = [];
+    await assert.rejects(verifyLockfiles([join(dir, 'package-lock.json')], async url => {
+      reads.push(url);
+      return url.endsWith('/-/npm/v1/keys') ? { keys: [] }
+        : { name: 'x', version: '1.0.0', dist: { tarball, integrity, signatures: [{ keyid: 'k', sig: 'AA==' }] } };
+    }), /signature/);
+    assert.equal(reads.filter(url => !url.endsWith('/keys')).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
