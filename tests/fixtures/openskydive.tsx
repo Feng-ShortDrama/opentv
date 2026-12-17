@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
+import { bindHost, createStandaloneHost } from '@/host';
 import { initializeStore, useAppStore } from '@/store/useAppStore';
 import { VoiceCompanion } from '@/components/voice/VoiceCompanion';
 import { OpenSkydiveSettingsSection } from '@/components/settings/OpenSkydiveSettingsSection';
@@ -34,5 +35,8 @@ function render(settings = false) {
     </MemoryRouter>,
   ));
 }
+function setPlatform(platform: string) {
+  bindHost(createStandaloneHost({ navigator: { platform, userAgent: 'Fixture' } }));
+}
 render();
-Object.assign(window, { stops, statusRequests, render, writeOpenSkydivePrefs });
+Object.assign(window, { stops, statusRequests, render, setPlatform, writeOpenSkydivePrefs });

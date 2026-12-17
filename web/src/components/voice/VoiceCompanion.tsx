@@ -2809,7 +2809,7 @@ export function VoiceCompanion() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.defaultPrevented || ev.repeat) return;
       if (ev.altKey && ev.code === 'Space') {
-        if (pillHidden || /^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent)) return;
+        if (pillHidden || getHost().platform === 'win32') return;
         const target = ev.composedPath()[0];
         if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
         ev.preventDefault();

@@ -9,6 +9,7 @@ declare global {
     stops: string[][];
     statusRequests: AbortSignal[];
     render(settings: boolean): void;
+    setPlatform(platform: string): void;
     writeOpenSkydivePrefs(prefs: { hidden: boolean }): void;
   }
 }
@@ -61,8 +62,7 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   });
   assert.deepEqual(await doubleEscape(), { afterFirst: 0, stops: [] });
   const altSpace = (tag = 'body', platform = 'MacIntel') => page.evaluate((tag, platform) => {
-    Object.defineProperty(navigator, 'platform', { configurable: true, value: platform });
-    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Fixture' });
+    window.setPlatform(platform);
     const target = tag === 'body' ? document.body : document.body.appendChild(document.createElement(tag));
     if (tag === 'div') target.contentEditable = 'true';
     target.focus();
