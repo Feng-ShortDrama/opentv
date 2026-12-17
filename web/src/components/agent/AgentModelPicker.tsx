@@ -407,11 +407,12 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
       reasoning: nextReasoning === 'default' ? undefined : nextReasoning,
     });
 
-    // Only inspect on demand when the user actively selects an unchecked installed CLI agent.
+    // Only inspect on demand when the user actively selects an explicitly unchecked installed CLI agent.
     if (
       targetAgent.id !== 'opentv-native' &&
       targetAgent.installed &&
-      getLocalAgentProbeState(targetAgent) === 'unchecked'
+      targetAgent.probeState === 'unchecked' &&
+      (!targetModel || targetModel.source === 'alias')
     ) {
       void inspectLocalAgent(targetAgent.id);
     }

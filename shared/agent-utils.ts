@@ -934,14 +934,22 @@ export function agentSupportsOpenTvTools(agent: Pick<LocalAgentInfo, 'id' | 'sup
 }
 
 export function getLocalAgentProbeState(
-  agent: Pick<LocalAgentInfo, 'id' | 'installed' | 'auth' | 'checkedAt' | 'connectedAt' | 'discoveryError' | 'probeState'>,
+  agent: Pick<LocalAgentInfo, 'id' | 'installed' | 'auth' | 'checkedAt' | 'connectedAt' | 'discoveryError' | 'probeState' | 'models' | 'modelItems'>,
 ): 'not_installed' | 'unchecked' | 'ready' | 'auth_required' | 'failed' {
   if (agent.id === 'opentv-native') return 'ready';
   if (!agent.installed) return 'not_installed';
   if (agent.probeState) return agent.probeState;
   if (agent.discoveryError) return 'failed';
   if (agent.auth === 'missing') return 'auth_required';
-  if (agent.checkedAt || agent.connectedAt || agent.auth === 'ready') return 'ready';
+  if (
+    agent.checkedAt ||
+    agent.connectedAt ||
+    agent.auth === 'ready' ||
+    agent.modelItems?.some((m) => m.source !== 'alias') ||
+    agent.models?.some((m) => m && m !== 'default')
+  ) {
+    return 'ready';
+  }
   return 'unchecked';
 }
 

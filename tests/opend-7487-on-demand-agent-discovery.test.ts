@@ -118,6 +118,7 @@ process.exit(0);
         OPENTV_HOME: path.join(homeDir, '.opentv'),
         OPENTV_CONFIG_PATH: configPath,
         PATH: binDir,
+        OPENTV_AGENT_MODELS: '0',
         OPENTV_TELEMETRY: '0',
       };
       clearAgentDiscoveryCache();
@@ -297,6 +298,7 @@ setTimeout(() => {
         OPENTV_HOME: path.join(homeDir, '.opentv'),
         OPENTV_CONFIG_PATH: configPath,
         PATH: binDir,
+        OPENTV_AGENT_MODELS: '0',
         OPENTV_TELEMETRY: '0',
       };
       clearAgentDiscoveryCache();
@@ -425,6 +427,7 @@ process.exit(1);
         OPENTV_HOME: path.join(homeDir, '.opentv'),
         OPENTV_CONFIG_PATH: configPath,
         PATH: binDir,
+        OPENTV_AGENT_MODELS: '0',
         OPENTV_TELEMETRY: '0',
       };
       clearAgentDiscoveryCache();

@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { discoverLocalAgents } from '../server/agents/discovery.ts';
+import { discoverLocalAgents, inspectLocalAgent } from '../server/agents/discovery.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
@@ -1623,6 +1623,8 @@ if (process.argv[2] === '--help') {
 `, { mode: 0o700 });
     process.env.AGY_BIN = bin;
     await discoverLocalAgents();
+    assert.equal(existsSync(marker), false, 'passive discovery must not spawn agy');
+    void inspectLocalAgent('agy');
   });
   assert.equal(process.env.HOME, originalHome);
   assert.equal(await readFile(marker, 'utf8'), fixtureHome);
