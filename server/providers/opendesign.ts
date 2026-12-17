@@ -3249,7 +3249,7 @@ export async function generateOpenDesignVideo(opts: {
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
   onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
-  recoverableOrder?: boolean; // The caller persists onReceipt as an order that can be recovered later.
+  recoverableOrder?: boolean; // onReceipt is persisted as an order; recovery also needs the account identity.
   onProgress?: (progress: number, message?: string) => void;
   model: string;
   mode?: string;
@@ -3560,8 +3560,7 @@ export async function generateOpenDesignVideo(opts: {
         'video',
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
-        submittedTaskId,
-        Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)), // recoverOpenDesignVideo needs the account identity.
+        submittedTaskId, Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)),
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {
