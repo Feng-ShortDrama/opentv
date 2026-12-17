@@ -369,3 +369,33 @@ test('final package budgets block candidate upload and attestation on every runn
   assert.equal(pkg.steps[gate]['continue-on-error'], undefined);
   assert.ok(gate < pkg.steps.findIndex((s: { uses?: string }) => s.uses?.startsWith('actions/attest@')));
 });
+
+test('production Mac signing waits for macos-signing approval while previews and test signing do not', () => {
+  const environment = (inputs: object, matrixEntry: object, ref = 'refs/heads/main') => runInNewContext(pkg.environment.slice(3, -2), {
+    inputs: { profile: 'release', sign: true, preview_sha: '', ...inputs }, matrix: matrixEntry, github: { ref },
+    needs: { validate: { outputs: { signing_ready: 'true' } } },
+    startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+  });
+  const appleSilicon = { runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' };
+  const intel = { runner: 'macos-15-intel', arch: 'x64' };
+  const windows = { runner: 'windows-2025', arch: 'x64', certum: true };
+  const linux = { runner: 'ubuntu-24.04', arch: 'x64' };
+  assert.equal(environment({}, appleSilicon), 'macos-signing');
+  assert.equal(environment({}, intel), 'macos-signing');
+  // Branch dispatches still declare it, so the main-only policy rejects them instead of skipping approval.
+  assert.equal(environment({}, appleSilicon, 'refs/heads/topic'), 'macos-signing');
+  assert.equal(environment({}, windows), 'windows-signing');
+  assert.equal(environment({}, linux), 'ci-cache-write');
+  // Unsigned release builds keep the cache writer, and test or preview signing needs no approval.
+  assert.equal(environment({ sign: false }, appleSilicon), 'ci-cache-write');
+  assert.equal(environment({ profile: 'test' }, appleSilicon), '');
+  assert.equal(environment({ profile: 'test', preview_sha: 'a'.repeat(40) }, { runner: 'macos-15', host: 'macos-15', arch: 'arm64' }), '');
+  assert.equal(environment({ profile: 'test' }, { ...windows, certum: false }), '');
+  assert.equal(workflow.jobs.release_package.environment, pkg.environment);
+
+  // macos-signing has no cache write keys, so signed Mac jobs skip the R2 saves.
+  for (const name of ['Save native media tools to R2', 'Save Electron cache to R2']) {
+    const step = pkg.steps.find((s: { name?: string }) => s.name === name);
+    assert.match(step.if, /!\(inputs\.sign && startsWith\(matrix\.runner, 'macos'\)\)/, name);
+  }
+});

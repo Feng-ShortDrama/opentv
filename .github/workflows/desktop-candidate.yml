@@ -214,8 +214,10 @@ jobs:
     if: ${{ !inputs.validate_only && needs.validate.outputs.attest != 'true' }}
     name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
+    # One environment per job: production signing waits for approval, test and preview signing do not.
     environment: &package_environment >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
+          inputs.profile == 'release' && inputs.sign && startsWith(matrix.runner, 'macos') && 'macos-signing' ||
           inputs.profile == 'release' && !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
     concurrency: &package_concurrency
       group: ${{ matrix.certum && 'opentv-windows-signing' || format('desktop-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.runner) }}
@@ -371,7 +373,7 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.media_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
@@ -791,7 +793,7 @@ jobs:
             desktop/release/OpenDesign-TV-*.blockmap
             desktop/release/latest*.yml
       - name: Save Electron cache to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
