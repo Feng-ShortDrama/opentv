@@ -283,6 +283,7 @@ export function McpView() {
     if (rawReason.includes('no longer exists')) parts.push('运行时路径已失效');
     if (rawReason.includes('main macOS app binary')) parts.push('需升级为 Helper 静默运行时');
     if (rawReason.includes('current managed launcher')) parts.push('配置未指向当前受管启动器');
+    if (rawReason.includes('HTTP session authorization')) parts.push(t.plugins.staleSession);
     if (rawReason.includes('HTTP endpoint')) parts.push('HTTP 端口与当前服务不一致');
     if (rawReason.includes('skills need sync')) parts.push('内置 Skills 需更新同步');
     return parts.length > 0 ? `${parts.join('，')}。` : rawReason;
@@ -510,16 +511,13 @@ export function McpView() {
       : activeClient.stdioDeeplinkUrl ?? activeClient.deeplinkUrl
     : undefined;
 
-  const connectedCount = useMemo(
-    () =>
-      sortedClients.filter(
-        (c) =>
-          c.connection?.status === 'connected' ||
-          c.connection?.status === 'outdated' ||
-          c.connection?.status === 'handoff_ready',
-      ).length,
-    [sortedClients],
+  const failedHosts = [...new Set(mcpConfig?.failedHosts)].map(
+    id => sortedClients.find(client => client.hostId === id)?.name ?? id,
   );
+  const connectedCount = sortedClients.filter(({ connection }) =>
+    connection?.status === 'connected' || connection?.status === 'handoff_ready',
+  ).length;
+  const needsSync = sortedClients.some(client => client.connection?.status === 'outdated');
   const availableSkillCount = mcpConfig?.availableSkills?.length ?? 4;
   const activeInstalledSkillCount = activeConn?.installedSkills?.length ?? 0;
 
@@ -634,11 +632,7 @@ export function McpView() {
             : `Move ${MAC_APP_NAME} to /Applications and relaunch before syncing.`,
         });
       } else if (s.failedHosts?.length) {
-        setSyncNotice({
-          ok: false,
-          message: isZh ? `以下宿主同步失败，请检查配置。 ${s.failedHosts.join('、')}`
-            : `Could not sync these hosts. Check their configuration. ${s.failedHosts.join(', ')}`,
-        });
+        setSyncNotice({ ok: false, message: `${s.failedHosts.join(', ')}. ${t.plugins.syncRetry}` });
       } else if (s.synced) {
         setSyncNotice({
           ok: true,
@@ -759,6 +753,14 @@ export function McpView() {
     !activeDeeplinkUrl &&
     !activeIsNativePlugin;
 
+  const syncButton = (
+    <Button type="button" variant="ghost" size="xs" loading={syncingAll} disabled={anyHostBusy}
+      icon={syncingAll ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
+      onClick={() => void syncAllHosts()} data-testid="mcp-sync-all-btn">
+      <span>{isZh ? '同步' : 'Sync'}</span>
+    </Button>
+  );
+
   return (
     <div className="otv-mcp-page" data-testid="mcp-hub-view">
       <LazyStyle id="mcp-hub" css={mcpHubCss} />
@@ -792,28 +794,24 @@ export function McpView() {
         />
       )}
 
+      {failedHosts.length > 0 && (
+        <Alert variant="warning" data-testid="mcp-sync-failures" className="w-full"
+          title={failedHosts.join(', ')} description={syncNotice?.ok === false ? syncNotice.message : t.plugins.syncRetry} action={syncButton} />
+      )}
+
       {/* Master-Detail Setup Card */}
-      {activeClient && (
+      {activeClient && (mcpConfig || getHost().surface !== 'desktop') && (
         <section className="otv-card otv-mcp-split" data-testid="mcp-setup-wizard">
           {/* Left Host List */}
           <aside className="otv-mcp-rail" data-testid="mcp-host-matrix">
-            {connectedCount > 0 && (
+            {(connectedCount > 0 || (needsSync && !failedHosts.length)) && (
               <div className="otv-mcp-rail-bar">
-                <span className="otv-badge otv-badge-success">
-                  {isZh ? `${connectedCount} 已连接` : `${connectedCount} Connected`}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  loading={syncingAll}
-                  disabled={anyHostBusy}
-                  icon={syncingAll ? undefined : <RiRefreshLine size={12} aria-hidden="true" />}
-                  onClick={() => void syncAllHosts()}
-                  data-testid="mcp-sync-all-btn"
-                >
-                  <span>{isZh ? '同步' : 'Sync'}</span>
-                </Button>
+                {connectedCount > 0 && (
+                  <span className="otv-badge otv-badge-success">
+                    {isZh ? `${connectedCount} 已连接` : `${connectedCount} Connected`}
+                  </span>
+                )}
+                {!failedHosts.length && syncButton}
               </div>
             )}
 
@@ -883,7 +881,7 @@ export function McpView() {
           {/* Right Focused Detail Pane */}
           <div className="otv-mcp-detail">
             <div className="otv-mcp-detail-main">
-              {syncNotice && (
+              {syncNotice && !failedHosts.length && (
                 <Alert
                   variant={syncNotice.ok ? 'success' : 'error'}
                   className="w-full rounded-xl"
@@ -1267,9 +1265,9 @@ export function McpView() {
                             ? isZh
                               ? `受管 Stdio 使用桌面密钥或账号时，请保持 ${BRAND.displayName} 运行。升级后请重新连接 MCP。`
                               : `Keep ${BRAND.displayName} open to use desktop keys or sign-in over stdio. Reconnect MCP after upgrading.`
-                            : isZh
-                              ? `HTTP (:${endpointPort})：需保持 ${BRAND.displayName} 运行。`
-                              : `HTTP (:${endpointPort}): requires ${BRAND.displayName} running.`}
+                            : activeConfigText.includes('Bearer ')
+                              ? <span data-testid="mcp-session-note">{t.plugins.httpSession}</span>
+                              : t.plugins.httpAvailability}
                         </div>
                       </div>
                       <Tabs

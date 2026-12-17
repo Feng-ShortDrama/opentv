@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { syncBuiltinESMExports } from 'node:module';
 import fs, { mkdtemp, rename, rm } from 'node:fs/promises';
@@ -425,4 +426,27 @@ test('a project folder imports beside loose files at the archive root', async t 
   for (let i = 0; i < 50; i++) zip.file(`Timeout ${'x'.repeat(200)} ${i}/project.json`, JSON.stringify(project));
   await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })),
     { message: 'Invalid archive: contains 52 project folders. Import one project at a time.' });
+});
+
+test('lazy desktop archive upload forwards the captured session header and resolves the imported canvas', async t => {
+  const { createServer } = await import('node:http');
+  const { writeFile } = await import('node:fs/promises');
+  const { external } = await fixture(t);
+  const file = external + '.zip';
+  await writeFile(file, 'fixture');
+  const server = createServer((req, res) => {
+    if (req.headers['x-opentv-token'] !== 'fixture' || req.url !== '/api/projects/import?wait=1') {
+      res.writeHead(401).end();
+      return;
+    }
+    req.resume();
+    req.on('end', () => res.end(JSON.stringify({ project: { id: 'a b' }, canvas: { id: 'c' } })));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const { uploadBundle, importedCanvasRoute } = await import('../desktop/src/import-bundle.ts');
+  assert.equal(importedCanvasRoute(await uploadBundle('http://127.0.0.1:' + address.port, file, 'fixture')), '/projects/a%20b/canvas/c');
 });

@@ -343,8 +343,9 @@ test('managed stdio uses desktop keys and login after migration, isolates profil
       decryptStringAsync: async data => ({ result: data.toString() }),
     });
     const [{ url }] = await once(sidecar, 'message');
+    const { apiToken } = JSON.parse(await readFile(path.join(home, 'runtime.json'), 'utf8'));
     const api = (route: string, method = 'GET', body?: object) => fetch(url + '/api/' + route, {
-      method, headers: { Origin: url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      method, headers: { Origin: url, 'X-OpenTV-Token': apiToken, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     assert.equal((await api('providers')).status, 200);
     const encrypted = JSON.parse(await readFile(file, 'utf8')).providers;

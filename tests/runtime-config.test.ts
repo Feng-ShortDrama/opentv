@@ -247,7 +247,7 @@ test('stdio check and managed setup probes honor the signed skills switch withou
   env.trackStudio(studio);
   const probe = async (route: 'check' | 'setup') => {
     const result = await studio.app.request('/api/mcp/' + route, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'X-OpenTV-Token': studio.apiToken!, 'Content-Type': 'application/json' },
       body: JSON.stringify(route === 'check' ? { mode: 'stdio' } :
         { host: 'codex', transport: 'stdio', launcherOnly: true, installSkills: false }),
     });

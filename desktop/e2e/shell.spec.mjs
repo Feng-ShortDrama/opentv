@@ -1,5 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, expect, candidate } from './fixture.mjs';
 
@@ -94,8 +94,8 @@ test('Windows resolves both installed protocols to the installed executable', as
 });
 
 test('a cold launch with a project protocol URL opens the requested canvas', async ({ desktop }) => {
-  const { page, origin, stop } = await desktop.start();
-  const created = await page.request.post(origin + '/api/projects', { headers: { Origin: origin }, data: { name: 'Cold launch' } });
+  const { page, origin, runtime, stop } = await desktop.start();
+  const created = await page.request.post(origin + '/api/projects', { headers: { 'X-OpenTV-Token': runtime.apiToken, Origin: origin }, data: { name: 'Cold launch' } });
   const { project } = await created.json();
   await stop();
 
@@ -107,7 +107,7 @@ test('a cold launch with a project protocol URL opens the requested canvas', asy
 });
 
 test('second launch restores the original window, imports bundles and rejects unsafe URLs', async ({ desktop }) => {
-  const { app, page, second, origin, stop } = await desktop.start();
+  const { app, page, second, origin, runtime, stop } = await desktop.start();
   const calls = await app.evaluateHandle(({ app, BrowserWindow, shell, dialog }) => {
     const calls = { id: BrowserWindow.getAllWindows()[0].id, instances: 0, errors: [], urls: [] };
     app.on('second-instance', () => calls.instances++);
@@ -138,15 +138,15 @@ test('second launch restores the original window, imports bundles and rejects un
   await writeFile(bundle, 'corrupt');
   await second(bundle);
   await expect.poll(() => calls.evaluate(c => c.errors)).toEqual([expect.stringContaining('Failed to import bundle')]);
-  const created = await page.request.post(origin + '/api/projects', { headers: { Origin: origin }, data: { name: 'Import' } });
+  const created = await page.request.post(origin + '/api/projects', { headers: { 'X-OpenTV-Token': runtime.apiToken, Origin: origin }, data: { name: 'Import' } });
   const { project } = await created.json();
-  const archive = await page.request.get(origin + '/api/projects/' + project.id + '/export?wait=1');
+  const archive = await page.request.get(origin + '/api/projects/' + project.id + '/export?wait=1', { headers: { 'X-OpenTV-Token': runtime.apiToken } });
   expect(archive.ok()).toBe(true);
   await writeFile(bundle, await archive.body());
   await second(bundle);
   await expect(page.locator('.react-flow')).toBeVisible();
-  const count = async session => (await (await session.page.request.get(session.origin + '/api/projects')).json()).projects.length;
-  expect(await count({ page, origin })).toBe(2);
+  const count = async session => (await (await session.page.request.get(session.origin + '/api/projects', { headers: { 'X-OpenTV-Token': session.runtime.apiToken } })).json()).projects.length;
+  expect(await count({ page, origin, runtime })).toBe(2);
   await stop();
   const next = await desktop.start({ activation: bundle });
   expect(await count(next)).toBe(3);
@@ -154,8 +154,8 @@ test('second launch restores the original window, imports bundles and rejects un
 });
 
 test('login fails offline, local canvas still saves and retry recovers without live auth', async ({ desktop }) => {
-  const { app, origin, page, ui, stop } = await desktop.start();
-  const { account } = await (await page.request.get(origin + '/api/account/status?refresh=true')).json();
+  const { app, origin, runtime, page, ui, stop } = await desktop.start();
+  const { account } = await (await page.request.get(origin + '/api/account/status?refresh=true', { headers: { 'X-OpenTV-Token': runtime.apiToken } })).json();
   expect(account).toMatchObject({ signedIn: false, connectorInstalled: true, connectorVersion: '0.1.14' });
   if (candidate) {
     const prompt = await app.evaluateHandle(({ dialog }) => {
@@ -250,4 +250,71 @@ test('failed save vetoes window close and retry persists the edit', async ({ des
   await page.reload();
   await expect(page.locator('.react-flow__node')).toHaveCount(1);
   await stop();
+});
+
+test('API popups download authenticated content in the Studio window', async ({ desktop }) => {
+  const { app, page, origin, stop } = await desktop.start();
+  const file = join(desktop.home, 'projects.json');
+  await app.evaluate(({ BrowserWindow, shell }, file) => {
+    shell.openExternal = async () => { throw new Error('Unexpected API popup in browser'); };
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    contents.session.once('will-download', (_event, item) => item.setSavePath(file));
+  }, file);
+  await page.evaluate(url => { window.open(url, '_blank'); }, origin + '/api/projects');
+  await expect.poll(() => readFile(file, 'utf8').catch(error => error.code)).toContain('"projects"');
+  await stop();
+});
+
+test('managed development sidecars retain the draft when the port changes', async ({ desktop }) => {
+  const first = await desktop.start();
+  await first.ui('home-composer-input').fill('A development draft');
+  await first.stop();
+  desktop.env.OPENTV_PORT = '0';
+  const next = await desktop.start();
+  expect(next.origin).not.toBe(first.origin);
+  await expect(next.ui('home-composer-input')).toHaveValue('A development draft');
+  await next.stop();
+});
+
+test('first upgrade keeps existing storage on an explicit custom port', async ({ desktop }) => {
+  if (desktop.env.OPENTV_PORT === '41730') desktop.env.OPENTV_PORT = '41731';
+  const first = await desktop.start();
+  await first.ui('home-composer-input').fill('new custom');
+  const state = await first.page.context().storageState();
+  const key = state.origins.find(entry => entry.origin === first.origin).localStorage.find(entry => entry.value.includes('new custom')).name;
+  const profile = await first.app.evaluate(async ({ BrowserWindow, WebContentsView }, key) => {
+    const { session } = BrowserWindow.getAllWindows()[0].webContents;
+    const { webContents } = new WebContentsView({ webPreferences: { session, sandbox: true } });
+    try {
+      await webContents.loadURL('data:text/html,<html></html>', { baseURLForDataURL: 'http://127.0.0.1:41730/' });
+      await webContents.executeJavaScript(`localStorage.setItem(${JSON.stringify(key)}, 'old default')`);
+      session.flushStorageData();
+      return session.storagePath;
+    } finally {
+      webContents.close();
+    }
+  }, key);
+  await first.stop();
+  // Simulate the unmarked profile of a pre-upgrade release.
+  await rm(join(profile, 'renderer-port'));
+  desktop.env.OPENTV_PORT = new URL(first.origin).port;
+  const next = await desktop.start();
+  expect(next.origin).toBe(first.origin);
+  await expect(next.ui('home-composer-input')).toHaveValue('new custom');
+  await next.stop();
+});
+
+test('returning to a previously used port does not restore a deleted draft', async ({ desktop }) => {
+  const first = await desktop.start();
+  await first.ui('home-composer-input').fill('obsolete draft');
+  const profile = await first.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].webContents.session.storagePath);
+  await first.stop();
+  // The most recent session had empty storage. Reuse the older port.
+  await writeFile(join(profile, 'renderer-port'), '12345');
+  desktop.env.OPENTV_PORT = new URL(first.origin).port;
+  const next = await desktop.start();
+  expect(next.origin).toBe(first.origin);
+  await expect(next.ui('home-composer-input')).toHaveValue('');
+  await next.stop();
 });

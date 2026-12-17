@@ -12,6 +12,7 @@ export class InstallTransaction extends Transaction {
 
   constructor(home: string) {
     super(home, path.join(home, 'mcp-install'));
+    this.privateMode = 'required';
     this.installState = path.join(home, 'install-state.json');
   }
 
@@ -34,7 +35,7 @@ export class InstallTransaction extends Transaction {
       before === null || after === null || !before.equals(Buffer.from(after)));
     if (!changed.length) return;
     if (new Set(changed.map(c => c.file)).size !== changed.length) throw new Error('Overlapping MCP destinations');
-    await this.commit({}, {}, changed);
+    await this.commit({}, {}, changed.map(change => ({ ...change, private: true })));
   }
 }
 

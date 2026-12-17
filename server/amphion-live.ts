@@ -5,14 +5,11 @@ import path from 'node:path';
 
 export interface AmphionLiveStatus {
   amphionLiveReady: boolean;
-  amphionLiveWsUrl: string;
+  amphionLiveWsUrl?: string;
   amphionLiveCached: boolean;
   amphionLiveModel: string;
 }
 
-const AMPHION_HOST = '127.0.0.1';
-const AMPHION_PORT = 8769;
-const AMPHION_LOOPBACK_WS = `ws://${AMPHION_HOST}:${AMPHION_PORT}/ws/amphionlive`;
 const AMPHION_MODEL_NAME = 'AmphionLive-1.0-9B-MLX';
 
 export { AMPHION_LIVE_MODEL_ID };
@@ -27,7 +24,6 @@ export const AMPHION_LIVE_MODEL_SPEC = {
   tier: 'optional' as const,
   format: 'MLX 4-bit',
   localPath: AMPHION_LIVE_MODEL_DIR,
-  healthUrl: `http://${AMPHION_HOST}:${AMPHION_PORT}/healthz`,
   deletable: true,
 } as const;
 
@@ -35,41 +31,74 @@ export function hasCachedAmphionLiveWeights(): Promise<boolean> {
   return modelAvailable(AMPHION_LIVE_MODEL_SPEC);
 }
 
-function checkLoopbackHealthz(): Promise<boolean> {
+export function amphionEndpoint(enabled: boolean, env: NodeJS.ProcessEnv) {
+  if (!enabled) return;
+  const url = URL.parse(env.OPENTV_VOICE_AMPHION_URL ?? 'http://127.0.0.1:8769');
+  if (!url || url.protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+      || url.username || url.password || url.search || url.hash) {
+    console.warn('Rejected OPENTV_VOICE_AMPHION_URL: expected a loopback HTTP base URL');
+    return;
+  }
+  const base = url.origin + url.pathname.replace(/\/+$/, '');
+  return { health: base + '/healthz', ws: base.replace(/^http:/, 'ws:') + '/ws/amphionlive' };
+}
+
+type Endpoint = ReturnType<typeof amphionEndpoint>;
+
+// A dedicated worker lets the user change engines without reloading a project.
+// The document never grants this port. Only the worker can open this exact socket.
+export function amphionWorker(endpoint: Endpoint) {
+  if (!endpoint) return new Response(null, { status: 403 });
+  return new Response(`
+    const socket = new WebSocket(${JSON.stringify(endpoint.ws)});
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = () => postMessage({type: 'open'});
+    socket.onmessage = event => postMessage({type: 'message', data: event.data});
+    socket.onclose = () => postMessage({type: 'close'});
+    onmessage = event => socket.send(event.data);
+  `, { headers: {
+    'Content-Type': 'text/javascript',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; connect-src " + new URL(endpoint.ws).origin,
+  } });
+}
+
+export async function amphionHealthy(endpoint: Endpoint, signal?: AbortSignal): Promise<boolean> {
+  if (!endpoint || signal?.aborted) return false;
   return new Promise((resolve) => {
-    const req = http.get(
-      { host: AMPHION_HOST, port: AMPHION_PORT, path: '/healthz', timeout: 250 },
-      (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
+    const timeout = AbortSignal.timeout(500);
+    const req = http.get(endpoint.health, {
+      agent: false, signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    }, res => {
+      if (res.statusCode !== 200) { res.destroy(); resolve(false); return; }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => {
+        body += chunk;
+        if (body.length > 65536) res.destroy();
+      });
+      res.on('close', () => resolve(false));
+      res.on('error', () => resolve(false));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(body)?.ok === true);
+        } catch {
+          // fail-open: an invalid health response leaves duplex unavailable.
           resolve(false);
-          return;
         }
-        let body = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => { body += chunk; });
-        res.on('end', () => {
-          try {
-            const parsed = JSON.parse(body) as { ok?: boolean };
-            resolve(Boolean(parsed?.ok));
-          } catch {
-            // fail-open: invalid healthz JSON means AmphionLive is not ready.
-            resolve(false);
-          }
-        });
-      },
-    );
-    req.on('timeout', () => { req.destroy(); resolve(false); });
+      });
+    });
     req.on('error', () => resolve(false));
   });
 }
 
-export async function probeAmphionLiveStatus(): Promise<AmphionLiveStatus> {
-  const cached = await hasCachedAmphionLiveWeights();
-  const ready = await checkLoopbackHealthz();
+export async function probeAmphionLiveStatus(endpoint: Endpoint, signal?: AbortSignal, speechOnly = false): Promise<AmphionLiveStatus> {
+  const [ready, cached] = await Promise.all([
+    amphionHealthy(endpoint, signal), speechOnly ? false : hasCachedAmphionLiveWeights(),
+  ]);
   return {
     amphionLiveReady: ready,
-    amphionLiveWsUrl: AMPHION_LOOPBACK_WS,
+    amphionLiveWsUrl: endpoint?.ws,
     amphionLiveCached: cached,
     amphionLiveModel: AMPHION_MODEL_NAME,
   };

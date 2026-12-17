@@ -1,4 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
+import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
@@ -1102,10 +1103,9 @@ export function buildLocalCliInvocation(options: {
         // Use a dedicated session server key so it never merges url onto a persistent stdio [mcp_servers.opentv] table.
         ...(mountSessionMcp
           ? [
-              '-c',
-              `mcp_servers.opentv_session.url=${JSON.stringify(mcpUrl)}`,
-              '-c',
-              `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
+              '-c', `mcp_servers.opentv_session.url=${JSON.stringify(mcpUrl)}`,
+              ...codexBearer(mcpUrl),
+              '-c', `mcp_servers.opentv_session.tool_timeout_sec=${DEFAULT_MCP_TOOL_TIMEOUT_SEC}`,
             ]
           : []),
         '-C',
@@ -1149,10 +1149,7 @@ export function buildLocalCliInvocation(options: {
     const mcpConfigJson = mountSessionMcp
       ? JSON.stringify({
           mcpServers: {
-            opentv: {
-              type: 'http',
-              url: mcpUrl,
-            },
+            opentv: { type: 'http', url: mcpUrl, ...turnHeaders(mcpUrl, true) },
           },
         })
       : undefined;
@@ -1250,7 +1247,7 @@ export async function stageAgySessionMcpPlugin(
       {
         mcpServers: {
           opentv: {
-            url: mcpUrl,
+            url: mcpUrl, ...turnHeaders(mcpUrl),
             timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
           },
         },
@@ -1258,7 +1255,7 @@ export async function stageAgySessionMcpPlugin(
       null,
       2,
     ) + '\n',
-    'utf8',
+    { encoding: 'utf8', mode: 0o600 },
   );
 
   const cleanup = async () => {
@@ -1299,7 +1296,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
   const envMap: Record<string, string> = {
     ...(nodeRuntime.env ?? {}),
     OPENTV_PROJECTS_DIR: options.projectsDir,
-    OPENTV_MCP_URL: options.mcpUrl,
+    OPENTV_MCP_URL: options.mcpUrl, ...turnEnvironment(options.mcpUrl),
     ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
   };
   return [
@@ -5305,7 +5302,8 @@ ${choiceHint}
         ].join('\n');
         abortController.signal.throwIfAborted();
         this.activeTurns.set(key, context.guard);
-        const revoke = () => this.activeTurns.delete(key);
+        const unregister = registerTurn(url.href);
+        const revoke = () => { unregister(); this.activeTurns.delete(key); };
         abortController.signal.addEventListener('abort', revoke, { once: true });
         try {
           await this.runLocalCliTurn(turn, context.projectDir, context.turn, instructions, url.href,

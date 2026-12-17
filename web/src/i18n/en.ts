@@ -1,3 +1,4 @@
+import { mcpEn } from './mcp-session.ts';
 import { enAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
@@ -15,6 +16,7 @@ export const en = {
     step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
     unread: (count: number) => `${count} unread`,
   },
+  transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
@@ -320,7 +322,7 @@ export const en = {
   plugins: {
     title: 'Plugins & Built-In Skills',
     subtitle: 'Built-in creative skills and local workspace extensions.',
-    mcpEndpoint: 'HTTP Streamable MCP Endpoint',
+    ...mcpEn,
     stdioCommand: 'Stdio MCP Command',
     builtInSkills: 'Built-In Skills',
     localAgents: 'Detected Local Agent CLIs',

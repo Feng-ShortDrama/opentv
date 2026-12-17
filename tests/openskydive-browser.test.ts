@@ -7,11 +7,14 @@ import { launchBrowser } from './helpers/browser.ts';
 declare global {
   interface Window {
     stops: string[][];
+    hostVoice(): void;
+    unmountVoice(): void;
+    releaseVoice(): void;
     statusRequests: AbortSignal[];
     render(settings: boolean): void;
     setPlatform(platform: string): void;
     readOpenSkydivePrefs(): { collapsed: boolean };
-    writeOpenSkydivePrefs(prefs: { hidden: boolean; collapsed?: boolean }): void;
+    writeOpenSkydivePrefs(prefs: { hidden: boolean; collapsed?: boolean } | { sttEngine: 'stream' }): void;
     settingsPatches: { patch: { openSkydivePosition?: unknown }; migrated: boolean }[];
   }
 }
@@ -202,6 +205,74 @@ test('OpenSkydive honors a second setting change while the voice chunk loads', b
   assert.deepEqual(errors, []);
 });
 
+test('voice only requests microphone access when a transcription service is available', {
+  ...browserOptions,
+}, async t => {
+  const { page } = await openCompanion(t);
+  await page.evaluate(() => {
+    window.writeOpenSkydivePrefs({ sttEngine: 'stream' });
+    navigator.mediaDevices.getUserMedia = async () => {
+      document.body.dataset.capture = 'requested';
+      throw new Error('No microphone in this fixture');
+    };
+  });
+  await page.evaluate(() => document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click());
+  await page.waitForSelector('.otv-sk-circle-btn.is-mic');
+  const start = () => page.click('.otv-sk-circle-btn.is-mic');
+  await start();
+  await page.waitForFunction(() => document.body.dataset.capture || document.body.innerText.includes('OPENTV_VOICE_WHISPER_URL'));
+  assert.equal(await page.evaluate(() => document.body.dataset.capture), undefined);
+  await page.evaluate(() => {
+    window.fetch = async () => Response.json({ whisperReady: true });
+  });
+  await start();
+  await page.waitForFunction(() => document.body.dataset.capture === 'requested');
+  await page.click('.otv-sk-pill-main');
+  await page.waitForSelector('.otv-sk-toggle');
+  assert.match(await page.evaluate(() => document.body.innerText), /Local|本地语音/);
+});
+
+for (const hosted of [true, false]) {
+  test(hosted ? 'voice checks transcription with the hosted transport' : 'pending microphone startup is single and cancellable', {
+    ...browserOptions,
+  }, async t => {
+    const { page } = await openCompanion(t);
+    await page.evaluate(hosted => {
+      window.writeOpenSkydivePrefs({ sttEngine: 'stream' });
+      navigator.mediaDevices.getUserMedia = async () => {
+        document.body.dataset.capture = 'requested';
+        throw new Error('No microphone in this fixture');
+      };
+      if (hosted) window.hostVoice();
+      else window.fetch = async (_url, init) => new Promise(resolve => {
+        init?.signal?.addEventListener('abort', () => { document.body.dataset.cancelled = 'yes'; });
+        document.body.dataset.attempts = (document.body.dataset.attempts ?? '') + '1';
+        window.releaseVoice = () => resolve(Response.json({ whisperReady: true }));
+      });
+      document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click();
+    }, hosted);
+    await page.waitForSelector('.otv-sk-circle-btn.is-mic');
+    await page.click('.otv-sk-circle-btn.is-mic');
+    if (hosted) {
+      await page.waitForFunction(() => document.body.dataset.capture || document.body.innerText.includes('OPENTV_VOICE_WHISPER_URL'));
+      assert.match(await page.evaluate(() => document.body.dataset.route ?? ''), /^\/api\/opentv\/voice-companion\/status\?.*speech=1/);
+    } else {
+      await page.click('.otv-sk-circle-btn.is-mic');
+      const state = await page.evaluate(async () => {
+        const cancelledBeforeUnmount = document.body.dataset.cancelled;
+        window.unmountVoice();
+        window.releaseVoice();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        const { capture, attempts } = document.body.dataset;
+        return { capture, attempts, cancelledBeforeUnmount };
+      });
+      assert.equal(state.capture, undefined);
+      assert.equal(state.attempts, '1');
+      assert.equal(state.cancelledBeforeUnmount, 'yes');
+    }
+  });
+}
+
 test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', browserOptions, async t => {
   const { page, errors, engineRequests } = await openCompanion(t);
   const doubleEscape = () => page.evaluate(() => {
@@ -264,7 +335,9 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   assert.deepEqual(errors, []);
 });
 
-test('double Escape still stops the Agent after the first press cancels a mic-off drive', browserOptions, async t => {
+test('double Escape still stops the Agent after the first press cancels a mic-off drive', {
+  ...browserOptions,
+}, async t => {
   const { page, errors } = await openCompanion(t);
   await page.evaluate(() => {
     navigator.mediaDevices.getDisplayMedia = async () => {
@@ -557,5 +630,45 @@ test('a dragged OpenSkydive orb keeps its place when the app relaunches on anoth
   await relaunch(80, {}, { down: true });
   assert.deepEqual(await patches(), []);
   assert.deepEqual(await position(), dragged);
+  assert.deepEqual(errors, []);
+});
+
+test('opening settings keeps duplex disabled and leaving duplex cancels a pending microphone and status poll', {
+  ...browserOptions,
+}, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (url, init) => {
+      if (!String(url).includes('duplex=1')) return original(url, init);
+      document.body.dataset.enabled = 'yes';
+      if (!String(url).includes('speech=1')) {
+        init?.signal?.addEventListener('abort', () => { document.body.dataset.cancelled = 'yes'; });
+      }
+      return Response.json({ amphionLiveReady: true, amphionLiveWsUrl: 'ws://127.0.0.1:8769/ws/amphionlive' });
+    };
+    navigator.mediaDevices.getUserMedia = () => new Promise(resolve => {
+      document.body.dataset.mic = 'pending';
+      window.releaseVoice = () => resolve({
+        getTracks: () => [{ stop: () => { document.body.dataset.mic = 'stopped'; } }],
+      } as unknown as MediaStream);
+    });
+    window.render(true);
+  });
+  const button = await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
+    .find(el => el.textContent?.includes('AmphionLive · '))!);
+  assert.match(await button.evaluate(el => el!.textContent!), /未启用|Not enabled|未有効|활성화 안 됨/);
+  assert.equal(await page.evaluate(() => document.body.dataset.enabled), undefined);
+  await button.evaluate(el => el!.click());
+  await page.waitForFunction(() => document.body.dataset.enabled === 'yes');
+  await page.evaluate(() => document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click());
+  await page.waitForSelector('.otv-sk-circle-btn.is-mic');
+  await page.click('.otv-sk-circle-btn.is-mic');
+  await page.waitForFunction(() => document.body.dataset.mic === 'pending');
+  await page.evaluate(() => {
+    window.writeOpenSkydivePrefs({ sttEngine: 'stream' });
+    window.releaseVoice();
+  });
+  await page.waitForFunction(() => document.body.dataset.mic === 'stopped' && document.body.dataset.cancelled === 'yes');
   assert.deepEqual(errors, []);
 });

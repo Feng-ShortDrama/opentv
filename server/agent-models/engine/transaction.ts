@@ -96,6 +96,7 @@ async function removeNewParents({ file, newParentCount = 0 }: Pick<Change, 'file
 class Retry extends Error {}
 
 export class Transaction {
+  protected privateMode: true | 'required' = true;
   dir: string;
   state: string;
   // Preserve unparseable peers verbatim during a targeted restore.
@@ -145,7 +146,7 @@ export class Transaction {
     const before = digest(await readBytes(this.state));
     await atomicWrite(this.state, JSON.stringify(data, null, 2) + '\n', async () => {
       if (digest(await readBytes(this.state)) !== before) throw new SwitchError('conflict');
-    }, true);
+    }, this.privateMode);
   }
 
   backup(name: string) {
@@ -210,7 +211,7 @@ export class Transaction {
           await removeNewParents(record);
         } else {
           const bytes = await this.snapshot(record.snapshot);
-          await atomicWrite(record.file, bytes, check, record.private);
+          await atomicWrite(record.file, bytes, check, record.private && this.privateMode);
         }
       } catch (error) {
         if (error instanceof SwitchError && error.code === 'lock_lost') throw error;
@@ -238,7 +239,7 @@ export class Transaction {
           if (!existing) {
             await atomicWrite(target, before, async () => {
               if (await readBytes(target)) throw new SwitchError('conflict');
-            }, true);
+            }, this.privateMode);
           }
         }
         pending.push({ file, before: digest(before), after: after === null ? null : hash(after),
@@ -256,7 +257,7 @@ export class Transaction {
           await check();
           await rm(file, { force: true });
         } else {
-          await atomicWrite(file, after, check, isPrivate, undefined, pending[applied].tempId);
+          await atomicWrite(file, after, check, isPrivate && this.privateMode, undefined, pending[applied].tempId);
         }
         applied++;
       }

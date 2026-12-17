@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -895,8 +896,8 @@ test('cancellation during VLM status checks cannot trigger automatic startup', a
   await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'good');
   const controller = new AbortController();
   const platform = t.mock.method(os, 'platform', () => 'linux');
-  globalThis.fetch = async () => { controller.abort(); return new Response(null, { status: 503 }); };
-  t.after(() => { globalThis.fetch = mockFetch; });
+  // Private vision status has no fetch before a child owns a session.
+  queueMicrotask(() => controller.abort());
   assert.equal((await ensureLocalVlmReady(1000, controller.signal)).ok, false);
   assert.equal(platform.mock.callCount(), 1, 'only the runtime readiness check should inspect hardware');
 });
@@ -986,4 +987,94 @@ test('unreadable artifacts preserve independent final, partial and later file si
   assert.equal(row.installed, false);
   assert.ok(result.totalInstalledMb && result.totalInstalledMb >= 3);
   assert.equal(result.storageIncomplete, true);
+});
+
+const posix = { skip: process.platform === 'win32' && 'POSIX process groups' };
+async function prepareVisionWeights(t: import('node:test').TestContext, size: number) {
+  await stopLocalModelProcesses();
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
+  t.mock.method(os, 'release', () => '24.0');
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  t.mock.property(pins['qwen2.5-vl-7b'], 'files', [{
+    path: 'model.safetensors', size, sha256: createHash('sha256').update(Buffer.alloc(size)).digest('hex'),
+  }]);
+  await rm(path.join(home, 'mlx-vlm/.install-pending'), { recursive: true, force: true });
+}
+
+test('concurrent MLX starts share a single listener after first-use provisioning', posix, async t => {
+  const dir = path.join(home, 'mlx-vlm');
+  const python = path.join(dir, '.venv', 'bin', 'python');
+  const uv = path.join(home, '.local', 'bin', 'uv');
+  const weights = path.join(dir, 'qwen2.5-vl-7b-4bit');
+  const launches = path.join(home, 'launches');
+  await rm(python, { force: true });
+  await mkdir(path.dirname(uv), { recursive: true });
+  await mkdir(weights, { recursive: true });
+  const size = 21 * 1024 * 1024;
+  await prepareVisionWeights(t, size);
+  await writeFile(path.join(weights, '.opendive-manifest.json'), JSON.stringify({ totalBytes: size }));
+  await writeFile(path.join(weights, 'model.safetensors'), '');
+  await truncate(path.join(weights, 'model.safetensors'), size);
+  await writeFile(uv, `#!/bin/sh
+if [ "$1" = venv ]; then
+  sleep 0.25
+  mkdir -p "$4/bin"
+  cat > "$4/bin/python" <<'SCRIPT'
+#!/bin/sh
+[ "$1" = "-c" ] && exit 0
+echo started >> '${launches}'
+sleep 0.2
+SCRIPT
+  chmod +x "$4/bin/python"
+fi
+`, { mode: 0o700 });
+  t.mock.method(os, 'homedir', () => home);
+  t.mock.property(process, 'platform', 'darwin');
+  const starts = await Promise.all([startLocalVlmServer(), startLocalVlmServer()]);
+  assert.deepEqual(starts[0], starts[1]);
+  assert.equal(await readFile(launches, 'utf8'), 'started\n');
+});
+
+test('built-in vision health and screenshot requests bypass the ambient fetch proxy', posix, async t => {
+  const dir = path.join(home, 'mlx-vlm');
+  const weights = path.join(dir, 'qwen2.5-vl-7b-4bit');
+  const python = path.join(dir, '.venv', 'bin', 'python');
+  await mkdir(path.dirname(python), { recursive: true });
+  await mkdir(weights, { recursive: true });
+  const size = 21 * 1024 * 1024;
+  await prepareVisionWeights(t, size);
+  await writeFile(path.join(weights, '.opendive-manifest.json'), JSON.stringify({ totalBytes: size }));
+  await writeFile(path.join(weights, 'model.safetensors'), '');
+  await truncate(path.join(weights, 'model.safetensors'), size);
+  const paths: string[] = [];
+  const fixture = 'x'.repeat(43);
+  const listener = createServer((req, res) => {
+    if (req.headers.authorization === 'Bearer ' + fixture) paths.push(req.url ?? '');
+    req.resume();
+    res.end(req.method === 'POST' ? 'data: [DONE]\n\n' : '{}');
+  });
+  listener.listen(0, '127.0.0.1');
+  t.after(async () => { await stopLocalModelProcesses(); listener.close(); });
+  await once(listener, 'listening');
+  const address = listener.address();
+  assert.ok(address && typeof address === 'object');
+  await writeFile(python, `#!/bin/sh
+printf '%s' '${address.port} ${fixture}' >&3
+exec 3>&-
+sleep 20
+`, { mode: 0o700 });
+  t.mock.property(process, 'platform', 'darwin');
+  const before = requests.length;
+  const started = await startLocalVlmServer();
+  assert.equal(started.running, true, started.error);
+  const result = await voiceCompanionRoutes().request('/freefall-stream', {
+    method: 'POST', body: JSON.stringify({
+      transcript: 'fixture', jpegBase64: 'fixture', round: 2, modelSpec: 'builtin-local:qwen2.5-vl-7b',
+    }),
+  });
+  await result.text();
+  assert.equal(requests.length, before);
+  assert.ok(paths.includes('/v1/models') && paths.includes('/v1/chat/completions'));
 });

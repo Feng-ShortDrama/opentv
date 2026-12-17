@@ -763,7 +763,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
-    const defaultSession = { fetch: startup.sessionFetch,
+    const defaultSession = { fetch: startup.sessionFetch, webRequest: { onBeforeSendHeaders() {} },
       async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
       setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
     };
@@ -2440,11 +2440,11 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import { createServer } from 'node:http';
-    createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
+    const server = createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
       process.send({ type: 'opentv:secret', id: '1', operation: 'seal', data: 'private-value' });
       console.log('OpenTV server listening private-stdout access_token=private-value');
       console.error('ENOSPC private-stderr');
-      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT });
+      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + server.address().port });
     });
     process.on('message', () => process.exit(0));
   `);

@@ -288,7 +288,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
         const csp = res.headers.get('content-security-policy') || '';
-        assert.match(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082;/);
+        assert.doesNotMatch(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082/);
         assert.match(csp, /script-src 'self';/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);

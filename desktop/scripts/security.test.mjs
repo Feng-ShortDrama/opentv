@@ -395,3 +395,37 @@ test('packaged smoke waits for native shutdown and only forces an unresponsive w
     assert.deepEqual(calls, stuck ? ['close', 'SIGKILL'] : ['close']);
   }
 });
+
+test('shell limits credentials to the live API origin and strips them on redirects', async () => {
+  const { sidecarHeaders } = await import('../src/window-security.ts');
+  const origin = 'http://127.0.0.1:42780';
+  const headers = sidecarHeaders({}, origin + '/api/opentv/events', origin, 'fixture');
+  assert.equal(headers['X-OpenTV-Token'], 'fixture');
+  for (const url of [origin + '/mcp', origin + '/', 'http://127.0.0.1:42781/api/p', 'https://outside.invalid/api/p']) {
+    assert.deepEqual(sidecarHeaders({ ...headers }, url, origin, 'fixture'), {});
+  }
+});
+
+test('managed API popups use the authenticated window download path, never the system browser', () => {
+  const origin = 'http://127.0.0.1:45678';
+  const session = {
+    webRequest: { onBeforeSendHeaders() {} },
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+  };
+  const saved = [];
+  const external = [];
+  const webContents = Object.assign(new EventEmitter(), {
+    session, setWindowOpenHandler(fn) { this.popup = fn; },
+    downloadURL(url, opts) { saved.push([url, opts.headers['X-OpenTV-Token']]); },
+  });
+  let token = 'fixture';
+  secureWindow({ webContents }, () => origin, session, async url => external.push(url), { apiToken: () => token });
+  const urls = [origin + '/api/projects/p/agent/sessions/s/export', origin + '/api/opentv/media/video.mp4'];
+  for (const url of [...urls, 'https://example.org/api/page']) assert.deepEqual(webContents.popup({ url }), { action: 'deny' });
+  assert.deepEqual(external, ['https://example.org/api/page']);
+  assert.deepEqual(saved, urls.map(url => [url, 'fixture']));
+  token = undefined;
+  assert.deepEqual(webContents.popup({ url: urls[0] }), { action: 'deny' });
+  assert.deepEqual(external, ['https://example.org/api/page']);
+  assert.equal(saved.length, 2);
+});

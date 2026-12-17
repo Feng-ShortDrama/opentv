@@ -49,5 +49,5 @@ export async function desktopBridge(configPath: string) {
       probe.end();
     });
   };
-  return { url, check, message: desktopRequired };
+  return { url, check, token: runtime.mcpToken, message: desktopRequired };
 }

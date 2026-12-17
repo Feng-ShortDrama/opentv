@@ -18,6 +18,7 @@ export function desktopRecovery(options: {
   manager: DesktopSidecarManager;
   locale: () => NativeLocale;
   shuttingDown: () => boolean;
+  prepareStorage?: (url: string, session: Electron.Session) => Promise<void>;
   publish: (url: string | null) => void;
   ready: () => void;
   rendererGone?: (reason: string) => void;
@@ -86,6 +87,16 @@ export function desktopRecovery(options: {
     async function navigate(url: string, recovered: boolean) {
       const attempt = ++navigation;
       needsLoad = true;
+      if (options.prepareStorage && loadedUrl !== url) {
+        try {
+          await options.prepareStorage(url, win.webContents.session);
+        } catch {
+          // Do not accept new drafts on an origin we could not persist for the next launch.
+          if (live() && attempt === navigation && service.url === url && !paused) show({ type: 'Renderer', reason: 'load-failed' });
+          return;
+        }
+        if (!live() || attempt !== navigation || service.url !== url || paused) return;
+      }
       // Keep the route, never the old origin (including a //-prefixed pathname).
       const target = new URL(!loadedUrl && initialUrl ? initialUrl(url) : url);
       if (loadedUrl) {

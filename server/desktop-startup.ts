@@ -28,9 +28,14 @@ export function startupMaintenance(store: ProjectStore, watcher: ProjectWatcher 
   };
 }
 
-export function announceDesktopReady(url: string, shutdown: () => void) {
+export function announceDesktopReady(url: string, shutdown: () => void, apiToken?: string) {
   if (!process.send) return;
   if (!process.connected) return shutdown();
-  process.send({ type: 'opentv:ready', url }, error => { if (error) shutdown(); });
+  process.send({ type: 'opentv:ready', url, apiToken }, error => { if (error) shutdown(); });
   setImmediate(() => flushCompileCache());
+}
+
+export function announceEmbeddedReady(env: NodeJS.ProcessEnv, origin: string) {
+  env.OPENTV_SERVER_URL = origin;
+  if (process.connected) process.send?.({ origin });
 }

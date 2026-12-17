@@ -47,6 +47,7 @@ export async function checkServerHealth(origin: string, pid?: number): Promise<b
       }).on('error', reject);
     });
   } catch {
+    // fail-open: report an unreachable server as unavailable.
     return false;
   }
 }

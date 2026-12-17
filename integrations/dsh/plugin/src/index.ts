@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { embeddedOrigin, waitForHealth } from './studio-health.ts';
 import { studioOrigin } from '../../config.ts';
 import { DEFAULT_OPENTV_PORT } from '../../../../shared/ports.ts';
 
@@ -310,9 +311,9 @@ function collectPassthroughEnv(source: NodeJS.ProcessEnv): Record<string, string
 }
 
 async function probeHealth(
-  origin: string,
+  projectsDir: string, origin: string,
   timeoutMs = 1500,
-): Promise<{ ok: boolean; status?: number; data?: Record<string, unknown> }> {
+): Promise<{ ok: boolean; occupied?: boolean; status?: number; data?: Record<string, unknown> }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
@@ -322,54 +323,18 @@ async function probeHealth(
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
+    if (res.headers.get('X-OpenTV-Auth') === 'required') return { ok: false, occupied: true };
     if (!res.ok) {
-      return { ok: false, status: res.status };
+      return { ok: false, occupied: true, status: res.status };
     }
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (data?.ok !== true || typeof data.projectsDir !== 'string' || !path.isAbsolute(data.projectsDir) ||
+        path.relative(projectsDir, data.projectsDir)) return { ok: false, occupied: true };
     return { ok: true, status: res.status, data };
   } catch {
     return { ok: false };
   } finally {
     clearTimeout(timer);
-  }
-}
-
-async function waitForHealth(
-  origin: string,
-  child: ChildProcess,
-  timeoutMs: number,
-  getStderr: () => string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let exitInfo: string | null = null;
-
-  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-    exitInfo = `code=${code ?? 'null'} signal=${signal ?? 'null'}`;
-  };
-  child.once('exit', onExit);
-
-  try {
-    while (Date.now() < deadline) {
-      if (exitInfo) {
-        const stderrTail = getStderr().trim();
-        throw new Error(
-          `${BRAND.displayName} server exited before becoming healthy (${exitInfo})${stderrTail ? `: ${stderrTail}` : ''}`,
-        );
-      }
-      const probe = await probeHealth(origin, 1200);
-      if (probe.ok) {
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
-    const stderrTail = getStderr().trim();
-    throw new Error(
-      `Timed out after ${timeoutMs}ms waiting for ${BRAND.displayName} server at ${origin}/api/health${
-        stderrTail ? `: ${stderrTail}` : ''
-      }`,
-    );
-  } finally {
-    child.off('exit', onExit);
   }
 }
 
@@ -620,8 +585,8 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
   }
 
   const host = config.host?.trim() || '127.0.0.1';
-  const port = Number.isInteger(config.port) && (config.port ?? 0) > 0 ? Number(config.port) : DEFAULT_OPENTV_PORT;
-  const origin = studioOrigin(config.studioOrigin ?? `http://${host}:${port}`);
+  let port = Number.isInteger(config.port) && (config.port ?? 0) > 0 ? Number(config.port) : DEFAULT_OPENTV_PORT;
+  let origin = studioOrigin(config.studioOrigin ?? `http://${host}:${port}`);
   const projectsDir = path.resolve(
     config.projectsDir?.trim() || process.env.OPENTV_PROJECTS_DIR || path.join(os.homedir(), 'OpenTVProjects'),
   );
@@ -636,16 +601,23 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
   const log = ctx.logger?.('opentv-dsh');
 
   // 1. Ensure the local OpenTV HTTP server is listening on loopback.
-  const initialHealth = await probeHealth(origin, 1500);
+  const initialHealth = await probeHealth(projectsDir, origin, 1500);
   if (!initialHealth.ok) {
+    // Never attach the iframe or tools to a protected or unrelated workspace.
+    if (initialHealth.occupied) {
+      port = 0;
+      origin = 'http://127.0.0.1:0';
+    }
     log?.info?.(`Starting OpenTV server at ${origin} from ${serverEntry}`);
     managedChild = spawn(executable, ['--experimental-strip-types', serverEntry], {
       cwd: root,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: port ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
       env: {
         ...collectPassthroughEnv(process.env),
         HOST: host,
+        OPENTV_HOST: 'dsh',
+        OPENTV_PORT: String(port),
         PORT: String(port),
         OPENTV_PROJECTS_DIR: projectsDir,
       },
@@ -659,7 +631,16 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
     const childRef = managedChild;
     disposers.push(() => stopChildGracefully(childRef));
 
-    await waitForHealth(origin, childRef, startupTimeoutMs, () => serverStderr);
+    try {
+      if (!port) {
+        origin = await embeddedOrigin(childRef, startupTimeoutMs);
+        port = Number(new URL(origin).port);
+      }
+      await waitForHealth(probeHealth.bind(null, projectsDir), origin, childRef, startupTimeoutMs, () => serverStderr);
+    } catch (error) {
+      stopChildGracefully(childRef);
+      throw error;
+    }
   }
 
   // 2. Attach OpenTV's stdio MCP server (exposing 22+ opentv_* tools as mcp__opentv__*).
@@ -675,6 +656,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
       OPENTV_PROJECTS_DIR: projectsDir,
       OPENTV_SERVER_URL: origin,
       OPENTV_HOST: 'dsh',
+      OPENTV_PORT: String(port),
       PORT: String(port),
     },
     failOnStartupError: true,
@@ -1300,7 +1282,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
     ctx.webServer,
     '/opentv-dsh/status',
     async (_req, res) => {
-      const health = await probeHealth(origin, 1500);
+      const health = await probeHealth(projectsDir, origin, 1500);
       const registeredTools = listRegisteredOpenTvTools(ctx.tools);
       sendJson(res, health.ok ? 200 : 503, {
         ok: health.ok,
