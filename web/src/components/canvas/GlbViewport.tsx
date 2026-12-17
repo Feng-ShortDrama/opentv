@@ -672,8 +672,9 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
       const h = Math.max(Math.floor(entry.contentRect.height), 100);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      // setSize clears the buffer after rAF. Repaint before this frame is presented.
       renderer.setSize(w, h, false);
-      frames.invalidate();
+      if (!document.hidden) renderer.render(scene, camera);
     });
     resizeObserver.observe(container);
 

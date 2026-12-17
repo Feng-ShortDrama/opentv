@@ -83,8 +83,24 @@ test('idle viewport, editor playback and hidden UI work', { timeout: 120_000 }, 
     await delay(500);
     const idle = await measure('idle');
     assert.equal(idle.glb + idle.director, 0);
+    // ResizeObserver runs after rAF. Inspect the drawing buffer as soon as
+    // the canvas width changes, before Chromium can present a cleared frame.
+    const resized = await page.evaluate(() => Promise.all(
+      [...document.querySelectorAll('canvas')].map(canvas => new Promise<boolean>(resolve => {
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          const gl = canvas.getContext('webgl2')!;
+          const pixel = new Uint8Array(4);
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+          resolve(pixel[0] + pixel[1] + pixel[2] > 0);
+        });
+        observer.observe(canvas, { attributes: true, attributeFilter: ['width'] });
+        canvas.parentElement!.style.width = '400px';
+      })),
+    ));
+    assert.deepEqual(resized, [true, true]);
     await hide(true);
-    await page.evaluate('stage(false)');
+    await page.evaluate('counts.glb = counts.director = 0; stage(false)');
     await delay(150);
     assert.equal(await page.evaluate('counts.glb + counts.director'), 0);
     await hide(false);

@@ -751,8 +751,9 @@ export const Director3DViewport = React.forwardRef<
         setViewportSize({ width: w, height: h });
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
+        // setSize clears the buffer after rAF. Repaint before this frame is presented.
         renderer.setSize(w, h, false);
-        frames.invalidate();
+        if (!document.hidden) renderViewport();
       });
       resizeObserver.observe(container);
 
