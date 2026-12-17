@@ -1,10 +1,21 @@
 name: Desktop test previews
-run-name: ${{ github.event_name == 'schedule' && 'Nightly · test' || format('Desktop preview · PR {0}', github.event.number || github.event.issue.number) }}
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Nightly · test' ||
+      github.event_name == 'workflow_run' && github.event.workflow_run.display_title ||
+      github.event_name == 'pull_request' && 'Check desktop preview workflow' ||
+      format('Desktop preview · PR {0}', github.event.issue.number) }}
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows: [Desktop preview label]
+    types: [completed]
+  pull_request:
     branches: [main]
-    types: [labeled]
+    paths:
+      - .github/workflows/desktop-preview-label.yml
+      - .github/workflows/pr-desktop-preview.yml
+      - .github/workflows/desktop-candidate.yml
+      - .github/scripts/desktop-preview.ts
   issue_comment:
     types: [created]
   schedule:
@@ -15,13 +26,32 @@ permissions:
   actions: read
 
 jobs:
+  # Exercise the actual reusable workflow on changes to either side of the call.
+  # No PR checkout, forwarded secrets, packaging or comment in this job.
+  contract:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Both callers must cover every declared job in the reusable workflow.
+    # Only manual stable releases can attest. Validation and previews run read-only.
+    permissions: &candidate_permissions
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/desktop-candidate.yml
+    with:
+      preview_sha: ${{ github.event.pull_request.head.sha }}
+      preview_id: pr-${{ github.event.number }}
+      test_platform: windows
+      validate_only: true
+
   request:
     if: >-
       github.repository == 'nexu-io/opendesign-tv' &&
       (github.event_name == 'schedule' ||
-       (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.event.label.name, 'preview:')) ||
-       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/pack ')))
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.display_title, 'preview:')) ||
+       (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/pack ')))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -53,13 +83,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.request.outputs.platforms) }}
-    # The caller must cover the reusable workflow's declared permissions.
-    # Only its manual release job can use OIDC. Preview jobs run read-only.
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
+    permissions: *candidate_permissions
     uses: ./.github/workflows/desktop-candidate.yml
     with:
       preview_sha: ${{ needs.request.outputs.sha }}
@@ -74,7 +98,7 @@ jobs:
 
   comment:
     needs: [request, build]
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'workflow_run' || github.event_name == 'issue_comment'
     runs-on: ubuntu-24.04
     concurrency:
       group: desktop-preview-comment-${{ needs.request.outputs.id }}

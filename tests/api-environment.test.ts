@@ -38,7 +38,7 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
         web: 'https://web.qa.example.invalid', go: 'https://go.qa.example.invalid', prism: 'https://prism.qa.example.invalid',
       }),
       OPENTV_VELA_BIN: path.join(home, 'mock-vela'),
-      AMR_HOME: path.join(home, build === 'source' ? 'dev' : '.amr'),
+      AMR_HOME: path.join(home, build === 'source' ? 'dev' : build === 'test-feed' ? 'test-feed' : '.amr'),
       VELA_PROFILE: 'test', OPEN_DESIGN_AMR_PROFILE: 'test',
       VELA_API_URL: 'https://wrong.invalid', VELA_LINK_URL: 'https://wrong.invalid',
     },
@@ -46,6 +46,7 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
   });
 
   run('release', 'prod');
+  run('test-feed', 'prod');
   run('candidate', 'test', 'prod');
   run('candidate', 'prod', 'test');
   run('candidate', 'test');
@@ -58,6 +59,11 @@ test('test builds require complete non-production origins and production builds 
   const config = { OPENTV_TEST_ENDPOINTS: JSON.stringify(qa) };
   assert.throws(() => testEndpointDefine({ OPENTV_API_ENV: 'test' }), /require/);
   assert.doesNotMatch(testEndpointDefine(config).__OPENTV_TEST_ENDPOINTS__, /qa\.example/);
+  // Vite and the desktop bundler evaluate this module before calling testEndpointDefine.
+  execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+    "await import('./shared/test-endpoints.ts')"], {
+    env: { OPENTV_API_ENV: 'prod', OPENTV_TEST_ENDPOINTS: 'invalid' },
+  });
   const injected = testEndpointDefine({ ...config, OPENTV_API_ENV: 'test' });
   assert.deepEqual(JSON.parse(injected.__OPENTV_TEST_ENDPOINTS__), qa);
   for (const api of [undefined, 'http://example.org', 'https://x@y.com', 'https://example.org/path', 'https://amr-api.open-design.ai']) {

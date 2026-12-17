@@ -7,7 +7,7 @@ import { desktopAppVersion } from '../web/src/components/settings/desktopVersion
 import { settingsNavFor } from '../web/src/i18n/settings-nav.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
-  appInfo, appUpdates, bindHost, createStandaloneHost, external, folder, getHost, menu,
+  appInfo, appUpdates, bindHost, createStandaloneHost, diagnostics, external, folder, getHost, menu,
   nativeCanvasFlush, nativeLocale, nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
@@ -193,4 +193,17 @@ test('only the host adapter can inspect preload globals or browser platform hint
     assert.doesNotMatch(source,
       /__OPENTV_DESKTOP__|opentvDesktop|userAgent|navigator\s*(?:\??\.|(?:\?\.)?\[)\s*['"]?platform/i, file);
   }
+});
+
+test('Windows Settings can open only the native logs directory through the diagnostics bridge', async () => {
+  assert.equal(createStandaloneHost().available(diagnostics), false);
+  const opened: unknown[][] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    platform: 'win32', exportDiagnostics: async () => {}, rendererError: async () => {},
+    openLogsDir: async (...args) => { opened.push(args); },
+  } });
+  assert.ok((await host.invoke(diagnostics, 'openLogs', { path: 'ignored' })).ok);
+  assert.deepEqual(opened, [[]]);
+  const settings = await readFile(new URL('../web/src/components/settings/SettingsCenter.tsx', import.meta.url), 'utf8');
+  assert.match(settings, /host\.invoke\(diagnostics, 'openLogs'\)/);
 });

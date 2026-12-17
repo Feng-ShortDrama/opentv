@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
 import {
@@ -575,7 +575,7 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox'],
@@ -584,7 +584,8 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1440, height: 900 });
       page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
@@ -1351,7 +1352,7 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
       await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
       await page.waitForSelector('[data-testid="dock-ref-hovercard-locate"]', { timeout: 5000 });
       await page.click('[data-testid="dock-ref-hovercard-locate"]');
-      await new Promise((r) => setTimeout(r, 240));
+      await page.waitForSelector('.react-flow__node[data-id="n-src-video"].selected', { timeout: 5000 });
       assert.equal(
         await page.evaluate(() =>
           document.querySelector('.react-flow__node[data-id="n-src-video"]')?.classList.contains('selected'),
@@ -1360,8 +1361,15 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
         'Clicking Locate on reference chip hovercard must select the upstream node',
       );
 
-      // Re-select target video -> erase the reference chip -> corresponding edge is deleted
-      await page.click('.react-flow__node[data-id="n-tgt-video"]');
+      // Locate can pan the target's center behind the chat pane. Fit both
+      // nodes before clicking and wait for a stable, unobstructed target.
+      await page.keyboard.down('Control');
+      await page.keyboard.press('0');
+      await page.keyboard.up('Control');
+      await page.locator('.react-flow__node[data-id="n-tgt-video"]').filter(node => {
+        const box = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }).setTimeout(5000).click();
       await page.waitForSelector('.otv-dock-ref-thumb[data-ref-kind="video"] [data-testid="dock-ref-remove-btn"]', {
         timeout: 5000,
       });
@@ -1380,9 +1388,6 @@ describe('OPEND-7072 Headless Chrome E2E', () => {
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

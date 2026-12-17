@@ -44,32 +44,20 @@ test('pricing, help, canvas save, local generation and MP4 export', async ({ des
       }],
     });
     page = session.page;
-    const { app, ui, health } = session;
+    const { ui, health } = session;
     await capture();
 
     start('pricing');
     await checkPricing(page, capture);
 
     start('help');
-    const checkMenus = async zh => {
-      const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
-        .filter(item => item.visible).map(item => [item.label, item.submenu.items.filter(i => i.visible).map(i => i.label)]));
-      for (const name of zh ? ['文件', '编辑', '显示'] : ['File', 'Edit', 'View']) {
-        assert.ok(menus.some(([label]) => label === name), name);
-      }
-      if (process.platform === 'darwin') {
-        assert.ok(menus[0][1].includes(zh ? '检查更新…' : 'Check for Updates…'));
-        assert.ok(menus.some(([label]) => label === (zh ? '窗口' : 'Window')));
-      }
-    };
-    await checkMenus(false);
+    // The native menu checks run in shell.spec.mjs.
     // Windows uses a hidden title bar. Exercise the actual in-window Help and update entries.
     await ui('sidebar-user-btn').click();
     await ui('locale-zh-btn').click();
     await ui('sidebar-settings-btn').click();
     await ui('settings-nav-help').getByText('帮助', { exact: true }).click();
     await page.getByRole('heading', { name: '帮助', exact: true }).waitFor();
-    await checkMenus(true);
     await capture();
 
     start('about');
@@ -126,29 +114,27 @@ test('pricing, help, canvas save, local generation and MP4 export', async ({ des
     ]);
     video = await readFile(clip, 'base64');
     await ui('dock-run-btn').click();
+    // The canvas shows a poster until the user requests playback.
+    const stage = page.locator('.react-flow__node .otv-video-stage');
+    await stage.hover();
+    await stage.getByRole('button', { name: /^(播放|Play)$/ }).click();
     await page.waitForFunction(() => document.querySelector('.react-flow__node video')?.readyState >= 2);
     assert.ok(generated, 'Expected a request to the local SGLang fixture');
     await capture();
 
     start('export');
     await ui('export-settings-btn').click();
-    const file = join(home, 'export.mp4');
-    // Electron owns the native Save As dialog. Redirect just this download and await disk completion.
-    const download = await app.evaluateHandle(({ BrowserWindow }, file) => ({
-      done: new Promise(resolve => {
-        const timer = setTimeout(() => resolve('timeout'), 90000);
-        BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
-          item.setSavePath(file);
-          item.once('done', (_, state) => {
-            clearTimeout(timer);
-            resolve(state);
-          });
-        });
-      }),
-    }), file);
-    await ui('export-confirm').click();
+    // A candidate uses its own persistent partition. Playwright only sets the
+    // download policy for the default browser context when attaching via CDP.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: home });
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 90000 }),
+      ui('export-confirm').click(),
+    ]);
     await ui('export-download').waitFor({ timeout: 60000 });
-    assert.equal(await download.evaluate(handle => handle.done), 'completed');
+    assert.equal(await download.failure(), null);
+    const file = join(home, download.suggestedFilename());
     const probe = execFileSync(health.ffprobePath, [
       '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'json', file,
     ]);

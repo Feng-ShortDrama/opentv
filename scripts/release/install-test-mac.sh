@@ -219,9 +219,15 @@ if [[ ! -w "$INSTALL_DIR" ]]; then
   exit 1
 fi
 
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXTRACTED_APP/Contents/Info.plist")"
+case "$BUNDLE_ID" in
+  io.opentv.desktop.candidate) APP_NAME="OpenDesign TV Candidate.app" ;;
+  io.opentv.desktop) ;; # Earlier test archives used the release identifier.
+  *) echo "Unexpected application identifier" >&2; exit 1 ;;
+esac
 TARGET_APP="$INSTALL_DIR/$APP_NAME"
 if [[ "$INSTALL_DIR" == "/Applications" ]]; then
-  osascript -e 'tell application id "io.opentv.desktop" to quit' >/dev/null 2>&1 || true
+  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
   sleep 1
 fi
 

@@ -98,8 +98,11 @@ export function createSessionHealth(
           outcome: 'failure', failure_stage: stage, error_category: 'interrupted',
         });
       } else if (['running', 'exited', 'crashed'].includes(previous.state)) {
+        const crashpad = path.join(userData, 'Crashpad');
+        const uploadDir = channel === 'stable' ? 'upload-stable' : 'upload-candidate-prod';
         const crashed = previous.state === 'crashed' ||
-          (previous.state === 'running' && hasDump(path.join(userData, 'Crashpad'), previous.startedAt, start));
+          (previous.state === 'running' && [crashpad, path.join(crashpad, uploadDir)]
+            .some(dir => hasDump(dir, previous.startedAt, start)));
         capture(previous, 'desktop_session_ended', {
           status: crashed ? 'crashed' : previous.state === 'exited' ? 'exited' : 'abnormal',
         });

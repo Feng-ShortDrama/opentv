@@ -1,10 +1,9 @@
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
-import { createServer } from 'vite';
 import { parseOpenDesignWorkspacesPayload } from '../server/providers/opendesign.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
@@ -160,15 +159,10 @@ test('provider selections survive reordering, missing providers and same-id coll
 });
 
 async function storeFixture(t: TestContext) {
-  const vite = await createServer({
-    configFile: path.resolve('web/vite.config.ts'),
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-  });
+  const vite = await createTestViteModuleLoader(t);
   let session: { dispose(): Promise<void> } | undefined;
   t.after(async () => {
     await session?.dispose();
-    await vite.close();
   });
   const storage = new Map<string, string>();
   const timers: Array<() => Promise<void>> = [];
@@ -202,13 +196,10 @@ async function storeFixture(t: TestContext) {
 }
 
 test('mounted builds start without standalone model presets', async (t) => {
-  const vite = await createServer({
+  const vite = await createTestViteModuleLoader(t, {
     configFile: false,
     define: { __OPENTV_MOUNTED__: 'true' },
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
   });
-  t.after(() => vite.close());
   const { initialModels } = await vite.ssrLoadModule('/web/src/platform/initialModels.ts');
   assert.deepEqual(initialModels, []);
 });

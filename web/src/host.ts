@@ -1,3 +1,4 @@
+import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
@@ -13,8 +14,12 @@ type OpenResult = { ok: boolean; error?: string };
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
+  storage?: StorageAction;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  openLogsDir?: () => Promise<void>;
+  exportDiagnostics?: (client?: unknown) => Promise<void>;
+  rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
@@ -42,7 +47,9 @@ export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const apiEnvironment = 'opentv.apiEnvironment@1';
+export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
+export const storage = 'opentv.storage@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
@@ -98,6 +105,28 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
           if (environment !== 'prod' && environment !== 'test') return invalid;
           await switchEnvironment(environment);
           return hostOk(null);
+        },
+      },
+    });
+  }
+  const { exportDiagnostics, rendererError, openLogsDir } = desktop ?? {};
+  if (exportDiagnostics && rendererError && openLogsDir) providers.push({
+    id: diagnostics,
+    methods: {
+      openLogs: async () => hostOk(await openLogsDir()),
+      export: async ({ client }) => hostOk(await exportDiagnostics(client)),
+      error: async ({ reason, fault }) => hostOk(await rendererError(reason, fault)),
+    },
+  });
+  const manageStorage = desktop?.storage;
+  if (manageStorage) {
+    providers.push({
+      id: storage,
+      methods: {
+        async manage({ command, group }) {
+          if (command === 'scan') return hostOk(await manageStorage(command));
+          if ((command !== 'clean' && command !== 'reveal') || !storageGroups.includes(group as StorageGroup)) return invalid;
+          return hostOk(await manageStorage(command, group as StorageGroup));
         },
       },
     });

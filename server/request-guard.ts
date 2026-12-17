@@ -42,7 +42,7 @@ function hostedOrigin(req: Request): string | undefined {
   return httpOrigin(proto + '://' + host);
 }
 
-function localRequestPort(req: Request, peer: Peer | undefined) {
+export function localRequestPort(req: Request, peer: Peer | undefined) {
   const port = loopbackPort(req.headers.get('host') ?? '');
   if (port && port === peer?.localPort && isLoopback(peer.remoteAddress)) return port;
 }
@@ -83,7 +83,7 @@ const optionalBodies = new Set([
     '/projects/:id/agent/sessions/:sid/' + action),
 ]);
 
-const multipartRoutes = new Set([
+export const multipartRoutes: ReadonlySet<string> = new Set([
   'POST /remake/sessions', 'PATCH /remake/sessions/:projectId/roles/:roleId',
   'POST /remake/sessions/:projectId/swap-actor', 'POST /remake/adapt/analyze',
   'POST /remake/adapt/:analysisId/upload-cast',

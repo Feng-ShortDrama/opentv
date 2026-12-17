@@ -12,7 +12,9 @@
 
 可在平台后指定当前提交的 7 至 40 位 SHA，例如 `/pack mac a1b2c3d`。签名前建议使用完整 SHA。命令末尾也可加 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。两平台都需要 [测试端点配置](../desktop/README.md#api-environment) `OPENTV_TEST_ENDPOINTS`，地址对测试包下载者可见。Mac 还需 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD` 和 `APPLE_TEAM_ID`。可选的缓存公共地址为 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
 
-- 标签事件先排除 fork。评论事件需要只读查询 PR 才能判断来源。外部 fork、无写权限、过期请求均不会进入构建或评论步骤。未指定 SHA 且排队期间 PR 有更新时，用该 PR 最新一次 OpenTV CI 的提交和创建时间核对评论，避免后续讨论使请求失效。若无法确认，Actions 的 `request` 日志会显示跳过原因。核对当前提交后，可带 SHA 重新评论或添加对应标签。后续 push 不会自动打包。
+- 标签由 `Desktop preview label` 接收。这个作业不检出代码，也不传递密钥或产物。主分支上的 `Desktop test previews` 在它成功后重新核对仓库、分支、提交、当前标签、触发和重跑账号及签名审批。取包或交接 Plane 时，请使用后者的运行 ID。普通标签会跳过。
+- 修改预览或候选包工作流的同仓 PR 会自动运行 `contract / validate`，检查测试环境、更新渠道和构建矩阵。这次检查不打包、不签名、不回贴。
+- 评论事件需要只读查询 PR 才能判断来源。外部 fork、无写权限、过期请求均不会进入构建或评论步骤。未指定 SHA 且排队期间 PR 有更新时，用该 PR 最新一次 OpenTV CI 的提交和创建时间核对评论，避免后续讨论使请求失效。若无法确认，Actions 的 `request` 日志会显示跳过原因。核对当前提交后，可带 SHA 重新评论或添加对应标签。后续 push 不会自动打包。
 - 成功后 GitHub Actions 按平台更新自己的评论。核对版本、完整 SHA 和构建链接，登录 GitHub 下载产物及冒烟截图，保留 7 天。评论中的 SHA-256 校验下载的整个 artifact ZIP。若 PR 已更新，旧构建不会回贴到新提交。两平台一起请求时要等两者都成功。失败时从 Actions 运行页检查日志和已上传的分平台截图。
 - 真机验证时，先核验 ZIP，再解压。Windows 运行安装程序，核对 SmartScreen 提示和安装后的首次启动。Mac 挂载 DMG，把应用拖入 Applications，检查 Developer ID 和未经公证的首次打开提示。仅对已核验的包使用系统的“仍要运行”或“仍要打开”。确认连接测试环境，重新登录，新建、保存、重开项目并导出，记录平台和结果。CI 冒烟的生成服务是本地模拟服务。
 

@@ -11,7 +11,7 @@ import { handoff, workItem } from '../scripts/ci/preview-plane.ts';
 
 const sha = 'a'.repeat(40);
 const pr = {
-  number: 32, user: { login: 'author' }, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
+  labels: [{ name: 'preview:mac' }], number: 32, user: { login: 'author' }, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
   base: { ref: 'main' }, head: { repo: { full_name: repo }, ref: 'feature/preview', sha },
 };
 const env = {
@@ -22,6 +22,13 @@ const request = {
   issue: { number: 32, pull_request: {} },
   comment: { body: '/pack win test', created_at: pr.updated_at, user: { login: 'developer' } },
 };
+const signal = {
+  event: 'pull_request', conclusion: 'success', path: '.github/workflows/desktop-preview-label.yml',
+  head_repository: { full_name: repo }, head_sha: sha, head_branch: pr.head.ref,
+  display_title: 'preview:mac #32', actor: { login: 'developer' }, triggering_actor: { login: 'developer' },
+};
+const label = { workflow_run: signal };
+const target = { ...env, GITHUB_EVENT_NAME: 'workflow_run' };
 const approval = { user: { login: 'maintainer', type: 'User' }, state: 'APPROVED', commit_id: sha };
 function grant(path: string) {
   if (path === 'pulls/32') return pr;
@@ -37,8 +44,6 @@ const artifacts = [
 
 test('label and command select only the requested test platforms at an immutable head', () => {
   assert.deepEqual(plan(request, env, grant), { id: 'pr-32', sha, platforms: ['windows'] });
-  const label = { pull_request: pr, label: { name: 'preview:mac' } };
-  const target = { ...env, GITHUB_EVENT_NAME: 'pull_request_target' };
   assert.deepEqual(plan(label, target, grant)?.platforms, ['mac-arm64']);
   assert.equal(plan(label, target, () => ({ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } })), undefined);
   assert.deepEqual(plan({ ...request, comment: { ...request.comment, body: '/pack all' } }, env, grant)?.platforms,
@@ -46,6 +51,20 @@ test('label and command select only the requested test platforms at an immutable
   for (const body of ['/pack win prod', '/pack mac\nextra', '/pack windows', '/pack win; echo bad']) {
     assert.equal(plan({ ...request, comment: { ...request.comment, body } }, env, grant), undefined);
   }
+});
+
+test('label relay requires the expected successful same-repository run, current head, live label and write actors', () => {
+  for (const overrides of [
+    { event: 'push' }, { conclusion: 'failure' }, { path: '.github/workflows/ci.yml' },
+    { display_title: 'preview:mac #32 extra' }, { head_repository: { full_name: 'fork/repo' } },
+    { head_branch: 'other' }, { head_sha: 'f'.repeat(40) }, { display_title: 'preview:win #32' },
+    { actor: { login: 'reader' } }, { triggering_actor: { login: 'reader' } },
+  ]) {
+    assert.equal(plan({ workflow_run: { ...signal, ...overrides } }, target,
+      path => path.includes('/reader/') ? { permission: 'read' } : grant(path)), undefined);
+  }
+  assert.equal(plan(label, target, path => path === 'pulls/32' ? { ...pr, labels: [] } : grant(path)), undefined);
+  assert.equal(plan(label, target, path => path === 'pulls/32' ? { ...pr, head: { ...pr.head, repo: null } } : grant(path)), undefined);
 });
 
 test('reject forks, stale approvals, issue comments outside PRs and unauthorized actors including reruns', () => {
@@ -66,12 +85,22 @@ test('preview workflow isolates signing, comment permissions and optional test-c
   const { jobs, on } = workflow('pr-desktop-preview');
   const candidate = workflow('desktop-candidate');
   assert.equal(on.schedule.length, 1);
+  assert.equal(on.pull_request_target, undefined);
+  const relay = workflow('desktop-preview-label');
+  assert.deepEqual(relay.on.pull_request.types, ['labeled']);
+  assert.deepEqual(relay.permissions, {});
+  assert.deepEqual(on.workflow_run.workflows, [relay.name]);
+  assert.deepEqual(on.workflow_run.types, ['completed']);
+  assert.equal(jobs.contract.uses, jobs.build.uses);
+  assert.equal(jobs.contract.with.validate_only, true);
+  assert.equal(jobs.contract.secrets, undefined);
+  assert.match(candidate.jobs.package.if, /!inputs.validate_only/);
   assert.deepEqual(plan({}, { ...env, GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha }),
     { id: 'nightly', sha, platforms: ['mac-arm64', 'windows'] });
   assert.equal(jobs.build.uses, './.github/workflows/desktop-candidate.yml');
   assert.equal(jobs.build.with.preview_sha, '${{ needs.request.outputs.sha }}');
   assert.deepEqual(candidate.jobs.package.permissions, { contents: 'read' });
-  assert.equal(candidate.jobs.validate.permissions.actions, 'read');
+  assert.deepEqual(candidate.jobs.validate.permissions, { actions: 'read' });
   assert.equal(candidate.on.workflow_call.inputs.profile.default, 'test');
   assert.equal(candidate.on.workflow_call.inputs.api_env.default, 'test');
   assert.equal(candidate.on.workflow_call.inputs.mac_arm64_runner.default, 'macos-15');
@@ -133,6 +162,10 @@ test('Plane handoff requires a unique key, current artifacts and both actual che
   assert.throws(() => workItem('Fix', null));
   const noPlane = () => assert.fail('no Plane access');
   assert.match(handoff(32, '99', undefined, github, noPlane).html, /UI screenshots/);
+  const withEvent = (event: string) => (path: string) =>
+    path === 'actions/runs/99' ? { ...github(path), event } : github(path);
+  assert.match(handoff(32, '99', undefined, withEvent('workflow_run'), noPlane).html, /UI screenshots/);
+  assert.throws(() => handoff(32, '99', undefined, withEvent('pull_request'), noPlane), /successful desktop PR preview/);
   assert.throws(() => handoff(32, '99', 'OPEND-46', github, noPlane), /Confirm/);
   assert.throws(() => handoff(32, '99', 'OPEND-45', path =>
     path.includes('jobs') ? { jobs: [{ name: 'OpenTV checks', conclusion: 'success' }] } : github(path), noPlane), /Windows/);
@@ -239,8 +272,6 @@ test('resolve the official Windows Plane shim and pass JSON to the native execut
 test('Mac signing requires independent, current maintainer approval for the exact head', () => {
   const lookup = (reviews: typeof approval[]) => (path: string) =>
     path.includes('/reviews?') ? [reviews] : grant(path);
-  const label = { pull_request: pr, label: { name: 'preview:mac' } };
-  const target = { ...env, GITHUB_EVENT_NAME: 'pull_request_target' };
   const all = { ...request, comment: { ...request.comment, body: '/pack all' } };
   assert.equal(plan(request, env, lookup([]))?.sha, sha);
   for (const reviews of [

@@ -4,7 +4,7 @@ import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkMacUser, detach, mediaEnv, readRuntime, tempDirectory } from './lifecycle.mjs';
+import { checkMacUser, detach, mediaEnv, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
 
 async function workspace(t) {
   const dir = await tempDirectory('desktop-lifecycle-');
@@ -65,6 +65,22 @@ test('runtime waits for a complete record from the expected sidecar', async t =>
     await writeFile(file, JSON.stringify(valid));
     assert.deepEqual(await reading, valid);
   }));
+});
+
+test('installed Windows smoke checks the protocol with only a Chromium page', async () => {
+  const calls = [];
+  const page = {
+    getByTestId(id) { return { waitFor: async () => calls.push(id) }; },
+    evaluate: async () => ({ appVersion: '1.0.0', projectsDir: 'projects' }),
+  };
+  const options = { version: '1.0.0', projectsDir: 'projects', windows: action => calls.push(action) };
+  await verifyInstalledWindow(page, options);
+  assert.deepEqual(calls, ['home-view', 'VerifyProtocol']);
+  await verifyInstalledWindow(page, { ...options, isPublic: true });
+  assert.deepEqual(calls, ['home-view', 'VerifyProtocol', 'home-view']);
+  await assert.rejects(verifyInstalledWindow(page, {
+    ...options, windows() { throw new Error('Wrong update protocol command'); },
+  }), /Wrong update protocol command/);
 });
 
 test('Windows driver handles empty hives, synchronous NSIS results and staged installers', async t => {

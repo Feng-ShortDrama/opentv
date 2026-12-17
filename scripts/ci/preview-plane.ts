@@ -49,7 +49,7 @@ export function handoff(number: number, run: string, apply?: string, get = api, 
   const path = `actions/runs/${run}`;
   const build = get(path);
   if (build.path !== '.github/workflows/pr-desktop-preview.yml' || build.conclusion !== 'success' ||
-      !['pull_request_target', 'issue_comment'].includes(build.event) || build.head_repository?.full_name !== repo) {
+      !['workflow_run', 'issue_comment'].includes(build.event) || build.head_repository?.full_name !== repo) {
     throw new Error('Expected a successful desktop PR preview');
   }
   const packages = evidence(run, number, sha, get(`${path}/artifacts?per_page=100`).artifacts);

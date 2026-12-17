@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 
 function resolveChromeBinary(): string | null {
@@ -172,13 +172,18 @@ test('OpenDesign TV runtime SEO TDK, ?lang=en switch, theme-color, and Settings 
     enableWatcher: false,
   });
 
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath: chromePath,
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
   });
 
-  try {
+  t.after(async () => {
+    await handle.close();
+    await rm(tmpProjects, { recursive: true, force: true });
+    await rm(tmpCfg, { recursive: true, force: true });
+  });
+  {
     const { url } = await handle.listen(0, '127.0.0.1');
     const page = await browser.newPage();
     // Keep the settings and metadata checks independent of GitHub availability.
@@ -298,10 +303,5 @@ test('OpenDesign TV runtime SEO TDK, ?lang=en switch, theme-color, and Settings 
     assert.equal(consoleErrors.length, 0, `Console errors:\n${consoleErrors.join('\n')}`);
     assert.equal(pageErrors.length, 0, `Page errors:\n${pageErrors.join('\n')}`);
     assert.equal(http500s.length, 0, `HTTP >= 500 errors:\n${http500s.join('\n')}`);
-  } finally {
-    await browser.close();
-    await handle.close();
-    await rm(tmpProjects, { recursive: true, force: true });
-    await rm(tmpCfg, { recursive: true, force: true });
   }
 });

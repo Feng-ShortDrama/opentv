@@ -10,7 +10,9 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
+import { startupTiming } from '../desktop/src/startup.ts';
+import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
 import { createSessionHealth } from '../desktop/src/sessionHealth.ts';
 import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
@@ -195,6 +197,58 @@ async function waitForCondition(
 }
 
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
+  it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const events: Array<{ event: string; properties?: Record<string, unknown> }> = [];
+    let active = true;
+    const tracker = {
+      isActive: () => active,
+      capture(event: string, properties?: Record<string, unknown>, ctx?: { surface?: string }) {
+        assert.equal(ctx?.surface, 'desktop');
+        events.push({ event, properties });
+      },
+    };
+    let now = 0;
+    const timing = startupTiming(() => ++now);
+    timing.mark('sidecar_spawn');
+    timing.mark('electron_ready');
+    timing.mark('window_shown');
+    timing.mark('sidecar_ready');
+    timing.mark('window_shown');
+    timing.home(tracker, false);
+    timing.home(tracker, true);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].event, 'desktop_startup');
+    assert.deepEqual(events[0].properties, {
+      process_entry_ms: 0, sidecar_spawn_ms: 1, electron_ready_ms: 2, window_shown_ms: 3,
+      sidecar_ready_ms: 4, home_interactive_ms: 5, startup_type: 'cold', platform: process.platform, arch: process.arch,
+    });
+    let requests = 0;
+    const stop = startMemorySampler(tracker, () => ['Tab', 'Tab', 'GPU', 'Utility', 'private'].map(type =>
+      ({ type, pid: 12345, memory: { workingSetSize: 10 } })), async () => { requests++; return 123; });
+    const tick = async (ms: number) => { t.mock.timers.tick(ms); await Promise.resolve(); };
+    await tick(29_999);
+    assert.equal(requests, 0);
+    await tick(1);
+    assert.equal(events[1].event, 'desktop_memory_sample');
+    const props = events[1].properties!;
+    assert.equal(props.renderer_rss_bytes, 20 * 1024);
+    assert.equal(props.gpu_rss_bytes, 10 * 1024);
+    assert.equal(props.utility_rss_bytes, 10 * 1024);
+    assert.equal(props.sidecar_rss_bytes, 123);
+    assert.ok(Number(props.main_rss_bytes) > 0);
+    assert.doesNotMatch(JSON.stringify(props), /pid|private/);
+    active = false;
+    await tick(60_000);
+    assert.equal(requests, 1);
+    active = true;
+    await tick(60_000);
+    stop();
+    await tick(60_000);
+    assert.equal(requests, 2);
+    assert.equal(events.length, 3);
+  });
+
   it('sends only bounded desktop update facts and consumes an install marker once across launches', async t => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv-update-tracking-');
@@ -458,12 +512,20 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     start().end();
     assert.equal(facts[4].status, 'crashed');
     assert.equal(facts[4].release_channel, 'candidate');
+    await utimes(dump, 1, 1);
+    const nested = path.join(dir, 'Crashpad', 'upload-candidate-prod', 'pending');
+    await mkdir(nested, { recursive: true });
+    await writeFile(path.join(nested, 'private.dmp'), 'secret');
+    await utimes(path.join(nested, 'private.dmp'), new Date(now - 5000), new Date(now - 5000));
+    await writeFile(marker, JSON.stringify({ ...pending, startedAt: now - 10_000 }));
+    start().end();
+    assert.equal(facts[5].status, 'crashed');
     for (const bad of [{ arch: 'private' }, { current_version: '1.2.3+private' }, { release_channel: 'stable' },
       { sessionId: 'private' }, { state: 'private' }]) {
       await writeFile(marker, JSON.stringify({ ...pending, ...bad }));
       start().end();
     }
-    assert.equal(facts.length, 5);
+    assert.equal(facts.length, 6);
     assert.doesNotMatch(JSON.stringify(facts), /secret|private/);
   });
 
@@ -2022,13 +2084,13 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       enableWatcher: false,
     });
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: CHROME_PATH,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
     });
 
-    try {
+    {
       let unconfPage: Awaited<ReturnType<typeof browser.newPage>> | null = null;
       try {
         const { url: unconfUrl } = await unconfiguredHandle.listen(0, '127.0.0.1');
@@ -2759,8 +2821,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         await handle.close();
         await collector.close();
       }
-    } finally {
-      await browser.close();
     }
   });
 
@@ -3476,4 +3536,74 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+it('desktop crash reports honor opt-out, retry offline, correlate symbols, and close the prior session', async t => {
+  const { createReporter, endpoints } = await import('../desktop/src/sentry.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-reporter-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let consent = true;
+  let online = false;
+  const bodies: string[] = [];
+  const dsn = 'https://public@example.invalid/prefix/12';
+  const transport: typeof fetch = async (url, init) => {
+    assert.equal(url, 'https://example.invalid/prefix/api/12/envelope/');
+    bodies.push(String(init?.body));
+    return new Response(null, { status: online ? 200 : 503 });
+  };
+  const opts = { dir, dsn, channel: 'stable', version: '1.2.3', allowed: () => consent,
+    ids: { 'main.mjs': 'debug-id' }, hasDump: () => false, transport };
+  assert.equal(endpoints('https://public:secret@example.invalid/1'), undefined);
+  const disabled = createReporter({ ...opts, dsn: '' });
+  disabled.sync();
+  disabled.capture('main', 'startup_failed', { name: 'Error', locations: [] }, 'ABCD-EFGH', true);
+  assert.equal(bodies.length, 0);
+  assert.equal(existsSync(path.join(dir, 'stable')), false);
+  const reporter = createReporter(opts);
+  reporter.sync();
+  reporter.capture('main', 'startup_failed', {
+    name: 'Error', locations: [{ file: 'main.mjs', line: 1, column: 2 }],
+  }, 'ABCD-EFGH', true);
+  await reporter.flush();
+  online = true;
+  const next = createReporter({ ...opts, version: '1.2.4' });
+  next.sync();
+  await next.flush();
+  const payloads = bodies.map(body => JSON.parse(body.split('\n')[2]));
+  const event = payloads.find(payload => payload.event_id);
+  assert.equal(event.release, 'opendesign-tv-desktop@1.2.3');
+  assert.equal(event.tags.incident_id, 'ABCD-EFGH');
+  assert.equal(event.debug_meta.images[0].debug_id, 'debug-id');
+  assert.equal(payloads.find(payload => payload.status === 'crashed').attrs.release, event.release);
+  consent = false;
+  next.sync();
+  const count = bodies.length;
+  next.capture('sidecar', 'startup_failed', { name: 'Error', locations: [] }, 'ABCD-EFGH', true);
+  assert.equal(bodies.length, count);
+  for (const name of ['outbox.json', 'session.json']) assert.equal(existsSync(path.join(dir, 'stable', name)), false);
+});
+
+it('desktop crash loops share a bounded send budget across restarts and purge it on revocation', async t => {
+  const { createReporter } = await import('../desktop/src/sentry.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-crash-loop-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let attempts = 0;
+  let consent = true;
+  const options = {
+    dsn: 'https://public@example.invalid/12', dir, version: '1.2.3', channel: 'stable',
+    ids: {}, allowed: () => consent, hasDump: () => true,
+    transport: async () => { attempts++; return new Response(null, { status: 503 }); },
+  };
+  for (let i = 0; i < 24; i++) {
+    const reporter = createReporter(options);
+    reporter.sync();
+    await reporter.flush();
+  }
+  assert.equal(attempts, 20);
+  const file = path.join(dir, 'stable', 'outbox.json');
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).queue.length, 20);
+  consent = false;
+  createReporter(options).sync();
+  assert.equal(existsSync(file), false);
+  assert.equal(existsSync(path.join(dir, 'stable', 'attempts.json')), false);
 });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { buildOpenDesignVideoPayload, normalizeOpenDesignRow } from '../server/providers/opendesign.ts';
 import { createServer } from '../server/index.ts';
 import { probeMedia, resolveMediaBinaries } from '../server/media/ffmpeg.ts';
@@ -57,11 +57,10 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
   });
   t.after(() => server.close());
   const { port } = await server.listen(0);
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath: chrome,
     args: ['--no-sandbox', '--enable-unsafe-swiftshader'],
   });
-  t.after(() => browser.close());
 
   let firstBounds: number[] | undefined;
   for (const [width, height, aspectRatio, mode] of [
@@ -178,8 +177,13 @@ test('Director 3D records the camera gate into the uploaded MP4 and both video n
         assert.equal(payload.ratio, 'adaptive');
         await page.keyboard.press('Escape');
         await page.waitForSelector('.otv-d3d-shell', { hidden: true });
+        // New output nodes can start outside the viewport and are then unmounted.
+        await page.keyboard.down('Control');
+        await page.keyboard.press('0');
+        await page.keyboard.up('Control');
         for (const node of nodes) {
           const selector = `.react-flow__node[data-id="${node.id}"]`;
+          await page.waitForSelector(selector, { visible: true });
           await page.$eval(selector, (el) => (el as HTMLElement).click());
           await page.waitForSelector(selector + '.selected');
           await page.waitForFunction(() => document.querySelector('.otv-param-dock')?.textContent?.includes('2.39:1'));

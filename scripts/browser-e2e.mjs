@@ -588,6 +588,9 @@ async function main() {
     assert.ok(sbCheck.hasTimeline, 'Storyboard should display Multi-Track Timeline Bar');
     assert.ok(sbCheck.hasSrt, 'Storyboard should display SRT subtitle toggle');
 
+    assert.equal(await page.$('.otv-sb-video-thumb-box video'), null);
+    await page.click('.otv-sb-video-card:has(img) .otv-sb-tile-hit');
+    await page.click('.otv-sb-visual-stage img.otv-sb-visual-video');
     const videoStates = await page.evaluate(async () => {
       const vids = [...document.querySelectorAll('.otv-storyboard video')];
       await Promise.all(

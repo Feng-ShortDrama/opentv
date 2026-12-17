@@ -1,6 +1,8 @@
 import { test as base, expect, _electron } from '@playwright/test';
+import { launchPackaged, shellRuntime } from './launch.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { checkBudgets } from '../scripts/budgets.cjs';
 import { readRuntime, tempDirectory } from './lifecycle.mjs';
 import { dirname, join } from 'node:path';
 import { randomInt } from 'node:crypto';
@@ -32,7 +34,10 @@ export function launchOptions(executablePath, home) {
     XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
     APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'),
     OPENTV_HOME: join(home, '.opentv'), OPENTV_CONFIG_PATH: join(home, 'config.json'),
-    OPENTV_PROJECTS_DIR: join(home, 'projects'), OPENTV_RUNTIME_PATH: join(home, '.opentv', 'runtime.json'),
+    OPENTV_PROJECTS_DIR: join(home, 'projects'),
+    OPENTV_RUNTIME_PATH: join(home, '.opentv',
+      candidate ? 'desktop-candidate/test' : process.env.OPENTV_UPDATE_CHANNEL === 'test' ? 'desktop-candidate/prod' : '.',
+      'runtime.json'),
     OPENTV_API_ENV: candidate ? 'prod' : 'test', // Runtime input cannot change the build.
     OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_SKILLS_SOURCE: 'repository',
     OPENTV_PORT: String(randomInt(20000, 45000)),
@@ -51,43 +56,71 @@ export function launchOptions(executablePath, home) {
 }
 
 export const test = base.extend({
-  desktop: async ({}, use, testInfo) => {
-    const executable = await realpath(process.env.OPENTV_E2E_EXE);
+  nativeShell: [false, { scope: 'worker', option: true }],
+  runtimeFiles: [async ({ nativeShell }, use) => {
+    const installed = await realpath(process.env.OPENTV_E2E_EXE);
+    if (!nativeShell) return use({ executable: installed });
+    const dir = await tempDirectory('opentv-shell-');
+    try {
+      await use(await shellRuntime(installed, dir));
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, { scope: 'worker' }],
+  desktop: async ({ runtimeFiles }, use, testInfo) => {
+    const { executable, asar } = runtimeFiles;
     const home = await tempDirectory('opentv-ui-');
     const options = launchOptions(executable, home);
+    if (asar) options.args.unshift(asar);
     const { env } = options;
     const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate', 'test', 'config.json') : env.OPENTV_CONFIG_PATH;
     const errors = [];
+    const linux = process.platform === 'linux';
     let current;
-    async function start({ locale = 'en-US', settings, providers, bundle } = {}) {
+    async function start({ locale = 'en-US', settings, providers, activation, measure } = {}) {
       expect(current).toBeUndefined();
       if (!existsSync(config)) {
         for (const dir of [dirname(config), env.APPDATA, env.LOCALAPPDATA]) await mkdir(dir, { recursive: true });
         await writeFile(config, JSON.stringify({ settings: { locale, telemetryEnabled: false, ...settings }, providers }));
       }
-      const app = await _electron.launch({ ...options, args: bundle ? [...options.args, bundle] : options.args });
-      const child = app.process();
-      current = { app, child };
-      app.context().on('weberror', e => errors.push(e.error().message));
-      await app.evaluate(() => {
-        process.on('uncaughtExceptionMonitor', error => console.error('Uncaught exception:', error.message));
-      });
-      app.on('console', message => {
-        if (message.text().startsWith('Uncaught exception:')) errors.push(message.text());
-      });
-      const page = await app.firstWindow({ timeout: 60_000 });
+      const started = performance.now();
+      const launch = { ...options, args: activation ? [...options.args, activation] : options.args };
+      const app = asar ? await _electron.launch(launch) : undefined;
+      current = app ? { child: app.process(), context: app.context(), close: () => app.close() }
+        : await launchPackaged(launch);
+      const { child, context } = current;
+      context.on('weberror', e => errors.push(e.error().message));
+      if (app) {
+        await app.evaluate(() => {
+          process.on('uncaughtExceptionMonitor', error => console.error('Uncaught exception:', error.message));
+        });
+        app.on('console', message => {
+          if (message.text().startsWith('Uncaught exception:')) errors.push(message.text());
+        });
+      }
+      const page = app ? await app.firstWindow({ timeout: 60_000 }) : current.page;
       page.setDefaultTimeout(30_000);
       const ui = id => page.getByTestId(id);
-      await (bundle ? page.locator('.react-flow') : ui('home-view')).waitFor();
+      let healthyMs;
+      if (linux && measure) {
+        // The first window may still be displaying the local startup page.
+        await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { waitUntil: 'commit' });
+        const probe = await page.request.get(new URL('/api/health', page.url()).href);
+        expect((await probe.json()).ok).toBe(true);
+        healthyMs = Math.ceil(performance.now() - started);
+      }
+      await (activation ? page.locator('.react-flow') : ui('home-view')).waitFor();
+      if (linux && measure) checkBudgets(measure, { healthyMs, homeMs: Math.ceil(performance.now() - started) });
       const origin = new URL(page.url()).origin;
       expect(new URL(origin).hostname).toBe('127.0.0.1');
       const info = await page.evaluate(() => window.__OPENTV_DESKTOP__.getAppInfo());
-      expect(info).toMatchObject({ appVersion: version, isPackaged: true, projectsDir: env.OPENTV_PROJECTS_DIR });
+      expect(info).toMatchObject({ appVersion: version, isPackaged: !asar, projectsDir: env.OPENTV_PROJECTS_DIR });
       const runtime = await readRuntime(env.OPENTV_RUNTIME_PATH, origin);
       expect(alive(runtime.pid)).toBe(true);
       const health = await (await page.request.get(origin + '/api/health')).json();
       expect(health).toMatchObject({ ok: true, version, projectsDir: info.projectsDir, ffmpegAvailable: !missing });
-      await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(true);
+      if (app) await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(true);
+      else await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('visible');
       const second = async (...args) => {
         const flags = [...options.args, ...args];
         if (!options.chromiumSandbox) flags.unshift('--no-sandbox');
@@ -95,9 +128,9 @@ export const test = base.extend({
       };
       async function stop() {
         let lastRuntime = runtime;
-        const closed = process.platform === 'darwin' ? page.waitForEvent('close') : app.waitForEvent('close', { timeout: 20_000 });
-        await page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); });
-        if (process.platform === 'darwin') {
+        if (app && process.platform === 'darwin') {
+          const closed = page.waitForEvent('close');
+          await page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); });
           await closed;
           await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
           const opened = app.waitForEvent('window');
@@ -107,8 +140,13 @@ export const test = base.extend({
           lastRuntime = await readRuntime(env.OPENTV_RUNTIME_PATH, new URL(restored.url()).origin);
           if (lastRuntime.pid !== runtime.pid) expect(alive(runtime.pid)).toBe(false);
           await app.close();
+        } else if (app) {
+          const closed = app.waitForEvent('close', { timeout: 20_000 });
+          await page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); });
+          await closed;
+        } else {
+          await current.close();
         }
-        await closed;
         current = undefined;
         await expect.poll(() => child.exitCode).toBe(0);
         await checkStopped(lastRuntime, env.OPENTV_RUNTIME_PATH);
@@ -127,6 +165,7 @@ export const test = base.extend({
         ]);
         current = undefined;
         await checkStopped(runtime, env.OPENTV_RUNTIME_PATH);
+        env.OPENTV_RUNTIME_PATH = join(env.OPENTV_HOME, 'desktop-candidate', next, 'runtime.json');
       }
       return { app, page, origin, health, ui, stop, second, runtime, switchEnvironment };
     }
@@ -135,13 +174,13 @@ export const test = base.extend({
       expect(errors).toEqual([]);
     } finally {
       if (current) {
-        const page = current.app.windows()[0];
+        const page = current.context.pages()[0];
         if (page && testInfo.status !== testInfo.expectedStatus) {
           await testInfo.attach('last-window', {
             body: await page.screenshot({ timeout: 5000 }).catch(() => Buffer.alloc(0)), contentType: 'image/png',
           });
         }
-        await current.app.close().catch(() => current.child.kill());
+        await current.close().catch(() => current.child.kill());
       }
       await rm(home, { recursive: true, force: true, maxRetries: 5 });
     }

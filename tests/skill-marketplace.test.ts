@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer, { type Page } from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
+import { type Page } from 'puppeteer-core';
 import { publishSkillCatalogToR2 } from '../scripts/publish-skills-r2.ts';
 import {
   DEFAULT_SKILLS_DIR,
@@ -819,8 +820,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     catalog.catalogVersion = 'online-revision';
     const first = catalog.skills[0]!;
     first.titleZh = first.titleEn = 'Online revision';
-    const browser = await puppeteer.launch({ executablePath: CHROME_PATH, args: ['--no-sandbox', '--disable-gpu'] });
-    t.after(() => browser.close());
+    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--no-sandbox', '--disable-gpu'] });
     for (const scenario of ['manual-fallback', 'manual-success', 'automatic-fallback']) {
       const root = await makeTempDir('opentv-skills-overlap-');
       const initial = Promise.withResolvers<Response>();
@@ -913,16 +913,17 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: CHROME_PATH,
       headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+      args: ['--no-sandbox', '--disable-gpu'],
     });
 
     const pageErrors: string[] = [];
     const http500s: string[] = [];
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1366, height: 860 });
       page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
@@ -1011,9 +1012,6 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(http500s, [], `Unexpected HTTP 500s: ${http500s.join('; ')}`);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

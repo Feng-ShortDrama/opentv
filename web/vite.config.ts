@@ -12,6 +12,7 @@ const rootDir = __dirname;
 const apiDir = normalizePath(path.resolve(rootDir, 'src/api')) + '/';
 const sharedDir = path.resolve(__dirname, '../shared');
 
+const isTest = process.env.OPENTV_TEST_MODE === '1' || !!process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test';
 const apiPort = process.env.OPENTV_PORT || process.env.PORT || DEFAULT_OPENTV_PORT;
 const apiOrigin = `http://127.0.0.1:${apiPort}`;
 
@@ -50,7 +51,8 @@ export default defineConfig({
   },
   server: {
     host: '127.0.0.1',
-    port: 5173,
+    port: isTest ? 0 : 5173,
+    ...(isTest && { hmr: false, ws: false, watch: null }),
     strictPort: false,
     proxy: {
       '^/(?:api|mcp)(?:/|$)': {
@@ -75,7 +77,7 @@ export default defineConfig({
   build: {
     outDir: path.resolve(rootDir, 'dist'),
     emptyOutDir: true,
-    sourcemap: false,
+    sourcemap: process.env.OPENTV_DESKTOP_SOURCEMAPS === '1' ? 'hidden' : false,
     rollupOptions: {
       output: {
         manualChunks(id) {

@@ -6,7 +6,7 @@ import { createServer as httpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser, type TestBrowser } from '../helpers/browser.ts';
 
 test('OPEND-7192 browser preserves graph blockers at the native turn limit and across Pi turns', { timeout: 90_000 }, async context => {
   const isolated = context.mock.property(process, 'env');
@@ -72,7 +72,7 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
     response.end('data: [DONE]\n\n');
   });
   let handle: import('../../server/index.ts').OpenTvServerHandle | undefined;
-  let browser: import('puppeteer-core').Browser | undefined;
+  let browser: TestBrowser | undefined;
   context.after(async () => {
     await browser?.close();
     await handle?.close();
@@ -94,7 +94,7 @@ test('OPEND-7192 browser preserves graph blockers at the native turn limit and a
     baseUrl: base + '/v1', defaultTextModel: planner, apiKey: 'fixture' });
   await providers.upsertProvider({ id: providerId, enabled: true, baseUrl: base + '/ark', apiKey: 'fixture' });
   const { url } = await handle.listen(0, '127.0.0.1');
-  browser = await puppeteer.launch({
+  browser = await launchBrowser(context, {
     executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'], env: { ...isolated.env, PATH: previous.PATH },
   });
   for (const scenario of ['native-10', 'native-9', 'pi-8', 'pi-empty']) {

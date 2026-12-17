@@ -7,7 +7,7 @@ $env:LOCALAPPDATA = $env:USERPROFILE = $Work
 $env:OPENTV_REQUIRE_NSIS_LOG = '1'
 $staged = Join-Path $Work 'pending/setup.exe'
 function Test-Path([Alias('LiteralPath')]$Path) {
-  if ($Path -like 'HK*:*') { return $false }
+  if ($Path -like 'HK*:*') { return $Path -in $protocolKeys }
   Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
 }
 function Get-ItemProperty { throw 'Queried a missing registry key' }
@@ -52,3 +52,63 @@ $running = $staged
 Assert-Failure { & $driver VerifyUpdate -Root $target -Installer $staged } 'still running'
 $running = Join-Path $Work 'unrelated/setup.exe'
 Assert-Failure { & $driver VerifyUpdate -Root $target -Installer $staged } 'incomplete resources'
+
+# Simulate a clean user install, a switch to all users, then uninstall.
+$installedCommand = '"' + (Join-Path $target 'OpenTV.exe') + '" -- "%1"'
+function Get-ItemPropertyValue($LiteralPath, $Name) {
+  if ($LiteralPath -in $protocolKeys -and $Name -eq 'URL Protocol') { return '' }
+  throw 'Unknown protocol registration'
+}
+function Get-Item($LiteralPath) {
+  if ($LiteralPath -notin @($protocolKeys | ForEach-Object { "$_\shell\open\command" })) { throw "Unknown command key $LiteralPath" }
+  $key = [pscustomobject]@{ Command = $installedCommand }
+  if ($LiteralPath -eq "$oldKey\shell\open\command") { $key.Command = '"' + (Join-Path $Work 'old/OpenTV.exe') + '" -- "%1"' }
+  if ($LiteralPath -in @($modified | ForEach-Object { "$_\shell\open\command" })) { $key.Command += ' --extra' }
+  $key | Add-Member ScriptMethod GetValue { param($name) if ($name -eq '') { return $this.Command } }
+  return $key
+}
+$env:OPENTV_API_ENV = 'prod'
+foreach ($suffix in '', '-candidate') {
+  $env:OPENTV_UPDATE_CHANNEL = if ($suffix) { 'test' } else { 'stable' }
+  $names = "opendesign-tv$suffix", "opentv-update$suffix"
+  $user = $names | ForEach-Object { "HKCU:\Software\Classes\$_" }
+  $machine = $names | ForEach-Object { "HKLM:\Software\Classes\$_" }
+  $merged = $names | ForEach-Object { "Registry::HKEY_CLASSES_ROOT\$_" }
+  $protocolKeys = $user + $merged
+  & $driver VerifyProtocol -Root $target -Scope HKCU
+  $protocolKeys = $machine + $merged
+  & $driver VerifyProtocol -Root $target -Scope HKLM
+  foreach ($i in 0, 1) {
+    $protocolKeys = $user + $merged
+    $oldKey = $user[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target } "Wrong $($names[$i]) protocol command in HKCU"
+    $oldKey = $null
+    $protocolKeys = $user + $merged + $machine[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target } "Stale $($names[$i]) protocol in HKLM"
+    $protocolKeys = $machine + $merged + $user[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Stale $($names[$i]) protocol in HKCU"
+    $protocolKeys = $machine + $merged
+    $modified = $machine[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Wrong $($names[$i]) protocol command in HKLM"
+    $modified = $merged[$i]
+    Assert-Failure { & $driver VerifyProtocol -Root $target -Scope HKLM } "Wrong $($names[$i]) protocol command in HKCR"
+    $modified = $null
+    # Exercise the migration verifier with one modified command. Keep the
+    # clean-scope check above strict even for an otherwise valid override.
+    & {
+      . $driver VerifyProtocol -Root $target -Scope HKLM
+      $protocolKeys = $machine + $merged + $user[$i]
+      $modified = $user[$i], $merged[$i]
+      $keep = @{ $schemes[$i] = $installedCommand + ' --extra' }
+      Assert-Protocols $exe HKLM $keep
+      $modified = $user[$i]
+      Assert-Failure { Assert-Protocols $exe HKLM $keep } 'protocol command in HKCR'
+      $modified = $null
+      Assert-Failure { Assert-Protocols $exe HKLM $keep } 'Changed .* protocol in HKCU'
+    }
+    $protocolKeys = @($machine[$i])
+    Assert-Failure { & $driver Preflight -Root $target } 'Expected a clean disposable Windows user'
+  }
+  $protocolKeys = @()
+  & $driver Preflight -Root $target
+}

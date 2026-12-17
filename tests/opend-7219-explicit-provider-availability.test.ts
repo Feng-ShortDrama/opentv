@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer as createStudio } from '../server/index.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce, MissingProviderCredentialsError, NoAccountModelError } from '../server/providers/store.ts';
@@ -922,12 +922,9 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
       ]);
     };
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       args: ['--no-sandbox', '--disable-gpu'],
-    });
-    t.after(async () => {
-      await browser.close().catch(() => undefined);
     });
 
     const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-7219-e2e-'));
@@ -963,7 +960,7 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
     const runtimeKey = randomUUID();
     const invalidAtlasKey = randomUUID();
     const validAtlasKey = randomUUID();
-    const artifactsDir = originalEnv.OPENTV_TEST_ARTIFACTS;
+    const artifactsDir = originalEnv.OPENTV_TEST_SCREENSHOTS === '1' ? originalEnv.OPENTV_TEST_ARTIFACTS : undefined;
     const redBallPng = makeRedBallPng();
 
     let odMediaGenerateHits = 0;

@@ -1,6 +1,7 @@
+import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
@@ -78,6 +79,9 @@ export function SettingsCenter() {
   const defaults = useAppStore((s) => s.modelDefaults);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
+  const accountLocked = accountStatus?.credentialError === 'KEYCHAIN_UNAVAILABLE';
+  const keychainLocked = accountLocked || providers.some(p => p.credentialError === 'KEYCHAIN_UNAVAILABLE');
+  const refreshProviders = useAppStore(s => s.refreshProviders);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
   const userSettings = useAppStore((s) => s.userSettings);
 
@@ -146,6 +150,11 @@ export function SettingsCenter() {
     setExportingDiagnostics(true);
     try {
       const snapshot = getClientDiagnosticsSnapshot({ locale, theme });
+      if (host.surface === 'desktop' && host.available(diagnostics)) {
+        const result = await host.invoke(diagnostics, 'export', { client: snapshot });
+        if (!result.ok) throw new Error('Export failed');
+        return;
+      }
       const { blob, filename } = await api.exportDiagnosticsZip(snapshot);
       const url = URL.createObjectURL(blob);
       try {
@@ -326,7 +335,7 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {accountStatus?.signedIn ? (
+                  {accountStatus?.signedIn || accountLocked ? (
                     <Button
                       type="button"
                       variant="secondary"
@@ -1064,6 +1073,8 @@ export function SettingsCenter() {
               {host.surface === 'desktop' && <LocalIntegrationCleanup isZh={isZh} />}
             </div>
 
+            <StoragePanel />
+
             {/* Follow-ups */}
             <div className="otv-sc-card">
               <div className="otv-sc-card-head otv-sc-card-head--borderless">
@@ -1373,8 +1384,8 @@ export function SettingsCenter() {
                           ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
                           : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
                         : isZh
-                          ? '分享匿名功能使用统计以帮助改进体验。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous feature usage to help improve OpenDesign TV. Your projects, prompts, keys, and media are never sent.'}
+                          ? '分享匿名功能使用统计及脱敏的桌面错误报告。你的项目、提示词、密钥和素材绝不会被发送。'
+                          : 'Share anonymous usage statistics and redacted desktop error reports. Your projects, prompts, keys, and media are never sent.'}
                   </div>
                 </div>
                 <Button
@@ -1508,6 +1519,24 @@ export function SettingsCenter() {
                 <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
+              {host.surface === 'desktop' && host.available(diagnostics) && (
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? '桌面应用日志' : 'Desktop logs'}</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      const result = await host.invoke(diagnostics, 'openLogs');
+                      if (!result.ok) pushToast(isZh ? '无法打开日志文件夹。' : 'Unable to open the logs folder.', 'error');
+                    }}
+                  >
+                    {isZh ? '打开日志文件夹' : 'Open logs folder'}
+                  </Button>
+                </div>
+              )}
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div>
@@ -1618,7 +1647,20 @@ export function SettingsCenter() {
       />
 
       {/* Main Content Area */}
-      <main className="otv-sc-main">{renderMainContent()}</main>
+      <main className="otv-sc-main">
+        {keychainLocked && (
+          <div className="otv-sc-row" role="alert">
+            <span>{isZh
+              ? '无法读取已保存的凭据。请解锁系统钥匙串，Linux 用户请先启用 GNOME Keyring 或 KWallet，然后重试。'
+              : 'Saved credentials are unavailable. Unlock your system keychain or enable GNOME Keyring or KWallet on Linux, then retry.'}</span>
+            <Button variant="secondary" size="sm" type="button"
+              onClick={() => void Promise.all([refreshProviders(), refreshAccount(true)])}>
+              <span>{isZh ? '重试' : 'Retry'}</span>
+            </Button>
+          </div>
+        )}
+        {renderMainContent()}
+      </main>
     </div>
   );
 }

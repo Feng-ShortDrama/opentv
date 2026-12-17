@@ -45,4 +45,5 @@ export function testEndpointDefine(env: Record<string, string | undefined>) {
 declare const __OPENTV_TEST_ENDPOINTS__: typeof unavailable;
 export const testEndpoints = typeof __OPENTV_TEST_ENDPOINTS__ !== 'undefined'
   ? __OPENTV_TEST_ENDPOINTS__
-  : parseTestEndpoints(typeof process !== 'undefined' ? process.env.OPENTV_TEST_ENDPOINTS : undefined);
+  : parseTestEndpoints(typeof process !== 'undefined' && process.env.OPENTV_API_ENV === 'test'
+      ? process.env.OPENTV_TEST_ENDPOINTS : undefined);
