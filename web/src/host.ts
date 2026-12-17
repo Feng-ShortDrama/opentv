@@ -11,6 +11,14 @@ type ThemeSource = Theme | 'system';
 type SelectFolder = () => Promise<string | null>;
 type OpenResult = { ok: boolean; error?: string };
 
+export interface NativePermissionSnapshot {
+  supported: boolean;
+  accessibility: boolean;
+  screenCapture: boolean;
+  microphone: boolean;
+  appPath: string | null;
+}
+
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
@@ -30,6 +38,10 @@ interface Preload {
   setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
+  getNativePermissions?: () => Promise<NativePermissionSnapshot>;
+  openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<NativePermissionSnapshot>;
+  closePermissionGuide?: () => Promise<void>;
+  relaunchApp?: () => Promise<void>;
 }
 
 interface HostWindow {
@@ -53,6 +65,7 @@ export const storage = 'opentv.storage@1';
 export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
+export const nativePermissions = 'opentv.nativePermissions@1';
 
 export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
@@ -188,6 +201,32 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     };
   }
   if (Object.keys(controls).length) providers.push({ id: windowControls, methods: controls });
+  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp } = desktop ?? {};
+  if (typeof getNativePermissions === 'function') {
+    const permMethods: Record<string, Handler> = {
+      getStatus: async () => hostOk(await getNativePermissions()),
+    };
+    if (typeof openPermissionGuide === 'function') {
+      permMethods.openGuide = async ({ pane, locale }) => {
+        const target = pane === 'screen' ? 'screen' : 'accessibility';
+        const lang = typeof locale === 'string' ? locale : undefined;
+        return hostOk(await openPermissionGuide(target, lang));
+      };
+    }
+    if (typeof closePermissionGuide === 'function') {
+      permMethods.closeGuide = async () => {
+        await closePermissionGuide();
+        return hostOk(null);
+      };
+    }
+    if (typeof relaunchApp === 'function') {
+      permMethods.relaunch = async () => {
+        await relaunchApp();
+        return hostOk(null);
+      };
+    }
+    providers.push({ id: nativePermissions, methods: permMethods });
+  }
   if (typeof subscribeMenuActions === 'function') providers.push({ id: menu, methods: {}, events: ['action'] });
 
   return {

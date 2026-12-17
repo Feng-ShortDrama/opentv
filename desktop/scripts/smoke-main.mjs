@@ -31,8 +31,8 @@ const electron = `
       };
     },
   });
-  export let autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu,
-    nativeTheme, powerMonitor, safeStorage, session, shell;
+  export let autoUpdater, BrowserWindow, desktopCapturer, Notification, dialog, ipcMain, Menu,
+    nativeImage, nativeTheme, powerMonitor, safeStorage, screen, session, shell, systemPreferences;
 `;
 registerHooks({
   resolve(specifier, context, nextResolve) {

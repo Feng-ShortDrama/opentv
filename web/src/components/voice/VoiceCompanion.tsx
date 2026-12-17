@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
+import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
 import { canvasKey, useAppStore } from '../../store/useAppStore';
 import {
@@ -1850,14 +1851,10 @@ export function VoiceCompanion() {
       return;
     }
     // Just-In-Time Screen Recording gate on macOS Desktop: never fire a raw error if Screen Recording isn't granted yet.
-    const desktopBridge = (
-      window as unknown as {
-        __OPENTV_DESKTOP__?: { isDesktop?: boolean; getNativePermissions?: () => Promise<{ screenCapture: boolean }> };
-      }
-    ).__OPENTV_DESKTOP__;
-    if (desktopBridge?.isDesktop && desktopBridge.getNativePermissions) {
-      const st = await desktopBridge.getNativePermissions().catch(() => null);
-      if (st && !st.screenCapture) {
+    const host = getHost();
+    if (host.surface === 'desktop' && host.available(nativePermissions)) {
+      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'getStatus').catch(() => null);
+      if (res?.ok && res.data && !res.data.screenCapture) {
         setOpen(false);
         useAppStore.getState().openSettings('openskydive');
         useAppStore.getState().pushToast(

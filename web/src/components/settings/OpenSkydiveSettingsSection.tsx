@@ -9,6 +9,7 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
+import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
 import { useAppStore } from '../../store/useAppStore';
 import {
   readOpenSkydivePrefs,
@@ -43,30 +44,6 @@ interface LocalModelEntry {
   downloadError?: string;
 }
 
-interface DesktopPermissionBridge {
-  isDesktop?: boolean;
-  getNativePermissions?: () => Promise<{
-    supported: boolean;
-    microphone: boolean;
-    accessibility: boolean;
-    screenCapture: boolean;
-    appPath: string | null;
-  }>;
-  openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<{
-    supported: boolean;
-    microphone: boolean;
-    accessibility: boolean;
-    screenCapture: boolean;
-    appPath: string | null;
-  }>;
-  relaunchApp?: () => Promise<void>;
-}
-
-function getDesktopBridge(): DesktopPermissionBridge | null {
-  if (typeof window === 'undefined') return null;
-  return ((window as unknown as { __OPENTV_DESKTOP__?: DesktopPermissionBridge }).__OPENTV_DESKTOP__) ?? null;
-}
-
 function formatSize(mb: number): string {
   if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
   return `${Math.round(mb)} MB`;
@@ -92,7 +69,8 @@ export function OpenSkydiveSettingsSection() {
   const [micGranted, setMicGranted] = useState(false);
   const [osPerms, setOsPerms] = useState({ supported: false, accessibility: false, screenCapture: false });
   const [osHint, setOsHint] = useState<string | null>(null);
-  const isDesktopApp = Boolean(getDesktopBridge()?.isDesktop);
+  const host = getHost();
+  const isDesktopApp = host.surface === 'desktop' && host.available(nativePermissions);
 
   useEffect(() => subscribeOpenSkydivePrefs(setPrefs), []);
 
@@ -133,15 +111,16 @@ export function OpenSkydiveSettingsSection() {
   }, [locale]);
 
   const refreshPermissions = useCallback(async () => {
-    const bridge = getDesktopBridge();
-    if (bridge?.getNativePermissions) {
-      try {
-        const st = await bridge.getNativePermissions();
-        setMicGranted(Boolean(st.microphone));
-        setOsPerms({ supported: st.supported, accessibility: st.accessibility, screenCapture: st.screenCapture });
+    if (host.available(nativePermissions)) {
+      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'getStatus').catch(() => null);
+      if (res?.ok && res.data) {
+        setMicGranted(Boolean(res.data.microphone));
+        setOsPerms({
+          supported: res.data.supported,
+          accessibility: res.data.accessibility,
+          screenCapture: res.data.screenCapture,
+        });
         return;
-      } catch {
-        // Fallback below.
       }
     }
     try {
@@ -161,7 +140,7 @@ export function OpenSkydiveSettingsSection() {
     } catch {
       // Ignore.
     }
-  }, []);
+  }, [host]);
 
   useEffect(() => {
     void fetchStatus();
@@ -330,18 +309,23 @@ export function OpenSkydiveSettingsSection() {
 
   const openOsPermGuide = async (pane: 'accessibility' | 'screen') => {
     setOsHint(null);
-    const bridge = getDesktopBridge();
-    if (bridge?.openPermissionGuide) {
-      const st = await bridge.openPermissionGuide(pane, locale);
-      setOsPerms({ supported: st.supported, accessibility: st.accessibility, screenCapture: st.screenCapture });
-      if (!st.accessibility || !st.screenCapture) {
-        setOsHint(
-          isZh
-            ? '已打开系统设置并在屏幕右侧浮出拖拽指引，直接把图标拖进权限列表即可。'
-            : 'Opened System Settings with a floating drag guide on the right.',
-        );
+    if (host.available(nativePermissions)) {
+      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'openGuide', { pane, locale }).catch(() => null);
+      if (res?.ok && res.data) {
+        setOsPerms({
+          supported: res.data.supported,
+          accessibility: res.data.accessibility,
+          screenCapture: res.data.screenCapture,
+        });
+        if (!res.data.accessibility || !res.data.screenCapture) {
+          setOsHint(
+            isZh
+              ? '已打开系统设置并在屏幕右侧浮出拖拽指引，直接把图标拖进权限列表即可。'
+              : 'Opened System Settings with a floating drag guide on the right.',
+          );
+        }
+        return;
       }
-      return;
     }
     await fetch('/api/voice-companion/request-os-permission', {
       method: 'POST',
@@ -357,7 +341,7 @@ export function OpenSkydiveSettingsSection() {
     } catch {
       // Ignore storage errors.
     }
-    await getDesktopBridge()?.relaunchApp?.();
+    await host.invoke(nativePermissions, 'relaunch').catch(() => undefined);
   };
 
   return (

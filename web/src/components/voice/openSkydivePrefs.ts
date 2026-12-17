@@ -45,6 +45,7 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
     const modeRaw = window.localStorage.getItem(KEY_MODE);
     const sttRaw = window.localStorage.getItem(KEY_STT);
     const ttsRaw = window.localStorage.getItem(KEY_TTS);
+    const collapsedRaw = window.localStorage.getItem(KEY_COLLAPSED);
     return {
       visionModelSpec: window.localStorage.getItem(KEY_MODEL) || '',
       customLocalUrl:
@@ -52,7 +53,8 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
       mode: modeRaw === 'guide' || modeRaw === 'dry-run' ? modeRaw : 'drive',
       sttEngine: sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
       ttsOn: ttsRaw === null ? true : ttsRaw !== '0',
-      collapsed: window.localStorage.getItem(KEY_COLLAPSED) === '1',
+      // Default to compact floating orb at bottom-right so the top navigation bar is never obstructed.
+      collapsed: collapsedRaw === null ? true : collapsedRaw === '1',
       hidden: window.localStorage.getItem(KEY_HIDDEN) === '1',
     };
   } catch {
@@ -62,7 +64,7 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
       mode: 'drive',
       sttEngine: 'stream',
       ttsOn: true,
-      collapsed: false,
+      collapsed: true,
       hidden: false,
     };
   }
