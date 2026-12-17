@@ -31,6 +31,9 @@ import { useRuntimeConfig } from '../store/useRuntimeConfig';
 import { useI18n } from '../store/useI18n';
 import { isHostChromeMode } from '../utils/hostChrome';
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+
 const HOST_HOME_VIEWS = new Set<HomeTab>([
   'home',
   'projects',
@@ -500,7 +503,7 @@ export function RootLayout() {
       </ProjectActionsProvider>
 
       <LazyModalHost />
-      {!hosted && <LoginNotice />}
+      {!mountedBuild && !hosted && <LoginNotice />}
       {!hosted && (
         <Suspense fallback={null}>
           <LazyVoiceCompanion />

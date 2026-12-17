@@ -2027,6 +2027,23 @@ done
   return { ...fixture, browser, page, url, finish, studio };
 }
 
+test('invalid cancellation requests return 400 and sign-out clears the pending login reason', async t => {
+  const fixture = await loginBrowser(t);
+  if (!fixture) return;
+  const { url } = fixture;
+  const post = (action: string, body: string) => fetch(`${url}/api/account/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+  });
+  assert.equal((await (await post('login', '{}')).json()).account.loginPending, true);
+  for (const body of ['', '{', 'null', '{}', '{"loginId":1}', '{"loginId":" "}']) {
+    assert.equal((await post('login/cancel', body)).status, 400);
+  }
+  const account = (await (await post('logout', '{}')).json()).account;
+  assert.equal(account.loginPending, undefined);
+  assert.equal(account.loginError, undefined);
+  assert.equal((await (await fetch(`${url}/api/account/status?refresh=true`)).json()).account.loginError, undefined);
+});
+
 test('all standalone sign-in entry points share manual authorization, restart, cancellation and timeout recovery', async t => {
   const fixture = await loginBrowser(t);
   if (!fixture) return;

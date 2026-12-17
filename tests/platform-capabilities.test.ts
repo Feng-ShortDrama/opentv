@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HostInvokeResult, ModelCatalog, SessionAccount, BillingSummary } from '@opendesignai/contracts';
 import { parseOpenDesignWorkspacesPayload } from '../server/providers/opendesign.ts';
+import { safeAuthorizationUrl } from '../shared/account-login.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { CURATED_MODELS, DEFAULT_MODEL_BY_MODALITY } from '../shared/model-presets.ts';
 import type { AccountStatus, ModelDescriptor } from '../shared/types.ts';
@@ -28,6 +29,16 @@ function data<T>(result: HostInvokeResult<T>) {
   assert.ok(result.ok);
   return result.data;
 }
+
+test('browser sign-in accepts only trusted HTTPS authorization links without credentials', () => {
+  const valid = 'https://open-design.ai/cloud/cli/activate?code=sample';
+  assert.equal(safeAuthorizationUrl(valid), valid);
+  for (const value of [
+    'javascript:alert(1)', 'file:///etc/hosts', 'https://open-design.ai.example.org/',
+    'http://open-design.ai/', 'https://open-design.ai:8443/', 'https://user:pass@open-design.ai/',
+    valid + '#fragment', valid + '&access_token=sample', valid + '&api%5Fkey=sample', null, {},
+  ]) assert.equal(safeAuthorizationUrl(value), undefined);
+});
 
 test('standalone maps the v1 actions without a second account probe or a fabricated balance', async () => {
   const requests: unknown[] = [];
@@ -281,7 +292,11 @@ test('standalone store uses the account, catalog, pricing and settings boundarie
   assert.equal(state().models[0].id, cloud.id);
 
   await state().loginOpenDesign();
-  await state().logoutOpenDesign();
+  assert.equal(state().loginNotice, 'pending');
+  const logout = state().logoutOpenDesign();
+  assert.equal(state().loginNotice, undefined);
+  await logout;
+  assert.equal(state().loginNotice, undefined);
   const count = calls.length;
   await timers.shift()!();
   assert.equal(calls.length, count);

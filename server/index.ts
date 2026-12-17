@@ -2583,8 +2583,9 @@ export async function createServer(
   });
 
   api.post('/account/login/cancel', async (c) => {
-    const { loginId } = await c.req.json<{ loginId?: string }>();
-    if (!loginId || typeof loginId !== 'string') return c.json({ error: 'Missing login ID' }, 400);
+    const body = await c.req.json<{ loginId?: unknown }>().catch(() => null);
+    const loginId = body?.loginId;
+    if (typeof loginId !== 'string' || !loginId.trim()) return c.json({ error: 'Missing login ID' }, 400);
     await cancelPendingLogin(loginId);
     return c.json({ ok: true });
   });

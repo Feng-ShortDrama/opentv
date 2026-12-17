@@ -1,4 +1,4 @@
-import type { LoginError } from '../../../shared/account-login.ts';
+import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import type { MediaHealthMap } from '@shared/media-refs';
@@ -1642,9 +1642,10 @@ function createAppStore(
   function openAuthorization(status: AccountStatus) {
     if (!openLoginTab || !status.authUrl || !status.loginPending) return;
     openLoginTab = false;
-    if (getHost().surface === 'web') {
+    const url = safeAuthorizationUrl(status.authUrl);
+    if (url && getHost().surface === 'web') {
       // A browser may block the asynchronous popup. The manual link stays visible.
-      try { window.open(status.authUrl, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
+      try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
     }
   }
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
@@ -4090,7 +4091,8 @@ function createAppStore(
     ++loginAttempt;
     const version = ++accountRequest;
     cancelCheckout();
-    set({ sessionExpired: false });
+    openLoginTab = false;
+    set({ sessionExpired: false, loginNotice: undefined, loginIncomplete: false });
     trackUiClick('account', 'signout_click');
     const result = await changingAccount(capabilities.auth.logout());
     if (result.ok) notifyAccountChange();

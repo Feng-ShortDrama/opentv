@@ -1,11 +1,11 @@
-import { LOGIN_TIMEOUT_MS, type LoginError, type AuthStage } from '../../shared/account-login.ts';
+import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
 import { VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
-import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
+import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
@@ -1352,16 +1352,8 @@ export async function getAccountStatus(
 
 // Vela output is meant for a terminal. Never forward arbitrary output or credential-bearing links.
 export function authorizationUrl(value?: string): string | undefined {
-  if (!value || !URL.canParse(value)) return;
-  const url = new URL(value);
   const profile = resolveAmrProfile();
-  const trusted = profile.profileName === 'prod'
-    ? isProductionHost(url.hostname)
-    : url.origin === new URL(profile.loginUrl).origin;
-  if (url.protocol !== 'https:' || !trusted || url.port ||
-      url.username || url.password || url.hash ||
-      [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
-  return url.href;
+  return safeAuthorizationUrl(value, profile.profileName === 'prod' ? undefined : new URL(profile.loginUrl).origin);
 }
 
 // The npm launcher spawns a native vela process. Stop both before the parent exits.
@@ -1603,6 +1595,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   await cancelPendingLogin();
+  lastLoginError = undefined;
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
     // A locked or corrupt record must not prevent a local sign-out.

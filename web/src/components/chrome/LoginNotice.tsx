@@ -1,6 +1,6 @@
 import { Button } from 'open-design-ui/button';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
-import type { LoginError } from '../../../../shared/account-login.ts';
+import { safeAuthorizationUrl, type LoginError } from '../../../../shared/account-login.ts';
 import { useAppStore } from '../../store/useAppStore';
 
 const messages: Record<LoginError | 'starting' | 'pending', [string, string]> = {
@@ -26,16 +26,22 @@ export function LoginNotice() {
   const dismiss = useAppStore(s => s.dismissLoginNotice);
   if (!notice) return null;
   const pending = notice === 'pending';
+  const url = pending ? safeAuthorizationUrl(account?.authUrl) : undefined;
+  const invalid = pending && account?.authUrl && !url;
   return (
     <section className="otv-login-notice" data-testid="login-notice" data-state={notice} aria-live="polite">
       <strong>OpenDesign</strong>
-      <div role="status">{messages[notice][zh ? 0 : 1]}</div>
-      {pending && account?.authUrl && (
+      <div role="status">
+        {invalid
+          ? (zh ? '授权链接无效，请重新开始登录。' : 'Invalid authorization link. Restart sign-in.')
+          : (messages[notice] ?? messages.runtime)[zh ? 0 : 1]}
+      </div>
+      {url && (
         <div>
-          {account.browserOpenFailed
+          {account?.browserOpenFailed
             ? (zh ? '浏览器未自动打开。' : 'Browser did not open. ')
             : (zh ? '没有弹出授权页？' : 'No sign-in page? ')}
-          <a href={account.authUrl} target="_blank" rel="noopener noreferrer" data-testid="login-manual">
+          <a href={url} target="_blank" rel="noopener noreferrer" data-testid="login-manual">
             {zh ? '手动打开' : 'Open manually'} <RiArrowRightUpLine size={13} aria-hidden="true" />
           </a>
         </div>
