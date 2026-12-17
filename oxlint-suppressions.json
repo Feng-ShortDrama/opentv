@@ -3645,19 +3645,16 @@
       "count": 11
     },
     "od/no-cjk-literal": {
-      "count": 195
+      "count": 194
     },
     "od/no-locale-branch": {
-      "count": 73
+      "count": 72
     },
     "od/no-raw-fetch": {
       "count": 11
     },
-    "od/no-raw-storage": {
-      "count": 9
-    },
     "od/no-swallowed-catch": {
-      "count": 29
+      "count": 26
     },
     "od/no-window-bus": {
       "count": 6
@@ -3674,7 +3671,7 @@
       "count": 1
     },
     "od/no-raw-storage": {
-      "count": 14
+      "count": 8
     },
     "od/no-swallowed-catch": {
       "count": 1

@@ -58,6 +58,8 @@ export const en = {
   app: {
     mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: BRAND.displayName,
+    expandVoice: 'Expand OpenSkydive',
+    voiceOrbTip: 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak',
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',
     adaptDrama: 'Drama Adapt',

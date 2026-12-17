@@ -43,11 +43,11 @@ const KEY_COLLAPSED = 'otv_openskydive_collapsed';
 const KEY_HIDDEN = 'otv_openskydive_hidden';
 
 function readPrefItem(key: string): string | null {
-  return window.localStorage.getItem(key);
+  return voiceStorage().getItem(key);
 }
 
 function writePrefItem(key: string, value: string): void {
-  window.localStorage.setItem(key, value);
+  voiceStorage().setItem(key, value);
 }
 
 export function readOpenSkydivePrefs(): OpenSkydivePrefs {
@@ -142,4 +142,9 @@ export function formatShortVisionLabel(spec: string, models: VisionModelOption[]
     return parts[parts.length - 1] || spec;
   }
   return spec.split(':').pop() || spec;
+}
+
+// Keep the original unprefixed keys, including the pre-rename position.
+export function voiceStorage() {
+  return window.localStorage;
 }

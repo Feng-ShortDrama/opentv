@@ -58,6 +58,8 @@ export const zh = {
   app: {
     mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
     name: BRAND.displayName,
+    expandVoice: '展开 OpenSkydive',
+    voiceOrbTip: '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话',
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',
     adaptDrama: '短剧改编',

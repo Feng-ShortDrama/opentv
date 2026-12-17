@@ -19,7 +19,7 @@ import { FreefallOverlay } from './FreefallOverlay';
 import { createDelegateQueue, resampleToInt16, startAmphionLiveSession, type AmphionLiveHandle, type DelegateQueue } from './amphionLiveClient';
 import { captureDesktopWindowDataUrl, OpenSkydiveCursorSvg, sendDesktopCursorOverlay } from './OpenSkydiveCursorSvg';
 import { OpenSkydivePermissionCard } from './OpenSkydivePermissionCard';
-import { collectOrbObstacles, computeOrbOffset, type OrbOffset } from './orbPlacement';
+import { VoiceDock, matchesVoiceShortcut } from './VoiceDock';
 import {
   formatShortVisionLabel,
   observeOpenSkydiveVisibility,
@@ -143,7 +143,7 @@ const DEMO_CHIPS_EN = [
   'Open Safari',
 ];
 
-export function VoiceCompanion() {
+export function VoiceCompanion({ startListening = false }: { startListening?: boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
@@ -153,23 +153,7 @@ export function VoiceCompanion() {
   const demoChips = isZh ? DEMO_CHIPS_ZH : DEMO_CHIPS_EN;
 
   const browserSttAvailable = Boolean(getSpeechRecognitionCtor());
-  const [open, setOpen] = useState(false);
-  const [pillPos, setPillPos] = useState<{ x: number; y: number } | null>(() => {
-    try {
-      const raw = window.localStorage.getItem('otv_openskydive_pos') || window.localStorage.getItem('otv_opendive_pos');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as { x?: number; y?: number };
-      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        return { x: parsed.x, y: parsed.y };
-      }
-    } catch {
-      // Ignore invalid stored coordinates.
-    }
-    return null;
-  });
-  const [isDraggingPill, setIsDraggingPill] = useState(false);
-  const hudRootRef = useRef<HTMLDivElement | null>(null);
-  const dragMovedRef = useRef(false);
+  const [open, setOpen] = useState(startListening);
   const initialPrefs = useMemo(() => readOpenSkydivePrefs(), []);
   const isDesktopHost = useMemo(() => getHost().surface === 'desktop', []);
   const [sttEngine, setSttEngine] = useState<SttEngine>(initialPrefs.sttEngine);
@@ -195,7 +179,7 @@ export function VoiceCompanion() {
   const [screenReady, setScreenReady] = useState(false);
   const [micOn, setMicOn] = useState(false);
   const [ttsOn, setTtsOn] = useState(initialPrefs.ttsOn);
-  const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed);
+  const [pillCollapsed, setPillCollapsed] = useState(false);
   const [pillHidden, setPillHidden] = useState(initialPrefs.hidden);
   const [phase, setPhase] = useState<CompanionPhase>('idle');
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -2782,10 +2766,7 @@ export function VoiceCompanion() {
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.defaultPrevented || ev.repeat) return;
-      if (ev.altKey && ev.code === 'Space') {
-        if (pillHidden || getHost().platform === 'win32') return;
-        const target = ev.composedPath()[0];
-        if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
+      if (!pillHidden && matchesVoiceShortcut(ev)) {
         ev.preventDefault();
         if (pillCollapsed) {
           setPillCollapsed(false);
@@ -2835,6 +2816,17 @@ export function VoiceCompanion() {
   }, [isZh, micOn, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
   useEffect(() => stopMic, [stopMic]);
+
+  // Deliver the first shortcut once, after StrictMode's setup/cleanup cycle.
+  const pendingShortcut = useRef(startListening);
+  useEffect(() => {
+    if (!pendingShortcut.current) return;
+    const timer = window.setTimeout(() => {
+      pendingShortcut.current = false;
+      if (!pillHidden && !document.hidden) void startMic();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pillHidden, startMic]);
 
   const phaseLabel =
     phase === 'listening'
@@ -2926,92 +2918,6 @@ export function VoiceCompanion() {
       .filter((x): x is { group: FreefallModelOption['group']; label: string; items: FreefallModelOption[] } => Boolean(x));
   }, [availableVisionModels]);
 
-  // Smooth drag-to-reposition for the OpenSkydive floating capsule (clamped inside viewport, persisted in localStorage).
-  const handlePillPointerDown = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
-    if (ev.button !== 0) return;
-    const target = ev.target as HTMLElement | null;
-    if (target?.closest('.otv-sk-pill-actions')) return;
-    const root = hudRootRef.current;
-    if (!root) return;
-    const rect = root.getBoundingClientRect();
-    const startX = ev.clientX;
-    const startY = ev.clientY;
-    const origCx = rect.left + rect.width / 2;
-    const origY = rect.top;
-    dragMovedRef.current = false;
-
-    const onMove = (moveEv: PointerEvent) => {
-      const dx = moveEv.clientX - startX;
-      const dy = moveEv.clientY - startY;
-      if (!dragMovedRef.current && Math.hypot(dx, dy) < 5) return;
-      if (!dragMovedRef.current) {
-        dragMovedRef.current = true;
-        setIsDraggingPill(true);
-      }
-      const halfW = (root.offsetWidth || 260) / 2;
-      const nextCx = Math.max(halfW + 12, Math.min(window.innerWidth - halfW - 12, Math.round(origCx + dx)));
-      const nextY = Math.max(8, Math.min(window.innerHeight - 62, Math.round(origY + dy)));
-      setPillPos({ x: nextCx, y: nextY });
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      if (dragMovedRef.current) {
-        setIsDraggingPill(false);
-        const latest = hudRootRef.current?.getBoundingClientRect();
-        if (latest) {
-          const saved = { x: Math.round(latest.left + latest.width / 2), y: Math.round(latest.top) };
-          try {
-            window.localStorage.setItem('otv_openskydive_pos', JSON.stringify(saved));
-          } catch {
-            // Ignore storage errors.
-          }
-        }
-        window.setTimeout(() => {
-          dragMovedRef.current = false;
-        }, 60);
-      }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  }, []);
-
-  // Keep dragged pill within viewport bounds on window resize.
-  useEffect(() => {
-    const onResize = () => {
-      setPillPos((prev) => {
-        if (!prev) return null;
-        const halfW = (hudRootRef.current?.offsetWidth || 260) / 2;
-        return {
-          x: Math.max(halfW + 12, Math.min(window.innerWidth - halfW - 12, prev.x)),
-          y: Math.max(8, Math.min(window.innerHeight - 62, prev.y)),
-        };
-      });
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  // Just-In-Time onboarding: never interrupt cold launch!
-  // Auto-reopen Settings -> OpenSkydive when returning from a macOS Screen Recording "Restart to apply" relaunch.
-  useEffect(() => {
-    try {
-      const target = window.localStorage.getItem('otv_relaunch_return');
-      if (target === 'openskydive-settings' || target === 'permissions') {
-        window.localStorage.removeItem('otv_relaunch_return');
-        const timer = window.setTimeout(() => {
-          useAppStore.getState().openSettings('openskydive');
-        }, 450);
-        return () => window.clearTimeout(timer);
-      }
-    } catch {
-      // Ignore storage errors.
-    }
-    return undefined;
-  }, []);
-
   const voiceEnergy = Math.min(1, Math.max(0, (Math.max(...levels) - 4) / 14));
   const compactSubtitle =
     liveTranscript ||
@@ -3037,69 +2943,6 @@ export function VoiceCompanion() {
   // The idle orb sits over the export action on narrow screens. Keep active voice controls available.
   const isCompletelyHidden = (pillHidden || (exportOpen && pillCollapsed)) && !micOn && !open && !pendingConfirm && !dryRunPreview;
 
-  // Default-docked compact orb: step aside when the bottom-right corner holds a control
-  // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
-  const [orbOffset, setOrbOffset] = useState<OrbOffset>({ dx: 0, dy: 0 });
-  const orbOffsetRef = useRef<OrbOffset>(orbOffset);
-  const autoPlaceOrb = isCompactOrb && !pillPos && !isCompletelyHidden;
-  useEffect(() => {
-    if (!autoPlaceOrb) {
-      if (orbOffsetRef.current.dx || orbOffsetRef.current.dy) {
-        orbOffsetRef.current = { dx: 0, dy: 0 };
-        setOrbOffset(orbOffsetRef.current);
-      }
-      return;
-    }
-    let timer = 0;
-    let settleTimer = 0;
-    const place = () => {
-      const root = hudRootRef.current;
-      const orb = root?.querySelector('.otv-sk-mini-orb');
-      if (!root || !orb) return;
-      // The DOM currently shows the last committed offset; undo it (and the hover scale) to get the CSS dock.
-      const prev = orbOffsetRef.current;
-      const r = orb.getBoundingClientRect();
-      const cx = r.left + r.width / 2 + prev.dx;
-      const cy = r.top + r.height / 2 + prev.dy;
-      const size = (orb as HTMLElement).offsetWidth || r.width;
-      const base = { left: cx - size / 2, right: cx + size / 2, top: cy - size / 2, bottom: cy + size / 2 };
-      const next = computeOrbOffset({ base, obstacles: collectOrbObstacles(root) });
-      if (next.dx === prev.dx && next.dy === prev.dy) return;
-      orbOffsetRef.current = next;
-      setOrbOffset(next);
-    };
-    const schedule = () => {
-      if (!timer) {
-        timer = window.setTimeout(() => {
-          timer = 0;
-          place();
-        }, 80);
-      }
-      window.clearTimeout(settleTimer);
-      // Panels animate open/closed; check again once layout has settled.
-      settleTimer = window.setTimeout(place, 450);
-    };
-    place();
-    const observer = new MutationObserver((records) => {
-      const root = hudRootRef.current;
-      if (records.every((rec) => root?.contains(rec.target))) return;
-      schedule();
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class', 'hidden', 'aria-expanded', 'data-state'],
-    });
-    window.addEventListener('resize', schedule);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.clearTimeout(timer);
-      window.clearTimeout(settleTimer);
-    };
-  }, [autoPlaceOrb, location.pathname]);
-
   return (
     <>
       {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
@@ -3123,68 +2966,14 @@ export function VoiceCompanion() {
       )}
 
       {!isCompletelyHidden && (
-      <div
-        ref={hudRootRef}
-        className={`otv-vc-root ${pillPos ? 'is-custom-pos' : ''}`}
-        style={
-          pillPos
-            ? { left: pillPos.x, top: pillPos.y }
-            : autoPlaceOrb && (orbOffset.dx || orbOffset.dy)
-              ? { transform: `translate(${-orbOffset.dx}px, ${-orbOffset.dy}px)` }
-              : undefined
-        }
-        data-orb-offset={autoPlaceOrb ? `${orbOffset.dx},${orbOffset.dy}` : undefined}
-        data-testid="voice-companion-hud"
-      >
-        {isCompactOrb ? (
-          <div
-            className={`otv-sk-mini-orb ${orbClass} ${isDraggingPill ? 'is-dragging' : ''}`}
-            onPointerDown={handlePillPointerDown}
-            onClick={() => {
-              if (dragMovedRef.current) return;
-              handleExpandPill();
-            }}
-            onDoubleClick={() => {
-              setPillPos(null);
-              try {
-                window.localStorage.removeItem('otv_openskydive_pos');
-                window.localStorage.removeItem('otv_opendive_pos');
-              } catch {
-                // Ignore storage errors.
-              }
-            }}
-            role="button"
-            tabIndex={0}
-            data-tip={isZh ? '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话' : 'Click to expand OpenSkydive · Drag to move · ⌥Space to speak'}
-            aria-label={isZh ? '展开 OpenSkydive' : 'Expand OpenSkydive'}
-          >
-            <span className={`otv-sk-orb ${orbClass}`} style={{ ['--otv-energy' as string]: '0' }}>
-              <span className="otv-sk-orb-ambient" />
-              <span className="otv-sk-orb-shell">
-                <span className="otv-sk-orb-blob is-a" />
-                <span className="otv-sk-orb-blob is-b" />
-                <span className="otv-sk-orb-blob is-c" />
-                <span className="otv-sk-orb-specular" />
-                <span className="otv-sk-orb-caustic" />
-              </span>
-              <span className="otv-sk-orb-ring" />
-            </span>
-          </div>
-        ) : (
+        <VoiceDock compact={isCompactOrb} orbClass={orbClass} onExpand={handleExpandPill}>
+        {({ isDraggingPill, handlePillPointerDown, resetPosition, dragMovedRef }) => (
         <>
         {/* Skydive-inspired Liquid-Glass floating capsule: draggable anywhere on screen, double-click to snap back to top center. */}
         <div
           className={`otv-sk-pill ${orbClass} ${micOn || phase === 'acting' ? 'is-active' : ''} ${isDraggingPill ? 'is-dragging' : ''}`}
           onPointerDown={handlePillPointerDown}
-          onDoubleClick={() => {
-            setPillPos(null);
-            try {
-              window.localStorage.removeItem('otv_openskydive_pos');
-              window.localStorage.removeItem('otv_opendive_pos');
-            } catch {
-              // Ignore storage errors.
-            }
-          }}
+          onDoubleClick={resetPosition}
         >
           <Button
             type="button"
@@ -3635,7 +3424,7 @@ export function VoiceCompanion() {
         )}
         </>
         )}
-      </div>
+        </VoiceDock>
       )}
     </>
   );

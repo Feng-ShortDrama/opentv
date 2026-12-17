@@ -25,6 +25,10 @@ async function openCompanion(t: TestContext) {
     },
   });
   assert.ok('output' in result);
+  const engine = result.output.find(asset => asset.type === 'chunk' &&
+    Object.keys(asset.modules).some(file => file.endsWith('/voice/VoiceCompanion.tsx')));
+  assert.ok(engine);
+  const engineRequests: string[] = [];
   const files = new Map(result.output.map(asset => [
     '/' + asset.fileName, asset.type === 'chunk' ? asset.code : asset.source,
   ]));
@@ -38,6 +42,7 @@ async function openCompanion(t: TestContext) {
   await page.setRequestInterception(true);
   page.on('request', request => {
     const name = new URL(request.url()).pathname;
+    if (name === '/' + engine.fileName) engineRequests.push(name);
     if (name === '/') return request.respond({
       contentType: 'text/html', body: '<main></main><script type="module" src="/entry.js"></script>',
     });
@@ -47,7 +52,8 @@ async function openCompanion(t: TestContext) {
   await page.goto('http://127.0.0.1/');
   assert.deepEqual(errors, []);
   await page.waitForSelector('.otv-sk-mini-orb');
-  return { page, errors };
+  assert.deepEqual(engineRequests, [], 'idle orb must not fetch the voice engine');
+  return { page, errors, engineRequests };
 }
 
 const browserOptions = {
@@ -55,7 +61,7 @@ const browserOptions = {
 };
 
 test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', browserOptions, async t => {
-  const { page, errors } = await openCompanion(t);
+  const { page, errors, engineRequests } = await openCompanion(t);
   const doubleEscape = () => page.evaluate(() => {
     const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
     handled.preventDefault();
@@ -82,6 +88,10 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: true }));
   await page.waitForSelector('.otv-sk-mini-orb', { hidden: true });
   assert.equal(await altSpace(), false);
+  await page.reload();
+  await page.waitForFunction(() => typeof window.render === 'function');
+  assert.equal(await page.$('.otv-sk-mini-orb'), null);
+  assert.equal(engineRequests.length, 0);
   assert.equal(await page.evaluate(() => window.statusRequests.length), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('otv_freefall_model')), null);
 
@@ -89,6 +99,7 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   await page.waitForSelector('.otv-sk-mini-orb');
   assert.equal(await altSpace(), true);
   await page.waitForSelector('.otv-sk-circle-btn.is-stop');
+  assert.equal(engineRequests.length, 1);
   await page.waitForFunction(() => localStorage.getItem('otv_freefall_model') === 'fixture-model');
   assert.deepEqual(await doubleEscape(), { afterFirst: 0, stops: [['project', 'session']] });
 
