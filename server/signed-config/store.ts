@@ -9,14 +9,13 @@ import { defaultRuntimeConfig } from '../../shared/runtime-config.ts';
 import { resolveOpenTvHome } from '../mcp/runtime-state.ts';
 import { readBoundedResponse } from '../projects/prism-templates.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
-import { parseEd25519PublicKey, verifyRevocations, verifySignedConfigEnvelope, type Channel } from './verifier.ts';
+import { maxConfigBytes, parseEd25519PublicKey, verifyRevocations, verifySignedConfigEnvelope, type Channel } from './verifier.ts';
 
 const cache = z.strictObject({
   sequence: z.int().nonnegative(),
   revoked: z.array(z.string().max(128)),
   envelope: z.unknown().optional(),
 });
-const maxBytes = 64 * 1024;
 const refreshMs = 30 * 60_000;
 const wakeThrottleMs = 5 * 60_000;
 
@@ -59,7 +58,7 @@ export class RuntimeConfigStore {
     this.file = path.join(options.home, 'signed-config', this.channel + '.json');
     try {
       const stat = lstatSync(this.file);
-      if (!stat.isFile() || stat.size > maxBytes * 4) return;
+      if (!stat.isFile() || stat.size > maxConfigBytes * 4) return;
       const state = cache.parse(JSON.parse(readFileSync(this.file, 'utf8')));
       this.sequence = state.sequence;
       for (const id of state.revoked) this.revoked.add(id);
@@ -112,7 +111,7 @@ export class RuntimeConfigStore {
       signal: AbortSignal.any([shutdown, AbortSignal.timeout(5000)]),
       headers: { Accept: 'application/json' },
     });
-    const bytes = await readBoundedResponse(response, maxBytes);
+    const bytes = await readBoundedResponse(response, maxConfigBytes);
     if (shutdown.aborted) return;
     const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     const previous = this.sequence;

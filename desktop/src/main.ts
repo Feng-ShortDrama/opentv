@@ -30,6 +30,11 @@ import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDeskt
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 
+// Keep the launch setting for sidecar restarts. Remove it before Electron
+// creates windows or the main process starts any other children.
+const extraCa = process.env.OPENTV_EXTRA_CA_CERTS;
+delete process.env.OPENTV_EXTRA_CA_CERTS;
+
 const __filename = fileURLToPath(import.meta.url);
 const srcDir = path.dirname(__filename);
 
@@ -166,6 +171,7 @@ const diagnostics = startDiagnostics({
   archive: client => sidecar.archive(client),
 });
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
+  extraCa,
   diagnostics: diagnostics.sidecar,
   storage: safeStorage,
   cacheDir,

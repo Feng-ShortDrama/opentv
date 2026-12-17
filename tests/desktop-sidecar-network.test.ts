@@ -3,11 +3,13 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
+import * as tls from 'node:tls';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { buildExternalAgentEnv } from '../server/agents/environment.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { mergeProxyAwareEnv, parseMacosScutilProxyOutput, parseWindowsInternetSettingsProxyOutput } from '../desktop/src/proxy-env.ts';
 import { checkServerHealth, sidecarNetworkEnv } from '../desktop/src/sidecar-network.ts';
@@ -35,23 +37,27 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import http from 'node:http';
-    const { HOST, PORT, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
+    const { OPENTV_EXTRA_CA_CERTS, HOST, PORT, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
     http.createServer((req, res) => res.end(JSON.stringify({
-      ok: true, pid: process.pid, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
+      ok: true, pid: process.pid, OPENTV_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY,
     }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
     process.on('message', () => process.exit(0));
   `);
+  const extraCa = path.join(root, 'company roots.pem');
+  await writeFile(extraCa, tls.rootCertificates[0]);
   const original = process.env;
   process.env = { ...cleanEnv, NO_PROXY: 'internal.test' };
   t.after(() => { process.env = original; });
   const manager = new DesktopSidecarManager({
-    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true,
+    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, extraCa,
     resolveProxy: async () => 'PROXY 127.0.0.1:7890; DIRECT',
   });
   t.after(() => manager.stop());
   const { apiOrigin } = await manager.start();
   assert.equal(await manager.healthy(), true);
   const env = await (await fetch(apiOrigin)).json();
+  assert.equal(env.OPENTV_EXTRA_CA_CERTS, extraCa);
+  assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
   assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890');
   assert.equal(env.NODE_USE_ENV_PROXY, '1');
   assert.equal(env.NODE_USE_SYSTEM_CA, '1');
@@ -90,12 +96,11 @@ test('fixed proxy fallback preserves system exceptions and explicit shell overri
   `);
   const env = await sidecarNetworkEnv({
     HTTP_PROXY: 'http://old:9000', http_proxy: 'http://override:9001',
-    NO_PROXY: 'lan.test', no_proxy: 'dev.test', NODE_EXTRA_CA_CERTS: '/custom/roots.pem',
+    NO_PROXY: 'lan.test', no_proxy: 'dev.test',
   }, async () => { throw new Error('unavailable'); }, async () => mac);
   assert.equal(mac.HTTP_PROXY, 'http://127.0.0.1:7890');
   assert.equal(env.HTTP_PROXY, 'http://override:9001');
   assert.equal(env.HTTPS_PROXY, 'http://[::1]:8888');
-  assert.equal(env.NODE_EXTRA_CA_CERTS, '/custom/roots.pem');
   assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,[::1],::1,.corp.test,lan.test,dev.test');
   const win = parseWindowsInternetSettingsProxyOutput(`
     ProxyEnable    REG_DWORD    0x1
@@ -130,16 +135,59 @@ test('PAC respects order and protocol, DIRECT supersedes manual settings and tim
   assert.equal(broken.HTTPS_PROXY, undefined);
 });
 
+test('extra CA handoff accepts only readable files, preserves spaces and never mutates the parent', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-extra-ca-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'private roots.pem');
+  await writeFile(file, 'test');
+  for (const input of [{}, { NODE_EXTRA_CA_CERTS: '' }, { NODE_EXTRA_CA_CERTS: dir },
+    { NODE_EXTRA_CA_CERTS: file + '.missing' }, { OPENTV_EXTRA_CA_CERTS: dir },
+    { OPENTV_EXTRA_CA_CERTS: file + '.missing' }, { OPENTV_EXTRA_CA_CERTS: '' }]) {
+    const env = await sidecarNetworkEnv(input, undefined, noSettings);
+    assert.equal(env.NODE_EXTRA_CA_CERTS, undefined);
+    assert.equal(env.OPENTV_EXTRA_CA_CERTS, undefined);
+  }
+  const input = { OPENTV_EXTRA_CA_CERTS: file };
+  const env = await sidecarNetworkEnv(input, undefined, noSettings);
+  assert.deepEqual(input, { OPENTV_EXTRA_CA_CERTS: file });
+  const dev = await sidecarNetworkEnv({ NODE_EXTRA_CA_CERTS: file }, undefined, noSettings);
+  assert.equal(dev.NODE_EXTRA_CA_CERTS, file);
+  assert.equal(env.NODE_EXTRA_CA_CERTS, file);
+  assert.equal(env.OPENTV_EXTRA_CA_CERTS, file);
+  assert.equal(env.NODE_USE_SYSTEM_CA, '1');
+  const agent = buildExternalAgentEnv(env);
+  assert.equal(agent.NODE_EXTRA_CA_CERTS, file);
+  assert.equal(agent.OPENTV_EXTRA_CA_CERTS, undefined);
+});
+
+test('desktop extra CA installation restores the standard child variable on every platform', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-extra-ca-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'company roots.pem');
+  await writeFile(file, tls.rootCertificates[0]);
+  const module = new URL('../server/desktop-extra-ca.ts', import.meta.url);
+  await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { installDesktopExtraCa } from '${module.href}';
+    import * as tls from 'node:tls';
+    const file = process.env.OPENTV_EXTRA_CA_CERTS;
+    installDesktopExtraCa();
+    assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
+    assert.equal(process.env.NODE_EXTRA_CA_CERTS,
+      typeof tls.setDefaultCACertificates === 'function' ? file : undefined);
+  `], { env: { ...cleanEnv, OPENTV_DESKTOP_APP: '1', OPENTV_EXTRA_CA_CERTS: file }, timeout: 10000 });
+});
+
 test('opt-outs skip discovery and retain explicit proxy and extra roots', async () => {
   let probes = 0;
   const env = await sidecarNetworkEnv({
     OPENTV_NO_SYSTEM_PROXY: '1', OPENTV_NO_SYSTEM_CA: '1', NODE_USE_SYSTEM_CA: '1',
-    https_proxy: 'http://manual:8080', NODE_EXTRA_CA_CERTS: 'private.pem',
+    https_proxy: 'http://manual:8080', OPENTV_EXTRA_CA_CERTS: import.meta.filename,
   }, async () => { probes++; return 'DIRECT'; }, async () => { probes++; return {}; });
   assert.equal(probes, 0);
   assert.equal(env.HTTPS_PROXY, 'http://manual:8080');
   assert.equal(env.NODE_USE_SYSTEM_CA, '0');
-  assert.equal(env.NODE_EXTRA_CA_CERTS, 'private.pem');
+  assert.equal(env.NODE_EXTRA_CA_CERTS, import.meta.filename);
 });
 
 test('Node sends external fetch through the proxy while loopback and parent health stay direct', {
@@ -171,8 +219,9 @@ test('Node sends external fetch through the proxy while loopback and parent heal
   assert.deepEqual(connections, ['proxy-check.invalid:443']);
 });
 
-test('a temporary enterprise root is trusted only when system CA loading is enabled', {
-  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca'),
+test('desktop startup adds an extra PEM to the default roots after Electron strips the Node variable', {
+  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca') ||
+    typeof tls.setDefaultCACertificates !== 'function',
 }, async t => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'opentv-ca-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -187,14 +236,40 @@ test('a temporary enterprise root is trusted only when system CA loading is enab
   const local = await listen(t, https.createServer({
     key: await readFile(path.join(cwd, 'server.key')), cert: await readFile(path.join(cwd, 'server.pem')),
   }, (_req, res) => res.end('trusted')));
-  for (const disabled of ['1', '0']) {
+  const root = path.join(cwd, 'root.pem');
+  const system = path.join(cwd, 'system.pem');
+  await openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=Other system CA', '-keyout', 'system.key', '-out', system);
+  const module = new URL('../server/desktop-extra-ca.ts', import.meta.url);
+  for (const [systemFile, extra, disabled, expected] of [
+    [root, undefined, '0', 'trusted'],
+    [root, undefined, '1', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'],
+    [system, root, '0', 'trusted'],
+    [system, root, '1', 'trusted'],
+    [system, undefined, '0', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'],
+  ] as const) {
     const env = await sidecarNetworkEnv({
-      ...cleanEnv, SSL_CERT_FILE: path.join(cwd, 'root.pem'), OPENTV_NO_SYSTEM_CA: disabled,
+      ...cleanEnv, OPENTV_DESKTOP_APP: '1', SSL_CERT_FILE: systemFile, OPENTV_NO_SYSTEM_CA: disabled,
+      OPENTV_EXTRA_CA_CERTS: extra,
     }, undefined, noSettings);
-    const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
+    // Simulate Electron's NodeOptions fuse before Node initializes TLS.
+    delete env.NODE_EXTRA_CA_CERTS;
+    const { stdout } = await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+      import { installDesktopExtraCa } from '${module.href}';
+      import assert from 'node:assert/strict';
+      import { getCACertificates } from 'node:tls';
+      import { X509Certificate } from 'node:crypto';
+      const fingerprints = () => getCACertificates('default').map(cert => new X509Certificate(cert).fingerprint256);
+      const defaults = fingerprints();
+      const file = process.env.OPENTV_EXTRA_CA_CERTS;
+      installDesktopExtraCa();
+      assert.equal(process.env.NODE_EXTRA_CA_CERTS, file);
+      assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
+      const roots = new Set(fingerprints());
+      assert.ok(defaults.every(cert => roots.has(cert)));
       try { console.log(await (await fetch('https://${local}')).text()); }
       catch (error) { console.log(error.cause.code); }
     `], { env, timeout: 10000 });
-    assert.equal(stdout.trim(), disabled === '1' ? 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' : 'trusted');
+    assert.equal(stdout.trim(), expected);
   }
 });

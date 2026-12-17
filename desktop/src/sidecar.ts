@@ -180,6 +180,7 @@ export class DesktopSidecarManager {
   private readonly onFocusStudio?: (payload: FocusStudioMessage) => void;
   private readonly cacheDir?: string;
   private readonly onSpawn?: () => void;
+  private readonly extraCa?: string;
   private readonly resolveProxy?: ResolveProxy;
   private child: ChildProcess | null = null;
   private stopping = false;
@@ -198,6 +199,7 @@ export class DesktopSidecarManager {
     onSpawn?: () => void;
     diagnostics?: SidecarDiagnostics;
     storage?: DesktopStorage;
+    extraCa?: string;
     resolveProxy?: ResolveProxy;
     appRoot: string;
     packaged?: boolean;
@@ -211,6 +213,7 @@ export class DesktopSidecarManager {
     this.onSpawn = options.onSpawn;
     this.diagnostics = options.diagnostics;
     this.storage = options.storage;
+    this.extraCa = options.extraCa;
     this.resolveProxy = options.resolveProxy;
     this.appRoot = options.appRoot;
     this.packaged = Boolean(options.packaged);
@@ -279,7 +282,7 @@ export class DesktopSidecarManager {
     const [{ port }, desktopPath, networkEnv] = await Promise.all([
       resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort),
       process.env.PATH === '' ? '' : augmentDesktopPath(),
-      sidecarNetworkEnv(process.env, this.resolveProxy),
+      sidecarNetworkEnv({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy),
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
