@@ -969,3 +969,42 @@ static LSTATUS readFixture(HKEY hive, LPCWSTR key, LPCWSTR value, DWORD flags, L
   });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('the Windows sidecar replaces explicit directory grants and rejects reparse points', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { buildWindowsTools } = await import('./windows-tools.mjs');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'native ACL '));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  buildWindowsTools(root);
+  const dir = path.join(root, 'private & 目录');
+  await mkdir(dir);
+  await symlink(dir, path.join(root, 'link'), 'junction');
+  const grant = spawnSync('icacls.exe', [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { encoding: 'utf8' });
+  assert.equal(grant.status, 0, grant.stderr);
+
+  // Binding a job is process-wide. Keep it out of the test runner.
+  const result = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const binding = { exports: {} };
+    process.dlopen(binding, process.argv[1]);
+    const { restrictDirectory } = binding.exports;
+    assert.equal(restrictDirectory(process.argv[1]), false);
+    assert.equal(restrictDirectory(process.argv[2]), false);
+    assert.equal(restrictDirectory(process.argv[3] + String.fromCharCode(0) + 'extra'), false);
+    assert.equal(restrictDirectory(process.argv[3]), true);
+  `, path.join(root, 'desktop-tools.dll'), path.join(root, 'link'), path.toNamespacedPath(dir)],
+  { cwd: root, windowsHide: true, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const check = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $acl = [System.IO.Directory]::GetAccessControl($env:PRIVATE_DIR)
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+        $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].IsInherited -or
+        $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or
+        [int]$rules[0].InheritanceFlags -ne 3) { throw 'Expected a private inheritable grant' }
+  `], { env: { ...process.env, PRIVATE_DIR: dir }, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+});
