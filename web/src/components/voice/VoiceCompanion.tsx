@@ -14,6 +14,7 @@ import {
   type GuideAnnotation,
 } from './freefallClient';
 import { FreefallOverlay } from './FreefallOverlay';
+import { collectOrbObstacles, computeOrbOffset, type OrbOffset } from './orbPlacement';
 import {
   formatShortVisionLabel,
   observeOpenSkydiveVisibility,
@@ -3062,6 +3063,69 @@ export function VoiceCompanion() {
   const isCompactOrb = pillCollapsed && !micOn && !open && !pendingConfirm && !dryRunPreview;
   const isCompletelyHidden = pillHidden && !micOn && !open && !pendingConfirm && !dryRunPreview;
 
+  // Default-docked compact orb: step aside when the bottom-right corner holds a control
+  // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
+  const [orbOffset, setOrbOffset] = useState<OrbOffset>({ dx: 0, dy: 0 });
+  const orbOffsetRef = useRef<OrbOffset>(orbOffset);
+  const autoPlaceOrb = isCompactOrb && !pillPos && !isCompletelyHidden;
+  useEffect(() => {
+    if (!autoPlaceOrb) {
+      if (orbOffsetRef.current.dx || orbOffsetRef.current.dy) {
+        orbOffsetRef.current = { dx: 0, dy: 0 };
+        setOrbOffset(orbOffsetRef.current);
+      }
+      return;
+    }
+    let timer = 0;
+    let settleTimer = 0;
+    const place = () => {
+      const root = hudRootRef.current;
+      const orb = root?.querySelector('.otv-sk-mini-orb');
+      if (!root || !orb) return;
+      // The DOM currently shows the last committed offset; undo it (and the hover scale) to get the CSS dock.
+      const prev = orbOffsetRef.current;
+      const r = orb.getBoundingClientRect();
+      const cx = r.left + r.width / 2 + prev.dx;
+      const cy = r.top + r.height / 2 + prev.dy;
+      const size = (orb as HTMLElement).offsetWidth || r.width;
+      const base = { left: cx - size / 2, right: cx + size / 2, top: cy - size / 2, bottom: cy + size / 2 };
+      const next = computeOrbOffset({ base, obstacles: collectOrbObstacles(root) });
+      if (next.dx === prev.dx && next.dy === prev.dy) return;
+      orbOffsetRef.current = next;
+      setOrbOffset(next);
+    };
+    const schedule = () => {
+      if (!timer) {
+        timer = window.setTimeout(() => {
+          timer = 0;
+          place();
+        }, 80);
+      }
+      window.clearTimeout(settleTimer);
+      // Panels animate open/closed; check again once layout has settled.
+      settleTimer = window.setTimeout(place, 450);
+    };
+    place();
+    const observer = new MutationObserver((records) => {
+      const root = hudRootRef.current;
+      if (records.every((rec) => root?.contains(rec.target))) return;
+      schedule();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'hidden', 'aria-expanded', 'data-state'],
+    });
+    window.addEventListener('resize', schedule);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.clearTimeout(timer);
+      window.clearTimeout(settleTimer);
+    };
+  }, [autoPlaceOrb, location.pathname]);
+
   return (
     <>
       {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
@@ -3088,7 +3152,14 @@ export function VoiceCompanion() {
       <div
         ref={hudRootRef}
         className={`otv-vc-root ${pillPos ? 'is-custom-pos' : ''}`}
-        style={pillPos ? { left: pillPos.x, top: pillPos.y } : undefined}
+        style={
+          pillPos
+            ? { left: pillPos.x, top: pillPos.y }
+            : autoPlaceOrb && (orbOffset.dx || orbOffset.dy)
+              ? { transform: `translate(${-orbOffset.dx}px, ${-orbOffset.dy}px)` }
+              : undefined
+        }
+        data-orb-offset={autoPlaceOrb ? `${orbOffset.dx},${orbOffset.dy}` : undefined}
         data-testid="voice-companion-hud"
       >
         {isCompactOrb ? (
