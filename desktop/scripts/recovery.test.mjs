@@ -228,14 +228,14 @@ test('responsive cancels timers and stale dialogs, a hung reload goes through th
   win.emit('unresponsive');
   t.mock.timers.tick(10_000);
   await settle();
-  webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+  webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1 });
   assert.deepEqual(trace.slice(1), ['hung', 'guard reload', 'force', 'reload']);
   trace.length = 0;
-  for (const reason of ['killed', 'clean-exit', 'crashed', 'oom', 'launch-failed', 'crashed']) {
+  for (const reason of ['clean-exit', 'killed', 'crashed', 'launch-failed', 'crashed']) {
     webContents.emit('render-process-gone', {}, { reason, exitCode: 1 });
   }
   assert.deepEqual(trace, [
-    { reason: 'crashed', code: 1, paused: false }, { reason: 'oom', code: 1, paused: false },
+    { reason: 'killed', code: 1, paused: false }, { reason: 'crashed', code: 1, paused: false },
     { reason: 'launch-failed', code: 1, paused: true },
   ]);
 });
@@ -437,6 +437,14 @@ for (const fallback of [false, true]) {
   });
 }
 
+test('a renderer-initiated dismissal can emit closed without close and must not leave a dead workspace', async t => {
+  const f = await recoveryFixture(t);
+  const page = await f.fail();
+  page.destroy(); // Simulate the event sequence from window.close() in the recovery renderer.
+  assert.ok(f.win.isDestroyed());
+  assert.deepEqual(f.trace, []);
+});
+
 test('quit skips a dead renderer without waiting for a save timeout', async t => {
   const f = await recoveryFixture(t);
   await f.fail();
@@ -471,6 +479,28 @@ test('a cancelled export after the page closes cannot display a late error', asy
   save.reject(new Error('window closed'));
   await settle();
   assert.ok(!f.trace.includes('error'));
+});
+
+test('only a clean exit skips recovery for a live workspace', async t => {
+  for (const reason of ['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure', 'memory-eviction']) {
+    const f = await recoveryFixture(t);
+    const load = t.mock.method(f.win, 'loadURL');
+    f.win.webContents.emit('render-process-gone', {}, { reason, exitCode: 0 });
+    await settle();
+    assert.equal(load.mock.callCount(), reason === 'clean-exit' ? 0 : 1, reason);
+    assert.deepEqual(f.captured, reason === 'clean-exit' ? [] : [[reason, 0]]);
+  }
+});
+
+test('late kills from destroyed or replaced web contents cannot restart the workspace', async t => {
+  for (const replaced of [false, true]) {
+    const f = await recoveryFixture(t);
+    const old = f.win.webContents;
+    if (replaced) f.win.webContents = { ...old };
+    else old.emit('destroyed');
+    old.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+    assert.deepEqual(f.captured, []);
+  }
 });
 
 test('recoverable renderer failures go to the shared reporter once per crash', async t => {

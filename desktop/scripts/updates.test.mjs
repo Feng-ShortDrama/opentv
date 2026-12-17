@@ -992,13 +992,13 @@ describe('desktop update entry points', () => {
       event.sender.emit('render-process-gone', {}, { reason, exitCode: 1 });
       electron.app.emit('render-process-gone', {}, event.sender, { reason, exitCode: 1 });
     };
+    rendererGone('clean-exit');
     for (const reason of ['clean-exit', 'killed']) {
-      rendererGone(reason);
       electron.app.emit('child-process-gone', {}, { reason, type: 'GPU', exitCode: 1 });
     }
     const markerPath = path.join(logs, 'crash-marker.json');
     await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
-    for (const reason of ['crashed', 'crashed', 'oom']) {
+    for (const reason of ['crashed', 'killed', 'oom']) {
       assert.equal(pages.length, 0);
       rendererGone(reason);
       await new Promise(resolve => setImmediate(resolve));
@@ -1039,6 +1039,50 @@ describe('desktop update entry points', () => {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.fail('no recovery ZIP');
+  });
+
+  test('external kills restore the route twice, then closing recovery dismisses the dead window without saving', async t => {
+    const f = await desktopFixture(t, 'darwin', false);
+    f.window.emit('ready-to-show');
+    const killed = () => f.window.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+    for (let count = 1; count <= 3; count++) {
+      killed();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.navigations.length, Math.min(1 + count, 3));
+      assert.equal(f.pages.length, count === 3 ? 1 : 0);
+    }
+    assert.deepEqual(f.navigations.slice(1), Array(2).fill('http://localhost/projects/one'));
+    assert.match(decodeURIComponent(f.pages[0].url), /killed · /);
+    const closed = once(f.window, 'closed');
+    f.pages[0].close();
+    await closed;
+    assert.ok(f.window.isDestroyed());
+    assert.deepEqual(f.dialogs, []);
+    assert.deepEqual(f.actions, []);
+  });
+
+  test('kills during an approved close or quit do not trigger recovery', async t => {
+    for (const quit of [false, true]) {
+      const stopping = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { stopping });
+      f.window.emit('ready-to-show');
+      if (quit) {
+        f.app.quit();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(f.actions.includes('stop'));
+      } else {
+        f.window.close();
+        // The approved second close fires before the native window is destroyed.
+        await once(f.window, 'close');
+      }
+      assert.ok(!f.window.isDestroyed());
+      f.window.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+      stopping.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.navigations.length, 1);
+      assert.equal(f.pages.length, 0);
+      assert.equal(existsSync(path.join(f.logs, 'crash-marker.json')), false);
+    }
   });
 
   test('a failed automatic reload and a failed recovery page cannot replace the original OOM', async t => {
@@ -1297,8 +1341,8 @@ describe('desktop update entry points', () => {
     assert.doesNotMatch(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /startup_failed/);
   });
 
-  test('renderer crashes and OOM during load report only one launch failure', async t => {
-    for (const reason of ['crashed', 'oom']) {
+  test('renderer crashes, kills and OOM during load report only one launch failure', async t => {
+    for (const reason of ['crashed', 'killed', 'oom']) {
       const load = Promise.withResolvers();
       const f = await desktopFixture(t, 'win32', false, 'silent', {}, 'system', { load, response: 0 });
       f.window.webContents.executeJavaScript = async () => { throw new Error('Renderer gone'); };
@@ -1342,7 +1386,7 @@ describe('desktop update entry points', () => {
   });
 
   test('a renderer crash after load but before reveal takes the fatal startup path exactly once', async t => {
-    for (const reason of ['crashed', 'oom']) {
+    for (const reason of ['crashed', 'killed', 'oom']) {
       const f = await desktopFixture(t, 'darwin', false, 'silent');
       // The fixture has completed loadURL, but has not emitted ready-to-show.
       assert.deepEqual(f.healthEvents, []);
