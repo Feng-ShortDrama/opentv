@@ -3,8 +3,252 @@ import type {
   LocalH3HardwareInfo,
   LocalH3RecommendationCode,
 } from '../../../shared/types.ts';
+import type { Locale } from './locale.ts';
 
 export type LocalH3Locale = 'zh-CN' | 'en-US';
+
+export interface LocalH3SpecRow {
+  key: string;
+  label: string;
+  minimum: string;
+  recommended?: string;
+}
+
+export interface LocalH3PlatformRequirement {
+  platform: 'darwin' | 'win32' | 'linux';
+  tabLabel: string;
+  engine: string;
+  rows: LocalH3SpecRow[];
+  note?: string;
+}
+
+export interface LocalH3SystemRequirementsCopy {
+  title: string;
+  currentBadge: string;
+  expandLabel: string;
+  collapseLabel: string;
+  columns: {
+    item: string;
+    minimum: string;
+    recommended: string;
+  };
+  platforms: LocalH3PlatformRequirement[];
+  cloudNote: string;
+}
+
+const LOCAL_H3_SYSTEM_REQUIREMENTS: Record<Locale, LocalH3SystemRequirementsCopy> = {
+  'zh-CN': {
+    title: '系统配置要求',
+    currentBadge: '当前',
+    expandLabel: '展开',
+    collapseLabel: '收起',
+    columns: {
+      item: '配置项',
+      minimum: '最低（可运行）',
+      recommended: '推荐（流畅）',
+    },
+    platforms: [
+      {
+        platform: 'darwin',
+        tabLabel: 'macOS',
+        engine: '内置 Metal h3.c',
+        rows: [
+          { key: 'chip', label: '芯片', minimum: 'Apple Silicon（M 系列）', recommended: 'M3 / M4 / M5 Max' },
+          { key: 'memory', label: '统一内存', minimum: '24 GB（SSD 流式加载）', recommended: '64 GB+（峰值 ~33–40 GB）' },
+          { key: 'os', label: '系统版本', minimum: 'macOS 15+', recommended: 'macOS 15+' },
+          { key: 'storage', label: '存储空间', minimum: '≥ 140 GB NVMe SSD（FL2VA 约 135 GB，支持外接 SSD）' },
+          { key: 'engine', label: '推理引擎', minimum: '内置原生 Metal h3.c（无需安装外部客户端）' },
+        ],
+      },
+      {
+        platform: 'win32',
+        tabLabel: 'Windows',
+        engine: 'FreeVideo / ComfyUI',
+        rows: [
+          { key: 'gpu', label: '显卡', minimum: 'NVIDIA RTX 30 系+（SM 8.0+）', recommended: 'NVIDIA RTX 4090 / 5090' },
+          { key: 'vram', label: '显存', minimum: '8 GB VRAM', recommended: '24–32 GB VRAM' },
+          { key: 'ram', label: '系统内存', minimum: '16 GB RAM', recommended: '32–64 GB+ RAM' },
+          { key: 'storage', label: '存储空间', minimum: '≥ 50 GB SSD（量化包）', recommended: '≥ 140 GB NVMe SSD（完整包）' },
+          { key: 'engine', label: '推理引擎', minimum: 'FreeVideo 或已有 ComfyUI（127.0.0.1:8188）' },
+        ],
+      },
+      {
+        platform: 'linux',
+        tabLabel: 'Linux / 远程',
+        engine: 'ComfyUI / SGLang',
+        rows: [
+          { key: 'gpu', label: '显卡', minimum: 'NVIDIA（SM 8.0+）', recommended: '高显存单卡 / 多卡 GPU' },
+          { key: 'vram', label: '显存', minimum: '8 GB VRAM', recommended: '24–80 GB（BF16 全精度需 2×80 GB）' },
+          { key: 'ram', label: '系统内存', minimum: '32 GB RAM', recommended: '64–128 GB+ RAM' },
+          { key: 'storage', label: '存储空间', minimum: '≥ 50 GB SSD', recommended: '≥ 140 GB NVMe SSD' },
+          { key: 'engine', label: '推理引擎', minimum: 'ComfyUI（8188）或 SGLang（30000 / 8000）' },
+        ],
+      },
+    ],
+    cloudNote:
+      '不满足本地条件（如 Intel Mac、16 GB Mac、RTX 20 系或无独显）可直接使用云端 minimax/h3-developer（约 $0.015/s）。',
+  },
+  'en-US': {
+    title: 'System Requirements',
+    currentBadge: 'Current',
+    expandLabel: 'Show',
+    collapseLabel: 'Hide',
+    columns: {
+      item: 'Component',
+      minimum: 'Minimum',
+      recommended: 'Recommended',
+    },
+    platforms: [
+      {
+        platform: 'darwin',
+        tabLabel: 'macOS',
+        engine: 'Bundled Metal h3.c',
+        rows: [
+          { key: 'chip', label: 'Chip', minimum: 'Apple Silicon (M-series)', recommended: 'M3 / M4 / M5 Max' },
+          { key: 'memory', label: 'Unified RAM', minimum: '24 GB (SSD streaming)', recommended: '64 GB+ (~33–40 GB peak)' },
+          { key: 'os', label: 'OS', minimum: 'macOS 15+', recommended: 'macOS 15+' },
+          { key: 'storage', label: 'Storage', minimum: '≥ 140 GB NVMe SSD (FL2VA ~135 GB, external SSD supported)' },
+          { key: 'engine', label: 'Engine', minimum: 'Bundled native Metal h3.c (no external app needed)' },
+        ],
+      },
+      {
+        platform: 'win32',
+        tabLabel: 'Windows',
+        engine: 'FreeVideo / ComfyUI',
+        rows: [
+          { key: 'gpu', label: 'GPU', minimum: 'NVIDIA RTX 30 series+ (SM 8.0+)', recommended: 'NVIDIA RTX 4090 / 5090' },
+          { key: 'vram', label: 'VRAM', minimum: '8 GB VRAM', recommended: '24–32 GB VRAM' },
+          { key: 'ram', label: 'System RAM', minimum: '16 GB RAM', recommended: '32–64 GB+ RAM' },
+          { key: 'storage', label: 'Storage', minimum: '≥ 50 GB SSD (quantized)', recommended: '≥ 140 GB NVMe SSD (full)' },
+          { key: 'engine', label: 'Engine', minimum: 'FreeVideo or existing ComfyUI (127.0.0.1:8188)' },
+        ],
+      },
+      {
+        platform: 'linux',
+        tabLabel: 'Linux / Remote',
+        engine: 'ComfyUI / SGLang',
+        rows: [
+          { key: 'gpu', label: 'GPU', minimum: 'NVIDIA (SM 8.0+)', recommended: 'High-VRAM single or multi-GPU' },
+          { key: 'vram', label: 'VRAM', minimum: '8 GB VRAM', recommended: '24–80 GB (full BF16 needs 2×80 GB)' },
+          { key: 'ram', label: 'System RAM', minimum: '32 GB RAM', recommended: '64–128 GB+ RAM' },
+          { key: 'storage', label: 'Storage', minimum: '≥ 50 GB SSD', recommended: '≥ 140 GB NVMe SSD' },
+          { key: 'engine', label: 'Engine', minimum: 'ComfyUI (8188) or SGLang (30000 / 8000)' },
+        ],
+      },
+    ],
+    cloudNote:
+      'Below local specs (Intel Mac, 16 GB Mac, RTX 20 series, or no CUDA GPU)? Use cloud minimax/h3-developer (~$0.015/s).',
+  },
+  'ja-JP': {
+    title: 'システム要件',
+    currentBadge: '現在',
+    expandLabel: '表示',
+    collapseLabel: '折りたたむ',
+    columns: {
+      item: '項目',
+      minimum: '最小（動作可能）',
+      recommended: '推奨（快適）',
+    },
+    platforms: [
+      {
+        platform: 'darwin',
+        tabLabel: 'macOS',
+        engine: '内蔵 Metal h3.c',
+        rows: [
+          { key: 'chip', label: 'チップ', minimum: 'Apple Silicon（M シリーズ）', recommended: 'M3 / M4 / M5 Max' },
+          { key: 'memory', label: 'ユニファイドメモリ', minimum: '24 GB（SSD ストリーミング）', recommended: '64 GB+（ピーク約 33–40 GB）' },
+          { key: 'os', label: 'OS', minimum: 'macOS 15+', recommended: 'macOS 15+' },
+          { key: 'storage', label: 'ストレージ', minimum: '140 GB 以上の NVMe SSD（FL2VA 約 135 GB・外付け SSD 対応）' },
+          { key: 'engine', label: 'エンジン', minimum: '内蔵ネイティブ Metal h3.c（外部アプリ不要）' },
+        ],
+      },
+      {
+        platform: 'win32',
+        tabLabel: 'Windows',
+        engine: 'FreeVideo / ComfyUI',
+        rows: [
+          { key: 'gpu', label: 'GPU', minimum: 'NVIDIA RTX 30 系以降（SM 8.0+）', recommended: 'NVIDIA RTX 4090 / 5090' },
+          { key: 'vram', label: 'VRAM', minimum: '8 GB VRAM', recommended: '24–32 GB VRAM' },
+          { key: 'ram', label: 'システムメモリ', minimum: '16 GB RAM', recommended: '32–64 GB+ RAM' },
+          { key: 'storage', label: 'ストレージ', minimum: '50 GB 以上 SSD（量子化版）', recommended: '140 GB 以上 NVMe SSD（完全版）' },
+          { key: 'engine', label: 'エンジン', minimum: 'FreeVideo または既存 ComfyUI（127.0.0.1:8188）' },
+        ],
+      },
+      {
+        platform: 'linux',
+        tabLabel: 'Linux / リモート',
+        engine: 'ComfyUI / SGLang',
+        rows: [
+          { key: 'gpu', label: 'GPU', minimum: 'NVIDIA（SM 8.0+）', recommended: '大容量 VRAM GPU / マルチ GPU' },
+          { key: 'vram', label: 'VRAM', minimum: '8 GB VRAM', recommended: '24–80 GB（BF16 フル精度は 2×80 GB）' },
+          { key: 'ram', label: 'システムメモリ', minimum: '32 GB RAM', recommended: '64–128 GB+ RAM' },
+          { key: 'storage', label: 'ストレージ', minimum: '50 GB 以上 SSD', recommended: '140 GB 以上 NVMe SSD' },
+          { key: 'engine', label: 'エンジン', minimum: 'ComfyUI（8188）または SGLang（30000 / 8000）' },
+        ],
+      },
+    ],
+    cloudNote:
+      'ローカル要件未満（Intel Mac、16 GB Mac、RTX 20 系、CUDA 非対応）ではクラウド版 minimax/h3-developer（約 $0.015/秒）を利用できます。',
+  },
+  'ko-KR': {
+    title: '시스템 요구 사항',
+    currentBadge: '현재',
+    expandLabel: '펼치기',
+    collapseLabel: '접기',
+    columns: {
+      item: '항목',
+      minimum: '최소(실행 가능)',
+      recommended: '권장(원활)',
+    },
+    platforms: [
+      {
+        platform: 'darwin',
+        tabLabel: 'macOS',
+        engine: '내장 Metal h3.c',
+        rows: [
+          { key: 'chip', label: '칩', minimum: 'Apple Silicon(M 시리즈)', recommended: 'M3 / M4 / M5 Max' },
+          { key: 'memory', label: '통합 메모리', minimum: '24 GB(SSD 스트리밍)', recommended: '64 GB+(피크 약 33–40 GB)' },
+          { key: 'os', label: 'OS', minimum: 'macOS 15+', recommended: 'macOS 15+' },
+          { key: 'storage', label: '저장 공간', minimum: '140 GB 이상 NVMe SSD(FL2VA 약 135 GB, 외장 SSD 지원)' },
+          { key: 'engine', label: '추론 엔진', minimum: '내장 네이티브 Metal h3.c(외부 앱 불필요)' },
+        ],
+      },
+      {
+        platform: 'win32',
+        tabLabel: 'Windows',
+        engine: 'FreeVideo / ComfyUI',
+        rows: [
+          { key: 'gpu', label: 'GPU', minimum: 'NVIDIA RTX 30 시리즈 이상(SM 8.0+)', recommended: 'NVIDIA RTX 4090 / 5090' },
+          { key: 'vram', label: 'VRAM', minimum: '8 GB VRAM', recommended: '24–32 GB VRAM' },
+          { key: 'ram', label: '시스템 메모리', minimum: '16 GB RAM', recommended: '32–64 GB+ RAM' },
+          { key: 'storage', label: '저장 공간', minimum: '50 GB 이상 SSD(양자화)', recommended: '140 GB 이상 NVMe SSD(전체)' },
+          { key: 'engine', label: '추론 엔진', minimum: 'FreeVideo 또는 기존 ComfyUI(127.0.0.1:8188)' },
+        ],
+      },
+      {
+        platform: 'linux',
+        tabLabel: 'Linux / 원격',
+        engine: 'ComfyUI / SGLang',
+        rows: [
+          { key: 'gpu', label: 'GPU', minimum: 'NVIDIA(SM 8.0+)', recommended: '대용량 VRAM GPU / 멀티 GPU' },
+          { key: 'vram', label: 'VRAM', minimum: '8 GB VRAM', recommended: '24–80 GB(BF16 전체 정밀도는 2×80 GB)' },
+          { key: 'ram', label: '시스템 메모리', minimum: '32 GB RAM', recommended: '64–128 GB+ RAM' },
+          { key: 'storage', label: '저장 공간', minimum: '50 GB 이상 SSD', recommended: '140 GB 이상 NVMe SSD' },
+          { key: 'engine', label: '추론 엔진', minimum: 'ComfyUI(8188) 또는 SGLang(30000 / 8000)' },
+        ],
+      },
+    ],
+    cloudNote:
+      '로컬 최소 사양 미만(Intel Mac, 16 GB Mac, RTX 20 시리즈 또는 CUDA GPU 없음)인 경우 클라우드 minimax/h3-developer(약 $0.015/초)를 바로 사용할 수 있습니다.',
+  },
+};
+
+export function getLocalH3SystemRequirementsCopy(locale?: string): LocalH3SystemRequirementsCopy {
+  if (locale && locale in LOCAL_H3_SYSTEM_REQUIREMENTS) {
+    return LOCAL_H3_SYSTEM_REQUIREMENTS[locale as Locale];
+  }
+  return LOCAL_H3_SYSTEM_REQUIREMENTS['en-US'];
+}
 
 const VALID_RECOMMENDATION_CODES = new Set<LocalH3RecommendationCode>([
   'nvidia_comfyui_running',

@@ -7,6 +7,7 @@ import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
 import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiHardDrive2Line from 'open-design-ui/icons/hard-drive-2-line';
+import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiPlugLine from 'open-design-ui/icons/plug-line';
@@ -17,7 +18,11 @@ import { Button } from 'open-design-ui/button';
 import type { LocalH3DoctorReport } from '@shared/types';
 import { folder, getHost } from '../../host';
 import { api } from '../../api/client';
-import { formatLocalH3HardwareBadge, formatLocalH3Summary } from '../../i18n/local-h3';
+import {
+  formatLocalH3HardwareBadge,
+  formatLocalH3Summary,
+  getLocalH3SystemRequirementsCopy,
+} from '../../i18n/local-h3';
 import { useAppStore } from '../../store/useAppStore';
 import { formatUserError } from '../../utils/errorDisplay';
 import { trackUiClick } from '../../tracking/tracert';
@@ -33,6 +38,7 @@ export function LocalH3Card() {
 
   const isZh = locale === 'zh-CN';
   const summaryLocale = isZh ? 'zh-CN' : 'en-US';
+  const requirementsCopy = getLocalH3SystemRequirementsCopy(locale);
 
   const [report, setReport] = useState<LocalH3DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,6 +47,8 @@ export function LocalH3Card() {
   const [starting, setStarting] = useState(false);
   const [launchState, setLaunchState] = useState<LocalH3LaunchLogState | null>(null);
   const [showLogs, setShowLogs] = useState(false);
+  const [showRequirements, setShowRequirements] = useState(true);
+  const [selectedReqPlatform, setSelectedReqPlatform] = useState<'darwin' | 'win32' | 'linux' | null>(null);
   const [useCnMirror, setUseCnMirror] = useState(isZh);
   const [modelFolder, setModelFolder] = useState<string>();
   const chooseFolder = async () => {
@@ -599,6 +607,101 @@ export function LocalH3Card() {
           </label>
         </div>
       )}
+
+      {/* Multi-language official & bundled engine system requirements */}
+      {(() => {
+        const detectedPlatform = report?.hardware.platform ?? 'darwin';
+        const activePlatform = selectedReqPlatform ?? detectedPlatform;
+        const activeSpec =
+          requirementsCopy.platforms.find((p) => p.platform === activePlatform) ??
+          requirementsCopy.platforms[0];
+        return (
+          <div className="otv-h3-reqs" data-testid="local-h3-requirements">
+            <div className="otv-h3-reqs-header">
+              <span className="otv-h3-reqs-title">
+                <RiInformationLine size={13} aria-hidden="true" />
+                <span>{requirementsCopy.title}</span>
+              </span>
+              <div className="otv-h3-reqs-controls">
+                {showRequirements && (
+                  <div className="otv-h3-reqs-tabs" role="tablist" aria-label={requirementsCopy.title}>
+                    {requirementsCopy.platforms.map((item) => {
+                      const isActive = item.platform === activeSpec.platform;
+                      const isCurrent = report?.hardware.platform === item.platform;
+                      return (
+                        <Button
+                          key={item.platform}
+                          type="button"
+                          variant="plain"
+                          role="tab"
+                          aria-selected={isActive}
+                          data-testid={`local-h3-reqs-tab-${item.platform}`}
+                          data-active={isActive ? 'true' : undefined}
+                          className="otv-h3-reqs-tab"
+                          onClick={() => setSelectedReqPlatform(item.platform)}
+                        >
+                          {isCurrent && <span className="otv-h3-reqs-dot" aria-hidden="true" />}
+                          <span>{item.tabLabel}</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-h3-requirements-toggle"
+                  aria-expanded={showRequirements}
+                  onClick={() => setShowRequirements((prev) => !prev)}
+                >
+                  <span>{showRequirements ? requirementsCopy.collapseLabel : requirementsCopy.expandLabel}</span>
+                  {showRequirements ? (
+                    <RiArrowUpSLine size={12} aria-hidden="true" />
+                  ) : (
+                    <RiArrowDownSLine size={12} aria-hidden="true" />
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            {showRequirements && (
+              <>
+                <div className="otv-h3-reqs-table-wrap" data-platform={activeSpec.platform}>
+                  <table className="otv-h3-reqs-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">{requirementsCopy.columns.item}</th>
+                        <th scope="col">{requirementsCopy.columns.minimum}</th>
+                        <th scope="col">{requirementsCopy.columns.recommended}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeSpec.rows.map((row) => (
+                        <tr key={row.key}>
+                          <th scope="row">{row.label}</th>
+                          {row.recommended !== undefined ? (
+                            <>
+                              <td>{row.minimum}</td>
+                              <td>{row.recommended}</td>
+                            </>
+                          ) : (
+                            <td colSpan={2}>{row.minimum}</td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="otv-h3-reqs-cloud-note">
+                  <RiCloudLine size={13} aria-hidden="true" style={{ flexShrink: 0, marginTop: 'var(--od-space-2)' }} />
+                  <span>{requirementsCopy.cloudNote}</span>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
