@@ -42,7 +42,7 @@ import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
 import { LazyStyle } from '../common/LazyStyle';
 import homeToastCss from '@/components/home/homeToastStyles';
-import './home-motion.css';
+import homeMotionCss from '@/components/home/homeMotionStyles';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   const tier = plan?.trim();
@@ -161,6 +161,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   return (
     <div className="otv-home-shell" data-testid="home-shell">
       {homeToastCss && <LazyStyle id="otv-home-toast" css={homeToastCss} />}
+      {homeMotionCss && <LazyStyle id="otv-home-motion" css={homeMotionCss} />}
       {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-sidebar-scroll">
