@@ -19,11 +19,7 @@ export const OPENTV_R2_MEDIA_PREFIX = 'open-tv/templates/media/';
 export const MAX_TEMPLATE_BUNDLE_BYTES = 50 * 1024 * 1024;
 export const MAX_TEMPLATE_CREATION_PROMPT_CHARS = 8000;
 
-export const templateMediaErrors = {
-  corrupt: 'Template media is damaged or unsupported. Replace it and try again.',
-  large: 'Template media exceeds the 256 MB limit per file.',
-  download: 'Could not download or cache template media. Check the link, connection and disk space, then try again.',
-};
+export { templateMediaErrors } from './template-media-errors.ts';
 
 export const TEMPLATE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/;

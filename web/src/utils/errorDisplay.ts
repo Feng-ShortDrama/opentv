@@ -1,7 +1,12 @@
-import { templateMediaMessage } from '../i18n/template-media.ts';
 import type { Locale } from '../i18n/locale.ts';
 
 export type UserErrorLocale = Locale;
+
+type TemplateMediaMessage = (raw: string, locale: UserErrorLocale) => string | undefined;
+let templateMediaMessage: TemplateMediaMessage | undefined;
+export function registerTemplateMediaMessage(fn: TemplateMediaMessage) {
+  templateMediaMessage = fn;
+}
 
 export type UserErrorCode =
   | 'insufficient_balance'
@@ -422,7 +427,7 @@ export function formatUserError(
   if (/cannot\s+delete\s+built-in\s+workflow\s+template/i.test(raw)) {
     return isZh ? '内置模板不支持删除' : 'Built-in templates cannot be deleted.';
   }
-  const templateMessage = templateMediaMessage(raw, locale);
+  const templateMessage = templateMediaMessage?.(raw, locale);
   if (templateMessage) return templateMessage;
   if (/template\s+name\s+is\s+required/i.test(raw)) {
     return isZh ? '请输入模板名称' : 'Template name is required.';

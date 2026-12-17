@@ -5,7 +5,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createServer } from './fixtures/server.ts';
 import { VALID_MP4_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
-import { formatUserError } from '../web/src/utils/errorDisplay.ts';
+import { formatUserError, registerTemplateMediaMessage } from '../web/src/utils/errorDisplay.ts';
+import { templateMediaMessage } from '../web/src/i18n/template-media.ts';
 import type { AssetRef, CanvasNode } from '../shared/types.ts';
 
 const cdn = 'https://libtv-res.liblib.art';
@@ -112,8 +113,12 @@ test('OPEND-7525: failed downloads never poison the cache or expose signed URLs'
     const res = await stitch();
     const text = await res.text();
     assert.equal(res.status, 400);
-    const toast = formatUserError(JSON.parse(text).error, 'zh-CN', { context: 'toast' });
-    assert.match(toast, /模板.*(下载|损坏|过大)/);
+    registerTemplateMediaMessage(templateMediaMessage);
+    const rawError = JSON.parse(text).error;
+    assert.match(formatUserError(rawError, 'zh-CN', { context: 'toast' }), /模板.*(下载|损坏|过大)/);
+    assert.match(formatUserError(rawError, 'ja-JP', { context: 'toast' }), /テンプレートの素材/);
+    assert.match(formatUserError(rawError, 'ko-KR', { context: 'toast' }), /템플릿 미디어/);
+    assert.match(formatUserError(rawError, 'en-US', { context: 'toast' }), /template media/i);
     assert.doesNotMatch(text, /signature|private/);
     assert.deepEqual(await health(), {});
   }

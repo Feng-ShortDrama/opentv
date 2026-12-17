@@ -1,4 +1,4 @@
-import { templateMediaErrors } from '../../../shared/prism-templates.ts';
+import { templateMediaErrors } from '../../../shared/template-media-errors.ts';
 import type { Locale } from './locale.ts';
 
 const messages = {
