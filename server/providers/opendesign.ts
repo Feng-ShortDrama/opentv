@@ -3561,7 +3561,7 @@ export async function generateOpenDesignVideo(opts: {
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
         submittedTaskId,
-        Boolean(opts.recoverableOrder),
+        Boolean(opts.recoverableOrder && (activeAuth.userId || activeAuth.email)), // recoverOpenDesignVideo needs the account identity.
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {
