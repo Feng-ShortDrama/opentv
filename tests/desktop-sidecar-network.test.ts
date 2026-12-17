@@ -56,6 +56,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     process.on('message', msg => {
       if (msg === 'opentv:shutdown') process.exit(0);
       if (msg === 'opentv:rss') process.send({ type: 'opentv:rss', rss: 321 });
+      if (msg.type === 'diagnostics') process.send({ type: 'archive', id: msg.id, data: 'emlw' });
     });
   `);
   const extraCa = path.join(root, 'company roots.pem');
@@ -69,7 +70,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   let probes = 0;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (specifier.endsWith('/sidecar-network.ts') && ++probes <= 2) {
+      if (specifier.endsWith('/sidecar-network.ts') && ++probes <= 3) {
         return { shortCircuit: true, url: 'data:text/javascript,throw new Error("health module unavailable")' };
       }
       return next(specifier, context);
@@ -81,11 +82,13 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   const warning = t.mock.method(console, 'warn', () => {});
   assert.equal(await manager.healthy(), true, 'a missing module must not restart a connected child');
   assert.equal(await manager.readRss(), undefined, 'a missing probe skips the memory sample');
-  assert.equal(probes, 2);
-  assert.equal(warning.mock.callCount(), 2);
+  assert.equal(await manager.archive(), undefined, 'local diagnostics can proceed without the sidecar');
+  assert.equal(probes, 3);
+  assert.equal(warning.mock.callCount(), 3);
   warning.mock.restore();
   assert.equal(await manager.healthy(), true);
   assert.equal(await manager.readRss(), 321);
+  assert.equal((await manager.archive())?.toString(), 'zip');
   const env = await (await fetch(apiOrigin)).json();
   assert.deepEqual(env.flags, [], 'packaged launch expects the entry immediately after the executable');
   assert.equal(env.OPENTV_EXTRA_CA_CERTS, extraCa);

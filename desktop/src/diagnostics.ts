@@ -1,5 +1,4 @@
-import { randomInt, randomUUID } from 'node:crypto';
-import type { ChildProcess } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { lstatSync, readdirSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,30 +8,6 @@ export function incidentId() {
   const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
   const group = () => Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join('');
   return group() + '-' + group();
-}
-
-export function sidecarArchive(child: ChildProcess | null, client?: unknown): Promise<Buffer | undefined> {
-  if (!child?.connected) return Promise.resolve(undefined);
-  return new Promise(resolve => {
-    const id = randomUUID();
-    const timer = setTimeout(done, 3500);
-    function done(data?: Buffer) {
-      clearTimeout(timer);
-      child!.off('message', receive);
-      child!.off('exit', exited);
-      resolve(data);
-    }
-    function exited() { done(); }
-    function receive(value: unknown) {
-      const reply = value as { type?: string; id?: string; data?: string };
-      if (reply?.type !== 'archive' || reply.id !== id) return;
-      done(typeof reply.data === 'string' && reply.data.length < 3_000_000 ? Buffer.from(reply.data, 'base64') : undefined);
-    }
-    child.on('message', receive);
-    child.once('exit', exited);
-    try { child.send({ type: 'diagnostics', id, client }, error => { if (error) done(); }); }
-    catch { done(); }
-  });
 }
 
 export function dumps(dir: string, errors: string[] = [], depth = 2) {
