@@ -112,13 +112,11 @@ export function LocalAgentsSection() {
     );
   }, [activeAgent, activeAgentModelItems, modelQuery]);
 
-  const handleInspectActive = async () => {
-    if (!activeAgent) return;
-    const targetId = activeAgent.id;
+  const inspectSingle = async (targetId: string, silent = false) => {
     setInspectingId(targetId);
     try {
       const updated = await inspectLocalAgent(targetId);
-      if (updated) {
+      if (updated && !silent) {
         const state = getLocalAgentProbeState(updated);
         if (state === 'auth_required') {
           pushToast(
@@ -152,6 +150,11 @@ export function LocalAgentsSection() {
     } finally {
       setInspectingId((cur) => (cur === targetId ? null : cur));
     }
+  };
+
+  const handleInspectActive = async () => {
+    if (!activeAgent) return;
+    await inspectSingle(activeAgent.id, false);
   };
 
   const handleRefresh = async () => {
@@ -354,6 +357,9 @@ export function LocalAgentsSection() {
                   setSelectedId(agent.id);
                   setModelQuery('');
                   setAddingModel(false);
+                  if (agent.installed && agent.probeState === 'unchecked') {
+                    void inspectSingle(agent.id, true);
+                  }
                 }}
               >
                 <AgentAvatar agent={agent} size="sm" />
@@ -583,7 +589,7 @@ export function LocalAgentsSection() {
               <div className="otv-sc-card">
                 <div className="otv-sc-card-pad">
                   <div className="otv-sc-section-bar">
-                    <span className="otv-sc-card-title">{isZh ? '2 · 登录态与检测' : '2 · Sign in & check'}</span>
+                    <span className="otv-sc-card-title">{isZh ? '2 · 登录态' : '2 · Sign in'}</span>
                     <span
                       data-testid="local-agent-auth-pill"
                       className={
@@ -598,66 +604,56 @@ export function LocalAgentsSection() {
                     >
                       {activeProbeState === 'ready'
                         ? isZh
-                          ? '已就绪'
-                          : 'Ready'
-                        : activeProbeState === 'unchecked'
+                          ? '已登录'
+                          : 'Signed in'
+                        : activeProbeState === 'auth_required'
                           ? isZh
-                            ? '未检测'
-                            : 'Not checked'
-                          : activeProbeState === 'auth_required'
+                            ? '需要登录'
+                            : 'Sign-in required'
+                          : activeProbeState === 'failed'
                             ? isZh
-                              ? '需要登录'
-                              : 'Sign-in required'
-                            : activeProbeState === 'failed'
+                              ? '检测失败'
+                              : 'Check failed'
+                            : activeProbeState === 'unchecked'
                               ? isZh
-                                ? '检测失败'
-                                : 'Check failed'
+                                ? '未检测'
+                                : 'Not checked'
                               : isZh
-                                ? '未安装'
-                                : 'Not installed'}
+                                ? '由 Agent 自行管理登录'
+                                : 'Sign-in managed by Agent'}
                     </span>
                   </div>
                   <div className="otv-sc-row-desc">
                     {activeProbeState === 'failed' && activeAgent.discoveryError
                       ? activeAgent.discoveryError
-                      : activeProbeState === 'unchecked'
-                        ? isZh
-                          ? '为避免后台无故启动第三方 CLI，OpenDesign TV 仅在你主动检测或选用此 Agent 时检查登录态与模型列表。'
-                          : 'To avoid spawning unused CLIs in the background, OpenDesign TV only checks sign-in and models when you inspect or select this Agent.'
-                        : isZh
-                          ? '在 Agent 自己的终端或客户端完成登录。OpenDesign TV 不会复制或保存你的登录凭据。'
-                          : "Sign in inside the Agent's own terminal. OpenDesign TV never copies your login credentials."}
+                      : isZh
+                        ? '在 Agent 自己的终端或客户端完成登录。OpenDesign TV 不会复制或保存你的登录凭据。'
+                        : "Sign in inside the Agent's own terminal. OpenDesign TV never copies your login credentials."}
                   </div>
-                  <div className="otv-sc-row-actions">
-                    {activeAgent.loginHint && (
-                      <span className="otv-sc-kbd">
-                        <RiTerminalBoxLine size={12} style={{ marginRight: 'var(--od-space-6)' }} />
-                        {activeAgent.loginHint}
-                      </span>
-                    )}
-                    {activeAgent.installed && activeProbeState !== 'ready' && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        data-testid="local-agent-manual-check-btn"
-                        loading={inspecting}
-                        disabled={inspecting}
-                        icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
-                        onClick={() => void handleInspectActive()}
-                      >
-                        <span>
-                          {activeProbeState === 'unchecked'
-                            ? isZh
-                              ? '立即检测'
-                              : 'Check now'
-                            : isZh
-                              ? '手动重试'
-                              : 'Retry check'}
+                  {(activeAgent.loginHint || (activeAgent.installed && (activeProbeState === 'failed' || activeProbeState === 'auth_required'))) && (
+                    <div className="otv-sc-row-actions">
+                      {activeAgent.loginHint && (
+                        <span className="otv-sc-kbd">
+                          <RiTerminalBoxLine size={12} style={{ marginRight: 'var(--od-space-6)' }} />
+                          {activeAgent.loginHint}
                         </span>
-                      </Button>
-                    )}
-                  </div>
+                      )}
+                      {activeAgent.installed && (activeProbeState === 'failed' || activeProbeState === 'auth_required') && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          data-testid="local-agent-manual-check-btn"
+                          loading={inspecting}
+                          disabled={inspecting}
+                          icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
+                          onClick={() => void handleInspectActive()}
+                        >
+                          <span>{isZh ? '手动重试' : 'Retry check'}</span>
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

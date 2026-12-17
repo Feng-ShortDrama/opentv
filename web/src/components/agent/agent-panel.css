@@ -818,11 +818,6 @@
   background: var(--otv-surface-2);
 }
 
-.otv-picker-cap-pill[data-tone="ready"] {
-  color: var(--otv-success);
-  background: var(--otv-success-soft);
-}
-
 .otv-picker-cap-pill[data-tone="warning"] {
   color: var(--otv-warning);
   background: var(--otv-warning-soft);
@@ -862,14 +857,6 @@
   line-height: 1.45;
 }
 
-.otv-picker-cap-note[data-tone="info"] {
-  background: var(--otv-surface-2);
-}
-
-.otv-picker-cap-note[data-tone="info"] > svg {
-  color: var(--otv-text-2);
-}
-
 .otv-picker-cap-note[data-tone="danger"] {
   background: var(--otv-danger-soft);
 }
@@ -889,13 +876,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--od-space-4);
-}
-
-.otv-picker-cap-note-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--od-space-6);
-  flex-wrap: wrap;
 }
 
 .otv-picker-cap-switch {

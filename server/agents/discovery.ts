@@ -1,5 +1,6 @@
 import { searchDirs } from '../toolchain.ts';
 import { buildExternalAgentEnv } from './environment.ts';
+import { ensureMacOsIsolatedKeychain } from './macos-isolated-keychain.ts';
 import { agentInvocation, type AgentInvocation } from './invocation.ts';
 export { agentInvocation, type AgentInvocation } from './invocation.ts';
 import { spawnManaged as spawn } from '../child-processes.ts';
@@ -564,9 +565,11 @@ async function resolveCompanionBin(primaryBin: string, companionName: string): P
 // ==================== Probe Parsers & Protocol Probers ====================
 
 function spawnProbe(command: AgentInvocation, cwd?: string) {
+  const env = buildExternalAgentEnv(process.env, undefined, command.spawnOptions?.env);
+  ensureMacOsIsolatedKeychain(env.HOME);
   const child = spawn(command.bin, command.args, {
     ...command.spawnOptions,
-    env: buildExternalAgentEnv(process.env, undefined, command.spawnOptions?.env),
+    env,
     cwd,
     detached: process.platform !== 'win32',
     windowsHide: true,

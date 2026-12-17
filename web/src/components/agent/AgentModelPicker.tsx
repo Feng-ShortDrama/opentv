@@ -165,6 +165,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const autoInspectedRef = useRef<Set<string>>(new Set());
 
   const signedIn = Boolean(accountStatus?.signedIn);
 
@@ -424,14 +425,39 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     }
   };
 
-  const handleInspectSingle = async (targetId: string) => {
+  const handleInspectSingle = useCallback(async (targetId: string) => {
     setInspectingId(targetId);
     try {
       await inspectLocalAgent(targetId);
     } finally {
       setInspectingId((cur) => (cur === targetId ? null : cur));
     }
-  };
+  }, [inspectLocalAgent]);
+
+  const inspectIfUnchecked = useCallback(
+    (ag: LocalAgentInfo | undefined) => {
+      if (
+        !ag ||
+        ag.id === 'opentv-native' ||
+        !ag.installed ||
+        ag.probeState !== 'unchecked' ||
+        autoInspectedRef.current.has(ag.id)
+      ) {
+        return;
+      }
+      autoInspectedRef.current.add(ag.id);
+      void handleInspectSingle(ag.id);
+    },
+    [handleInspectSingle],
+  );
+
+  // If the picker opens directly on an already-active unchecked local CLI agent,
+  // inspect ONLY that single agent once (never on the built-in tab, never auto-retrying failures).
+  useEffect(() => {
+    if (!open || isFavoritesTab || !browsingAgent) return;
+    if (browsingAgent.id !== canonicalAgentId || browsingAgent.id === 'opentv-native') return;
+    inspectIfUnchecked(browsingAgent);
+  }, [open, isFavoritesTab, browsingAgent, canonicalAgentId, inspectIfUnchecked]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -625,6 +651,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                         onClick={() => {
                           setActiveTab(ag.id);
                           setSearch('');
+                          inspectIfUnchecked(ag);
                         }}
                       >
                         <span className="otv-picker-rail-avatar" data-engine={ag.id} aria-hidden="true">
@@ -817,24 +844,22 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           {browsingAgent.label}
                         </span>
                         <span className="otv-picker-agent-meta-pills">
-                          {isLocalCli && probeState !== 'not_installed' && (
+                          {isLocalCli && probeState !== 'not_installed' && probeState !== 'ready' && (
                             <span
                               className="otv-picker-cap-pill"
                               data-testid="picker-agent-probe-pill"
                               data-tone={
-                                probeState === 'ready'
-                                  ? 'ready'
-                                  : probeState === 'auth_required'
-                                    ? 'warning'
-                                    : probeState === 'failed'
-                                      ? 'danger'
-                                      : 'unchecked'
+                                probeState === 'auth_required'
+                                  ? 'warning'
+                                  : probeState === 'failed'
+                                    ? 'danger'
+                                    : 'unchecked'
                               }
                             >
-                              {probeState === 'ready'
+                              {isInspectingCurrent
                                 ? isZh
-                                  ? '已就绪'
-                                  : 'Ready'
+                                  ? '检测中…'
+                                  : 'Checking…'
                                 : probeState === 'unchecked'
                                   ? isZh
                                     ? '未检测'
@@ -847,6 +872,17 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                                       ? '检测失败'
                                       : 'Check failed'}
                             </span>
+                          )}
+                          {isLocalCli && isInspectingCurrent && (
+                            <Button
+                              variant="plain"
+                              type="button"
+                              className="otv-picker-cap-switch"
+                              data-testid="picker-agent-cancel-check"
+                              onClick={() => cancelInspectLocalAgent(browsingAgent.id)}
+                            >
+                              {isZh ? '取消' : 'Cancel'}
+                            </Button>
                           )}
                           {supportsTools && (
                             <span className="otv-picker-cap-pill">
@@ -901,57 +937,36 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
                           </div>
                         ) : (
                           <>
-                            {isLocalCli && (probeState === 'unchecked' || probeState === 'failed') && (
+                            {isLocalCli && probeState === 'failed' && (
                               <div
                                 className="otv-picker-cap-note"
-                                data-tone={probeState === 'failed' ? 'danger' : 'info'}
+                                data-tone="danger"
                                 data-testid="picker-agent-probe-banner"
                               >
                                 <RiInformationLine size={13} aria-hidden="true" />
                                 <div className="otv-picker-cap-note-body">
                                   <span>
-                                    {probeState === 'failed'
-                                      ? browsingAgent.discoveryError ||
-                                        (isZh
-                                          ? '上次检测失败，已停止自动重试。'
-                                          : 'Last check failed. Automatic retries are paused.')
-                                      : isZh
-                                        ? '已安装但尚未检测模型列表，点击检测仅探测当前 Agent。'
-                                        : 'Installed but not checked yet. Check runs only for this Agent.'}
+                                    {browsingAgent.discoveryError ||
+                                      (isZh
+                                        ? '上次检测失败，已停止自动重试。'
+                                        : 'Last check failed. Automatic retries are paused.')}
                                   </span>
-                                  <div className="otv-picker-cap-note-actions">
-                                    <Button
-                                      variant="plain"
-                                      type="button"
-                                      className="otv-picker-cap-switch"
-                                      data-testid="picker-agent-manual-check"
-                                      disabled={isInspectingCurrent}
-                                      onClick={() => void handleInspectSingle(browsingAgent.id)}
-                                    >
-                                      {isInspectingCurrent
-                                        ? isZh
-                                          ? '检测中…'
-                                          : 'Checking…'
-                                        : probeState === 'failed'
-                                          ? isZh
-                                            ? '手动重试'
-                                            : 'Retry check'
-                                          : isZh
-                                            ? '检测模型'
-                                            : 'Check models'}
-                                    </Button>
-                                    {isInspectingCurrent && (
-                                      <Button
-                                        variant="plain"
-                                        type="button"
-                                        className="otv-picker-cap-switch"
-                                        data-testid="picker-agent-cancel-check"
-                                        onClick={() => cancelInspectLocalAgent(browsingAgent.id)}
-                                      >
-                                        {isZh ? '取消' : 'Cancel'}
-                                      </Button>
-                                    )}
-                                  </div>
+                                  <Button
+                                    variant="plain"
+                                    type="button"
+                                    className="otv-picker-cap-switch"
+                                    data-testid="picker-agent-manual-check"
+                                    disabled={isInspectingCurrent}
+                                    onClick={() => void handleInspectSingle(browsingAgent.id)}
+                                  >
+                                    {isInspectingCurrent
+                                      ? isZh
+                                        ? '检测中…'
+                                        : 'Checking…'
+                                      : isZh
+                                        ? '手动重试'
+                                        : 'Retry check'}
+                                  </Button>
                                 </div>
                               </div>
                             )}

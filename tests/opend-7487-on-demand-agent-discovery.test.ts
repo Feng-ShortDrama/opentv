@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -13,6 +14,12 @@ import {
   saveCustomAgent,
   waitForAgentDiscoveryIdle,
 } from '../server/agents/discovery.ts';
+import {
+  ensureMacOsIsolatedKeychain,
+  MACOS_KEYCHAIN_DB_REL,
+  MACOS_KEYCHAIN_MARKER_REL,
+  MACOS_KEYCHAIN_PREFERENCES_REL,
+} from '../server/agents/macos-isolated-keychain.ts';
 import { createServer } from '../server/index.ts';
 import { getLocalAgentProbeState } from '../shared/agent-utils.ts';
 
@@ -461,23 +468,20 @@ process.exit(1);
       const page = await browser.newPage();
       await page.setViewport({ width: 1280, height: 860 });
 
-      // 1. Cold start Home page (uses built-in model by default) + browse AgentModelPicker tabs
+      // 1. Cold start Home page (uses built-in model by default) + open AgentModelPicker on built-in tab
       await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="home-agent-picker"]', { timeout: 15_000 });
       await page.click('[data-testid="home-agent-picker"]');
       await page.waitForSelector('[data-picker-agent="trae-cli"]', { timeout: 10_000 });
-      await page.click('[data-picker-agent="trae-cli"]');
-      await page.waitForSelector('[data-testid="picker-agent-probe-pill"][data-tone="unchecked"]', { timeout: 5_000 });
-      await page.click('[data-picker-agent="codex"]');
-      await page.waitForSelector('[data-testid="picker-agent-probe-pill"][data-tone="unchecked"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-picker-agent="codex"]', { timeout: 10_000 });
       await new Promise((r) => setTimeout(r, 250));
       assert.deepEqual(
         await readSpawnLog(spawnLog),
         [],
-        'Cold start and browsing AgentModelPicker tabs must spawn 0 third-party CLIs',
+        'Cold start and opening AgentModelPicker on built-in tab must spawn 0 third-party CLIs',
       );
 
-      // 2. Open Settings -> Local Agents and rescan installation list
+      // 2. Open Settings -> Local Agents and rescan installation list (0 CLI spawns)
       await page.goto(`${baseUrl}/settings/local`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="local-agent-item-codex"]', { timeout: 15_000 });
       await page.waitForSelector('[data-testid="local-agent-item-claude"]', { timeout: 15_000 });
@@ -502,18 +506,9 @@ process.exit(1);
         'Cold start + Settings Local Agents + Rescan must spawn 0 third-party CLIs',
       );
 
-      // Select Claude just to view its details — must NOT spawn claude or traecli
-      await page.click('[data-testid="local-agent-item-claude"]');
-      const claudePillState = await page.$eval(
-        '[data-testid="local-agent-status-pill"]',
-        (el) => el.getAttribute('data-probe-state'),
-      );
-      assert.equal(claudePillState, 'unchecked');
-      assert.deepEqual(await readSpawnLog(spawnLog), [], 'Viewing agent details must spawn 0 CLIs');
-
-      // 3. Select Codex and click single-agent Check again — inspects ONLY codex, never claude or traecli
+      // 3. Explicitly clicking Codex automatically inspects ONLY codex and surfaces live models & version,
+      //    while claude and traecli remain untouched with 0 spawns
       await page.click('[data-testid="local-agent-item-codex"]');
-      await page.click('[data-testid="local-agent-recheck-btn"]');
       await page.waitForFunction(
         () =>
           document.querySelector('[data-testid="local-agent-status-pill"]')?.getAttribute('data-probe-state') ===
@@ -522,16 +517,16 @@ process.exit(1);
       );
 
       const spawns = (await readSpawnLog(spawnLog)).map((l) => JSON.parse(l) as { bin: string; args: string[] });
-      assert.ok(spawns.some((s) => s.bin === 'codex'), 'Expected codex to be inspected on demand');
+      assert.ok(spawns.some((s) => s.bin === 'codex'), 'Expected codex to be inspected on demand when clicked');
       assert.equal(
         spawns.filter((s) => s.bin === 'traecli').length,
         0,
-        'Single-agent recheck on codex must NEVER spawn traecli',
+        'Clicking codex must NEVER spawn traecli',
       );
       assert.equal(
         spawns.filter((s) => s.bin === 'claude').length,
         0,
-        'Single-agent recheck on codex must NEVER spawn claude',
+        'Clicking codex must NEVER spawn claude',
       );
       const claudeStateAfter = await page.$eval(
         '[data-testid="local-agent-item-claude"]',
@@ -540,4 +535,76 @@ process.exit(1);
       assert.equal(claudeStateAfter, 'unchecked');
     },
   );
+
+  it('provisions isolated macOS empty keychain without ever touching the real host HOME', async (t) => {
+    const isolatedHome = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-keychain-'));
+    t.after(() => rm(isolatedHome, { recursive: true, force: true }));
+
+    // Guard: never touches the real host HOME
+    const realHome = os.userInfo().homedir;
+    const hostCalls: string[][] = [];
+    assert.equal(
+      ensureMacOsIsolatedKeychain(realHome, {
+        platform: 'darwin',
+        hostHome: realHome,
+        execSecurity: (args) => {
+          hostCalls.push([...args]);
+        },
+      }),
+      false,
+    );
+    assert.deepEqual(hostCalls, [], 'Real host HOME must never invoke security');
+
+    // Cross-platform unit check with mocked security runner
+    const mockCalls: string[][] = [];
+    const mockHome = path.join(isolatedHome, 'mock');
+    await mkdir(mockHome, { recursive: true });
+    assert.equal(
+      ensureMacOsIsolatedKeychain(mockHome, {
+        platform: 'darwin',
+        hostHome: realHome,
+        execSecurity: (args) => {
+          mockCalls.push([...args]);
+          if (args[0] === 'create-keychain') {
+            mkdir(path.dirname(args[3]), { recursive: true }).catch(() => undefined);
+          }
+        },
+      }),
+      true,
+    );
+    assert.deepEqual(
+      mockCalls.map((c) => c[0]),
+      ['create-keychain', 'set-keychain-settings', 'default-keychain', 'list-keychains'],
+    );
+    assert.ok(existsSync(path.join(mockHome, MACOS_KEYCHAIN_MARKER_REL)));
+
+    // Real macOS verification: isolated HOME accepts generic-password write with zero -25307 prompt
+    if (process.platform === 'darwin') {
+      const darwinHome = path.join(isolatedHome, 'real-darwin');
+      await mkdir(darwinHome, { recursive: true });
+      const hostDefaultBefore = execFileSync('/usr/bin/security', ['default-keychain', '-d', 'user'], {
+        encoding: 'utf8',
+      }).trim();
+      assert.equal(ensureMacOsIsolatedKeychain(darwinHome), true);
+      assert.ok(existsSync(path.join(darwinHome, MACOS_KEYCHAIN_DB_REL)));
+      assert.ok(existsSync(path.join(darwinHome, MACOS_KEYCHAIN_PREFERENCES_REL)));
+      const isolatedDefault = execFileSync('/usr/bin/security', ['default-keychain', '-d', 'user'], {
+        env: { ...process.env, HOME: darwinHome },
+        encoding: 'utf8',
+      }).trim();
+      assert.ok(isolatedDefault.includes('od-session.keychain-db'), isolatedDefault);
+      execFileSync(
+        '/usr/bin/security',
+        ['add-generic-password', '-U', '-a', 'trae', '-s', 'test-key-opend-7487', '-w', 'ok'],
+        {
+          env: { ...process.env, HOME: darwinHome },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      const hostDefaultAfter = execFileSync('/usr/bin/security', ['default-keychain', '-d', 'user'], {
+        encoding: 'utf8',
+      }).trim();
+      assert.equal(hostDefaultAfter, hostDefaultBefore, 'Host login keychain must remain completely untouched');
+    }
+  });
 });
