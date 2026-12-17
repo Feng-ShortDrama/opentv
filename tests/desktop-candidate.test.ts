@@ -250,6 +250,32 @@ test('signed Windows smoke uses the same synchronous uninstall as the lifecycle 
   assert.doesNotMatch(smoke.run, /Start-Process/);
 });
 
+test('the pinned ssign archive is cached only before Certum credentials enter the job', () => {
+  const steps = pkg.steps;
+  const index = (name: string) => steps.findIndex((step: { name?: string }) => step.name === name);
+  const restore = steps[index('Restore pinned ssign archive')];
+  const setup = steps[index('Prepare pinned ssign and Windows SDK SignTool')];
+  const save = steps[index('Save pinned ssign archive')];
+  const sign = index('Sign Windows app, uninstaller and NSIS installer');
+  assert.ok(index('Restore pinned ssign archive') < index('Prepare pinned ssign and Windows SDK SignTool'));
+  assert.ok(index('Prepare pinned ssign and Windows SDK SignTool') < index('Save pinned ssign archive'));
+  assert.ok(index('Save pinned ssign archive') < sign);
+  assert.match(restore.uses, /^actions\/cache\/restore@[0-9a-f]{40}$/);
+  assert.match(save.uses, /^actions\/cache\/save@[0-9a-f]{40}$/);
+  assert.equal(restore.with.key, "ssign-windows-${{ hashFiles('scripts/windows-signing/signing.json') }}");
+  assert.equal(save.with.key, '${{ steps.ssign_cache.outputs.cache-primary-key }}');
+  assert.equal(restore.with.path, setup.env.SSIGN_ARCHIVE);
+  assert.equal(save.with.path, setup.env.SSIGN_ARCHIVE);
+  assert.equal(setup.env.SSIGN_MIRROR_URL, '${{ vars.SSIGN_MIRROR_URL }}');
+  assert.match(save.if, /steps\.tools\.outputs\.cache == 'true'/);
+  for (const step of [restore, setup, save]) {
+    assert.match(step.if, /^matrix\.certum/);
+    assert.doesNotMatch(JSON.stringify(step), /secrets\./);
+  }
+  for (const step of steps.slice(0, sign)) assert.doesNotMatch(JSON.stringify(step), /secrets\.CERTUM/);
+  assert.match(JSON.stringify(steps[sign].env), /secrets\.CERTUM_OTP/);
+});
+
 test('upgrade requires successful signing checks for the selected architectures before download', () => {
   const check = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
   const select = check.jobs.verify.steps.find((step: { run?: string }) => step.run?.includes('candidateCommit')).run;
@@ -266,6 +292,22 @@ test('upgrade requires successful signing checks for the selected architectures 
   assert.throws(() => verify(job('x64', windows, 'skipped'), job('arm64', mac)), /Expected signed/);
   assert.throws(() => verify(job('x64', windows), job('x64', mac)), /Expected signed/);
   assert.throws(() => verify(job('x64', windows), job('arm64', mac, 'failure')), /Expected signed/);
+  const intel = job('x64', mac);
+  intel.name = 'package (macos-15-intel, x64)';
+  verify(job('x64', windows), job('arm64', mac), intel);
+  intel.steps[0].conclusion = 'skipped';
+  assert.throws(() => verify(job('x64', windows), job('arm64', mac), intel), /Expected signed/);
+});
+
+test('Intel install checks select their own Mac candidate and produce unique reports', () => {
+  const { jobs: { verify } } = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  const intel = verify.strategy.matrix.include.find((entry: { os: string }) => entry.os === 'macos-15-intel');
+  assert.equal(intel.artifact, 'desktop-' + intel.os + '-x64');
+  const select = verify.steps.find((step: { run?: string }) => step.run?.includes('candidateCommit'));
+  assert.equal(select.env.INSTALL_OS, '${{ matrix.os }}');
+  assert.match(select.run, /if \[\[ "\$INSTALL_OS" == macos-15-intel \]\] &&/);
+  assert.doesNotMatch(select.run, /"\$PATTERN" ==/);
+  assert.match(verify.steps.at(-1).with.name, /matrix\.os/);
 });
 
 test('desktop previews supply the reusable candidate contract and resolve a valid update channel', () => {

@@ -217,7 +217,7 @@ test('verification covers promotion and rollback before notes or delivery and ru
     const index = steps.findIndex((step: { run?: string }) => step.run?.endsWith('sync.ts ' + action));
     assert.ok(index > verify);
     assert.match(steps[index].if, /steps.verify.outcome == 'success'/);
-    if (action === 'notify') assert.match(steps[index].if, /inputs.rollback_to != ''.*steps.upload.outputs.full == 'true'/);
+    if (action === 'notify') assert.match(steps[index].if, /inputs.rollback_to != ''.*steps.upload.outputs.pointers_updated == 'true'/);
     else assert.match(steps[index].if, /env.POINTERS_ONLY != 'true'/);
   }
 });

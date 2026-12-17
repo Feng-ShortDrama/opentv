@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BRAND } from '../../shared/brand.ts';
 
@@ -17,6 +17,17 @@ export async function until(check, timeout = 90_000) {
       await sleep(500);
     }
   }
+}
+
+// Use build inputs, before the fixture deliberately flips the runtime API environment.
+export function profilePaths(home, apiEnv, updateChannel) {
+  const root = join(home, '.opentv');
+  const isolated = apiEnv === 'test' || updateChannel === 'test';
+  const runtimeHome = isolated ? join(root, 'desktop-candidate', apiEnv === 'test' ? 'test' : 'prod') : root;
+  return {
+    config: join(isolated ? runtimeHome : home, 'config.json'),
+    runtime: join(runtimeHome, 'runtime.json'),
+  };
 }
 
 export function readRuntime(file, origin) {
@@ -75,8 +86,21 @@ export async function detach(mount, run = execFileSync, pause = sleep) {
   return run('hdiutil', ['detach', '-force', mount], { timeout: 15_000 });
 }
 
+// Both installed versions pin userData and sessionData under Electron's appData.
+// Reject even an empty directory or dangling link before touching an installation.
+function checkProfile(appData) {
+  assert.ok(!lstatSync(join(appData, 'OpenTV'), { throwIfNoEntry: false }), 'Existing OpenTV user data');
+}
+
+export function checkWindowsUser(run = execFileSync) {
+  const roaming = run('pwsh', ['-NoProfile', '-Command', "[Environment]::GetFolderPath('ApplicationData')"],
+    { encoding: 'utf8', timeout: 10_000 }).trimEnd();
+  assert.ok(isAbsolute(roaming), 'Could not resolve Windows ApplicationData');
+  checkProfile(roaming);
+}
+
 export function checkMacUser(home, run = spawnSync) {
-  assert.ok(!existsSync(join(home, 'Library/Application Support/OpenTV')), 'Existing OpenTV user data');
+  checkProfile(join(home, 'Library/Application Support'));
   const result = run('pgrep', ['-x', 'OpenTV']);
   if (result.error) throw result.error;
   assert.equal(result.status, 1, 'Expected no running OpenTV process');

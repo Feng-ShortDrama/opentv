@@ -1,4 +1,5 @@
 import { AUTH_STAGES, type AuthStage, type LoginError } from '../../shared/account-login.ts';
+import { createLinkCatalog } from './link.ts';
 
 // Vela 0.1.14 emits these frames alongside human-readable output. Never retain
 // the original line, user code, or any unknown field in the result.
@@ -53,4 +54,47 @@ export class VelaLoginProgress {
     if (code === 124) return 'timeout';
     return this.browserFailed ? 'browser_open_error' : 'runtime';
   }
+}
+
+export interface PendingLoginState {
+  id: string;
+  cleanup: Promise<void>;
+  progress: VelaLoginProgress;
+  authUrl?: string;
+  error?: LoginError;
+  stop: (reason: LoginError) => void;
+}
+
+export function loginFields(login: PendingLoginState) {
+  return {
+    loginPending: true, loginId: login.id,
+    ...(login.authUrl ? { authUrl: login.authUrl } : {}),
+    ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
+  };
+}
+
+// What sign in again after a 401 must replace, captured when it starts. Only a
+// verified replacement or an explicit sign-out ends it; reads stay blocked until then.
+export interface Reauthorization { tokenHash: string; runtimeHash?: string; controlRejected: boolean; runtimeVerified?: string }
+
+export function reauthSatisfied(
+  reauth: Reauthorization, tokenHash: string | undefined, runtimeHash: string | undefined, verified: boolean,
+): boolean {
+  // Without a runtime key, the rejected credential can only be the control key.
+  const control = reauth.controlRejected || !reauth.runtimeHash;
+  return verified && Boolean(tokenHash) && (!control || tokenHash !== reauth.tokenHash) &&
+    (!reauth.runtimeHash || (Boolean(runtimeHash) && (runtimeHash !== reauth.runtimeHash || runtimeHash === reauth.runtimeVerified)));
+}
+
+// A successful login may keep the runtime key. Only the read-only Link catalog,
+// which never bills, may vouch for that unchanged key.
+export async function verifyKeptRuntime(
+  reauth: Reauthorization, profile: { runtimeKey?: string; linkBaseUrl?: string; linkUrl?: string },
+  runtimeHash: string | undefined, linkUrl: string,
+): Promise<void> {
+  if (!profile.runtimeKey || !runtimeHash || runtimeHash !== reauth.runtimeHash) return;
+  const base = profile.linkBaseUrl?.trim() || profile.linkUrl?.trim() || linkUrl;
+  // Any failure, including a network error, leaves the key unverified.
+  const failure = await createLinkCatalog()(base, profile.runtimeKey, { refresh: true }).then(() => undefined, (error: unknown) => error ?? 'failed');
+  if (failure === undefined) reauth.runtimeVerified = runtimeHash;
 }

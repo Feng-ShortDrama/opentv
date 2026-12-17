@@ -131,6 +131,7 @@ const translations = {
       `仅停止本地等待，${dispatched} 个已提交镜头仍可能扣费，可在任务队列查询。`,
     regenerate: '已有订单会先查询并取回原视频。另下新单可能重复扣费。继续吗？',
     processing: '平台仍在处理，请稍后再查',
+    reconciling: '提交结果待确认，请勿重复下单。可稍后继续查询并取回。',
     failed: '平台任务未成功',
     recovered: '已取回原视频',
     recoveryError: '取回失败',
@@ -156,6 +157,7 @@ const translations = {
       `Stopped locally. ${dispatched} submitted shot(s) may still incur charges. Check Jobs for updates.`,
     regenerate: 'Existing orders will be checked for the original video. A new order may incur another charge. Continue?',
     processing: 'Still processing. Check again later.',
+    reconciling: 'Submission result pending confirmation. Do not place another order. Check and recover later.',
     failed: 'The platform task did not succeed.',
     recovered: 'Original video recovered.',
     recoveryError: 'Recovery failed',
@@ -163,3 +165,8 @@ const translations = {
 };
 
 export const videoOrders = { ...translations, 'ja-JP': translations['en-US'], 'ko-KR': translations['en-US'] };
+
+// `needs_reconciliation`: the platform has not confirmed the submission result yet.
+export function pendingOrderNotice(copy: typeof translations['en-US'], waitTimedOut?: boolean | 'needs_reconciliation') {
+  return waitTimedOut === 'needs_reconciliation' ? copy.reconciling : waitTimedOut ? copy.timedOut : copy.pending;
+}

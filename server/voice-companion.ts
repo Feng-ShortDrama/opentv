@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { runCommand as execFileAsync } from './child-processes.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import type { ProviderService } from './providers/store.ts';
+import type { ChatMessage } from './providers/atlascloud.ts';
 import {
   createFreefallCommandStream,
   DEFAULT_VISION_MODEL_SPEC,
@@ -998,26 +999,127 @@ function parsePlannerJson(
   };
 }
 
-// Brain 2: High-precision cloud planner (deepseek-v4.1-flash) for complex/free-form commands.
+// Resolve a configured OpenDesign Cloud Account or enabled BYOK provider for text turn planning.
+async function resolvePlannerProviderTarget(
+  providers?: ProviderService,
+  modelSpec?: string,
+): Promise<{ providerId: string; model?: string } | null> {
+  if (!providers) return null;
+  try {
+    const [providerList, accountStatus] = await Promise.all([
+      providers.listProviders(),
+      providers.getAccountStatus().catch(() => ({ signedIn: false })),
+    ]);
+    const signedIn = Boolean(accountStatus?.signedIn);
+    const isUsable = (p: (typeof providerList)[number] | undefined): boolean => {
+      if (!p || !p.enabled) return false;
+      if (p.kind === 'opendesign-account') return signedIn;
+      return Boolean(p.hasApiKey) && (p.kind === 'openai-compatible' || p.kind === 'atlascloud');
+    };
+
+    const trimmedSpec = modelSpec?.trim() || '';
+    if (trimmedSpec.startsWith('provider:')) {
+      const rest = trimmedSpec.slice('provider:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        const providerId = rest.slice(0, sep).trim();
+        const model = rest.slice(sep + 1).trim();
+        const match = providerList.find((p) => p.id === providerId);
+        if (isUsable(match)) {
+          return { providerId, model: model || match?.defaultTextModel };
+        }
+      }
+    }
+
+    const odProvider = providerList.find((p) => p.kind === 'opendesign-account' && isUsable(p));
+    if (odProvider) {
+      const catalog = await providers.listModels({ modality: 'text', providerId: odProvider.id }).catch(() => []);
+      const odModels = catalog.filter((m) => m.providerId === odProvider.id);
+      const preferred =
+        odModels.find((m) => m.id === `opendesign:${AMR_MODEL}` || m.id === AMR_MODEL) ||
+        odModels.find((m) => m.id === `opendesign:${AMR_VISION_MODEL}` || m.id === AMR_VISION_MODEL) ||
+        odModels[0];
+      return {
+        providerId: odProvider.id,
+        model: preferred?.id || odProvider.defaultTextModel || `opendesign:${AMR_MODEL}`,
+      };
+    }
+
+    const byok = providerList.find((p) => p.kind !== 'opendesign-account' && isUsable(p));
+    if (byok) {
+      const catalog = await providers.listModels({ modality: 'text', providerId: byok.id }).catch(() => []);
+      const firstModel = catalog.find((m) => m.providerId === byok.id);
+      return {
+        providerId: byok.id,
+        model: byok.defaultTextModel || firstModel?.id,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function completePlannerJson(options: {
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  maxTokens: number;
+  timeoutMs: number;
+  providers?: ProviderService;
+  modelSpec?: string;
+}): Promise<string | null> {
+  const amr = resolveVoiceAmrConfig();
+  if (amr) {
+    const response = await fetch(amr.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${amr.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: AMR_MODEL,
+        messages: options.messages,
+        temperature: 0.1,
+        max_tokens: options.maxTokens,
+        reasoning_effort: 'none',
+        response_format: { type: 'json_object' },
+      }),
+      signal: AbortSignal.timeout(options.timeoutMs),
+    });
+    if (!response.ok) {
+      throw new Error(`AMR HTTP ${response.status}`);
+    }
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    return data.choices?.[0]?.message?.content?.trim() || '{}';
+  }
+
+  const target = await resolvePlannerProviderTarget(options.providers, options.modelSpec);
+  if (!target || !options.providers) return null;
+
+  const result = await options.providers.generateText({
+    providerId: target.providerId,
+    model: target.model,
+    requireExactProvider: true,
+    messages: options.messages as ChatMessage[],
+    temperature: 0.1,
+    maxTokens: options.maxTokens,
+    responseFormat: { type: 'json_object' },
+    signal: AbortSignal.timeout(options.timeoutMs),
+  });
+  return result.content?.trim() || '{}';
+}
+
+// Brain 2: High-precision cloud planner (explicit AMR override or ProviderService account/BYOK).
 async function planTurnWithCloudRouter(input: {
   transcript: string;
   context: TurnContext;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  providers?: ProviderService;
+  modelSpec?: string;
 }): Promise<Omit<TurnPlanResponse, 'latencyMs'>> {
-  const amr = resolveVoiceAmrConfig();
-  if (!amr) {
-    return {
-      turnComplete: true,
-      waiting: false,
-      consumed: input.transcript,
-      reply: '未配置云端规划服务，已按纯文本记录。',
-      actions: [],
-      source: 'fallback',
-    };
-  }
-
   const slimContext = compactContextForPlanner(input.context);
-  const messages = [
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
     { role: 'system', content: HIGH_PRECISION_ROUTER_SYSTEM_PROMPT },
     ...input.history.slice(-3).map((m) => ({ role: m.role, content: m.text })),
     {
@@ -1029,30 +1131,23 @@ async function planTurnWithCloudRouter(input: {
     },
   ];
 
-  const response = await fetch(amr.endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${amr.apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: AMR_MODEL,
-      messages,
-      temperature: 0.1,
-      max_tokens: 450,
-      reasoning_effort: 'none',
-      response_format: { type: 'json_object' },
-    }),
-    signal: AbortSignal.timeout(12_000),
+  const raw = await completePlannerJson({
+    messages,
+    maxTokens: 450,
+    timeoutMs: 12_000,
+    providers: input.providers,
+    modelSpec: input.modelSpec,
   });
-
-  if (!response.ok) {
-    throw new Error(`AMR HTTP ${response.status}`);
+  if (raw === null) {
+    return {
+      turnComplete: true,
+      waiting: false,
+      consumed: input.transcript,
+      reply: '未配置云端规划服务，请先登录 OpenDesign 账号或在「设置 → 模型供应商」添加 API Key。',
+      actions: [],
+      source: 'fallback',
+    };
   }
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const raw = data.choices?.[0]?.message?.content?.trim() || '{}';
   return {
     ...parsePlannerJson(raw, input.transcript, true),
     source: 'llm',
@@ -1350,6 +1445,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       localOnly?: boolean;
       speculative?: boolean;
       incremental?: boolean;
+      modelSpec?: string;
       context?: Record<string, unknown>;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     };
@@ -1412,7 +1508,13 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
           source: 'local-mlx',
         };
       }
-      const planned = await planTurnWithCloudRouter({ transcript: clause, context, history });
+      const planned = await planTurnWithCloudRouter({
+        transcript: clause,
+        context,
+        history,
+        providers,
+        modelSpec: typeof body.modelSpec === 'string' ? body.modelSpec : undefined,
+      });
       return {
         ...planned,
         turnComplete: true,
@@ -1751,45 +1853,31 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
 
     // General LLM recovery decision for unexpected runtime errors.
-    const amr = resolveVoiceAmrConfig();
-    if (!amr) {
-      return c.json({
-        canAutoHeal: false,
-        reply: `监测到报错：${errorMessage.slice(0, 50)}`,
-        actions: [],
-        latencyMs: Math.round(performance.now() - t0),
-      });
-    }
-
     try {
-      const response = await fetch(amr.endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${amr.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: AMR_MODEL,
-          messages: [
-            {
-              role: 'system',
-              content:
-                '你是 OpenDesign TV 语音副导演的错误自愈模块。刚执行用户指令后界面报错了。请输出严格 JSON：{"canAutoHeal":true|false,"reply":"<=22字中文说明报错原因与补救措施","actions":[]}。若适合转交 Agent 解决，返回 [{"type":"agent.send","prompt":"...","label":"自愈：转交 Agent"}]；若无法自动修复，actions=[] 并简明告知用户下一步。',
-            },
-            {
-              role: 'user',
-              content: JSON.stringify({ goal, errorMessage, uiContext: body.context || {} }),
-            },
-          ],
-          temperature: 0.1,
-          max_tokens: 350,
-          reasoning_effort: 'none',
-          response_format: { type: 'json_object' },
-        }),
-        signal: AbortSignal.timeout(8_000),
+      const raw = await completePlannerJson({
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是 OpenDesign TV 语音副导演的错误自愈模块。刚执行用户指令后界面报错了。请输出严格 JSON：{"canAutoHeal":true|false,"reply":"<=22字中文说明报错原因与补救措施","actions":[]}。若适合转交 Agent 解决，返回 [{"type":"agent.send","prompt":"...","label":"自愈：转交 Agent"}]；若无法自动修复，actions=[] 并简明告知用户下一步。',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({ goal, errorMessage, uiContext: body.context || {} }),
+          },
+        ],
+        maxTokens: 350,
+        timeoutMs: 8_000,
+        providers,
       });
-      const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      const raw = data.choices?.[0]?.message?.content?.trim() || '{}';
+      if (raw === null) {
+        return c.json({
+          canAutoHeal: false,
+          reply: `监测到报错：${errorMessage.slice(0, 50)}`,
+          actions: [],
+          latencyMs: Math.round(performance.now() - t0),
+        });
+      }
       const parsed = JSON.parse(raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim()) as {
         canAutoHeal?: boolean;
         reply?: string;

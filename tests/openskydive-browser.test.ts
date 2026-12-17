@@ -131,8 +131,6 @@ test('double Escape still stops the Agent after the first press cancels a mic-of
   await page.waitForSelector('.otv-sk-toggle');
   await page.click('.otv-sk-toggle');
   await page.waitForSelector('.otv-sk-sensor.is-screen');
-  await page.click('.otv-sk-pill-main');
-  await page.waitForSelector('.otv-vc-input');
 
   // Let React commit the idle state between presses without depending on CI scheduling.
   const escapeAt = (ms: number) => page.evaluate(ms => {
@@ -143,6 +141,10 @@ test('double Escape still stops the Agent after the first press cancels a mic-of
     return window.stops;
   }, ms);
   const cancelDrive = async (ms: number) => {
+    if (!(await page.$('.otv-vc-input'))) {
+      await page.click('.otv-sk-pill-main');
+      await page.waitForSelector('.otv-vc-input');
+    }
     await page.type('.otv-vc-input', 'test');
     await page.keyboard.press('Enter');
     await page.waitForSelector('.otv-ff-action-pill.is-warn');

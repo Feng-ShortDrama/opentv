@@ -182,7 +182,8 @@
     box-shadow var(--od-duration-fast) var(--od-ease-out);
 }
 
-.adp-inline::placeholder {
+.adp-inline::placeholder,
+.adp-story-title::placeholder {
   color: var(--od-placeholder);
 }
 
@@ -365,10 +366,6 @@
   min-width: 0;
 }
 
-.adp-story-title::placeholder {
-  color: var(--od-placeholder);
-}
-
 .adp-story-title-field {
   cursor: text;
 }
@@ -386,9 +383,11 @@
 }
 
 .adp-composer-card .adp-story-text {
-  min-height: 112px;
-  max-height: 320px;
-  resize: vertical;
+  field-sizing: fixed;
+  height: 112px;
+  max-height: none;
+  resize: none;
+  overflow-y: auto;
 }
 
 .adp-composer-empty {
