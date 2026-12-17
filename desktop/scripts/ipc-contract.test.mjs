@@ -1,11 +1,41 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { z } from 'zod';
 
 // Run the real preload and main in the same Electron fixture as the update tests.
 // Keep the expected wire vocabulary independent of both implementations.
 export function registerIpcContracts(desktopFixture) {
+  test('media save opens the destination before downloading and preserves existing files on failure', async t => {
+    const { home, bridge, electron } = await desktopFixture(t, process.platform, false);
+    electron.app.setPath('downloads', home);
+    const folder = join(home, 'Save As');
+    const filePath = join(folder, 'cut.mp4');
+    electron.dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    const save = () => bridge.saveMedia('/api/projects/id/assets/file?path=cut.mp4', 'Cut');
+    let statusCode = 503;
+    const get = t.mock.method(http, 'get', (_url, _options, respond) => {
+      respond(Object.assign(Readable.from(['new cut']), { statusCode, headers: { 'content-type': 'video/mp4' } }));
+      return { setTimeout() {}, on() {} };
+    });
+    assert.equal(await save(), false);
+    assert.equal(get.mock.callCount(), 0);
+    await mkdir(folder);
+    await writeFile(filePath, 'old cut');
+    assert.equal(await save(), false);
+    assert.equal(get.mock.callCount(), 1);
+    assert.equal(await readFile(filePath, 'utf8'), 'old cut');
+    assert.deepEqual(await readdir(folder), ['cut.mp4']);
+    statusCode = 200;
+    assert.equal(await save(), 'cut.mp4');
+    assert.equal(await readFile(filePath, 'utf8'), 'new cut');
+    assert.deepEqual(await readdir(folder), ['cut.mp4']);
+  });
+
   test('Windows media save still offers a filename when Downloads is unavailable', async t => {
     const { app, bridge, electron } = await desktopFixture(t, 'win32', false);
     const downloads = 'D:\\User Files\\Downloads';
