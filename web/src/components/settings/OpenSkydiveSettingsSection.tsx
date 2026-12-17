@@ -1,4 +1,5 @@
 import { BRAND } from '@shared/brand';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -141,18 +142,14 @@ export function OpenSkydiveSettingsSection() {
 
   // Poll native TCC permissions every 1.5s while this settings page is open so toggles update immediately.
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refreshPermissions();
-    }, 1500);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => void refreshPermissions(), 1500, null);
   }, [refreshPermissions]);
 
   // Poll while downloading or starting local VLM so speed/progress stays live.
   useEffect(() => {
     const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting || m.verifying) || vlmStarting;
     if (!active) return;
-    const timer = window.setInterval(() => void fetchStatus(), 1500);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => void fetchStatus(), 1500, null);
   }, [localModels, vlmStarting, fetchStatus]);
 
   const activeSpec = prefs.visionModelSpec || defaultVisionSpec;

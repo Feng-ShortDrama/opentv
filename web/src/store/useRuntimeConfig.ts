@@ -1,3 +1,4 @@
+import { visibleInterval } from '@/utils/visibleInterval';
 import { useEffect } from 'react';
 import type { RuntimeConfig } from '@shared/runtime-config';
 import { apiFetch } from '../api/transport';
@@ -31,15 +32,12 @@ export function useRuntimeConfig(hosted: boolean) {
       }
     }
     const wake = () => void read(true);
-    wake();
-    const timer = window.setInterval(() => void read(), 30_000);
+    const stop = visibleInterval(() => void read(), 30_000, wake);
     window.addEventListener('focus', wake);
-    document.addEventListener('visibilitychange', wake);
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener('focus', wake);
-      document.removeEventListener('visibilitychange', wake);
     };
   }, [hosted]);
 }
