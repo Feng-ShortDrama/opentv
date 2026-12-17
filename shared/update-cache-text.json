@@ -1,0 +1,22 @@
+{
+  "zh-CN": {
+    "updates": "更新缓存",
+    "clearUpdates": "清除更新缓存",
+    "updateFailure": "未能清除更新缓存。请等待更新结束或安装已下载的更新后重试。"
+  },
+  "en-US": {
+    "updates": "Update cache",
+    "clearUpdates": "Clear update cache",
+    "updateFailure": "Could not clear the update cache. Wait for the check to finish or install any pending update and try again."
+  },
+  "ja-JP": {
+    "updates": "更新キャッシュ",
+    "clearUpdates": "更新キャッシュを消去",
+    "updateFailure": "更新キャッシュを消去できません。更新の確認が終わるか、ダウンロード済みの更新をインストールしてから再試行してください。"
+  },
+  "ko-KR": {
+    "updates": "업데이트 캐시",
+    "clearUpdates": "업데이트 캐시 지우기",
+    "updateFailure": "업데이트 캐시를 지울 수 없습니다. 확인이 끝나거나 다운로드한 업데이트를 설치한 후 다시 시도하세요."
+  }
+}

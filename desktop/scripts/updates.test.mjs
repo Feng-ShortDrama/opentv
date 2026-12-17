@@ -3,6 +3,7 @@ import { registerIpcContracts } from './ipc-contract.test.mjs';
 import './recovery.test.mjs';
 import './sidecar-brand.test.mjs';
 import './permissionGuide.test.mjs';
+import { testUpdateCache } from './update-cache.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -77,10 +78,8 @@ async function nsisFixture(t, signatureError = null) {
   const url = `1.2.3/${BRAND.internal.updateFeedCompatArtifactPrefix}-1.2.3-win-x64-setup.exe`;
   const sha512 = createHash('sha512').update(contents).digest('base64');
   let feed = { version: '1.2.3', files: [{ url, sha512 }] };
-  let quit;
-  let restart;
-  const checks = [];
-  const calls = [];
+  let quit, restart;
+  const checks = [], calls = [];
   const updater = new NsisUpdater(null, {
     isPackaged: true, version: '1.2.2', appUpdateConfigPath, userDataPath: dir, baseCachePath: dir,
     whenReady: async () => {}, onQuit: fn => { quit = fn; },
@@ -121,6 +120,7 @@ async function nsisFixture(t, signatureError = null) {
     click() { restart(); },
   };
 }
+testUpdateCache(nsisFixture);
 
 test('NSIS checks the stable artifact and its SHA-512 before arming silent install on quit', async t => {
   const fixture = await nsisFixture(t);

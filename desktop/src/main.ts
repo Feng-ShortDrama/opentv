@@ -1,7 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
 import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup } from '../../shared/storage.ts';
-import { createInventory } from './storage.ts';
+import { createInventory, updateCacheRoot } from './storage.ts';
 import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
@@ -90,10 +90,6 @@ function resolveAppRoot(): string {
   return path.resolve(srcDir, '..', '..');
 }
 
-function resolveProjectsDir(): string {
-  return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
-}
-
 // SSE and video ranges can occupy all six HTTP/1.1 slots on the app origin.
 app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1,localhost');
 const initialArgs = process.argv.slice(1);
@@ -107,11 +103,14 @@ if (!singleLock || toastLaunch) {
 }
 
 const appRoot = resolveAppRoot();
-const projectsDir = resolveProjectsDir();
+const env = process.env;
+const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
+const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
 const inventory = createInventory({
+  updates: updateCache ? { root: updateCache, reserve: () => updates.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
   projects: path.resolve(appRoot, projectsDir),
-  cache: path.resolve(appRoot, process.env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
+  cache: path.resolve(appRoot, env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
     API_ENV === 'test' ? 'test' : '.'),
   runtime: resolveRuntimeStatePath(),
 });

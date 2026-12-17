@@ -7,8 +7,21 @@ import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs
 import { API_ENV } from '../../shared/api-environment.ts';
 import { storageGroups, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
 import { archivedLogFiles, sidecarRotations } from './logger.ts';
+import type { UpdateChannel } from './updatePolicy.ts';
+
+// Match electron-updater's ElectronAppAdapter and the package names from
+// scripts/update-channel.mjs. Neither the renderer nor layout.json picks a path.
+export function updateCacheRoot(home: string, platform: NodeJS.Platform, channel: UpdateChannel, env: NodeJS.ProcessEnv) {
+  if (channel === 'none') return;
+  const name = channel === 'test' ? '@opentvdesktop-test-updater' : '@opentvdesktop-updater';
+  if (platform === 'darwin') return path.posix.join(home, 'Library', 'Caches', name);
+  if (platform !== 'win32' || env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR) return;
+  const base = env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local');
+  if (path.win32.isAbsolute(base)) return path.win32.join(base, name);
+}
 
 interface Paths {
+  updates?: { root: string; reserve: () => () => void };
   home: string;
   profile: string;
   projects: string;
@@ -25,6 +38,7 @@ export function storageLayout(paths: Paths) {
     profile: paths.profile,
     runtime: paths.runtime,
     roots: {
+      updates: paths.updates ? [paths.updates.root] : [],
       projects: [paths.projects],
       models: [path.join(data, 'local-h3', 'models', 'MiniMax-H3')],
       templates: [path.join(paths.cache, 'template-bundles')],
@@ -65,6 +79,9 @@ function ensureLayout(paths: Paths, startup = false): boolean {
 function managed(group: StorageGroup, relative: string, index: number) {
   switch (group) {
     case 'projects': return false;
+    case 'updates':
+      return ['installer.exe', 'update.zip', 'current.blockmap', 'pending/current.blockmap', 'pending/update-info.json'].includes(relative) ||
+        /^pending\/(?:(?:[0-2]-)?temp-)?(?:OpenDesign-TV|OpenTV)-[\w.-]+-(?:win-x64-setup\.exe|mac-(?:x64|arm64)\.zip)$/.test(relative);
     case 'models': return managedNames.models.test(relative);
     case 'templates':
     case 'vision': return managedNames[group].test(relative);
@@ -164,7 +181,8 @@ export function createInventory(paths: Paths) {
   return {
     async scan() {
       const writable = ensureLayout(paths);
-      return Promise.all(storageGroups.map(async group => (await inspect(paths, group, writable)).row));
+      const groups = storageGroups.filter(group => group !== 'updates' || paths.updates);
+      return Promise.all(groups.map(async group => (await inspect(paths, group, writable)).row));
     },
     async folder(group: StorageGroup) {
       return (await inspect(paths, group, false)).folder;
@@ -173,7 +191,8 @@ export function createInventory(paths: Paths) {
       if (group === 'projects' || !ensureLayout(paths)) throw new Error('Read-only storage');
       const { row, files } = await inspect(paths, group, true);
       if (!row.reclaimable || !await confirm(row.reclaimable)) return;
-      const release = group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;
+      const release = group === 'updates' ? paths.updates?.reserve()
+        : group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;
       try {
         if (!ensureLayout(paths)) throw new Error('Read-only storage');
         // Check the same files again after the native prompt. Never recursively

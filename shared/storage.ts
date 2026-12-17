@@ -1,4 +1,6 @@
-export const storageGroups = ['projects', 'models', 'templates', 'vision', 'logs', 'crashes'] as const;
+import updateCacheText from './update-cache-text.json' with { type: 'json' };
+
+export const storageGroups = ['projects', 'models', 'templates', 'vision', 'logs', 'crashes', 'updates'] as const;
 export type StorageGroup = typeof storageGroups[number];
 export interface StorageRow {
   group: StorageGroup;
@@ -22,6 +24,7 @@ export function formatStorage(bytes: number, locale: string) {
 
 export const storageText = {
   'zh-CN': {
+    ...updateCacheText['zh-CN'],
     title: '存储与缓存', projects: '项目与媒体', models: 'MiniMax H3 本地权重', templates: '模板包缓存',
     vision: '人脸识别缓存', logs: '应用与 H3 日志', crashes: '崩溃转储',
     refresh: '刷新', open: '打开目录', cancel: '取消', clean: '清理', remove: '删除权重', scanning: '正在计算占用空间…',
@@ -30,6 +33,7 @@ export const storageText = {
     warning: '此操作无法撤销。', modelWarning: '删除后需重新下载约 135 GB 才能使用本地模型。外接盘链接和自定义模型目录会保留。',
   },
   'en-US': {
+    ...updateCacheText['en-US'],
     title: 'Storage and cache', projects: 'Projects and media', models: 'Local MiniMax H3 weights', templates: 'Template bundles',
     vision: 'Face detection cache', logs: 'App and H3 logs', crashes: 'Crash dumps',
     refresh: 'Refresh', open: 'Open folder', cancel: 'Cancel', clean: 'Clear', remove: 'Delete weights', scanning: 'Calculating storage…',
@@ -38,6 +42,7 @@ export const storageText = {
     warning: 'This cannot be undone.', modelWarning: 'Using this model again requires a download of about 135 GB. Linked and custom model folders are preserved.',
   },
   'ja-JP': {
+    ...updateCacheText['ja-JP'],
     title: 'ストレージとキャッシュ', projects: 'プロジェクトとメディア', models: 'MiniMax H3 ローカル重み', templates: 'テンプレートパッケージ',
     vision: '顔認識キャッシュ', logs: 'アプリと H3 のログ', crashes: 'クラッシュダンプ',
     refresh: '更新', open: 'フォルダを開く', cancel: 'キャンセル', clean: '消去', remove: '重みを削除', scanning: '使用量を計算中…',
@@ -46,6 +51,7 @@ export const storageText = {
     warning: 'この操作は取り消せません。', modelWarning: '再利用には約 135 GB のダウンロードが必要です。リンク先とカスタムフォルダは保持されます。',
   },
   'ko-KR': {
+    ...updateCacheText['ko-KR'],
     title: '저장 공간 및 캐시', projects: '프로젝트 및 미디어', models: '로컬 MiniMax H3 가중치', templates: '템플릿 패키지',
     vision: '얼굴 인식 캐시', logs: '앱 및 H3 로그', crashes: '충돌 덤프',
     refresh: '새로고침', open: '폴더 열기', cancel: '취소', clean: '지우기', remove: '가중치 삭제', scanning: '저장 공간 계산 중…',
