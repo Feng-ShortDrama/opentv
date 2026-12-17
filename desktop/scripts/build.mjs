@@ -49,6 +49,9 @@ const desktopDefines = {
 const mainBuild = await build({
   ...common,
   plugins: [mainBrand],
+  // Use yaml's ESM distribution so the lazy Windows publisher check can
+  // discard unused exports instead of bundling the entire CommonJS entry.
+  alias: { yaml: fileURLToPath(new URL('./browser/index.js', import.meta.resolve('yaml/package.json'))) },
   minifyIdentifiers: true,
   keepNames: true,
   metafile: true,
@@ -66,7 +69,7 @@ const mainBuild = await build({
 });
 assert.ok(!Object.hasOwn(mainBuild.metafile.inputs, '../shared/brand.json'),
   'Main must use the projected brand constants, including through shared modules');
-// Execute the emitted module. Source tests alone miss CommonJS interop errors
+// Execute the emitted module. Source tests alone miss interop errors
 // in split ESM chunks that would break NSIS update checks at runtime.
 const publisher = Object.entries(mainBuild.metafile.outputs)
   .find(([, output]) => output.entryPoint === 'src/updatePublisher.ts')?.[0];
