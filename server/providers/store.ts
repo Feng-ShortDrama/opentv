@@ -7,7 +7,7 @@ import {
   UI_PREFERENCE_KEYS,
   type BootstrappedUiPreferences,
   type PersistedUiPreferences,
-  type UiPreferenceSource,
+  type UiPreferenceWriteSource,
   type UiPreferenceSources,
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
@@ -995,6 +995,7 @@ export class ProviderService {
     if (unreadable) return { values: {}, sources: {} };
     const values = extractConfigUiPreferences(cfg);
     const sources = sanitizeUiPreferenceSources(cfg.uiPreferenceSources, values);
+    if (values.locale && cfg.desktopLocaleDefault === values.locale) sources.locale = 'migrated';
     return { values, sources };
   }
 
@@ -1013,12 +1014,13 @@ export class ProviderService {
 
   async updateUserSettings(
     patch: Partial<UserSettingsConfig>,
-    options: { uiPreferenceSource?: UiPreferenceSource | 'initial-locale' } = {},
+    options: { uiPreferenceSource?: UiPreferenceWriteSource } = {},
   ): Promise<UserSettingsConfig> {
     const uiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
     const patchUiPrefs = extractPersistedUiPreferences(patch);
-    if (uiPreferenceSource === 'initial-locale') {
-      await this.writeConfigFile((cfg, { unreadable }) => unreadable ? null : initializeLocale(cfg, patchUiPrefs.locale));
+    if (uiPreferenceSource === 'initial-locale' || uiPreferenceSource === 'legacy-locale') {
+      await this.writeConfigFile((cfg, { unreadable }) =>
+        unreadable ? null : initializeLocale(cfg, patchUiPrefs.locale, uiPreferenceSource === 'initial-locale'));
       return this.getUserSettings();
     }
     const hasNonUiPatchFields = [
@@ -1089,11 +1091,9 @@ export class ProviderService {
       nextSettings = merged;
       const cleanedSources = sanitizeUiPreferenceSources(nextSources, nextUiPrefs);
       const nextConfig: OpenTvConfigFile = { ...cfg, settings: merged };
-      if (Object.keys(cleanedSources).length > 0) {
-        nextConfig.uiPreferenceSources = cleanedSources;
-      } else {
-        delete nextConfig.uiPreferenceSources;
-      }
+      if (patchUiPrefs.locale && uiPreferenceSource === 'explicit') delete nextConfig.desktopLocaleDefault;
+      if (Object.keys(cleanedSources).length > 0) nextConfig.uiPreferenceSources = cleanedSources;
+      else delete nextConfig.uiPreferenceSources;
       return nextConfig;
     });
     return nextSettings ?? this.getUserSettings();

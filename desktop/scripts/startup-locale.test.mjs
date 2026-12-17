@@ -38,7 +38,7 @@ export function testStartupLocale(desktopFixture) {
     const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null });
     const again = await desktopFixture(t, 'linux', true, 'silent', {}, null, { config: null, previousHome: f.home });
     assert.ok(decodeURIComponent(again.splashes[0]).includes('Starting…'));
-    assert.deepEqual([...again.window.arguments], ['--opentv-startup-locale=en-US']);
+    assert.deepEqual([...again.window.arguments], ['--opentv-startup-locale=en-US', '--opentv-resume-locale']);
   });
 
   test('an unrelated config write cannot erase a pending first language', async t => {

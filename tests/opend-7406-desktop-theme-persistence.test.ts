@@ -284,6 +284,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     ['old config without locale keeps Chinese', 'zh-CN', {}, 'zh-CN'],
     ['clean English launch saves English', 'en-US', {}, 'en-US'],
     ['clean Chinese launch saves Chinese', 'zh-CN', {}, 'zh-CN'],
+    ['resumed launch keeps pinned English despite incidental local data', 'en-US', { 'opentv.theme': 'light' }, 'en-US'],
     ['unrelated old local data preserves Chinese', 'en-US', { 'opentv.homeDrafts': '[]' }, 'zh-CN'],
     ['pre-7406 explicit English beats the upgrade fallback', 'zh-CN', { 'opentv.locale': 'en-US' }, 'en-US'],
     ['a legacy prefix preserves a manual Japanese choice', 'zh-CN', { 'opendesign-tv_locale': 'ja' }, 'ja-JP'],
@@ -320,7 +321,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
         const boot = await service.getBootstrappedUiPreferences();
         bootstrapDocument({ ...boot.values }, boot.sources);
         const unbind = bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: {
-          platform: 'linux', startupLocale: locale, async setLocale(value: string) { menu.push(value); },
+          platform: 'linux', startupLocale: locale, resumeLocale: name.startsWith('resumed'), async setLocale(value: string) { menu.push(value); },
         } }));
         const persisted: string[] = [];
         const sync = createUiPreferencesSync({
@@ -352,6 +353,56 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     });
   }
 
+  it('preserves a manual legacy choice discovered after upgrade on a temporary port', async t => {
+    const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
+    const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-port-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'config.json');
+    const service = new ProviderService(file);
+    const original = api.updateSettings;
+    t.after(() => { api.updateSettings = original; });
+    api.updateSettings = service.updateUserSettings.bind(service);
+    const start = async (store: Map<string, string>, expected: string) => {
+      const { values, sources } = await service.getBootstrappedUiPreferences();
+      bootstrapDocument({ ...values }, sources);
+      const preferences = localPreferences({
+        getItem: key => store.get(key) ?? null,
+        setItem: (key, value) => { store.set(key, value); },
+        removeItem: key => { store.delete(key); },
+        get length() { return store.size; },
+      });
+      const unbind = bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: {
+        platform: 'linux', startupLocale: values.locale ?? 'zh-CN',
+      } }));
+      const persisted: string[] = [];
+      const sync = createUiPreferencesSync({
+        preferences,
+        storageKeys: {
+          theme: 'theme', locale: 'locale', canvasInputMode: 'canvasInputMode',
+          canvasScrollbarMode: 'canvasScrollbarMode', canvasMinimapVisible: 'canvasMinimapVisible',
+          drawerPinned: 'drawerPinned',
+        },
+        signal: new AbortController().signal,
+        onPersistedUiPrefs: (value: UserSettingsConfig) => { if (value.locale) persisted.push(value.locale); },
+      });
+      assert.equal(sync.initial.languagePreference, expected);
+      sync.reconcileSettings(await service.getUserSettings(), {
+        applyPatch: assert.fail, applyTheme: assert.fail, applyLocale: assert.fail,
+      });
+      if (values.locale !== expected) await waitForCondition(() => persisted.includes(expected), 'expected cross-port write');
+      assert.equal(readPersistedDesktopPreferences({ configPath: file }).locale, expected);
+      assert.equal(preferences.get('locale'), expected);
+      unbind();
+    };
+    const temporary = new Map<string, string>();
+    await start(temporary, 'zh-CN');
+    await service.updateUserSettings({ theme: 'dark' });
+    await start(new Map([['opentv.locale', 'ja-JP']]), 'ja-JP');
+    await start(temporary, 'ja-JP');
+    await start(new Map([['opentv.locale', 'en-US']]), 'ja-JP');
+  });
+
   for (const phase of ['settings load', 'initial write']) {
     it('respects a manual language saved elsewhere during ' + phase, async t => {
       const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
@@ -380,6 +431,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       });
       await waitForCondition(() => applied.includes('ja-JP'), 'expected the concurrent choice to win');
       assert.equal(preferences.get('locale'), 'ja-JP');
+      assert.equal(JSON.parse(preferences.get(UI_PREFERENCES_SYNCED_STORAGE_KEY)!).locale, 'ja-JP');
       assert.deepEqual(writes, phase === 'settings load' ? [] : [{ locale: 'en-US' }]);
     });
   }

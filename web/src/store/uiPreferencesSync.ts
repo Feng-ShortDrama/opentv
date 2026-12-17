@@ -8,7 +8,7 @@ import {
   UI_PREFERENCES_SYNCED_STORAGE_KEY,
   type PersistedUiPreferences,
   type UiPreferenceKey,
-  type UiPreferenceSource,
+  type UiPreferenceWriteSource,
 } from '@shared/ui-preferences';
 import { api } from '../api/client';
 import { getHost, nativeLocale } from '../host';
@@ -129,7 +129,8 @@ export function createUiPreferencesSync(options: {
   const host = getHost();
   const desktop = host.surface === 'desktop';
   // Inspect the origin before preference migration writes any new keys.
-  const fallback = desktop && !preferences.hasStoredData?.() ? host.startupLocale ?? systemLocale() : 'zh-CN';
+  const fallback = desktop && (host.resumeLocale || !preferences.hasStoredData?.())
+    ? host.startupLocale ?? systemLocale() : 'zh-CN';
   const bootstrappedUi = readBootstrappedUiPreferencesFromDocument();
   const initialSynced = readSyncedMap(preferences);
   const initialSyncedUpdates: Record<string, string> = {};
@@ -212,7 +213,7 @@ export function createUiPreferencesSync(options: {
 
   function schedulePersist(
     patch: Partial<UserSettingsConfig>,
-    source: UiPreferenceSource | 'initial-locale',
+    source: UiPreferenceWriteSource,
     onLocaleConfirmed?: (value: LanguagePreference) => void,
   ): void {
     if (signal.aborted) return;
@@ -377,7 +378,8 @@ export function createUiPreferencesSync(options: {
         } else if (key === 'locale' && initializeLocale) {
           // A concurrent manual choice can win the config lock. Only cache
           // the confirmed locale, never the provisional startup fallback.
-          schedulePersist({ locale: choice }, 'initial-locale', confirmed => {
+          const source = initialLegacyBackfill.locale ? 'legacy-locale' : 'initial-locale';
+          schedulePersist({ locale: choice }, source, confirmed => {
             try {
               preferences.set(storageKey, confirmed);
             } catch {

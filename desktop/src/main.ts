@@ -225,8 +225,8 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
 });
 
 const startupPreferences = readPersistedDesktopPreferences({ configPath });
-let nativeLocale: UiLocale = startupPreferences.locale ?? desktopLocaleFallback(profile, configPath, API_ENV, warmProfile);
-
+const startup = startupPreferences.locale ? { locale: startupPreferences.locale, resume: false } : desktopLocaleFallback(profile, configPath, API_ENV, warmProfile);
+let nativeLocale: UiLocale = startup.locale;
 function currentLocale() {
   return resolveNativeLocale(nativeLocale, () => app.getLocale());
 }
@@ -384,7 +384,7 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     webPreferences: {
       backgroundThrottling: true,
       preload: preloadPath,
-      additionalArguments: ['--opentv-startup-locale=' + currentLocale()],
+      additionalArguments: ['--opentv-startup-locale=' + currentLocale(), ...(startup.resume ? ['--opentv-resume-locale'] : [])],
       ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
       contextIsolation: true,
       nodeIntegration: false,

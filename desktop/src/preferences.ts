@@ -40,11 +40,12 @@ export function desktopLocaleFallback(profile: string, config: string, apiEnv: A
   const marker = path.join(profile, 'first-locale-' + apiEnv);
   try {
     const pending = parseUiLocale(readFileSync(marker, 'utf8'));
-    if (pending && pending !== 'system') return pending;
+    if (pending && pending !== 'system') return { locale: pending, resume: true };
   } catch {
     // fail-open: pre-migration profiles have no first-launch marker.
   }
-  return warm || existsSync(config) || existsSync(path.join(profile, 'Local Storage')) ? 'zh-CN' : 'system';
+  const existing = warm || existsSync(config) || existsSync(path.join(profile, 'Local Storage'));
+  return { locale: existing ? 'zh-CN' : 'system', resume: false } as const;
 }
 
 // Electron exposes getLocale only after ready. Pin a fresh choice even if

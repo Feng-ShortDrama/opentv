@@ -2792,7 +2792,7 @@ export async function createServer(
   api.patch('/settings', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
     const source = c.req.header('X-OpenTV-Settings-Source');
-    if (source === 'initial-locale') {
+    if (source === 'initial-locale' || source === 'legacy-locale') {
       return c.json({ settings: await providers.updateUserSettings({ locale: body.locale }, { uiPreferenceSource: source }) });
     }
     if (body.defaultModels && typeof body.defaultModels === 'object') {

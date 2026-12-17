@@ -32,6 +32,7 @@ export interface OpenTVDesktopBridge {
   readonly insetLeft: number;
   canvasDrafts: import('../../shared/canvas-drafts.ts').DesktopDrafts;
   readonly startupLocale?: string;
+  readonly resumeLocale: boolean;
   storage: StorageAction;
   saveMedia: (source: string, title: string) => Promise<string | null | false>;
   selectFolder: () => Promise<string | null>;
@@ -105,6 +106,7 @@ const bridge: OpenTVDesktopBridge = {
   platform,
   insetLeft: platform === 'darwin' ? 76 : 0,
   canvasDrafts: request => ipcRenderer.invoke('opentv:canvas-drafts', request),
+  resumeLocale: process.argv.includes('--opentv-resume-locale'),
   startupLocale: process.argv.find(arg => arg.startsWith('--opentv-startup-locale='))?.split('=')[1],
   storage: (command, group) => ipcRenderer.invoke('opentv:storage', command, group),
   saveMedia: (source, title) => ipcRenderer.invoke('opentv:save-media', source, title),
