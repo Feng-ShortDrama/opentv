@@ -8,8 +8,12 @@ const { parsePlistFile, savePlistFile } = require('app-builder-lib/out/util/plis
 const { readAsarHeader } = require('app-builder-lib/out/asar/asar.js');
 
 const transport = { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true };
-const unusedPermissions = ['BluetoothAlways', 'BluetoothPeripheral', 'Microphone', 'Camera']
-  .map(name => 'NS' + name + 'UsageDescription');
+// OpenSkydive (#428) records voice commands and captures the screen, so the app
+// holds the audio-input entitlement and needs those two descriptions; macOS
+// terminates an app that requests either without one. It sends no Apple Events.
+const usage = name => 'NS' + name + 'UsageDescription';
+const unusedPermissions = ['BluetoothAlways', 'BluetoothPeripheral', 'Camera', 'AppleEvents'].map(usage);
+const requiredPermissions = ['Microphone', 'ScreenCapture'].map(usage);
 
 const policy = {
   [option.EnableNodeOptionsEnvironmentVariable]: false,
@@ -27,6 +31,7 @@ async function checkIntegrity(binary, mac) {
     const plist = await parsePlistFile(join(binary, 'Contents/Info.plist'));
     assert.deepEqual(plist.NSAppTransportSecurity, transport);
     for (const key of unusedPermissions) assert.ok(!(key in plist), key);
+    for (const key of requiredPermissions) assert.ok(typeof plist[key] === 'string' && plist[key].trim(), key);
     assert.deepEqual(plist.ElectronAsarIntegrity?.['Resources/app.asar'], { algorithm: 'SHA256', hash: digest });
   } else {
     const { NtExecutable, NtExecutableResource } = require('resedit');

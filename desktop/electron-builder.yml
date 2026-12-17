@@ -73,7 +73,6 @@ mac:
     CFBundleLocalizations: *uiLanguages
     NSMicrophoneUsageDescription: OpenDesign TV 需要使用麦克风来接收你的语音操控指令（仅在本地识别）。
     NSScreenCaptureUsageDescription: OpenDesign TV 需要读取当前画面以实现实时视觉操控与屏幕指引。
-    NSAppleEventsUsageDescription: OpenDesign TV 需要系统事件权限以跨应用协作与操控。
   icon: build/icon.icns
   category: public.app-category.video
   hardenedRuntime: true

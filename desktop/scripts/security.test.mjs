@@ -10,7 +10,7 @@ import { createPackage } from '@electron/asar';
 import { flipFuses, FuseV1Options, FuseVersion, getCurrentFuseWire } from '@electron/fuses';
 import { NtExecutable, NtExecutableResource } from 'resedit';
 import { readAsarHeader } from 'app-builder-lib/out/asar/asar.js';
-import { savePlistFile } from 'app-builder-lib/out/util/plist.js';
+import { parsePlistFile, savePlistFile } from 'app-builder-lib/out/util/plist.js';
 import { rendererPolicy } from '../../server/renderer-policy.ts';
 import { guardNavigation, secureWindow } from '../src/window-security.ts';
 import { attachSecretBridge } from '../src/secret-bridge.ts';
@@ -47,7 +47,8 @@ async function macFixture(dir, writeBinary) {
   const { header } = await readAsarHeader(join(resources, 'app.asar'));
   const hash = createHash('sha256').update(header).digest('hex');
   await savePlistFile(join(app, 'Contents', 'Info.plist'), {
-    NSCameraUsageDescription: 'unused', ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
+    NSCameraUsageDescription: 'unused', NSAppleEventsUsageDescription: 'unused', NSMicrophoneUsageDescription: 'voice', NSScreenCaptureUsageDescription: 'screen',
+    ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
   });
   await savePlistFile(join(version, 'Resources', 'Info.plist'), {
     CFBundleIdentifier: 'com.github.Electron.framework', CFBundleExecutable: 'Electron Framework', CFBundlePackageType: 'FMWK',
@@ -74,6 +75,10 @@ test('macOS hardening only repairs an ad-hoc framework signature that already ex
     assert.deepEqual(calls, [['codesign', '--display', framework],
       ...signed ? [['codesign', '--force', '--sign', '-', framework]] : []]);
     await security.verify(app, 'darwin');
+    const plist = await parsePlistFile(join(app, 'Contents', 'Info.plist'));
+    for (const key of ['NSCameraUsageDescription', 'NSAppleEventsUsageDescription']) assert.equal(key in plist, false, key);
+    assert.equal(plist.NSMicrophoneUsageDescription, 'voice');
+    assert.equal(plist.NSScreenCaptureUsageDescription, 'screen');
   }
 });
 
@@ -122,6 +127,7 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   const plist = join(mac, 'Contents', 'Info.plist');
   const metadata = {
     NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true },
+    NSMicrophoneUsageDescription: 'voice', NSScreenCaptureUsageDescription: 'screen',
     ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
   };
   await savePlistFile(plist, metadata);
@@ -137,6 +143,16 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   await security.checkIntegrity(mac, true);
   await savePlistFile(plist, { ...metadata, NSCameraUsageDescription: 'unused' });
   await assert.rejects(security.checkIntegrity(mac, true), /NSCameraUsageDescription/);
+  await savePlistFile(plist, { ...metadata, NSAppleEventsUsageDescription: 'unused' });
+  await assert.rejects(security.checkIntegrity(mac, true), /NSAppleEventsUsageDescription/);
+  // Voice control and screen capture terminate the app without their descriptions.
+  for (const key of ['NSMicrophoneUsageDescription', 'NSScreenCaptureUsageDescription']) {
+    const { [key]: _, ...missing } = metadata;
+    await savePlistFile(plist, missing);
+    await assert.rejects(security.checkIntegrity(mac, true), new RegExp(key));
+    await savePlistFile(plist, { ...metadata, [key]: ' ' });
+    await assert.rejects(security.checkIntegrity(mac, true), new RegExp(key));
+  }
   await savePlistFile(plist, { ...metadata, NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } });
   await assert.rejects(security.checkIntegrity(mac, true));
   await security.checkIntegrity(binary, false);
