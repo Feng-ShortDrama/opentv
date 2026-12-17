@@ -997,7 +997,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(
         saveInstallationAttribution(disabledDir, null, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1006,7 +1006,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       // Partial UTM without utm_source must NOT create an install identity with utm_source: null
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_medium: 'referral' }, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1025,7 +1025,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_source: 'producthunt' }, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1034,7 +1034,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       await writeFile(path.join(disabledDir, 'config.json'), '{corrupt', 'utf8');
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_source: 'producthunt' }, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1106,14 +1106,14 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       const updatedIdentity = saveInstallationAttribution(
         activeDir,
         { utm_source: 'youtube', utm_medium: 'creator' },
-        { env: {}, execArgv: [], forceAllowInTests: true },
+        { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true },
       );
       assert.equal(updatedIdentity?.installation_id, storedIdentity.installation_id);
       assert.equal(updatedIdentity?.utm_source, 'youtube');
       assert.equal(updatedIdentity?.utm_medium, 'creator');
 
       const preservedIdentity = saveInstallationAttribution(activeDir, null, {
-        env: {},
+        env: { OPENTV_TRACERT_ENV: 'test' },
         execArgv: [],
         forceAllowInTests: true,
       });
@@ -1125,7 +1125,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       const partialPreserved = saveInstallationAttribution(
         activeDir,
         { utm_campaign: 'unrelated_campaign' },
-        { env: {}, execArgv: [], forceAllowInTests: true },
+        { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true },
       );
       assert.equal(partialPreserved?.utm_source, 'youtube');
       assert.equal(partialPreserved?.utm_medium, 'creator');

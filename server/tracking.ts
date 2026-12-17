@@ -499,24 +499,9 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   const envEndpoint = env.OPENTV_TRACERT_ENDPOINT?.trim();
   const envEnvironment = env.OPENTV_TRACERT_ENV?.trim();
 
-  const rawSpmA =
-    options.spmA !== undefined
-      ? options.spmA
-      : envSpmA
-        ? envSpmA
-        : fileCfg.spmA;
-  const rawEndpoint =
-    options.endpoint !== undefined
-      ? options.endpoint
-      : envEndpoint
-        ? envEndpoint
-        : endpoints.tracert;
-  const rawEnv =
-    options.environment !== undefined
-      ? options.environment
-      : envEnvironment
-        ? envEnvironment
-        : fileCfg.environment;
+  const rawSpmA = options.spmA !== undefined ? options.spmA : envSpmA || fileCfg.spmA;
+  const rawEndpoint = options.endpoint !== undefined ? options.endpoint : envEndpoint || endpoints.tracert;
+  const rawEnv = options.environment !== undefined ? options.environment : envEnvironment || fileCfg.environment;
 
   const spmA = parseTracertSpmA(rawSpmA);
   const browserEndpoint = parseTracertEndpoint(rawEndpoint, { allowRelative: true });
@@ -525,8 +510,9 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
 
   // A site ID or test fixture override must never opt automation into production.
   const devDisabled = isDevModeTelemetryDisabled(env, argv, environment);
-  const allowTest = environment === 'test' && options.forceAllowInTests === true;
-  const testDisabled = !allowTest && isAutomatedTestRuntime(env, execArgv);
+  const testDisabled = options.forceAllowInTests === true
+    ? environment !== 'test'
+    : isAutomatedTestRuntime(env, execArgv);
   if (devDisabled || testDisabled || spmA === null || browserEndpoint === null || environment === null) {
     return {
       spmA: null,
@@ -670,19 +656,21 @@ export class OpenTvTrackingClient {
   }
 
   isConfigured(): boolean {
-    return this.runtime.configured;
+    // Local pack:dir builds also report app.isPackaged=true. Never let their
+    // default collector or a QA channel fall back to production Tracert.
+    return this.runtime.configured && (this.buildChannel !== 'candidate' || this.runtime.environment === 'test');
   }
 
   isLocked(): boolean {
     return this.runtime.locked;
   }
 
-  isActive(): boolean {
+  isActive(scope: 'tracert' | 'diagnostics' = 'tracert'): boolean {
     this.syncPreferenceFromDiskIfNeeded();
     return (
       !this.closed &&
       !this.initFailed &&
-      this.runtime.configured &&
+      (scope === 'diagnostics' ? this.runtime.configured : this.isConfigured()) &&
       !this.runtime.locked &&
       this.telemetryEnabled
     );
@@ -708,7 +696,7 @@ export class OpenTvTrackingClient {
 
   getBrowserRuntimeConfig(): BrowserTrackingRuntimeConfig {
     if (
-      !this.runtime.configured ||
+      !this.isConfigured() ||
       this.runtime.locked ||
       this.runtime.spmA === null ||
       !this.runtime.browserEndpoint ||
@@ -717,7 +705,7 @@ export class OpenTvTrackingClient {
       return Object.freeze({
         enabled: false,
         locked: this.runtime.locked,
-        reason: this.runtime.reason,
+        reason: this.runtime.reason ?? 'dev_mode',
         tracert: null,
       });
     }

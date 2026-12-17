@@ -3,6 +3,8 @@ import path from 'node:path';
 import { readLocalEnvValues, resolveOpenTvConfigPath } from '../../server/config-path.ts';
 import { OpenTvTrackingClient } from '../../server/tracking.ts';
 
+declare const __OPENTV_UPDATE_CHANNEL__: string;
+
 // Never forward free-form prerelease/build labels from a manifest or local file.
 export function releaseVersion(value?: string) {
   return typeof value === 'string' && /^v?\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(value) ? value.replace(/^v/, '') : undefined;
@@ -10,6 +12,7 @@ export function releaseVersion(value?: string) {
 
 export function createDesktopTracker(appRoot: string, version: string, candidateHome?: string) {
   const env = { ...readLocalEnvValues(appRoot), ...process.env };
+  if (typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined') env.OPENTV_DEV_MODE = '1';
   // A recovered session can create the shared identity before the sidecar starts.
   // Use the same packaged first-touch marker search order as the sidecar.
   if (!env.OPENTV_INSTALL_ATTRIBUTION_FILE?.trim()) {

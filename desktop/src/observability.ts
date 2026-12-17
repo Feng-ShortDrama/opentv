@@ -41,7 +41,7 @@ export function startDiagnostics(options: {
   // Raw memory needs a separately approved build and consent at launch.
   // Enabling sharing later must never upload an earlier local-only dump.
   let native = typeof __OPENTV_NATIVE_REPORTS__ !== 'undefined' && __OPENTV_NATIVE_REPORTS__
-    && gate?.isActive() && readRecord(config)?.settings?.telemetryEnabled === true ? target : undefined;
+    && gate?.isActive('diagnostics') && readRecord(config)?.settings?.telemetryEnabled === true ? target : undefined;
   if (native) {
     // Never point an uploading handler at the local-only or another channel's database.
     const dir = path.join(crashDumps, 'upload-' + channel);
@@ -65,10 +65,10 @@ export function startDiagnostics(options: {
   } catch { logger.log('main', 'warn', 'crashpad_unavailable'); }
   const reporter = createReporter({
     dsn, version, channel, dir: path.join(logs, 'sentry'), ids,
-    allowed: () => gate?.isActive() === true, hasDump: time => dumps(crashDumps).some(d => d.time >= time),
+    allowed: () => gate?.isActive('diagnostics') === true, hasDump: time => dumps(crashDumps).some(d => d.time >= time),
   });
   function refreshConsent() {
-    if (uploading && (!gate?.isActive() || readRecord(config)?.settings?.telemetryEnabled !== true)) {
+    if (uploading && (!gate?.isActive('diagnostics') || readRecord(config)?.settings?.telemetryEnabled !== true)) {
       try { crashReporter.setUploadToServer(false); uploading = false; }
       catch { logger.log('main', 'error', 'crashpad_opt_out_failed'); }
     }

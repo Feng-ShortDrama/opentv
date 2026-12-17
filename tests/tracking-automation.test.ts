@@ -67,3 +67,59 @@ it('derives build provenance from the bundled update channel, never the client s
     }
   `], { cwd: REPO_ROOT, env: {} });
 });
+
+it('never submits candidate launch or session events to prod when test flags are absent', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'opentv-candidate-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { existsSync, writeFileSync, unlinkSync } from 'node:fs';
+    import { join } from 'node:path';
+    const home = process.argv[1];
+    let requests = 0;
+    globalThis.fetch = async () => { requests++; throw new Error('Unexpected telemetry'); };
+    const { createDesktopTracker } = await import('./desktop/src/desktopTracking.ts');
+    const { createSessionHealth } = await import('./desktop/src/sessionHealth.ts');
+    for (const channel of ['none', 'test', undefined]) {
+      globalThis.__OPENTV_UPDATE_CHANNEL__ = channel;
+      const tracker = createDesktopTracker(home, '0.4.0');
+      for (const end of [true, false, true]) {
+        const launch = createSessionHealth(tracker, home, '0.4.0', 'candidate');
+        launch.electronReady();
+        launch.sidecarReady();
+        launch.windowRevealed();
+        launch.loaded();
+        if (end) launch.end();
+      }
+      assert.equal(tracker.isActive(), false, String(channel));
+      assert.equal(tracker.getBrowserRuntimeConfig().tracert, null);
+      assert.equal(existsSync(join(home, 'desktop-session.json')), false);
+      assert.equal(existsSync(join(home, 'tracking-identity.json')), false);
+      assert.equal(tracker.isActive('diagnostics'), channel !== undefined);
+      writeFileSync(join(home, 'config.json'), '{"settings":{"telemetryEnabled":false}}');
+      assert.equal(tracker.isActive('diagnostics'), false);
+      unlinkSync(join(home, 'config.json'));
+      await tracker.shutdown();
+      assert.equal(requests, 0);
+    }
+    globalThis.__OPENTV_UPDATE_CHANNEL__ = 'stable';
+    const stable = createDesktopTracker(home, '0.1.3');
+    assert.equal(stable.isActive(), true);
+    assert.equal(stable.getBrowserRuntimeConfig().tracert.environment, 'prod');
+    await stable.shutdown();
+  `, home], { cwd: REPO_ROOT, env: { HOME: home, OPENTV_CONFIG_PATH: path.join(home, 'config.json') } });
+});
+
+it('keeps test overrides and development processes silent even without runner variables', async () => {
+  for (const options of [
+    { env: {}, forceAllowInTests: true },
+    { env: { NODE_ENV: 'development' } },
+    { env: { OPENTV_DESKTOP_APP: '1' } },
+    { env: { OPENTV_DESKTOP_PACKAGED: '0' } },
+  ]) {
+    const tracker = new OpenTvTracker({ ...options, argv: [], execArgv: [] });
+    assert.equal(tracker.isActive(), false);
+    assert.equal(tracker.getBrowserRuntimeConfig().enabled, false);
+    await tracker.shutdown();
+  }
+});

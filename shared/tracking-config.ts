@@ -441,7 +441,8 @@ export function isDevModeTelemetryDisabled(
   environment = normalizeTracertEnvironment(env.OPENTV_TRACERT_ENV),
 ): boolean {
   if (environment === 'test') return false;
-  if (env.OPENTV_DESKTOP_PACKAGED === '0') return true;
+  if (env.NODE_ENV?.trim().toLowerCase() === 'development') return true;
+  if (env.OPENTV_DESKTOP_PACKAGED === '0' || (env.OPENTV_DESKTOP_APP === '1' && env.OPENTV_DESKTOP_PACKAGED !== '1')) return true;
   const rawDev = env.OPENTV_DEV_MODE?.trim().toLowerCase();
   if (rawDev === '1' || rawDev === 'true') return true;
   return argv.includes('--dev');
