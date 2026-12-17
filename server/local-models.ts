@@ -531,7 +531,7 @@ export async function startLocalModelDownload(
     const proc = spawnManaged(
       pyBin,
       ['-c', pyScript, mirror.endpoint, spec.hfRepo, rev, spec.localPath, spec.hfFile || '', MANIFEST_FILENAME],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
     );
 
     const now = Date.now();
@@ -640,7 +640,7 @@ const localVlmState: {
 
 function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawnManaged(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawnManaged(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(() => {
@@ -850,6 +850,7 @@ export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: bo
     {
       env: { ...process.env, HF_HUB_OFFLINE: '1', PYTHONUNBUFFERED: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     },
   );
   localVlmState.proc = proc;
