@@ -17,6 +17,7 @@ type Row = {
   unit: 'second' | 'image';
   values: (number | undefined)[];
   promo?: ComparisonQuote;
+  details?: string;
 };
 
 export function ModelComparison({ plans, config, quotes, period, text: t }: {
@@ -36,7 +37,9 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
     const values = plans.map(p => campaignRate(p.offer, quote,
       p.terms.find(term => term.model === quote.model)?.discountPercent)?.rate);
     if (values.some(v => v != null)) prices.push({
-      name: model.name, unit: 'second', specification: quote.resolution, promo: quote, values,
+      name: model.name, unit: 'second', specification: quote.resolution + (quote.referenceSeconds ? ' · ' + t.withReference : ''),
+      promo: quote, values, details: [quote.specification, t.price + ' $' + quote.officialPerSecondUsd,
+        t.member + ' $' + quote.memberPerSecondUsd].join(' · '),
     });
   }
   // A regular output example must never stand in for a missing campaign quote.
@@ -49,7 +52,7 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
       : [row];
     for (const spec of specs) {
       prices.push({
-        name: row.name, unit: row.unit, specification: spec.specification,
+        name: row.name, unit: row.unit, specification: spec.specification, details: spec === row ? row.details : undefined,
         values: plans.map(p => effectiveUnitPrice(p.offer, spec.microsPerUnit / 1e6)),
       });
     }
@@ -78,15 +81,13 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
           const suffix = pricing ? (unit === 'second' ? t.second : t.perImage) : (unit === 'second' ? t.secs : t.imgs);
           return group.length > 0 && <tbody key={unit}>
             <tr><th colSpan={plans.length + 1} scope="rowgroup">{unit === 'second' ? t.video : t.image}</th></tr>
-            {group.map(({ name, specification, promo, values }) =>
+            {group.map(({ name, specification, promo, values, details }) =>
               <tr key={JSON.stringify([name, specification, promo?.specification])} data-promo={promo ? true : undefined}>
                 <th scope="row">{name} <small>{specification}</small>
-                  {promo && <><b>{t.promoRate}</b>
-                    <Button variant="plain" className="tv-info" aria-label={promo.specification}
-                      data-icon-tooltip={[promo.specification, t.price + ' $' + promo.officialPerSecondUsd,
-                        t.member + ' $' + promo.memberPerSecondUsd].join(' · ')}>
-                      <RiInformationLine size={14} aria-hidden="true" />
-                    </Button></>}
+                  {promo && <b>{t.promoRate}</b>}
+                  {details && <Button variant="plain" className="tv-info" aria-label={details} data-icon-tooltip={details}>
+                    <RiInformationLine size={14} aria-hidden="true" />
+                  </Button>}
                 </th>
                 {values.map((value, i) => <td key={plans[i].tier}>
                   {value == null ? '—' : (pricing ? '$' + value.toFixed(4) : value.toLocaleString()) + suffix}

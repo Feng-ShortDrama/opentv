@@ -215,7 +215,7 @@
 .tm-table header { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--od-space-14); }
 .tm-table td { white-space: nowrap; }
 .tm-prices tr[data-promo] td { color: var(--otv-success); font-weight: 600; }
-.tm-prices th .tv-info { vertical-align: middle; margin-inline-start: var(--od-space-4); }
+.tm-table th .tv-info { vertical-align: middle; margin-inline-start: var(--od-space-4); }
 .tm-output-scroll { overflow-x: auto; border-radius: var(--od-radius-lg); border: 1px solid var(--od-border-subtle); }
 .tm-table table { border-collapse: collapse; width: 100%; min-width: 620px; background: var(--od-card); }
 .tm-table :is(th, td) { padding: var(--od-space-12) var(--od-space-16); text-align: right; border-bottom: 1px solid var(--od-border-subtle); }

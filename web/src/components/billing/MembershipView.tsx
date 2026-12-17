@@ -46,8 +46,12 @@ function Plans({ view, period }: { view: View; period: Interval }) {
   const models = config.models.filter(m => campaign?.models.includes(m.id));
   // Compare one verified specification across the visible plans, never across resolutions.
   const model = models[0];
-  const quotes = data.quotes.filter(q => q.campaignId === campaign?.id &&
-    campaign.models.includes(q.model) && Date.parse(q.expiresAt) > now);
+  const quotes = data.quotes.filter(q => {
+    const target = models.find(m => m.id === q.model);
+    if (!target || q.campaignId !== campaign?.id || Date.parse(q.expiresAt) <= now) return false;
+    const sample = target.referenceExample;
+    return !sample || (q.referenceSeconds === sample.referenceSeconds && q.durationSeconds === sample.durationSeconds);
+  });
   const quote = quotes.find(q => q.model === model?.id && q.resolution === '1080p');
   const rates = plans.map(p => quote && campaignRate(p.offer, quote,
     p.terms.find(term => term.model === quote.model)?.discountPercent));
@@ -75,7 +79,7 @@ function Plans({ view, period }: { view: View; period: Interval }) {
       <div className="tm-copy">
         <strong>{campaign.title}</strong>
         {quote && best != null && <div className="tm-best">
-          {quote.resolution} · {plans[best].name} {period === 'year' ? t.firstYear : t.firstMonth}
+          {quote.resolution}{quote.referenceSeconds && ' · ' + t.withReference} · {plans[best].name} {period === 'year' ? t.firstYear : t.firstMonth}
           {' '}{t.from} <b>{dollars(rates[best]!.rate, 4)}{t.second}</b>
         </div>}
         {discounts.map(offer => <span key={offer}>{offer}</span>)}
@@ -114,7 +118,7 @@ function Plans({ view, period }: { view: View; period: Interval }) {
           ].filter(Boolean).join(' · ') : t.unavailable}</div>
           <p>{t.credit} <strong>{offer?.mediaUsd != null ? dollars(offer.mediaUsd) : '—'}</strong></p>
           {estimate && quote && offer && amount != null && <div className="tm-rate">
-            <div>{model.name} · {quote.resolution}
+            <div>{model.name} · {quote.resolution}{quote.referenceSeconds && ' · ' + t.withReference}
               <Button variant="plain" className="tv-info" aria-label={t.effective}
                 data-icon-tooltip={[
                   quote.specification, t.price + ' ' + dollars(quote.officialPerSecondUsd, 6),

@@ -12,6 +12,8 @@ The desktop membership resource selects the visible tiers. Existing Unlimited me
 
 The separate unit price table multiplies the media charge per second or image by the equivalent monthly payment divided by monthly media credits. Campaign prices require a valid verified quote per resolution. Set the matching `model` ID on campaign output examples so a missing quote never falls back to a regular estimate during the promotion. Other models use the regular rates. Optional `otherSpecs` add rows to the expanded price table only.
 
+For a video-reference comparison, configure the model’s `referenceExample` with input `referenceSeconds` and output `durationSeconds`. Only quotes matching both durations are eligible. Prices are per output second. The review fixture uses 4 seconds of video input and 5 seconds of output at 16:9 and 24 fps. At 1080p this is 48,600 tokens/s × 9 s × $7.40 per million ÷ 5 output seconds. Use localized `details` for secondary parameters in the output tooltip. Wallet examples are independent.
+
 ## Cloud dependencies
 
 - Workspace commerce catalog supplies current tier, purchasable actions, checkout prices and renewal prices. Pricing links open existing Cloud plan management. The billing service remains responsible for payment and fulfillment.

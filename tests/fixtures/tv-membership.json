@@ -23,7 +23,11 @@
     {
       "id": "example-standard",
       "name": "Seedance 2.6",
-      "isNew": true
+      "isNew": true,
+      "referenceExample": {
+        "referenceSeconds": 4,
+        "durationSeconds": 5
+      }
     }
   ],
   "campaign": {
@@ -59,14 +63,15 @@
   "outputExamples": [
     {
       "name": "Seedance 2.6",
-      "specification": "1080p · 16:9 · 24 fps · 无视频输入",
+      "specification": "1080p · 有参",
       "unit": "second",
-      "microsPerUnit": 602640,
-      "model": "example-standard"
+      "microsPerUnit": 647352,
+      "model": "example-standard",
+      "details": "参考视频 4 秒 · 生成 5 秒 · 16:9 · 24 fps"
     },
     {
       "name": "Seedance 2.5",
-      "specification": "720p · 参考视频",
+      "specification": "720p · 有参",
       "unit": "second",
       "microsPerUnit": 138240
     },
@@ -126,7 +131,7 @@
     },
     {
       "name": "GPT Image 2.6",
-      "specification": "中等质量 · 生图",
+      "specification": "中等质量",
       "unit": "image",
       "microsPerUnit": 14536
     },

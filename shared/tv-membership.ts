@@ -8,7 +8,12 @@ const period = z.object({ startsAt: time, endsBefore: time }).refine(
 const presentation = z.object({
   tier: id, name: id, queue: z.enum(['standard', 'fast']), tone: z.enum(['neutral', 'green', 'violet']).transform(t => t === 'violet' ? 'neutral' : t),
 });
-const model = z.object({ id, name: id, isNew: z.boolean().optional() });
+const model = z.object({
+  id, name: id, isNew: z.boolean().optional(),
+  referenceExample: z.object({
+    referenceSeconds: z.number().positive(), durationSeconds: z.number().int().positive(),
+  }).optional(),
+});
 const terms = z.object({
   tier: id, model: id,
   discountPercent: z.number().int().min(1).max(99).optional(),
@@ -21,7 +26,7 @@ export const membershipConfig = z.object({
   models: z.array(model).min(1).max(32),
   // Regular monthly capacity is independent of promotional grants and API top-ups.
   outputExamples: z.array(z.object({
-    name: id, specification: id, unit: z.enum(['second', 'image']),
+    name: id, specification: id, details: id.optional(), unit: z.enum(['second', 'image']),
     microsPerUnit: z.number().int().positive(), model: id.optional(),
     otherSpecs: z.array(z.object({
       specification: id, microsPerUnit: z.number().int().positive(),
@@ -61,6 +66,7 @@ export type MediaGrant = z.infer<typeof mediaGrant>;
 // Optional verified price comparison. A model's catalog/list price alone is insufficient.
 export const comparisonQuote = z.object({
   model: id, campaignId: id, verified: z.literal(true), expiresAt: time,
+  referenceSeconds: z.number().positive().optional(),
   resolution: id, specification: z.string().min(1).max(256),
   officialPerSecondUsd: z.number().positive(), memberPerSecondUsd: z.number().positive(),
   durationSeconds: z.number().int().positive(),
