@@ -152,7 +152,7 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
       if (group === 'updates' && !paths.updates?.canClean()) throw new Error('Update busy');
       if (!row.reclaimable || !await confirm(row.reclaimable)) return;
       const release = group === 'updates' ? paths.updates?.reserve()
-        : group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;
+        : group === 'logs' || group === 'models' ? await reserveH3(group === 'logs' ? 'logs' : 'clean', paths.home) : undefined;
       try {
         if (!isWritable()) throw new Error('Read-only storage');
         // Check the same files again after the native prompt. Never recursively

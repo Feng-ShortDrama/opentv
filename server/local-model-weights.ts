@@ -129,7 +129,7 @@ export async function verifiedModel(model: ModelLocation) {
 
 // Desktop cleanup takes an exclusive lease for the shared models group.
 export async function reserveModelUse() {
-  if (resolveOpenSkydiveHome() === resolveOpenSkydiveHome({})) return reserveH3('use');
+  if (resolveOpenSkydiveHome() === resolveOpenSkydiveHome({})) return reserveH3('openskydive');
 }
 
 // The desktop sidecar already configures Node's proxy handling. Scope the

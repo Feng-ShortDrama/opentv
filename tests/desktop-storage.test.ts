@@ -470,3 +470,25 @@ test('the inventory and native confirmation name both model families in every la
     assert.match(language.modelWarning, /H3/);
   }
 });
+
+test('active OpenSkydive models block model cleanup but leave archived logs clearable', async t => {
+  const { reserveModelUse } = await import('../server/local-model-weights.ts');
+  const { paths, inventory } = await fixture(t);
+  const archive = path.join(paths.logs, 'sidecar.1.log');
+  await writeFile(archive, 'old log');
+  const model = path.join(paths.home, '.opentv/openskydive/models/whisper-base-global/ggml-base.bin');
+  await mkdir(path.dirname(model), { recursive: true });
+  await writeFile(model, 'weights');
+  t.mock.method(os, 'homedir', () => paths.home);
+  const release = await reserveModelUse();
+  assert.ok(release);
+  t.after(release);
+  await assert.rejects(inventory.clean('models', approve), /busy/);
+  await inventory.clean('logs', approve);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
+  assert.equal(await readFile(model, 'utf8'), 'weights');
+  await writeFile(archive, 'another log');
+  const h3 = await reserveH3('use', paths.home);
+  t.after(h3);
+  await assert.rejects(inventory.clean('logs', approve), /busy/);
+});

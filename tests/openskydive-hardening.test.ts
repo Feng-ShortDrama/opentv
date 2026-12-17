@@ -721,3 +721,19 @@ exec sleep 30
   assert.equal(await selectMlxPython([command]), null);
   assert.equal(alive(Number(await readFile(pid, 'utf8'))), false);
 });
+
+test('cancellation during VLM status checks cannot trigger automatic startup', async t => {
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { BUILTIN_LOCAL_VLM_DIR, ensureLocalVlmReady } = await import('../server/local-models.ts');
+  t.mock.property(pins['qwen2.5-vl-7b'], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
+  await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'good');
+  const controller = new AbortController();
+  const platform = t.mock.method(os, 'platform', () => 'linux');
+  globalThis.fetch = async () => { controller.abort(); return new Response(null, { status: 503 }); };
+  t.after(() => { globalThis.fetch = mockFetch; });
+  assert.equal((await ensureLocalVlmReady(1000, controller.signal)).ok, false);
+  assert.equal(platform.mock.callCount(), 1, 'only the runtime readiness check should inspect hardware');
+});

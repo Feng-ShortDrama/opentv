@@ -833,6 +833,7 @@ export async function ensureLocalVlmReady(
     return { ok: false, error: '已取消' };
   }
   const st = await getLocalVlmStatus();
+  if (signal?.aborted) return { ok: false, error: '已取消' };
   if (st.running) return { ok: true };
   if (!st.installed) {
     return { ok: false, error: '内置离线视觉模型 Qwen2.5-VL-7B 尚未下载，请在「设置 → OpenSkydive」中一键下载。' };
