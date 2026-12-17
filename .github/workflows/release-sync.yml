@@ -171,6 +171,7 @@ jobs:
         id: card
         env:
           SYNCED: ${{ steps.upload.outputs.synced }}
+          RELEASE_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release/sync.ts card
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -188,6 +189,8 @@ jobs:
           OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
           SYNCED: ${{ steps.upload.outputs.synced }}
           POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          RELEASE_ACTOR: ${{ github.triggering_actor }}
+          FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
           SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}

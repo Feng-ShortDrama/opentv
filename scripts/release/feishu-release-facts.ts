@@ -1,0 +1,69 @@
+import { readFileSync } from 'node:fs';
+import type { Rollout } from './channel.ts';
+import type { buildCard } from './feishu-release-card.ts';
+
+// Copy stays in JSON so release scripts keep user-facing Chinese out of source literals.
+const copy: Record<string, string> = JSON.parse(readFileSync(new URL('./release-copy.json', import.meta.url), 'utf8')).card;
+
+export type ReleaseFacts = {
+  /** Rollout of this run. Undefined means full availability. */
+  rollout?: Rollout;
+  /** GitHub login that published, promoted or rolled back the release. */
+  actor?: string;
+  /** ISO timestamp of the approval, e.g. GitHub's published_at. */
+  at?: string;
+  rollback?: boolean;
+};
+
+function fill(template: string, values: Record<string, string | number>) {
+  return template.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key]));
+}
+
+// GitHub logins, plus the "[bot]" suffix of app actors. Anything else could
+// inject Feishu markdown or mentions, so it is dropped rather than escaped.
+const login = /^[A-Za-z\d](?:[A-Za-z\d]|-(?=[A-Za-z\d])){0,38}(?:\[bot\])?$/;
+
+const beijing = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+
+function beijingTime(at?: string) {
+  const time = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(time)) return undefined;
+  const part = Object.fromEntries(beijing.formatToParts(time).map(p => [p.type, p.value]));
+  return fill(copy.timeZone, { time: `${part.year}-${part.month}-${part.day} ${part.hour}:${part.minute}` });
+}
+
+function scope(rollout?: Rollout) {
+  if (typeof rollout === 'object') {
+    return rollout.mac === 100 && rollout.windows === 100 ? copy.fullRollout : fill(copy.perOsRollout, rollout);
+  }
+  return rollout === undefined || rollout === 100 ? copy.fullRollout : fill(copy.stagedRollout, { percent: rollout });
+}
+
+export function releaseFacts({ rollout, actor, at, rollback }: ReleaseFacts) {
+  const name = actor && login.test(actor) ? actor : undefined;
+  const time = beijingTime(at);
+  const approval = name
+    ? [fill(copy.approver, { actor: name }), time].filter(Boolean).join(' · ')
+    : time && fill(copy.approvalTime, { time });
+  return [rollback ? undefined : scope(rollout), approval].filter(Boolean).join('\n');
+}
+
+type Card = ReturnType<typeof buildCard>;
+
+/**
+ * Add the rollout scope, approver and Beijing time below the highlights.
+ * Cards stay unchanged unless the workflow names an actor or a rollout, so
+ * local previews without Actions context match earlier cards.
+ */
+export function withReleaseFacts(payload: Card, facts: ReleaseFacts): Card {
+  if (facts.rollout === undefined && !(facts.actor && login.test(facts.actor))) return payload;
+  const [first, ...rest] = payload.card.body.elements;
+  const element = { tag: 'markdown', content: releaseFacts(facts), text_size: 'notation' };
+  return {
+    ...payload,
+    card: { ...payload.card, body: { ...payload.card.body, elements: [first, element, ...rest] as typeof rest } },
+  };
+}
