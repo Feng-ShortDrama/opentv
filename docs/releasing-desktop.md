@@ -78,9 +78,9 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。`update_channel=auto` 默认按初始 API 环境选择更新源，prod 对应 stable，test 对应 test。允许 prod 显式选 test，拒绝 test 选 stable。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
-手动构建 Apple 芯片包时，`mac_arm64_runner` 默认使用 `blacksmith-6vcpu-macos-15`，也可改选 GitHub 托管的 `macos-15` 或 `macos-26`。这三个标签均可用于正式版证明。切换后重新核对 main SHA 和 run ID，勿混用两次产物。PR 预览仍使用 `macos-15`。
+手动构建 Apple 芯片包时，`mac_arm64_runner` 默认使用 `macos-15`，也可改选 GitHub 托管的 `macos-26`。只有这两个 GitHub 托管标签可用于正式版证明；Blacksmith 的 `blacksmith-6vcpu-macos-15` 仍可构建候选包，但不签发证明。切换后重新核对 main SHA 和 run ID，勿混用两次产物。PR 预览仍使用 `macos-15`。
 
-正式版证明作业在检出和签名前核对实际运行环境。GitHub 托管标签要求 `runner.environment` 为 `github-hosted`。Blacksmith 要求 `self-hosted` 的 macOS ARM64 运行器，名称以 `blacksmith-6vcpu-macos-15-` 开头。常驻的 `opentv-macos-arm64` Mac mini 不签发证明。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
+正式版证明作业在检出和签名前核对实际运行环境，要求 `runner.environment` 为 `github-hosted`，因此所有公开证明都能通过 `--deny-self-hosted-runners` 校验。常驻的 `opentv-macos-arm64` Mac mini 不签发证明。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
 
 正式发版需启用 `include_mac_x64`、签名、公证和 `WINDOWS_SIGNER=ssign`。只有本仓库 main 上符合上述条件且更新渠道为 stable 的 `release · prod` 手动构建才会在各打包作业内签发公开来源证明和 SBOM 证明。正式发布拒绝缺少证明的候选，历史包仍可预演。
 
@@ -188,15 +188,15 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 
 ### 验证安装包来源和 SBOM
 
-Apple 芯片包的证明可能来自 Blacksmith 托管的 Mac。以下命令同时限定签发工作流和来源分支。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
+从 0.1.4 起，所有正式版证明都由 GitHub 托管运行器签发。以下命令同时限定签发工作流、来源分支并拒绝自建运行器签发的证明。0.1.3 及之前的 Apple 芯片包证明可能来自 Blacksmith，验证这些版本时去掉 `--deny-self-hosted-runners`。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
 
 ```sh
 repo=nexu-io/opentv
-installer=OpenDesign-TV-0.1.1-mac-arm64.dmg
-sbom=OpenDesign-TV-0.1.1-mac-arm64.cdx.json
-gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main
-gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main
-gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --predicate-type https://cyclonedx.org/bom
+installer=OpenDesign-TV-0.1.4-mac-arm64.dmg
+sbom=OpenDesign-TV-0.1.4-mac-arm64.cdx.json
+gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners
+gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners
+gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
 ```
 
 CycloneDX 1.6 清单记录构建输入，包含根目录和 desktop 锁文件中的开发、运行时和跨平台可选依赖，以及 `.media/SOURCES.txt` 中 FFmpeg、OpenH264 和 zlib 的源码版本与摘要。它没有枚举操作系统和编译器的全部组件。

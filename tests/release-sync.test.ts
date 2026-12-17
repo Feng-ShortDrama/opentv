@@ -48,7 +48,7 @@ test('desktop candidates default to signed and notarized Mac builds with Intel a
   const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
   assert.equal(inputs.sign.default, true);
   assert.equal(inputs.notarize.default, true);
-  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
+  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
   assert.deepEqual(inputs.mac_arm64_runner.options, ['opentv-macos-arm64', 'blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']);
   assert.equal(inputs.include_mac_x64.default, false);
   assert.equal(inputs.include_linux.default, false);

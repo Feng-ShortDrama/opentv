@@ -428,13 +428,13 @@ artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
-For manual stable releases, `mac_arm64_runner` can also select GitHub's
-`macos-15` or `macos-26`. Before checkout and signing, those GitHub labels
-require `runner.environment` to be `github-hosted`. The Blacksmith option
-requires a self-hosted macOS ARM64 runner whose name starts with
-`blacksmith-6vcpu-macos-15-`. The persistent `opentv-macos-arm64` Mac minis
-are excluded from public attestations. PR previews keep
+Apple silicon builds default to GitHub-hosted `macos-15`. Stable releases
+can also use `macos-26`. Before checkout and signing, the attested jobs
+require `runner.environment` to be `github-hosted`, so every public
+attestation passes `gh attestation verify --deny-self-hosted-runners`.
+Blacksmith's `blacksmith-6vcpu-macos-15` and the persistent
+`opentv-macos-arm64` Mac minis remain available for candidates but never
+mint public attestations. PR previews keep
 GitHub's `macos-15`. [Verify release attestations](../docs/releasing-desktop.md#验证安装包来源和-sbom)
 against the candidate workflow and the main branch.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and

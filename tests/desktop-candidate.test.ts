@@ -51,10 +51,10 @@ test('release keeps both default platforms, optional architectures and signing c
   assert.equal(inputs.profile.default, 'release');
   assert.equal(inputs.api_env.default, 'prod');
   assert.equal(inputs.enable_pricing, undefined);
-  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
+  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
   assert.deepEqual(matrix(), [
     { runner: 'windows-2025', arch: 'x64', certum: true },
-    { runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' },
+    { runner: 'macos-15', host: 'macos-15', arch: 'arm64' },
   ]);
   const full = matrix({ INCLUDE_MAC_X64: 'true', INCLUDE_LINUX: 'true', MAC_ARM64_RUNNER: 'macos-26' });
   assert.deepEqual(full.map((job: { runner: string }) => job.runner),
@@ -83,7 +83,7 @@ test('test builds exactly the selected platform without Certum, Intel or notariz
     SIGN: sign, NOTARIZE: 'false',
   });
   assert.deepEqual(single('windows'), [{ runner: 'windows-2025', arch: 'x64', certum: false }]);
-  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' }]);
+  assert.deepEqual(single('mac-arm64'), [{ runner: 'macos-15', host: 'macos-15', arch: 'arm64' }]);
   assert.deepEqual(single('linux'), [{ runner: 'ubuntu-24.04', arch: 'x64' }]);
   assert.throws(() => single('mac-arm64', 'false'));
   assert.throws(() => single('mac-x64'));
@@ -166,7 +166,7 @@ test('only the approved runners for the signed main production matrix can mint a
   }
   assert.equal(allow({}, { channel: 'test' }), 'false');
   assert.equal(allow({}, { channel: 'none' }), 'false');
-  for (const mac_arm64_runner of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
+  for (const mac_arm64_runner of ['macos-15', 'macos-26']) {
     assert.equal(allow({ mac_arm64_runner }), 'true', mac_arm64_runner);
   }
   assert.equal(allow({}, { ref: 'refs/heads/topic' }), 'false');
@@ -175,6 +175,8 @@ test('only the approved runners for the signed main production matrix can mint a
   for (const override of [
     { profile: 'test' }, { api_env: 'test' }, { sign: false }, { notarize: false }, { include_mac_x64: false },
     { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'unknown' },
+    // Blacksmith is self-hosted, so its attestations would fail --deny-self-hosted-runners.
+    { mac_arm64_runner: 'blacksmith-6vcpu-macos-15' },
   ]) assert.equal(allow(override), 'false');
   const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
   assert.match(verify.run, /certificate leaf\[subject\.OU\].*APPLE_TEAM_ID/);
@@ -217,7 +219,7 @@ test('Mac verification binds the plist and Developer ID requirement to the packa
 test('candidate guide matches the default Apple silicon runner and signing requirements', () => {
   const guide = readFileSync(new URL('../desktop/README.md', import.meta.url), 'utf8');
   const runner = workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default;
-  assert.ok(guide.includes("Apple silicon builds default to Blacksmith's `" + runner + "`"));
+  assert.ok(guide.includes("Apple silicon builds default to GitHub-hosted `" + runner + "`"));
   const signed = guide.split('\n').find(line => line.startsWith('| true | false |'));
   assert.ok(signed?.includes('`APPLE_TEAM_ID`'));
 });

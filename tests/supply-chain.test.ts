@@ -82,7 +82,8 @@ test('release preflight rejects self-hosted substitutes before checkout or signi
     assert.equal(check(matrix), 1, host);
     assert.equal(check(matrix, { environment: '' }), 1, host);
   }
-  assert.equal(check(mac), 0);
+  // Stable attestations must pass `gh attestation verify --deny-self-hosted-runners`.
+  assert.equal(check(mac), 1);
   assert.equal(check(mac, { name: 'unrelated-runner' }), 1);
   assert.equal(check(mac, { os: 'Linux' }), 1);
   assert.equal(check(mac, { arch: 'X64' }), 1);
@@ -118,13 +119,13 @@ test('only trusted release packaging has OIDC and attests the verified files bef
 
 test('release verification pins both the signing workflow and source ref for all three checks', () => {
   const guide = read('docs/releasing-desktop.md');
-  assert.ok(!guide.includes('--deny-self-hosted-runners'));
   assert.match(guide, /^repo=nexu-io\/opentv$/m);
   const commands = guide.split('\n').filter(line => line.startsWith('gh attestation verify '));
   assert.equal(commands.length, 3);
   for (const command of commands) {
     assert.ok(command.includes('--signer-workflow "$repo/.github/workflows/desktop-candidate.yml"'));
     assert.ok(command.includes('--source-ref refs/heads/main'));
+    assert.ok(command.includes('--deny-self-hosted-runners'));
   }
   assert.ok(commands.some(command => command.includes('--predicate-type https://cyclonedx.org/bom')));
 });
