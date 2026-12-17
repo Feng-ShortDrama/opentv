@@ -23,7 +23,7 @@ async function fixture(t: TestContext) {
 test('local HTTP methods and paths', async t => {
   const { app, store, providers } = await fixture(t);
   // Include the inner router behind /api/remake/* as well as its public mount.
-  const remake = await lazyRemake({ store, providers }, assert.fail)();
+  const remake = await lazyRemake({ store, providers }, error => { throw error; })();
   const routes = (router: typeof app) => [...new Set(router.routes
     .filter(({ path }) => path !== '/*')
     .map(({ method, path }) => method + ' ' + path))].sort();
