@@ -801,7 +801,7 @@ describe('desktop update entry points', () => {
             ? path.join(home, 'Library', 'Logs', profileName) : path.join(profile, 'logs'));
           return startup.lock ?? true;
         },
-        relaunch() { actions.push('relaunch'); },
+        relaunch() { actions.push('relaunch'); }, exit() { actions.push('exit'); },
         quit() {
           let cancelled = false;
           this.emit('before-quit', { preventDefault() { cancelled = true; } });
@@ -980,6 +980,7 @@ describe('desktop update entry points', () => {
         runInNewContext(code, {
           module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
+          ...entry === 'permissionGuide' && { setInterval, clearInterval, clearTimeout },
         });
         mocks['./' + entry + '.ts'] = module.exports;
       } catch (error) {
@@ -1013,7 +1014,7 @@ describe('desktop update entry points', () => {
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
-      native: electron.autoUpdater, get checks() { return checks; },
+      native: electron.autoUpdater, get checks() { return checks; }, guideModule: mocks['./permissionGuide.ts'],
     };
   }
 
@@ -1214,6 +1215,42 @@ describe('desktop update entry points', () => {
     await restart;
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+  });
+
+  // Opens the real guide module through main so its window is the trusted guide sender.
+  async function openGuide(f) {
+    await f.handlers.get('opentv:close-permission-guide')(f.event, false);
+    const guide = Object.assign(new EventEmitter(), {
+      webContents: { executeJavaScript: async () => true },
+      setAlwaysOnTop() {}, setVisibleOnAllWorkspaces() {}, async loadURL() {}, showInactive() {},
+      isDestroyed() { return this.destroyed === true; },
+      close() { this.destroyed = true; f.actions.push('close guide'); this.emit('closed'); },
+    });
+    await f.guideModule.openPermissionGuideWindow({
+      pane: 'screen', preloadPath: '/tmp/preload.cjs', openSettings: async () => {}, pollIntervalMs: 60_000,
+      electronApi: { BrowserWindow: function () { return guide; }, screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+        systemPreferences: { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'not-determined' } },
+    });
+    return { sender: guide.webContents, senderFrame: { url: 'data:text/html' } };
+  }
+
+  test('a restart from the guide window closes it, saves the canvas and relaunches after the sidecar stops', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent');
+    const guideEvent = await openGuide(f);
+    f.window.webContents.executeJavaScript = async () => (f.actions.push('save'), true);
+    await f.handlers.get('opentv:relaunch-app')(guideEvent);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['close guide', 'save', 'hide', 'stop', 'relaunch', 'quit']);
+  });
+
+  test('a guide restart after the editor window closed skips the canvas save and still stops the sidecar first', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent');
+    const guideEvent = await openGuide(f);
+    f.window.webContents.executeJavaScript = async () => (f.actions.push('save'), true);
+    f.window.destroy();
+    await f.handlers.get('opentv:relaunch-app')(guideEvent);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['close guide', 'stop', 'relaunch', 'quit']);
   });
 
   test('kills during an approved close or quit do not trigger recovery', async t => {
