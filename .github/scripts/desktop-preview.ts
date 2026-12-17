@@ -6,7 +6,8 @@ function expectedRepository(env: NodeJS.ProcessEnv) {
   return env.GITHUB_REPOSITORY_ID === BRAND.repositoryId;
 }
 
-export const repo = resolveGitHubRepository();
+const env = process.env;
+export const repo = resolveGitHubRepository(env);
 export const github = `https://github.com/${repo}`;
 export function api(path: string, ...args: string[]) {
   return JSON.parse(execFileSync('gh', ['api', `repos/${repo}/${path}`, ...args], {
@@ -16,7 +17,7 @@ export function api(path: string, ...args: string[]) {
 
 type Pull = {
   number: number; state: string; updated_at: string; user: { login: string };
-  base: { ref: string }; head: { sha: string; ref: string; repo: { full_name: string } | null };
+  base: { ref: string; repo: { id: number } | null }; head: { sha: string; ref: string; repo: { full_name: string } | null };
   labels: { name: string }[];
 };
 type Event = {
@@ -30,7 +31,9 @@ type Event = {
 };
 
 export function trusted(pr: Pull, sha: string, targetRepo = repo) {
-  return pr.state === 'open' && pr.base.ref === 'main' && pr.head.repo?.full_name === targetRepo &&
+  // Plane handoffs also use this check, outside the Actions environment.
+  return pr.base.repo?.id === Number(BRAND.repositoryId) && pr.state === 'open' &&
+    pr.base.ref === 'main' && pr.head.repo?.full_name === targetRepo &&
     /^[0-9a-f]{40}$/.test(sha) && pr.head.sha === sha;
 }
 
@@ -145,7 +148,9 @@ export function evidence(run: string, number: number, sha: string, artifacts: Ar
   const url = `${github}/actions/runs/${run}`;
   const result = [];
   for (const [platform, names] of Object.entries(platforms)) {
-    const pkg = artifacts.find(a => a.name === `test-pr-${number}-${sha}-desktop-${names.package}`);
+    const pkg = ['desktop', ...BRAND.legacy.artifactPrefixes]
+      .map(prefix => artifacts.find(a => a.name === `test-pr-${number}-${sha}-${prefix}-${names.package}`))
+      .find(Boolean);
     if (!pkg) continue;
     const shots = artifacts.find(a => a.name === 'ui-smoke-screenshots-stage-' + names.screenshots);
     if (!shots || pkg.expired || shots.expired || !/^sha256:[a-f0-9]{64}$/.test(pkg.digest)) {
@@ -188,7 +193,6 @@ export function comment(number: number, sha: string, run: string, requested: Pla
 }
 
 if (import.meta.main) {
-  const env = process.env;
   if (process.argv[2] === 'plan') {
     const request = plan(JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, 'utf8')), env);
     if (request) appendFileSync(env.GITHUB_OUTPUT!,

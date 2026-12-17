@@ -110,7 +110,7 @@ function highlights(body: string, releaseUrl: string) {
 
 export function buildCard(
   manifest: Manifest, synced: boolean, body: string | null = null, rollbackFrom?: string, mirrorBase?: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = {},
 ) {
   const { version, tag, channel, files } = manifest;
   const test = channel === 'test';

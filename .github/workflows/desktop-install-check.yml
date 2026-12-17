@@ -1,4 +1,6 @@
 name: Desktop install check
+# prepare-draft.ts matches this title to the candidate, excluding public-only checks.
+run-name: Desktop install check · ${{ inputs.candidate_run || 'public' }}
 on:
   workflow_dispatch:
     inputs:
@@ -20,12 +22,44 @@ permissions:
   actions: read
 
 jobs:
+  baseline:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      id: ${{ steps.latest.outputs.id }}
+      key: ${{ steps.latest.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Pin the public installer release for both platforms
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          id=$(jq -r '.id' release.json)
+          key=$(node scripts/release/installer-key.ts)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: baseline
+    name: Verify ${{ matrix.os }} from release ${{ needs.baseline.outputs.id }} ${{ needs.baseline.outputs.key }}
     if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
         include:
+          - os: macos-15-intel
+            artifact: 'desktop-macos-15-intel-x64'
           - os: windows-2025
             artifact: desktop-windows-2025-x64
           - os: macos-15
@@ -48,13 +82,23 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm --prefix desktop ci --ignore-scripts
+      - name: Verify upgrade driver for hardened Electron
+        if: inputs.candidate_run != ''
+        run: node scripts/release/check-upgrade-driver.ts
       - name: Select latest stable release and optional main candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          INSTALL_OS: ${{ matrix.os }}
           PATTERN: ${{ matrix.artifact }}
+          BASELINE_ID: ${{ needs.baseline.outputs.id }}
+          BASELINE_KEY: ${{ needs.baseline.outputs.key }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/$BASELINE_ID" > release.json
+          if [[ "$(node scripts/release/installer-key.ts)" != "$BASELINE_KEY" ]]; then
+            echo "::error::Baseline installers changed. Rerun Desktop install check."
+            exit 1
+          fi
           if [[ -n "$CANDIDATE_RUN" ]]; then
             [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" > run.json
@@ -65,14 +109,33 @@ jobs:
           import result from './jobs.json' with { type: 'json' };
           candidateCommit(run, process.env.GITHUB_REPOSITORY, process.env.CANDIDATE_RUN);
           if (run.head_branch !== 'main') throw new Error('Expected main candidate');
-          // Check both payloads before either runner installs. Intel Mac is optional here.
+          // Release candidates include Intel. Smaller rehearsals can omit that build.
           const verified = (arch, name) => result.jobs.some(job =>
             job.name.endsWith(', ' + arch + ')') && job.conclusion === 'success' &&
             job.steps.some(step => step.name === name && step.conclusion === 'success'));
           if (!verified('x64', 'Verify NSIS installer and every installed Windows executable and DLL') ||
               !verified('arm64', 'Verify signed macOS app')) throw new Error('Expected signed Windows and arm64 Mac candidates');
+          const intel = result.jobs.filter(job => job.name.endsWith('package (macos-15-intel, x64)'));
+          if (intel.length && !intel.some(job => job.conclusion === 'success' &&
+              job.steps.some(step => step.name === 'Verify signed macOS app' && step.conclusion === 'success'))) {
+            throw new Error('Expected signed Intel Mac candidate');
+          }
           JS
-            gh run download "$CANDIDATE_RUN" --pattern "$PATTERN" --dir candidate
+            if [[ "$INSTALL_OS" == macos-15-intel ]] &&
+               ! jq -e 'any(.jobs[]; .name | endswith("package (macos-15-intel, x64)"))' jobs.json >/dev/null; then
+              echo "Intel candidate omitted. Checking the public Intel installer only." >> "$GITHUB_STEP_SUMMARY"
+              echo "CANDIDATE_RUN=" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            # Signed runs from before the switch to desktop-* still use the public filename prefix.
+            legacy=$(node -p "require('./shared/brand.json').legacy.artifactPrefixes.join(' ')")
+            read -r -a prefixes <<< "$legacy"
+            patterns=(--pattern "$PATTERN")
+            for prefix in "${prefixes[@]}"; do
+              [[ "$prefix" =~ ^[A-Za-z0-9-]+$ ]]
+              patterns+=(--pattern "$prefix-${PATTERN#*-}")
+            done
+            gh run download "$CANDIDATE_RUN" "${patterns[@]}" --dir candidate
           fi
       - name: Download and verify public installer
         id: release
@@ -91,12 +154,13 @@ jobs:
           else
             shopt -s nullglob
             dirs=()
-            for marker in candidate/desktop-*/candidate-api-env.txt; do
+            for marker in candidate/*/candidate-api-env.txt; do
               dirs+=("$(dirname "$marker")")
             done
-            if [[ -f candidate/candidate-api-env.txt ]]; then dirs=(candidate); fi
+            if [[ -f candidate/candidate-api-env.txt ]]; then dirs+=(candidate); fi
             [[ ${#dirs[@]} -eq 1 ]]
             args=()
+            if [[ "$RUNNER_OS" == macOS ]]; then args+=(--allow-legacy-quit); fi
             if [[ "$RUNNER_OS" == macOS && "$LEGACY" == true ]]; then args+=(--legacy); fi
             node desktop/e2e/upgrade.mjs "$BASELINE" "${dirs[0]}" "$MODE" "${args[@]}"
           fi
@@ -104,6 +168,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: desktop-install-${{ runner.os }}
+          name: desktop-install-${{ matrix.os }}
           path: ${{ runner.temp }}/desktop-e2e
           retention-days: 7

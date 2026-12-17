@@ -1,3 +1,4 @@
+import type { CatalogQuery } from './catalog-query.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import {
   extractConfigUiPreferences,
@@ -9,6 +10,7 @@ import {
   type UiPreferenceSource,
   type UiPreferenceSources,
 } from '../../shared/ui-preferences.ts';
+import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -18,9 +20,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
-import { desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
+import {
+  checkSavedKey, credentialWarnings, desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider,
+  openProvider, sealProvider, unreadableKeyMessage, type SecretBox,
+} from './desktop-secrets.ts';
 import { withProviderConfigLock } from './config-lock.ts';
-import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
+import { readLocalEnvValues, resolveIsolatedDesktopHome, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
   computeEstimatedCostUsd,
@@ -82,10 +87,12 @@ import {
 import {
   arkImageInput,
   clearCompatibleModelsCache,
+  resetCompatibleFailures,
+  configureCompatibleProxy,
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
-  generateCompatibleText,
+  generateByokText,
   listCompatibleModels,
   testCompatibleConnection,
 } from './compatible.ts';
@@ -268,6 +275,8 @@ export interface ResolveModelContext {
 }
 
 export interface NodeModelBindingInput {
+  imageInputCount?: number;
+  generateAudio?: boolean;
   nodeType: NodeType;
   previousProviderId?: string;
   graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
@@ -299,6 +308,7 @@ export interface MediaAssetBuffer {
 }
 
 export interface MediaGenerationResult {
+  imageEdited?: boolean;
   voiceId?: string;
   modelId: string;
   providerId: string;
@@ -533,10 +543,12 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
   if (envLoaded) return;
   envLoaded = true;
   loadedEnvCwd = cwd;
+  const env = process.env;
+  configureCompatibleProxy(env);
   const values = readLocalEnvValues(cwd);
   for (const [key, val] of Object.entries(values)) {
-    if (process.env[key] === undefined) {
-      process.env[key] = val;
+    if (env[key] === undefined) {
+      env[key] = val;
     }
   }
 }
@@ -544,7 +556,7 @@ export function loadLocalEnvOnce(cwd = process.cwd()): void {
 export function getOpenTvConfigPath(): string {
   loadLocalEnvOnce();
   return resolveOpenTvConfigPath({
-    candidateHome: desktopEnvironment?.candidate?.home,
+    candidateHome: resolveIsolatedDesktopHome(desktopEnvironment),
     apiEnv: API_ENV,
     env: process.env,
     appRoot: loadedEnvCwd,
@@ -776,19 +788,16 @@ function sanitizeWorkspaceByUserMap(raw: unknown): Record<string, string> {
   return cleaned;
 }
 
+type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] };
+
 export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<
-    string,
-    { fetchedAt: number; result: { models: ModelDescriptor[]; warnings: ModelCatalogWarning[] } }
-  >();
-  private readonly modelCatalogInFlight = new Map<
-    string,
-    Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }>
-  >();
+  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
+  private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
   private modelCatalogEpoch = 0;
+  private catalogRequest = 0;
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
@@ -871,14 +880,8 @@ export class ProviderService {
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
     if (!stored.length) return defaults;
 
-    const byId = new Map<string, ProviderConfig>();
-    const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets).catch(error => {
-      if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
-      return lockedProvider(p);
-    })));
-    for (const provider of opened) {
-      if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
-    }
+    const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets, allowPartial)));
+    const byId = new Map(opened.filter(p => typeof p?.id === 'string').map(p => [p.id, p]));
     for (const def of defaults) {
       const existing = byId.get(def.id);
       byId.set(def.id, existing ? withDefaultKey(existing, def) : def);
@@ -887,14 +890,14 @@ export class ProviderService {
   }
 
   async listProviders(): Promise<ProviderConfig[]> {
-    const providers = await this.loadInternalProviders(true);
-    return providers.map(sanitizeProviderForClient);
+    return (await this.loadInternalProviders(true)).map(sanitizeProviderForClient);
   }
 
   // Server only. Re-check the full endpoint identity in case settings changed during discovery.
   async getAgentProviderApiKey(expected: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>): Promise<string | undefined> {
     if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible') return undefined;
     const providers = await this.loadInternalProviders();
+    checkSavedKey(providers, expected.id);
     const provider = providers.find((p) => p.enabled && p.id === expected.id &&
       p.kind === expected.kind && p.baseUrl === expected.baseUrl);
     // Empty string is an enabled keyless endpoint. A missing match means settings changed.
@@ -903,8 +906,7 @@ export class ProviderService {
   }
 
   async listProviderDiagnostics() {
-    const providers = await this.loadInternalProviders();
-    return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
+    return (await this.loadInternalProviders()).map(({ kind, enabled, apiKey, baseUrl }) => ({
       kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
         ? kind : 'unknown',
       enabled: enabled === true,
@@ -1170,6 +1172,7 @@ export class ProviderService {
       return { ...cfg, providers: existingList };
     });
 
+    resetCompatibleFailures(id);
     return sanitizeProviderForClient(withDefaultKey(await openProvider(updatedRecord!, this.secrets),
       buildDefaultProviders().find(provider => provider.id === id)));
   }
@@ -1185,6 +1188,7 @@ export class ProviderService {
       removed = filtered.length !== existingList.length;
       return { ...cfg, providers: filtered };
     });
+    if (removed) resetCompatibleFailures(id);
     return removed;
   }
 
@@ -1288,8 +1292,9 @@ export class ProviderService {
   async testProvider(id: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     const providers = await this.loadInternalProviders();
     const provider = providers.find((p) => p.id === id);
-    if (!provider) {
-      return { ok: false, message: `Provider "${id}" not found.` };
+    if (!provider) return { ok: false, message: `Provider "${id}" not found.` };
+    if (provider.credentialError === 'API_KEY_UNREADABLE' && !input.apiKey?.trim()) {
+      return { ok: false, message: unreadableKeyMessage(id) };
     }
     if (endpointChanged(provider, input)) {
       return { ok: false, message: 'Provider settings changed. Reload before testing. 供应商配置已变更，请刷新后重试。' };
@@ -1382,7 +1387,7 @@ export class ProviderService {
         }
       } else if (provider.kind === 'openai-compatible') {
         if (!baseUrl) return { ok: false, message: 'Base URL is required.' };
-        if (!input.catalogOnly) return testCompatibleConnection({ baseUrl, apiKey });
+        if (!input.catalogOnly) return testCompatibleConnection({ providerId: id, baseUrl, apiKey });
         let failed = false;
         models = await listCompatibleModels({
           providerId: id, baseUrl, apiKey, customModels: provider.customModels, preview: true,
@@ -1456,13 +1461,7 @@ export class ProviderService {
     return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
   }
 
-  async listModelsWithWarnings(opts: {
-    modality?: ModelModality;
-    providerId?: string;
-    query?: string;
-    refresh?: boolean;
-    signal?: AbortSignal;
-  } = {}): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+  async listModelsWithWarnings(opts: CatalogQuery = {}): Promise<ModelCatalog> {
     if (hasWorkflowAccount()) {
       const providers = await this.loadInternalProviders();
       return this.collectModelsWithWarnings(providers.filter(p => p.enabled && (!opts.providerId || p.id === opts.providerId)), opts);
@@ -1473,46 +1472,43 @@ export class ProviderService {
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
     const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
+    const flightKey = (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey;
     const now = Date.now();
+    const cached = this.modelCatalogCache.get(cacheKey);
     if (!opts.refresh && !opts.signal) {
-      const cached = this.modelCatalogCache.get(cacheKey);
-      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
-        return { models: cached.result.models, warnings: cached.result.warnings };
+      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
+        (opts.retry === 'background' || cached.retries.every(deadline => now < deadline()))) {
+        return cached.result;
       }
-      const inFlight = this.modelCatalogInFlight.get(cacheKey);
-      if (inFlight) {
-        return inFlight;
-      }
+      const inFlight = this.modelCatalogInFlight.get(flightKey);
+      if (inFlight) return inFlight;
     }
 
     const epoch = this.modelCatalogEpoch;
+    const request = ++this.catalogRequest;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts);
-      for (const provider of providers) {
-        if (provider.credentialError) result.warnings.push({
-          providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
-        });
-      }
-      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
+      const retries: Array<() => number> = [];
+      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
+        deadline => { if (deadline) retries.push(deadline); });
+      result.warnings.push(...credentialWarnings(providers));
+      // A slower partial lookup must not overwrite a recovered catalog.
+      if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
+      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE' || w.code === 'API_KEY_UNREADABLE')) {
+        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retries });
       }
       return result;
     })();
 
-    if (!opts.refresh) {
-      this.modelCatalogInFlight.set(cacheKey, promise);
-    }
+    if (!opts.refresh && !opts.signal) this.modelCatalogInFlight.set(flightKey, promise);
     try {
       return await promise;
     } finally {
-      if (this.modelCatalogInFlight.get(cacheKey) === promise) {
-        this.modelCatalogInFlight.delete(cacheKey);
-      }
+      if (this.modelCatalogInFlight.get(flightKey) === promise) this.modelCatalogInFlight.delete(flightKey);
     }
   }
 
-  async listModels(opts: Parameters<ProviderService['listModelsWithWarnings']>[0] = {}): Promise<ModelDescriptor[]> {
+  async listModels(opts: CatalogQuery = {}): Promise<ModelDescriptor[]> {
     opts.signal?.throwIfAborted();
     const { models } = await this.listModelsWithWarnings(opts);
     opts.signal?.throwIfAborted();
@@ -1533,7 +1529,7 @@ export class ProviderService {
     const cacheKey = '||';
     const cached = this.modelCatalogCache.get(cacheKey);
     if (cached) {
-      if (Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+      if (cached.retries.some(deadline => Date.now() >= deadline()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
         void this.listModelsWithWarnings({}).catch(() => {});
       }
       return cached.result.models;
@@ -1555,14 +1551,14 @@ export class ProviderService {
 
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
-    opts: { modality?: ModelModality; query?: string; refresh?: boolean; signal?: AbortSignal },
-    onCatalogFailure?: () => void,
-  ): Promise<{ models: ModelDescriptor[]; warnings: ModelCatalogWarning[] }> {
+    opts: CatalogQuery,
+    onCatalogFailure?: (retryAt?: () => number) => void,
+  ): Promise<ModelCatalog> {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
-        const reportFailure = () => {
-          onCatalogFailure?.();
+        const reportFailure = (_error?: unknown, retryAt?: () => number) => {
+          onCatalogFailure?.(retryAt);
           if (opts.refresh) warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });
@@ -1596,8 +1592,9 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             customModels: p.customModels,
+            retry: opts.retry === 'manual' && opts.retryProvider && opts.retryProvider !== p.id ? 'automatic' : opts.retry,
             forceRefresh: opts.refresh,
-            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
+            signal: opts.signal,
           });
           return annotateProviderModels(p, models);
         }
@@ -1683,6 +1680,7 @@ export class ProviderService {
     const context = typeof options === 'boolean' ? { requireProvider: options } : options;
     const requireProvider = context?.requireProvider;
     const providers = await this.loadInternalProviders();
+    checkSavedKey(providers, explicitProviderId);
     let rawId = modelIdOrAlias?.trim() || '';
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
@@ -1751,6 +1749,7 @@ export class ProviderService {
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
       const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media);
+      if (!conflict) checkSavedKey(providers, providerId);
       const provider = pickProvider(providerId);
       if (!model && !conflict && missingArkKey(providers, fallbackModality, bare, providerId ?? media.prefix)) {
         const disabled = providers.find(item => !item.enabled && (!providerId || providerId === item.id) &&
@@ -2044,6 +2043,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('fal:')) {
+      if (pinned?.kind !== 'fal') checkSavedKey(providers, 'fal');
       const provider = pinned?.kind === 'fal' ? pinned : pickProvider('fal', 'fal');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('fal.ai API key is missing.');
       if (provider) {
@@ -2063,6 +2063,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('wavespeed:')) {
+      if (pinned?.kind !== 'wavespeed') checkSavedKey(providers, 'wavespeed');
       const provider = pinned?.kind === 'wavespeed' ? pinned : pickProvider('wavespeed', 'wavespeed');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       if (provider) {
@@ -2415,6 +2416,7 @@ export class ProviderService {
     }
 
     const providers = await this.loadInternalProviders();
+    checkSavedKey(providers, rawProviderId);
     const enabled = providers.filter((p) => p.enabled);
 
     const reconcileForPicked = (
@@ -2491,13 +2493,7 @@ export class ProviderService {
             const odModels = odCatalog.filter(isModelAvailable);
             const userDefaults = (await this.getUserSettings()).defaultModels;
             const picked = pickPreferredOpenDesignModel(modality, odModels, {
-              preferredModelId: userDefaults?.[modality],
-              mode: effectiveMode,
-              audioTrackKind: input.audioTrackKind,
-              hasFirstFrame: input.hasFirstFrame,
-              hasLastFrame: input.hasLastFrame,
-              hasReferenceImages: input.hasReferenceImages,
-              hasVideoInput: input.hasVideoInput,
+              ...input, mode: effectiveMode, preferredModelId: userDefaults?.[modality],
             });
             if (
               picked &&
@@ -2633,13 +2629,7 @@ export class ProviderService {
 
     const pickFallback = () =>
       pickPreferredOpenDesignModel(modality, odModels, {
-        preferredModelId: userDefaults?.[modality],
-        mode: effectiveMode,
-        audioTrackKind: input.audioTrackKind,
-        hasFirstFrame: input.hasFirstFrame,
-        hasLastFrame: input.hasLastFrame,
-        hasReferenceImages: input.hasReferenceImages,
-        hasVideoInput: input.hasVideoInput,
+        ...input, mode: effectiveMode, preferredModelId: userDefaults?.[modality],
       });
 
     // Never silently substitute an unrelated general model when the node requests a specialized
@@ -2666,7 +2656,9 @@ export class ProviderService {
       };
     }
 
-    const picked = matchedFamily ?? pickFallback();
+    const fallback = matchedFamily ?? pickFallback();
+    const picked = !rawModel && input.graphMedia && fallback
+      ? graphVideoDefault(input, odModels, fallback, userDefaults?.[modality]) : fallback;
 
     if (!picked) {
       if (wasOpenDesignBound && rawModel) return { clearModel: true };
@@ -2794,7 +2786,7 @@ export class ProviderService {
 
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
-      const res = await generateCompatibleText({
+      const res = await generateByokText({
         redirect: req.authorizeText ? 'error' : undefined,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -2908,6 +2900,7 @@ export class ProviderService {
       return {
         modelId: model.id,
         providerId: provider.id,
+        imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
           actualCostUsd: res.actualCostUsd,
@@ -3109,9 +3102,9 @@ export class ProviderService {
         onQueueState: req.onQueueState,
         onProgress: req.onProgressUpdate,
         onReceipt: async (receipt, spec) => req.onReceipt?.({
-          ...receipt,
-          estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
+          ...receipt, estimatedCostUsd: estimateModelGenerationCostUsd(model, { ...spec, count: 1 }),
         }),
+        recoverableOrder: Boolean(req.onReceipt),
         model: model.id,
         mode: req.nodeMode ?? req.mode,
         prompt: req.prompt,
@@ -3688,6 +3681,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         })),
         model: res.modelId,
         providerId: res.providerId,
+        imageEdited: res.imageEdited,
         costUsd: res.estimatedCostUsd,
       };
     },

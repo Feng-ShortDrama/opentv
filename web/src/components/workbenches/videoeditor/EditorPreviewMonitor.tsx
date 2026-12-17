@@ -1,3 +1,4 @@
+import { subtitleInk } from '@shared/editor-subtitle';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowLeftSLine from 'open-design-ui/icons/arrow-left-s-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
@@ -23,7 +24,6 @@ import {
   getPreviewCssFilter,
   parseAspectNumeric,
   resolveTimelineClipMediaCandidates,
-  type SubtitleStyleKind,
 } from './timelineUtils';
 
 export interface EditorPreviewMonitorProps {
@@ -33,8 +33,6 @@ export interface EditorPreviewMonitorProps {
   playing: boolean;
   muted: boolean;
   isZh: boolean;
-  subtitleStyles?: Record<string, SubtitleStyleKind>;
-  defaultSubtitleStyle?: SubtitleStyleKind;
   onPlayheadChange: (nextSec: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onToggleMute: () => void;
@@ -96,8 +94,6 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
   playing,
   muted,
   isZh,
-  subtitleStyles,
-  defaultSubtitleStyle = 'classic',
   onPlayheadChange,
   onPlayingChange,
   onToggleMute,
@@ -474,9 +470,15 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
             )}
 
             {snapshot.subtitles.length > 0 && (
-              <div className="otv-ve-subtitle-overlay" aria-live="polite">
+              <div className="otv-ve-subtitle-overlay" aria-live="polite" style={{
+                '--caption-white': subtitleInk.white,
+                '--caption-black': subtitleInk.black,
+                '--caption-classic-bar': subtitleInk.classicBar,
+                '--caption-vivid-bar': subtitleInk.vividBar,
+                '--caption-yellow': subtitleInk.yellow,
+              } as React.CSSProperties}>
                 {snapshot.subtitles.map((sub) => {
-                  const styleKind = subtitleStyles?.[sub.id] ?? defaultSubtitleStyle;
+                  const styleKind = sub.style ?? timeline.defaultSubtitleStyle ?? 'classic';
                   return (
                     <div
                       key={sub.id}

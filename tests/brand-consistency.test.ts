@@ -29,7 +29,7 @@ test('a rename updates only managed fields and can be round-tripped without refo
     'package.json', 'desktop/package.json', 'desktop/build/brand.nsh', 'web/public/site.webmanifest',
     '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.cursor-plugin/plugin.json', '.codex-plugin/plugin.json',
     'packages/opentv/open-design.json', '.github/ISSUE_TEMPLATE/config.yml',
-    'README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md',
+    'README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md', 'skills/opentv-cli/SKILL.md',
   ];
   for (const file of files) if (!file.endsWith('.nsh')) write(file, read(file));
   const config = JSON.parse(read('shared/brand.json'));
@@ -44,6 +44,10 @@ test('a rename updates only managed fields and can be round-tripped without refo
   assert.equal(JSON.parse(edits.get('desktop/package.json')!).productName, 'Separate Bundle');
   assert.match(edits.get('desktop/build/brand.nsh')!, /!define BRAND_DISPLAY_NAME "Example Studio"/);
   assert.match(edits.get('README.md')!, /stable\/latest\/Example-Studio-win-x64-setup\.exe/);
+  const cli = edits.get('skills/opentv-cli/SKILL.md')!;
+  for (const suffix of ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64-setup.exe']) {
+    assert.ok(cli.includes('https://releases.open-design.ai/opentv/desktop/stable/latest/Example-Studio-' + suffix));
+  }
   for (const [file, text] of edits) write(file, text);
   assert.equal(brandEdits(dir).size, 0);
   write('shared/brand.json', read('shared/brand.json'));
@@ -80,4 +84,12 @@ test('repository resolution accepts a renamed repository and falls back on inval
   for (const GITHUB_REPOSITORY of [undefined, '', 'repo', '../repo', 'org/.', 'org/repo/path', 'org/repo?query']) {
     assert.equal(resolveGitHubRepository({ GITHUB_REPOSITORY }), BRAND.repositorySlug);
   }
+});
+
+test('brand code and configuration require the release maintainers as code owners', () => {
+  const lines = readFileSync(join(root, '.github/CODEOWNERS'), 'utf8').split(/\r?\n/);
+  const owners = (path: string) => lines.findLast(line => line.startsWith(path + ' '))?.split(/\s+/).slice(1);
+  const release = owners('/scripts/release/');
+  assert.ok(release?.length);
+  for (const path of ['/shared/brand.ts', '/shared/brand.json']) assert.deepEqual(owners(path), release, path);
 });

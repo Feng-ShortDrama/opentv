@@ -1,3 +1,5 @@
+import { toAssetRef } from '../projects/asset-paths.ts';
+import { localizeTemplateInputs } from './template-inputs.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
@@ -12,7 +14,7 @@ import { captureEnding, filmSequence, noteEnding, priorState, productionSequence
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
-import { MissingProviderCredentialsError, VideoPendingError } from '../providers/errors.ts';
+import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
@@ -26,6 +28,7 @@ import {
   audioGenerationPrompt,
   connectedImageAssets,
   formatWorkflowValidationIssue,
+  isWorkflowSource,
   lipsyncInputConflict,
   NodeValidationError,
   normalizeAudioMode,
@@ -37,7 +40,6 @@ import {
 } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
-  AssetItem,
   AssetRef,
   CanvasDocument,
   CanvasEdge,
@@ -184,9 +186,10 @@ export interface ProviderGatewayLike extends AudioModelSource {
     model: string;
     providerId?: string;
     costUsd?: number;
+    imageEdited?: boolean;
   }>;
 
-  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
+  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
@@ -417,24 +420,6 @@ function resolveEditorShots(
     }
   }
   return matched.size ? clipNodeIds.map((_, i) => matched.get(i) ?? {}) : [];
-}
-
-function toAssetRef(item: AssetItem): AssetRef {
-  return {
-    id: item.id,
-    relativePath: item.relativePath,
-    url: item.url,
-    kind: item.kind,
-    category: item.category,
-    role: item.role,
-    mimeType: item.mimeType,
-    name: item.name,
-    width: item.width,
-    height: item.height,
-    durationSec: item.durationSec,
-    sizeBytes: item.sizeBytes,
-    createdAt: item.createdAt,
-  };
 }
 
 function extFromMime(mimeType: string | undefined, fallbackExt: string): string {
@@ -1370,6 +1355,7 @@ export class WorkflowExecutor {
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     canAccessProject?: ProjectAccess,
+    signal?: AbortSignal,
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
@@ -1399,6 +1385,7 @@ export class WorkflowExecutor {
     }>;
   }> {
     const projectId = project.id;
+    canvas = await localizeTemplateInputs(this.store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject, signal);
     const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
     const incomingEntries = canvas.edges
       .filter((e) => e.target === node.id)
@@ -1830,7 +1817,7 @@ export class WorkflowExecutor {
     if (!editorNode) {
       throw new NodeValidationError(`Node not found: ${editorNodeId}`);
     }
-    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject);
+    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject, signal);
     if (upstream.unreadyUpstreamVideoNodes.length > 0) {
       const labels = upstream.unreadyUpstreamVideoNodes.map((u) => `「${u.label}」`).join('、');
       throw new NodeValidationError(
@@ -1973,13 +1960,9 @@ export class WorkflowExecutor {
     }
 
     if (node.type === 'editor') {
-      if (upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0) {
-        for (const clip of upstream.videoClipPaths) push('video', clip.path);
-        items.push(...upstream.missingVideos);
-      } else {
-        for (const imgPath of upstream.directImagePaths) push('image', imgPath);
-        items.push(...upstream.missingDirectImages);
-      }
+      for (const clip of upstream.videoClipPaths) push('video', clip.path);
+      for (const imgPath of upstream.directImagePaths) push('image', imgPath);
+      items.push(...upstream.missingVideos, ...upstream.missingDirectImages);
       for (const track of upstream.audioTracks) push('audio', track.path);
       items.push(...upstream.missingAudios);
       return items;
@@ -1999,11 +1982,7 @@ export class WorkflowExecutor {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const upstream = await this.collectUpstreamInputs(
-      project,
-      canvas,
-      effectiveNode,
-      plannedUpstreamNodeIds,
-      canAccessProject,
+      project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal,
     );
     const combinedPrompt = await this.composePrompt(
       effectiveNode,
@@ -2175,7 +2154,7 @@ export class WorkflowExecutor {
         }, order.jobId ?? order.id, revision);
         return { status: order.status, canvas };
       }
-      return { status: order.status };
+      return { status: order.status, waitTimedOut: order.waitTimedOut };
     }
     signal?.throwIfAborted();
     const current = await this.store.getCanvas(projectId, canvasId);
@@ -2479,7 +2458,7 @@ export class WorkflowExecutor {
           if (result.status === 'failed') {
             throw new NodeValidationError(`Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
           }
-          if (!result.canvas) throw new VideoPendingError(taskId, !!order.waitTimedOut);
+          if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false);
           if (guarded) await receipt.rememberRecovery(jobId);
           canvas = result.canvas;
           const node = canvas.nodes.find(n => n.id === nodeId)!;
@@ -2769,6 +2748,14 @@ export class WorkflowExecutor {
               mimeType: out.mimeType,
               canvasId: canvas.id,
               nodeId: effectiveNode.id,
+              imageOrigin: usedModel ? {
+                model: usedModel,
+                providerId: res.providerId,
+                mode: usedModel === 'local:previous-frame' ? 'extracted-frame'
+                  : imageMode === 'upscale' ? 'upscale'
+                  : (res.imageEdited ?? (imageMode === 'image-to-image' || validationContext.imagePaths?.length ||
+                    validationContext.consistencyImagePaths?.length)) ? 'image-to-image' : 'text-to-image',
+              } : undefined,
               model: usedModel,
               prompt: combinedPrompt,
               source: 'generated',
@@ -3837,9 +3824,7 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     targetIds?: Set<string>,
   ): CanvasNode[][] {
-    const nodes = targetIds
-      ? canvas.nodes.filter((n) => targetIds.has(n.id))
-      : canvas.nodes;
+    const nodes = canvas.nodes.filter(n => (!targetIds || targetIds.has(n.id)) && !isWorkflowSource(canvas, n));
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     const inDegree = new Map<string, number>();
     const outgoing = new Map<string, string[]>();
@@ -4105,6 +4090,7 @@ export class WorkflowExecutor {
     const unavailable = new Set<string>();
     const recoveredVideos = new Set<string>();
     const failures: string[] = [];
+    let unconfirmedVideo: VideoPendingError | undefined; // Reported after the other shots settle.
     const incoming = new Map<string, string[]>();
     for (const edge of scheduled.edges) {
       const sources = incoming.get(edge.target) ?? [];
@@ -4392,7 +4378,7 @@ export class WorkflowExecutor {
                   const workspaceFatal =
                     (err instanceof OpenDesignMediaError || err instanceof LinkError) &&
                     (err.status === 401 || err.status === 402);
-                  if (stopOnError || workspaceFatal || err instanceof CanvasRevisionConflictError) {
+                  if (stopOnError || workspaceFatal || err instanceof CanvasRevisionConflictError || pendingVideoStopsQueue(err, isAdaptation)) {
                     if (!stopQueuedController.signal.aborted) stopQueuedController.abort(siblingStopReason);
                   }
                 },
@@ -4486,7 +4472,7 @@ export class WorkflowExecutor {
               stopOnError ||
               workspaceFatal ||
               adaptationPauseError ||
-              reason instanceof VideoPendingError ||
+              pendingVideoStopsQueue(reason, isAdaptation) ||
               reason instanceof CanvasRevisionConflictError
             ) {
               if (!stopQueuedController.signal.aborted) stopQueuedController.abort(siblingStopReason);
@@ -4496,8 +4482,8 @@ export class WorkflowExecutor {
               }
             } else {
               unavailable.add(node.id);
-              const message = reason instanceof Error ? reason.message : String(reason);
-              failures.push(`${node.data.label} · ${message}`);
+              if (reason instanceof VideoPendingError) unconfirmedVideo ??= reason;
+              else failures.push(`${node.data.label} · ${reason instanceof Error ? reason.message : String(reason)}`);
             }
           } finally {
             onQueueEntered?.();
@@ -4586,9 +4572,7 @@ export class WorkflowExecutor {
         // A sibling can finish after a rejection. Advance only from the last
         // committed write in this level, never from a fresh canvas read.
         if (rejected && revision.current) options.onRejected?.(revision.current, lastRejectedCanvas);
-        if (hasPendingThrow) {
-          throw pendingThrow;
-        }
+        if (hasPendingThrow) throw pendingThrow;
         signal.throwIfAborted();
       }
 
@@ -4641,6 +4625,7 @@ export class WorkflowExecutor {
         }
       }
       signal.throwIfAborted();
+      if (unconfirmedVideo && !failures.length) throw unconfirmedVideo;
       const error = failures.length
         ? `${failures.length} 个节点失败，跳过 ${unavailable.size - failures.length} 个依赖节点。请重试 ${failures[0]}`
         : undefined;

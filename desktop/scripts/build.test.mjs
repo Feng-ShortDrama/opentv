@@ -495,6 +495,7 @@ test('NSIS expands matching install and uninstall commands for each channel', t 
         !define APP_EXECUTABLE_FILENAME OpenTV.exe
         !define isUpdated '\${Silent}'
         !include "installer.nsh"
+        SetOutPath "$PROGRAMFILES\\\${APP_FILENAME}"
         !insertmacro customInstall
         !insertmacro customUnInstall
       `,
@@ -502,6 +503,8 @@ test('NSIS expands matching install and uninstall commands for each channel', t 
     if (result.error?.code === 'ENOENT') return t.skip('makensis unavailable');
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
+    const folder = suffix ? BRAND.internal.winCandidateInstallDirName : BRAND.internal.winExecutableName;
+    assert.ok(result.stdout.includes(`SetOutPath "$PROGRAMFILES\\${folder}"`));
     assert.ok(result.stdout.includes(`"URL:${BRAND.displayName}"`));
     assert.ok(result.stdout.includes(`"URL:${BRAND.displayName} Update"`));
     const deletes = result.stdout.match(/^DeleteRegKey .+$/gm);

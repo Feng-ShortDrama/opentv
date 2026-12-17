@@ -19,7 +19,7 @@ on:
         description: Optional release notes file in the workflow revision
         type: string
       staging_percentage:
-        description: Initial rollout percentage (1-100, blank for full)
+        description: Initial rollout percentage (1-100). Blank starts stable releases at 10% (100 for full) and test builds at full.
         type: string
       mac_percentage:
         description: Initial macOS percentage (0-100, supply both OS fields instead of common percentage)
@@ -75,6 +75,13 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: node scripts/release/prepare-draft.ts
 
+      - name: Record stable upgrade evidence
+        if: inputs.dry_run == false && inputs.prerelease == false
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-${{ steps.prepare.outputs.evidence }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assets/SHA256SUMS.txt
+          if-no-files-found: error
       - name: Read desktop brand at the verified candidate commit
         id: brand
         env:
@@ -90,7 +97,8 @@ jobs:
             '-H', 'Accept: application/vnd.github.raw+json'], { encoding: 'utf8' });
           // Pre-brand candidates lack the file. Never treat API failures as missing metadata.
           const hasBrand = JSON.parse(read('shared')).some(file => file.name === 'brand.json');
-          const name = hasBrand ? JSON.parse(read('shared/brand.json')).brand.displayName : BRAND.displayName;
+          const name = hasBrand ? JSON.parse(read('shared/brand.json')).brand.displayName
+            : JSON.parse(read('desktop/package.json')).productName;
           if (typeof name !== 'string' || !name.trim() || /[\r\n\0]/.test(name)) throw new Error('Invalid candidate display name');
           console.log('brand_display_name=' + name);
           console.log('sentry_release_prefix=' + BRAND.internal.sentryReleasePrefix);
@@ -133,7 +141,7 @@ jobs:
             fi
           done
           notes=()
-          if [[ -n "$NOTES_PATH" ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          if [[ -n "$NOTES_PATH" || "$PRERELEASE" == false ]]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           # With assets, gh creates a draft, uploads, then publishes by ID unless --draft is set.
           draft=(--draft)
           if [[ "$PUBLISH_AND_SYNC" == true ]]; then draft=(); fi

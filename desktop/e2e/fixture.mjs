@@ -3,7 +3,7 @@ import { launchPackaged, shellRuntime } from './launch.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { checkBudgets } from '../scripts/budgets.cjs';
-import { readRuntime, tempDirectory } from './lifecycle.mjs';
+import { profilePaths, readRuntime, tempDirectory } from './lifecycle.mjs';
 import { dirname, join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -35,20 +35,20 @@ export function launchOptions(executablePath, home) {
     APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'),
     OPENTV_HOME: join(home, '.opentv'), OPENTV_CONFIG_PATH: join(home, 'config.json'),
     OPENTV_PROJECTS_DIR: join(home, 'projects'),
-    OPENTV_RUNTIME_PATH: join(home, '.opentv',
-      candidate ? 'desktop-candidate/test' : process.env.OPENTV_UPDATE_CHANNEL === 'test' ? 'desktop-candidate/prod' : '.',
-      'runtime.json'),
-    OPENTV_API_ENV: candidate ? 'prod' : 'test', // Runtime input cannot change the build.
     OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_SKILLS_SOURCE: 'repository',
     OPENTV_PORT: String(randomInt(20000, 45000)),
     ...(linux ? { PATH: '', LANG: 'C.UTF-8' } : {}),
   };
+  const apiEnv = env.OPENTV_API_ENV;
+  const { config, runtime } = profilePaths(home, apiEnv, env.OPENTV_UPDATE_CHANNEL);
+  env.OPENTV_RUNTIME_PATH = runtime;
+  env.OPENTV_API_ENV = apiEnv === 'test' ? 'prod' : 'test'; // Runtime input cannot change the build.
   if (process.env.OPENTV_E2E_MEDIA !== 'override') {
     delete env.FFMPEG_PATH;
     delete env.FFPROBE_PATH;
   }
   return {
-    executablePath, env, timeout: 45_000,
+    config, executablePath, env, timeout: 45_000,
     chromiumSandbox: process.env.OPENTV_E2E_NO_SANDBOX !== '1',
     args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-gpu', '--noerrdialogs',
       ...(linux ? ['--ozone-platform=headless'] : [])],
@@ -70,10 +70,9 @@ export const test = base.extend({
   desktop: async ({ runtimeFiles }, use, testInfo) => {
     const { executable, asar } = runtimeFiles;
     const home = await tempDirectory('opentv-ui-');
-    const options = launchOptions(executable, home);
+    const { config, ...options } = launchOptions(executable, home);
     if (asar) options.args.unshift(asar);
     const { env } = options;
-    const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate', 'test', 'config.json') : env.OPENTV_CONFIG_PATH;
     const errors = [];
     const linux = process.platform === 'linux';
     let current;

@@ -1,7 +1,8 @@
 # Keep OpenTV.exe for the existing installer and signing contracts. Separate
 # the candidate's default destination before the multi-user macros expand.
+!include "brand.nsh"
 !if "${APP_ID}" == "io.opentv.desktop.candidate"
-  !define /redef APP_FILENAME "OpenDesignTV-Candidate"
+  !define /redef APP_FILENAME "${BRAND_CANDIDATE_DIR}"
   !define DEEP_LINK_PROTOCOL_KEY "Software\Classes\opendesign-tv-candidate"
   !define UPDATE_PROTOCOL_KEY "Software\Classes\opentv-update-candidate"
 !else
@@ -27,8 +28,6 @@
   Pop $0
   ClearErrors
 !macroend
-
-!include "brand.nsh"
 
 !macro customInstall
   !if "${APP_ID}" == "io.opentv.desktop"

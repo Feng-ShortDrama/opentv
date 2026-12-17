@@ -6,7 +6,7 @@ import { channelOf, inspectRelease, plan, readChecksums, sha256, sums, verify, t
 import { downloadPublic } from './r2.ts';
 
 // Actions sets GITHUB_REPOSITORY to the current name, so a repository rename cannot strand API calls.
-export const repo = resolveGitHubRepository();
+export const repo = resolveGitHubRepository(process.env);
 
 type Published = Parameters<typeof plan>[0];
 export type Release = Omit<Published, 'assets'> & {

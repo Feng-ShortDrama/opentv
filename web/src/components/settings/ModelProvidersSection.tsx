@@ -18,6 +18,7 @@ import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/p
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey } from '../../platform/models';
+import { useI18n } from '../../store/useI18n';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
@@ -30,6 +31,7 @@ const MODEL_BATCH_SIZE = 100;
 type ModalityFilter = 'all' | ModelModality;
 
 export function ModelProvidersSection() {
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const providers = useAppStore((s) => s.providers);
@@ -115,11 +117,7 @@ export function ModelProvidersSection() {
     return providers.filter((p) => {
       if (onlyConfigured && !isConfigured(p)) return false;
       if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.id.toLowerCase().includes(q) ||
-        (p.notes ?? '').toLowerCase().includes(q)
-      );
+      return [p.name, p.id, p.notes].some(value => value?.toLowerCase().includes(q));
     });
   }, [providers, providerQuery, onlyConfigured, accountStatus?.signedIn]);
 
@@ -159,11 +157,7 @@ export function ModelProvidersSection() {
 
   const modalityCounts = useMemo(() => {
     const counts: Record<ModalityFilter, number> = {
-      all: providerModels.length,
-      text: 0,
-      image: 0,
-      video: 0,
-      audio: 0,
+      all: providerModels.length, text: 0, image: 0, video: 0, audio: 0,
     };
     for (const m of providerModels) {
       if (m.modality in counts) {
@@ -191,7 +185,8 @@ export function ModelProvidersSection() {
   const activeProviderWarnings = useMemo(() => {
     if (!activeProvider || result?.preview) return [];
     if (activeProvider.kind === 'opendesign-account' && !accountStatus?.signedIn) return [];
-    return modelWarnings.filter((w) => w.providerId === activeProvider.id);
+    return modelWarnings.filter((w) => w.providerId === activeProvider.id &&
+      w.code !== 'API_KEY_UNREADABLE' && w.code !== 'KEYCHAIN_UNAVAILABLE');
   }, [modelWarnings, activeProvider, accountStatus?.signedIn, result?.preview]);
 
   const formatCatalogWarning = (warning: ModelCatalogWarning): string => {
@@ -238,7 +233,7 @@ export function ModelProvidersSection() {
       setFeedback({
         id: p.id,
         ok: true,
-        message: p.enabled
+        message: useAppStore.getState().providers.find(saved => saved.id === p.id)?.enabled
           ? (isZh ? `已保存 ${p.name}` : `Saved ${p.name}`)
           : (isZh ? '配置已保存，供应商仍处于关闭状态。' : 'Settings saved. This provider is still disabled.'),
       });
@@ -294,7 +289,7 @@ export function ModelProvidersSection() {
       }
       const synced = isZh ? '模型目录已刷新' : 'Model catalog synced';
       if (action === 'sync' && !preview) {
-        const refreshed = await refreshModels({ refresh: true });
+        const refreshed = await refreshModels({ refresh: true, manual: id });
         if (requestId.current !== current) return;
         const state = useAppStore.getState();
         const warning = state.modelWarnings.find(item => item.providerId === id);
@@ -436,7 +431,7 @@ export function ModelProvidersSection() {
         </>
       );
     }
-    if (activeProviderWarnings.length || (result && !result.ok)) return null;
+    if (activeProvider.credentialError || activeProviderWarnings.length || (result && !result.ok)) return null;
     if (!activeProvider.enabled) return isZh ? '此供应商已关闭，启用后可同步模型。' : 'Enable this provider to sync models.';
     if (modelsStatus === 'error') return isZh ? '无法加载模型，请点击「同步模型」重试。' : 'Could not load models. Select Sync models to retry.';
     if (activeProvider.kind === 'local-video') return isZh ? '请检查本地服务是否已启动，再同步模型。' : 'Start the local service, then sync models.';
@@ -523,6 +518,7 @@ export function ModelProvidersSection() {
                 {p.kind === 'opendesign-account' && (
                   <span className="otv-sc-pill">{isZh ? '官方' : 'Official'}</span>
                 )}
+                {p.credentialError === 'API_KEY_UNREADABLE' && <span className="otv-sc-pill">{t.settings.reenterKey}</span>}
                 {configured && <span className="otv-sc-dot" title={isZh ? '已配置' : 'Configured'} />}
               </Button>
             );
@@ -736,7 +732,7 @@ export function ModelProvidersSection() {
                         type="button"
                         variant="primary"
                         size="sm"
-                        disabled={mutating}
+                        disabled={mutating || (activeProvider.credentialError === 'API_KEY_UNREADABLE' && !getDraft(activeProvider).apiKey?.trim())}
                         loading={savingId === activeProvider.id}
                         onClick={() => void handleSaveProvider(activeProvider)}
                       >
@@ -755,6 +751,9 @@ export function ModelProvidersSection() {
                 </div>
               </div>
 
+              {activeProvider.credentialError === 'API_KEY_UNREADABLE' && (
+                <div role="alert" className="otv-go-notice otv-sc-provider-error">{t.settings.keyUnreadable}</div>
+              )}
               {result && (
                 <div role={result.ok ? 'status' : 'alert'} className={cn('otv-go-notice', result.ok ? 'otv-go-success' : 'otv-sc-provider-error')}>
                   {result.message}
@@ -782,7 +781,7 @@ export function ModelProvidersSection() {
                       role="switch"
                       aria-checked={activeProvider.enabled}
                       aria-label={isZh ? '启用此供应商' : 'Enable provider'}
-                      disabled={mutating}
+                      disabled={mutating || !!activeProvider.credentialError}
                       className="otv-sc-switch"
                       onClick={() => void handleToggleEnabled(activeProvider)}
                     >

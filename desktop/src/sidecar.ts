@@ -5,6 +5,7 @@ import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-b
 import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { access } from 'node:fs/promises';
@@ -319,6 +320,8 @@ export class DesktopSidecarManager {
       ...(desktopEnvironment?.candidate ? {
         AMR_HOME: desktopEnvironment.candidate.velaHome,
         OPENTV_CONFIG_PATH: path.join(desktopEnvironment.candidate.home, 'config.json'),
+      } : resolveIsolatedDesktopHome(desktopEnvironment) ? {
+        OPENTV_CONFIG_PATH: path.join(resolveIsolatedDesktopHome(desktopEnvironment)!, 'config.json'),
       } : {}),
       OPENTV_DESKTOP_APP: '1',
       OPENTV_SAFE_STORAGE: this.storage ? '1' : undefined,

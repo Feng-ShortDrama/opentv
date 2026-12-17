@@ -19,7 +19,7 @@ export function isGitHubRepositorySlug(value: unknown): value is string {
     !value.split('/').some(part => part === '.' || part === '..');
 }
 
-export function resolveGitHubRepository(env: Environment = typeof process === 'undefined' ? {} : process.env) {
+export function resolveGitHubRepository(env: Environment = {}) {
   const slug = env.GITHUB_REPOSITORY;
   return isGitHubRepositorySlug(slug) ? slug : BRAND.repositorySlug;
 }

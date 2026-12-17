@@ -1,4 +1,7 @@
+import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@shared/canvas-graph';
+import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
+import { isWorkflowSource } from '@shared/node-validation';
 import { mediaLimitMessage } from '@shared/media-limit';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNodeData, ModelDescriptor, WorkflowJob } from '@shared/types';
@@ -143,7 +146,7 @@ export async function runNode(
     }
     if (availability.videoSpec) {
       expectedVideoSpecs[nodeId] = availability.videoSpec;
-      if (!needsReview && !confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN')) return;
+      if (!needsReview && !await confirmVideoSettings([requestedNode], expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation)) return;
     }
   }
 
@@ -157,7 +160,7 @@ export async function runNode(
   if (!stillOnCanvas(currentCanvas)) return;
   // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && targetNode && !confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+  if (!revision || (!needsReview && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
   const confirmation = needsReview && currentCanvas
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
@@ -165,9 +168,10 @@ export async function runNode(
   if (needsReview && !confirmation) return;
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (lastOrder?.waitTimedOut) {
-    if (!confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
+    if (!await confirmNewOrder(lastOrder.taskId, lastOrder.status === 'saved')) return;
     confirmations[1] = lastOrder.id;
   }
+  if (!stillOnCanvas(currentCanvas)) return;
   const onTarget = () => get().activeProjectId === activeProjectId && get().activeCanvasId === activeCanvasId;
   const hasOtherActiveVideo =
     requestedNode?.type === 'video' &&
@@ -325,7 +329,7 @@ export async function runWorkflow(
     get().pushToast(get().locale === 'zh-CN' ? '请先选择要运行的节点。' : 'Select nodes to run.', 'warning');
     return;
   }
-  const activeNodes = canvas?.nodes ?? [];
+  const activeNodes = canvas.nodes.filter(node => !isWorkflowSource(canvas, node));
   const nodeIds = 'nodeIds' in scope ? scope.nodeIds : undefined;
   const activeEntities = get().getActiveProject()?.entities;
   const mediaHealth = get().canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)];
@@ -383,9 +387,10 @@ export async function runWorkflow(
     }
     if (issues.length) return reportBlockedWorkflow('model_unavailable');
   }
-  if (!stillOnCanvas(canvas) || (!needsReview && !confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN'))) return;
+  if (!stillOnCanvas(canvas) || (!needsReview && !await confirmVideoSettings(targetNodes, expectedVideoSpecs, locale === 'zh-CN', get().requestConfirmation))) return;
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && !confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
+  if (!revision || (!needsReview && !await confirmVideoRegeneration(activeCanvasId, targetNodes))) return;
+  if (!stillOnCanvas(canvas)) return;
   const confirmation = needsReview
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
@@ -582,7 +587,7 @@ export async function recoverVideoOrder(
       void get().refreshProjectAssets(project.id);
     }
     if (result.status === 'pending') {
-      get().pushToast(copy.processing, 'info');
+      get().pushToast(result.waitTimedOut === 'needs_reconciliation' ? copy.reconciling : copy.processing, 'info');
     } else if (result.status === 'failed') {
       get().pushToast(copy.failed, 'warning');
     } else {
@@ -655,5 +660,26 @@ export async function cancelJob(
     }
   } catch (err) {
     get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
+  }
+}
+
+// Refresh and Run From Here expand a selection implicitly. Keep deliberate
+// node selections exact, but flag additional branches before these shortcuts.
+function confirmOtherBranches(state: AppState, canvas: CanvasDocument, ids: string[]) {
+  const branches = getDirectorBranches(canvas.nodes, canvas.edges);
+  if (!branches) return true;
+  const count = ids.filter(id => branches.other.has(id)).length;
+  return !count || state.requestConfirmation(getTranslations(state.locale).app.runOtherBranches(count));
+}
+
+export async function runExpandedWorkflow(ctx: WorkflowActionContext, canvas: CanvasDocument, nodeId?: string) {
+  const state = ctx.store.getState();
+  const ids = nodeId === undefined ? getStaleNodeIds(canvas.nodes) : findDownstreamNodeIds(canvas.edges, [nodeId]);
+  if (nodeId === undefined && !ids.length) {
+    state.pushToast(getTranslations(state.locale).app.noStaleNodes, 'info');
+    return;
+  }
+  if (await confirmOtherBranches(state, canvas, ids) && ctx.stillOnCanvas(canvas)) {
+    await ctx.store.getState().runWorkflow({ nodeIds: nodeId === undefined ? ids : [nodeId, ...ids] });
   }
 }
