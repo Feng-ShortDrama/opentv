@@ -172,7 +172,6 @@ export function createSessionHealth(
     },
     async failed(error: unknown) {
       fail(error);
-      if (tracker.isActive()) await tracker.flush(1000);
     },
   };
 }

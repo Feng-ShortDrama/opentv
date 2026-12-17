@@ -1,3 +1,7 @@
+import { trackingPolicy } from './content-policy.ts';
+
+declare const __OPENTV_MAIN_PROCESS__: boolean;
+
 export function structuredTrackingError(error: unknown): string | undefined {
   if (error instanceof Error && error.name === 'NodeValidationError') {
     return 'validation';
@@ -30,6 +34,10 @@ export function structuredTrackingError(error: unknown): string | undefined {
       return 'server_error';
     }
     if (errCode === 'rate_limited' || status === 429) return 'rate_limit';
+    if (typeof __OPENTV_MAIN_PROCESS__ === 'undefined' || !__OPENTV_MAIN_PROCESS__) {
+      const policy = trackingPolicy(error);
+      if (policy) return policy;
+    }
     if (status === 403) return 'tier_limit_exceeded';
   }
   return undefined;

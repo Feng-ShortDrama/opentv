@@ -52,12 +52,16 @@ const mainBuild = await build({
   plugins: [mainBrand],
   // Use yaml's ESM distribution so the lazy Windows publisher check can
   // discard unused exports instead of bundling the entire CommonJS entry.
-  alias: { yaml: fileURLToPath(new URL('./browser/index.js', import.meta.resolve('yaml/package.json'))) },
+  alias: {
+    yaml: fileURLToPath(new URL('./browser/index.js', import.meta.resolve('yaml/package.json'))),
+    // The lazy diagnostics ZIP runs in Node, which provides JSZip's Readable implementation.
+    'readable-stream': 'node:stream',
+  },
   minifyIdentifiers: true,
   keepNames: true,
   metafile: true,
   ...environment,
-  define: { ...desktopDefines, __OPENTV_SENTRY_DSN__: JSON.stringify(publicDsn) },
+  define: { ...desktopDefines, __OPENTV_MAIN_PROCESS__: 'true', __OPENTV_SENTRY_DSN__: JSON.stringify(publicDsn) },
   entryPoints: { main: 'src/bootstrap.ts' },
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
@@ -78,6 +82,15 @@ if (!publisher) throw new Error('Missing Windows publisher verification module')
 const { verifyUpdatePublisher } = await import(pathToFileURL(publisher).href);
 verifyUpdatePublisher('publisherName: [Example]');
 assert.throws(() => verifyUpdatePublisher('publisherName: []'), /signing publisher/);
+
+const zipEntry = Object.entries(mainBuild.metafile.outputs)
+  .find(([, output]) => output.entryPoint?.endsWith('jszip/lib/index.js'))?.[0];
+assert.ok(zipEntry, 'Missing lazy diagnostics ZIP module');
+const { default: JSZip } = await import(pathToFileURL(zipEntry).href);
+const zip = new JSZip().file('manifest.json', '{"ok":true}');
+const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+const restored = await JSZip.loadAsync(archive);
+assert.equal(await restored.file('manifest.json').async('string'), '{"ok":true}');
 
 await build({
   ...common,

@@ -53,7 +53,7 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
-import { formatUserError } from '../utils/errorDisplay';
+import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -1126,6 +1126,7 @@ export interface AppState extends ConfirmationState {
 }
 
 interface StoreHost {
+  formatUserError: typeof standaloneError;
   capabilities: Capabilities;
   root: HTMLElement;
   setLocale(locale: Locale): void;
@@ -1466,7 +1467,6 @@ function createAppStore(
       run();
     }, 1_500);
   }
-
   // Mounted builds always receive the shell's session and account capabilities.
   const standalone = mountedBuild
     ? undefined
@@ -1480,9 +1480,9 @@ function createAppStore(
         },
         () => store.getState().userSettings.defaultModels,
       );
-
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error(`Mounted ${BRAND.displayName} requires host capabilities`);
+  const formatUserError = mountedBuild ? host?.formatUserError : standaloneError;
+  if (!provided || !formatUserError) throw new Error(`Mounted ${BRAND.displayName} requires host capabilities`);
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];

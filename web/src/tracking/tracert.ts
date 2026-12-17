@@ -442,11 +442,7 @@ async function ensureLensInitialized(
       syncInboundUtmAttribution();
       lensClient.setConsent('granted');
       lensClient.setContext(
-        {
-          product: OPENTV_PRODUCT,
-          surface,
-        },
-        { scope: 'runtime' },
+        { product: OPENTV_PRODUCT, surface }, { scope: 'runtime' },
       );
       lensClient.setContext({ locale: currentLocale }, { scope: 'browser' });
       applyIdentity(lensClient, latestAccount);
@@ -462,7 +458,7 @@ async function ensureLensInitialized(
   const targetTracert = cfg.tracert;
   initPromise = (async () => {
     try {
-      const { createWebLens, syncTracertPlugin } = await runOptionalImport(load);
+      const { createWebLens, syncTracertPlugin, sampleFps } = await runOptionalImport(load);
       if (!shouldCollectNow()) {
         bootQueue = [];
         return null;
@@ -580,6 +576,7 @@ async function ensureLensInitialized(
       });
 
       lensClient = client;
+      if (surface === 'desktop') sampleFps(shouldCollectNow, subscribeTrackingStatus, trackEvent);
       client.setContext({ locale: currentLocale }, { scope: 'browser' });
       applyIdentity(client, latestAccount);
       flushBootQueue(client);

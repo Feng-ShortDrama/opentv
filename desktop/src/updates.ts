@@ -1,75 +1,66 @@
+import type { UpdateStatus } from '../../shared/update-status.ts';
+import type { MacLocation } from './macInstall.ts';
 import type { AppUpdater, Logger } from 'electron-updater';
-import { feedUrl, manualInstaller, requiresUpdate, trustedUpdateUrl, validPayload, type UpdateChannel } from './updatePolicy.ts';
-import { once } from 'node:events';
-import { execFile } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { promisify } from 'node:util';
+import type { UpdateChannel } from './updatePolicy.ts';
 
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
-import type { UpdateErrorCategory, UpdateEvent, UpdateTrigger } from './updateTracking.ts';
+import type { UpdateEvent, UpdateTrigger } from './updateTracking.ts';
 import { notificationErrorCategory } from './notificationErrors.ts';
 
 export { notificationErrorCategory };
 
 type Report = (event: UpdateEvent) => void;
 
-function updateErrorCategory(error: unknown): UpdateErrorCategory {
+export function updateErrorCategory(error: unknown): Extract<UpdateStatus, { failure: string }>['failure'] {
   const { code, message, statusCode } = (error ?? {}) as NodeJS.ErrnoException & { statusCode?: number };
   const detail = `${code ?? ''} ${typeof error === 'string' ? error : message ?? ''}`;
   if (/checksum|sha(?:2|256|512).*mismatch|digest mismatch/i.test(detail)) return 'checksum';
   if (/signature|code ?sign|not signed|unsigned|signed incorrectly/i.test(detail)) return 'signature';
   if (/\b(ENOSPC|EDQUOT|EACCES|EPERM|EROFS|EIO)\b|no space|disk full|out of space/i.test(detail)) return 'disk';
-  if (statusCode || /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENET|EHOST|net::ERR_|offline|http error|socket hang up/i.test(detail)) return 'network';
+  if (statusCode || /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENET|EHOST|ERR_(?:PROXY|INTERNET|TUNNEL|CONNECTION|NETWORK|NAME_NOT_RESOLVED)|net::ERR_|offline|http error|socket hang up/i.test(detail)) return 'network';
   return ['network', 'timeout'].includes(classifyTrackingError(error)) ? 'network' : 'other';
 }
 
-function failure(error?: unknown) {
+export function failure(error?: unknown) {
   return { outcome: 'failure', error_category: updateErrorCategory(error) } as const;
 }
 
-// electron-updater 6.8 exposes no mode in downloadPromise. Observe the
-// range transfer and full fallback locally. Only the final boolean leaves here.
-function observeDownloadMode(logger: Logger, setDifferential: (value: boolean) => void): Logger {
-  return {
-    info(message) {
-      if (typeof message === 'string' && message.startsWith('Differential download:')) setDifferential(true);
-      logger.info(message);
-    },
-    error(message) {
-      if (typeof message === 'string' && message.startsWith('Cannot download differentially,')) setDifferential(false);
-      logger.error(message);
-    },
-    warn: logger.warn.bind(logger),
-    debug: logger.debug?.bind(logger),
-  };
-}
-
-type Updater = Pick<AppUpdater, 'logger' | 'allowDowngrade' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
+export type Updater = Pick<AppUpdater, 'logger' | 'allowDowngrade' | 'autoDownload' | 'autoInstallOnAppQuit' | 'disableWebInstaller' |
   'allowPrerelease' | 'isUpdateSupported' | 'setFeedURL' | 'once' | 'on' | 'checkForUpdates' | 'quitAndInstall'>;
 
 interface InstallTracking {
-  report: Report;
+  beforeRestart?: (version: string) => void;
+  report: (event: UpdateEvent, afterStop?: boolean) => void;
   flush: () => Promise<unknown> | undefined;
   staged: () => { updater: Updater; target: string } | undefined;
 }
 
-type InstallPreparation =
-  | { status: 'ready' | 'withdrawn' }
+export type QuitGuard = () => Promise<boolean>;
+
+export type InstallPreparation =
+  | { status: 'ready' | 'withdrawn' | 'move' | 'cancelled' }
   | { status: 'offline' | 'failed'; error: unknown };
 
 export function createShutdown(
-  stop: () => Promise<void>, quit: () => void, showInstallError: (reason?: InstallPreparation['status']) => void, tracking?: InstallTracking,
-  prepareInstall?: (mode: 'quit' | 'restart') => Promise<InstallPreparation>,
+  stop: () => Promise<void>, quit: (automatic?: ReturnType<InstallTracking['staged']> | null) => void, showInstallError: (reason?: InstallPreparation['status']) => void, tracking?: InstallTracking,
+  prepareInstall?: (mode: 'quit' | 'restart', beforeNative?: QuitGuard) => Promise<InstallPreparation>,
 ) {
+  let quitRequested = false;
   let state: 'running' | 'stopping' | 'stopped' = 'running';
 
-  async function shutdown(restart?: Updater, version?: string) {
+  async function shutdown(restart?: Updater, version?: string, canQuit?: QuitGuard) {
     if (state !== 'running') return;
     state = 'stopping';
+    quitRequested = false;
     const mode = restart ? 'restart' : 'quit';
     let failed = false;
-    const fail = async (error: unknown) => {
+    let prepared = !prepareInstall;
+    let committed = false;
+    async function drainAndStop() {
+      if (tracking) await tracking.flush();
+      await stop();
+    }
+    const fail = (error: unknown) => {
       if (failed) return;
       failed = true;
       state = 'stopped';
@@ -77,18 +68,26 @@ export function createShutdown(
         // NSIS also listens for normal quit. A failed restart must not install.
         restart.autoInstallOnAppQuit = false;
         if (version) tracking?.report({ type: 'install_finished', target: version, mode, ...failure(error) });
-        const flushed = tracking?.flush();
         showInstallError();
-        await flushed;
+        if (committed) return quit(null);
       }
       quit();
     };
     try {
       if (prepareInstall) {
         const target = version ?? tracking?.staged()?.target;
-        const result = await prepareInstall(mode);
-        if (result.status !== 'ready') {
-          if (target && 'error' in result) {
+        // Squirrel cannot undo a native handoff. For automatic Mac quits,
+        // check for new work after the feed refresh and stop the service
+        // before native verification can stage a ZIP.
+        const result = await prepareInstall(mode, canQuit && (async () => {
+          if (!await canQuit()) return false;
+          committed = true; // Stopping aborts supervision even if cleanup rejects.
+          await drainAndStop();
+          return true;
+        }));
+        prepared = result.status === 'ready';
+        if (!prepared) {
+          if (target && 'error' in result && (restart || result.status !== 'offline')) {
             tracking?.report({ type: 'install_finished', target, mode, ...failure(result.error) });
           }
           if (restart) {
@@ -98,14 +97,17 @@ export function createShutdown(
             return;
           }
         }
+        if (canQuit && !committed && !quitRequested) {
+          state = 'running';
+          return result.status;
+        }
       }
-      await stop();
+      if (!committed) await drainAndStop();
       // A download can finish during shutdown. Use the pinned version, never
       // the metadata from a later scheduled check.
-      const staged = restart ? undefined : tracking?.staged();
+      const staged = restart || !prepared ? undefined : tracking?.staged();
       const target = version ?? staged?.target;
-      if (target) tracking?.report({ type: 'install_started', target, mode });
-      if (tracking) await tracking.flush();
+      if (target) tracking?.report({ type: 'install_started', target, mode }, true);
 
       // Allow the final before-quit from Electron or Squirrel through.
       state = 'stopped';
@@ -116,87 +118,38 @@ export function createShutdown(
             type: 'install_finished', target: staged.target, mode: 'quit', ...failure(error),
           }));
         }
+        if (committed) return quit(staged ?? null);
         return quit();
       }
 
       // Squirrel can report an error after quitAndInstall returns.
+      committed = true;
       restart.on('error', fail);
       // NSIS needs silent mode plus explicit relaunch. Squirrel ignores both arguments.
+      if (version) tracking?.beforeRestart?.(version);
       restart.quitAndInstall(true, true);
     } catch (error) {
-      await fail(error);
+      fail(error);
     }
   }
 
   return {
     get active() { return state !== 'running'; },
-    quit: () => shutdown(),
+    quit: (canQuit?: QuitGuard) => shutdown(undefined, undefined, canQuit),
     beforeQuit(event: { preventDefault(): void }) {
       if (state === 'stopped') return;
       event.preventDefault();
+      if (state === 'stopping') quitRequested = true;
       void shutdown();
     },
-    restartAndInstall: (updater: Updater, version: string) => shutdown(updater, version),
+    async restartAndInstall(updater: Updater, version: string) { await shutdown(updater, version); },
   };
 }
 
-function displayVersion(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length > 64) return;
-  return /^v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$/.test(value) ? value : undefined;
-}
+export type UpdateNotice = 'move' | 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
 
-async function hasDeveloperId(): Promise<boolean> {
-  // Squirrel.Mac needs a real signature. Ad-hoc arm64 signatures do not count.
-  const bundle = path.resolve(process.execPath, '../../..');
-  const requirement = 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
-  try {
-    await promisify(execFile)('/usr/bin/codesign', [
-      '--verify', '--strict', '-R=' + requirement, bundle,
-    ], { timeout: 15000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// isUpdateSupported runs before autoDownload. Only accept version-relative
-// artifacts from the packaged generic feed. electron-updater verifies SHA-512
-// and checks the NSIS signer against publisherName in app-update.yml.
-function restrictDownloads(updater: Updater, platform: NodeJS.Platform, arch: NodeJS.Architecture) {
-  const supported = updater.isUpdateSupported;
-  updater.disableWebInstaller = true;
-  updater.isUpdateSupported = info => {
-    const { version, files } = info;
-    if (!displayVersion(version) || 'packages' in info || !Array.isArray(files) || !files.length ||
-        !files.every(file => validPayload(file.url, version, platform, arch) &&
-          typeof file.sha512 === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(file.sha512) &&
-          !file.isAdminRightsRequired)) {
-      throw new Error('Invalid desktop update metadata');
-    }
-    return supported(info);
-  };
-}
-
-async function verifyMacUpdate(native: UpdateOptions['nativeMacUpdater']) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120_000);
-  try {
-    const { signal } = controller;
-    const outcome = Promise.race([
-      once(native, 'update-downloaded', { signal }).then(() => true),
-      once(native, 'update-not-available', { signal }).then(() => false),
-    ]);
-    const [verified] = await Promise.all([outcome, Promise.resolve().then(() => native.checkForUpdates!())]);
-    return verified;
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
-
-type UpdateNotice = 'development' | 'unsupported' | 'current' | 'failed' | 'download' | 'open';
-
-interface UpdateOptions {
+export interface UpdateOptions {
+  initialize?: () => Promise<void> | undefined;
   logger?: Logger;
   notify: (notice: UpdateNotice) => Promise<void>;
   packaged: boolean;
@@ -205,7 +158,7 @@ interface UpdateOptions {
   invalidated?: () => void;
   // The staged version or the minimum-version requirement changed.
   changed?: () => void;
-  required?: (version: string, ready: boolean, url: string) => Promise<'retry' | 'wait' | 'quit' | 'restart' | undefined>;
+  required?: (version: string, ready: boolean, url: string, move?: boolean) => Promise<'retry' | 'wait' | 'quit' | 'restart' | undefined>;
   userData: string;
   report?: Report;
   promptRelease: (version: string, shown: () => void) => Promise<'open' | 'skip' | 'later' | undefined>;
@@ -217,266 +170,41 @@ interface UpdateOptions {
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
   env?: NodeJS.ProcessEnv;
+  status?: (state: UpdateStatus) => void;
+  macLocation?: () => Promise<MacLocation>;
+  random?: () => number;
   signed?: () => Promise<boolean>;
   load?: () => Promise<Updater>;
 }
 
-export function createDesktopUpdates({
-  packaged, channel = 'stable', currentVersion = '', invalidated, changed, required, userData, promptRelease, openExternal, confirmRestart, restartAndInstall, notify,
-  showReady, nativeMacUpdater, report, logger,
-  platform = process.platform, arch = process.arch, env = process.env, signed = hasDeveloperId,
-  load = async () => {
-    const { autoUpdater } = (await import('electron-updater')).default;
-    if (platform === 'win32' && !env.PORTABLE_EXECUTABLE_FILE && !env.PORTABLE_EXECUTABLE_DIR) {
-      // Never widen the transport boundary on an NSIS installation that
-      // would silently skip Authenticode verification.
-      const { verifyUpdatePublisher } = await import('./updatePublisher.ts');
-      verifyUpdatePublisher(await readFile(path.join(process.resourcesPath!, 'app-update.yml'), 'utf8'));
-    }
-    autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => {
-      done({ cancel: !trustedUpdateUrl(url, channel) });
-    });
-    autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl(channel), channel: 'latest', useMultipleRangeRequest: false });
-    return autoUpdater;
-  },
-}: UpdateOptions) {
-  let developerId: Promise<boolean> | undefined;
+// Register the timers synchronously, but keep download and install code out
+// of the startup graph. A manual click can join even the first module load.
+export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => import('./updateEngine.ts')) {
+  const { packaged, channel, random = Math.random, status, notify } = options;
+  const enabled = packaged && channel !== 'none';
+  let engine: ReturnType<typeof import('./updateEngine.ts').createUpdateEngine> | undefined;
   let startup: ReturnType<typeof setTimeout> | undefined;
-  let updater: Updater | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void> | undefined;
   let cleaning: Promise<void> | undefined;
   let manual = false;
-  let downloaded: string | undefined;
-  let payloads: string | undefined;
+  let stopped = false;
 
-  let differential = false;
-  let transferred: number | undefined;
-  let total: number | undefined;
-  let closing = false;
-  let mandatoryTarget: string | undefined;
-  const prompted = new Set<string>();
-  const enabled = packaged && channel !== 'none';
-  const installer = manualInstaller(channel, platform, arch);
-  let retry: ReturnType<typeof setTimeout> | undefined;
-
-  function payloadIdentity(info: { files?: { url: string; sha512: string }[] }) {
-    return JSON.stringify(info.files?.map(file => [file.url, file.sha512]));
-  }
-
-  function invalidate() {
-    if (updater) updater.autoInstallOnAppQuit = false;
-    downloaded = undefined;
-    payloads = undefined;
-    invalidated?.();
-    changed?.();
-  }
-
-  // Never hand a ZIP to ShipIt until shutdown. Once Squirrel has staged it,
-  // changing autoInstallOnAppQuit cannot withdraw it. NSIS consults this flag
-  // from its quit hook, so disarm it while refreshing the feed.
-  async function prepareInstall(mode: 'quit' | 'restart' = 'restart'): Promise<InstallPreparation> {
-    closing = true;
-    const ready = updater;
-    let armed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      if (!ready) return { status: 'withdrawn' };
-      ready.autoInstallOnAppQuit = false;
-      ready.autoDownload = false;
-      ready.allowDowngrade = false;
-      if (!downloaded) return { status: 'withdrawn' };
-      const fresh = await Promise.race([
-        ready.checkForUpdates(),
-        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 8000).unref(); }),
-      ]);
-      if (!fresh) return { status: 'offline', error: new Error('Update check offline') };
-      if (!fresh.isUpdateAvailable || fresh.updateInfo.version !== downloaded || payloadIdentity(fresh.updateInfo) !== payloads) {
-        return { status: 'withdrawn' };
-      }
-      if (platform === 'darwin' && !await verifyMacUpdate(nativeMacUpdater)) return { status: 'withdrawn' };
-      ready.autoInstallOnAppQuit = true;
-      armed = true;
-      return { status: 'ready' };
-    } catch (error) {
-      return { status: updateErrorCategory(error) === 'network' ? 'offline' : 'failed', error };
-    } finally {
-      clearTimeout(timer);
-      if (!armed) {
-        if (mode === 'restart') closing = false;
-        if (downloaded) invalidate();
-      }
+  async function run(source: UpdateTrigger) {
+    if (!enabled) return 'development' as const;
+    const [module] = await Promise.all([engine ? undefined : loadEngine(), options.initialize?.()]);
+    if (stopped) return;
+    if (module) {
+      engine = module.createUpdateEngine(options, () => manual, delay => {
+        retry = setTimeout(() => { void check('scheduled'); }, delay);
+        retry.unref();
+      });
     }
-  }
-
-  // A plain relaunch keeps a downloaded update for a later quit. Stop further
-  // checks and disarm the NSIS quit hook now, even for a download that is still
-  // in progress and finishes during shutdown, so no installer races app.relaunch().
-  function prepareRelaunch() {
-    closing = true;
-    if (updater) updater.autoInstallOnAppQuit = false;
-  }
-
-  async function enforce(target: string) {
-    if (!required || closing) return;
-    const choice = await required(target, downloaded === target, installer);
-    if (choice === 'quit' || !choice || closing) return;
-    if (choice === 'restart' && updater && downloaded === target) await restartAndInstall(updater, target);
-    // End this check before retrying. A cancelled canvas save or an aborted
-    // install must leave the updater usable and the requirement in force.
-    if (!closing && mandatoryTarget) {
-      retry = setTimeout(() => { void check('scheduled'); }, choice === 'retry' ? 1000 : 30_000);
-      retry.unref();
-    }
-  }
-
-  async function offerRestart(ready: Updater, target: string) {
-    const prompt = { target, prompt: 'restart' } as const;
-    let restart;
-    try {
-      restart = await confirmRestart(target, () => report?.({ type: 'prompt_shown', ...prompt }));
-    } catch (error) {
-      report?.({ type: 'prompt_failed', ...prompt, action: 'show', ...failure(error) });
-      return 'failed' as const;
-    }
-    if (restart === undefined) return;
-    report?.({ type: 'prompt_choice', ...prompt, choice: restart ? 'restart_install' : 'later' });
-    if (restart) await restartAndInstall(ready, target);
-  }
-
-  async function notifyReady(ready: Updater, target: string) {
-    const prompt = { target, prompt: 'notification' } as const;
-    let clicked = false;
-    const restart = () => {
-      if (clicked || closing || downloaded !== target) return;
-      clicked = true;
-      report?.({ type: 'prompt_choice', ...prompt, choice: 'restart_install' });
-      void restartAndInstall(ready, target);
-    };
-    const failed = (error?: unknown) => report?.({
-      type: 'prompt_failed', ...prompt, action: 'show', outcome: 'failure', error_category: notificationErrorCategory(error),
-    });
-    try {
-      await showReady(target, restart, () => report?.({ type: 'prompt_shown', ...prompt }), failed);
-    } catch (error) {
-      failed(error);
-    }
-  }
-
-  async function run(trigger: UpdateTrigger): Promise<UpdateNotice | void | 'refresh'> {
-    if (!enabled) return 'development';
-    const portable = platform === 'win32' && Boolean(env.PORTABLE_EXECUTABLE_FILE || env.PORTABLE_EXECUTABLE_DIR);
-    const canInstall = (platform === 'darwin' && await (developerId ??= signed())) || (platform === 'win32' && !portable);
-    if (!canInstall && !portable && !(platform === 'linux' && env.APPIMAGE)) return 'unsupported';
-
-    const check = { trigger, metadata_only: !canInstall || Boolean(downloaded) };
-    report?.({ type: 'check_started', ...check });
-    let result;
-    try {
-      if (!updater) {
-        updater = await load();
-        if (logger) updater.logger = logger;
-        updater.on('error', () => {});
-        updater.allowPrerelease = channel === 'test';
-        updater.on('download-progress', progress => {
-          transferred = progress.transferred;
-          total = progress.total;
-        });
-        if (canInstall) restrictDownloads(updater, platform, arch);
-        if (canInstall && updater.logger && report) {
-          updater.logger = observeDownloadMode(updater.logger, value => { differential = value; });
-        }
-      }
-      if (closing) return;
-      // NSIS registers its exit hook during download. Mac remains unarmed.
-      updater.autoInstallOnAppQuit = !check.metadata_only && platform === 'win32';
-      transferred = total = undefined;
-      differential = false;
-      // Channel changes in electron-updater can re-enable downgrades.
-      updater.allowDowngrade = false;
-      updater.autoDownload = !check.metadata_only;
-      result = await updater.checkForUpdates();
-    } catch (error) {
-      if (updater && !downloaded) updater.autoInstallOnAppQuit = false;
-      report?.({ type: 'check_finished', ...check, ...failure(error) });
-      if (mandatoryTarget) return enforce(mandatoryTarget);
-      return 'failed';
-    }
-    const version = displayVersion(result?.updateInfo?.version);
-    const checked = { type: 'check_finished', ...check, target: version } as const;
-    if (!result || (result.isUpdateAvailable && !version)) {
-      report?.({ ...checked, ...failure() });
-    } else {
-      report?.({ ...checked, outcome: result.isUpdateAvailable ? 'available' : 'current' });
-    }
-    if (closing) return;
-    if (!result?.isUpdateAvailable) updater.autoInstallOnAppQuit = false;
-    if (downloaded && result && (!result.isUpdateAvailable || downloaded !== version || payloadIdentity(result.updateInfo) !== payloads)) {
-      invalidate();
-      if (result.isUpdateAvailable && version) return 'refresh';
-    }
-    if (result && version) {
-      const floor = (result.updateInfo as { minVersion?: unknown }).minVersion;
-      const previous = mandatoryTarget;
-      mandatoryTarget = requiresUpdate(currentVersion, version, floor)
-        ? (result.isUpdateAvailable ? version : String(floor)) : undefined;
-      if (previous !== mandatoryTarget) changed?.();
-    }
-    if (downloaded) return mandatoryTarget ? enforce(mandatoryTarget) : manual ? offerRestart(updater, downloaded) : undefined;
-    if (mandatoryTarget && !result?.isUpdateAvailable) return enforce(mandatoryTarget);
-    if (!result) return 'failed';
-    if (!result.isUpdateAvailable) return 'current';
-    if (canInstall) {
-      const start = performance.now();
-      const metrics = () => ({
-        type: 'download_finished', target: version, duration_ms: Math.round(performance.now() - start), differential,
-        transferred_bytes: transferred, total_bytes: total,
-      } as const);
-      try {
-        if (!result.downloadPromise) throw new Error('Missing download');
-        await result.downloadPromise;
-        if (closing) return;
-        downloaded = version;
-        payloads = payloadIdentity(result.updateInfo);
-        report?.({ ...metrics(), outcome: 'success' });
-        changed?.();
-      } catch (error) {
-        updater.autoInstallOnAppQuit = false;
-        report?.({ ...metrics(), ...failure(error) });
-        return mandatoryTarget ? enforce(mandatoryTarget) : 'download';
-      }
-    }
-    if (mandatoryTarget) return enforce(mandatoryTarget);
-    if (!version) return 'failed';
-    if (canInstall) {
-      if (manual) return offerRestart(updater, version);
-      return notifyReady(updater, version);
-    }
-
-    if (!manual && prompted.has(version)) return;
-    const prompt = { target: version, prompt: 'release' } as const;
-    const shown = () => report?.({ type: 'prompt_shown', ...prompt });
-    let action: 'show' | 'open' | 'skip' = 'show';
-    try {
-      const file = path.join(userData, 'skipped-release.txt');
-      const skipped = await readFile(file, 'utf8').catch(() => '');
-      if (!manual && skipped === version) return;
-      const choice = await promptRelease(version, shown);
-      if (!choice) return;
-      prompted.add(version);
-      report?.({ type: 'prompt_choice', ...prompt,
-        choice: choice === 'skip' ? 'skip_version' : choice === 'open' ? 'open_download' : 'later' });
-      if (choice === 'later') return;
-      action = choice;
-      if (choice === 'skip') await writeFile(file, version, 'utf8');
-      if (choice === 'open') await openExternal(installer);
-    } catch (error) {
-      report?.({ type: 'prompt_failed', ...prompt, action, ...failure(error) });
-      return action === 'open' ? 'open' : 'failed';
-    }
+    return engine!.run(source);
   }
 
   function canCleanCache() {
-    return !(pending || cleaning || downloaded || mandatoryTarget || closing);
+    return !(pending || cleaning || stopped || engine?.cacheBusy);
   }
 
   // Acquire after the native confirmation. A check requested while files
@@ -498,6 +226,7 @@ export function createDesktopUpdates({
     if (cleaning) return cleaning.then(() => check(source));
     if (pending) return pending;
     clearTimeout(retry);
+    status?.(null);
     pending = run(source)
       .then(async result => {
         // One metadata-only check can invalidate an older download. The
@@ -505,8 +234,13 @@ export function createDesktopUpdates({
         if (result === 'refresh') result = await run(source);
         return result === 'refresh' ? 'failed' as const : result;
       })
-      .catch(() => 'failed' as const)
+      .catch(error => {
+        options.logger?.error('update_check_failed');
+        status?.({ failure: updateErrorCategory(error) });
+        return 'failed' as const;
+      })
       .then(notice => {
+        if (notice === 'move' && source === 'startup') return notify(notice);
         if (manual && notice) return notify(notice);
       })
       .finally(() => {
@@ -520,7 +254,11 @@ export function createDesktopUpdates({
     if (!enabled) return () => {};
     startup = setTimeout(() => { void check('startup').catch(() => {}); }, 12_000);
     const recheck = () => { void check('scheduled').catch(() => {}); };
-    const interval = setInterval(recheck, 4 * 60 * 60 * 1000);
+    const schedule = (): ReturnType<typeof setTimeout> => setTimeout(() => {
+      interval = schedule();
+      recheck();
+    }, (240 + (random() - 0.5) * 30) * 60_000);
+    let interval = schedule();
     let wake: ReturnType<typeof setTimeout> | undefined;
     const resume = () => {
       clearTimeout(wake);
@@ -529,7 +267,7 @@ export function createDesktopUpdates({
     monitor.on('resume', resume);
     return () => {
       clearTimeout(startup);
-      clearInterval(interval);
+      clearTimeout(interval);
       clearTimeout(retry);
       clearTimeout(wake);
       monitor.removeListener('resume', resume);
@@ -537,11 +275,19 @@ export function createDesktopUpdates({
   }
 
   return {
-    check, start, prepareInstall, prepareRelaunch, canCleanCache, reserveCache,
-    get mandatory() { return Boolean(mandatoryTarget); },
-    get manual() { return manual; },
-    get staged() {
-      return downloaded && updater ? { target: downloaded, updater } : undefined;
+    check, start, canCleanCache, reserveCache,
+    prepareInstall(mode: 'quit' | 'restart' = 'restart', beforeNative?: QuitGuard): Promise<InstallPreparation> {
+      if (engine) return engine.prepareInstall(mode, beforeNative);
+      if (mode === 'quit') stopped = true;
+      return Promise.resolve({ status: 'withdrawn' });
     },
+    prepareRelaunch() {
+      stopped = true;
+      engine?.prepareRelaunch();
+    },
+    get installMessages() { return engine?.installMessages; },
+    get mandatory() { return engine?.mandatory ?? false; },
+    get manual() { return manual; },
+    get staged() { return engine?.staged; },
   };
 }

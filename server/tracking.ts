@@ -604,7 +604,7 @@ export class OpenTvTrackingClient {
   capture(
     event: string,
     properties?: Record<string, unknown>,
-    ctx?: RequestTrackingContext,
+    ctx?: RequestTrackingContext & { eventUuid?: string },
   ): void {
     if (ctx?.dnt) return;
     if (ctx?.automatedClient && this.runtime.environment === 'prod') return;
@@ -636,7 +636,7 @@ export class OpenTvTrackingClient {
         is_packaged: this.buildChannel !== 'source',
       });
       client.capture({
-        event,
+        event, uuid: ctx?.eventUuid,
         identity: {
           anonymousId,
           deviceId: anonymousId,
@@ -720,7 +720,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
     return deviceId ? Object.freeze({ ...base, deviceId }) : base;
   }
 
-  override capture(event: string, properties?: Record<string, unknown>, ctx?: RequestTrackingContext): void {
+  override capture(event: string, properties?: Record<string, unknown>, ctx?: Parameters<OpenTvTrackingClient['capture']>[2]): void {
     if (event === 'generation_started' || event === 'export_started') {
       if (ctx?.dnt || !this.isActive() || !this.starts[event](performance.now())) return;
     }
@@ -913,6 +913,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
         ...(input.turnId ? { turn_id: input.turnId } : {}),
         execution_turn_id: input.executionTurnId ?? input.turnId,
         agent_id: input.agentId || 'opentv-native',
+        ...(input.ttftMs !== undefined ? { ttft_ms: input.ttftMs } : {}),
         ...(input.mode ? { agent_mode: input.mode } : {}),
         ...(modelId ? { model_id: modelId } : {}),
         billing_route: input.billingRoute ?? 'unknown',
@@ -927,9 +928,7 @@ export class OpenTvTracker extends OpenTvTrackingClient {
           : {}),
         ...(input.isWorkModified !== undefined ? { is_work_modified: input.isWorkModified } : {}),
         ...(input.hadChoiceCard !== undefined ? { had_choice_card: input.hadChoiceCard } : {}),
-        ...(input.hadApprovalCard !== undefined
-          ? { had_approval_card: input.hadApprovalCard }
-          : {}),
+        ...(input.hadApprovalCard !== undefined ? { had_approval_card: input.hadApprovalCard } : {}),
         duration_ms: Math.max(0, Math.round(input.durationMs)),
         outcome: input.outcome,
         ...(input.outcome !== 'success' && input.error !== undefined

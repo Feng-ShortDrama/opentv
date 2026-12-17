@@ -1,3 +1,4 @@
+import { trackingPolicy } from './content-policy.ts';
 import { structuredTrackingError } from './tracking-error.ts';
 /**
  * Shared Tracert tracking configuration, validation, and sanitization helpers.
@@ -687,6 +688,7 @@ export function sanitizeTrackingProperties(
     : {};
 }
 
+declare const __OPENTV_MAIN_PROCESS__: boolean;
 export function classifyTrackingError(error: unknown): string {
   const structured = structuredTrackingError(error);
   if (structured) return structured;
@@ -700,29 +702,20 @@ export function classifyTrackingError(error: unknown): string {
   if (textStatus?.startsWith('5') || (!textStatus && gatewayError)) return 'server_error';
   const hasStatus = (code: string) => textStatus ? textStatus === code : message.includes(code);
   if (!gatewayError && /timeout|timed out/.test(message)) return 'timeout';
-  if (message.includes('insufficient_balance') || message.includes('insufficient balance') || hasStatus('402')) {
-    return 'insufficient_balance';
+  if (message.includes('insufficient_balance') || message.includes('insufficient balance') || hasStatus('402')) return 'insufficient_balance';
+  if (message.includes('tier_limit_exceeded') || message.includes('plan limit')) return 'tier_limit_exceeded';
+  if (hasStatus('401') || /unauthorized|session expired/.test(message)) return 'auth_expired';
+  const rateLimited = hasStatus('429') || /rate limit|quota|balance/.test(message);
+  if (typeof __OPENTV_MAIN_PROCESS__ === 'undefined' || !__OPENTV_MAIN_PROCESS__) {
+    const policy = trackingPolicy(message);
+    if (policy) return rateLimited ? 'rate_limit' : policy;
   }
-  if (message.includes('tier_limit_exceeded') || message.includes('plan limit')) {
-    return 'tier_limit_exceeded';
-  }
-  if (hasStatus('401') || /unauthorized|session expired/.test(message)) {
-    return 'auth_expired';
-  }
-  if (hasStatus('403') || message.includes('api key')) {
-    return 'auth';
-  }
-  if (hasStatus('429') || /rate limit|quota|balance/.test(message)) {
-    return 'rate_limit';
-  }
+  if (hasStatus('403') || message.includes('api key')) return 'auth';
+  if (rateLimited) return 'rate_limit';
   if (/ffmpeg|ffprobe/.test(message)) return 'media_tool';
   if (/not found|enoent/.test(message)) return 'not_found';
-  if (/invalid|required|validation/.test(message)) {
-    return 'validation';
-  }
-  if (/fetch|network|econn/.test(message)) {
-    return 'network';
-  }
+  if (/invalid|required|validation/.test(message)) return 'validation';
+  if (/fetch|network|econn/.test(message)) return 'network';
   return 'runtime';
 }
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, matchesGlob } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse, stringify } from 'yaml';
-import { manualInstaller } from '../desktop/src/updatePolicy.ts';
+import { manualInstaller } from '../desktop/src/updateFeed.ts';
 import { channelObjects } from '../scripts/release/channel.ts';
 import { BRAND } from '../shared/brand.ts';
 import { checkInstalledClients } from '../scripts/release/compatibility.ts';
