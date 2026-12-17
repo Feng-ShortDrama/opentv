@@ -793,3 +793,34 @@ esac
   assert.equal(await readFile(uv, 'utf8'), userUv);
   assert.equal((await getLocalVlmStatus()).runtimeReady, false);
 });
+
+test('unreadable artifacts preserve independent final, partial and later file sizes and flag unknown usage', async t => {
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { modelProgress } = await import('../server/local-model-weights.ts');
+  const id = 'streaming-asr';
+  const folder = path.join(home, pins[id].folder);
+  const model = { id, localPath: folder } as const;
+  await mkdir(folder, { recursive: true });
+  const first = path.join(folder, 'bpe.model');
+  const second = path.join(folder, 'bpe.vocab');
+  // A directory in place of a regular file is never counted or followed.
+  await mkdir(first);
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const unavailable = (await listLocalModels()).models.find(m => m.id === id)!;
+  assert.equal(unavailable.storageIncomplete, true);
+  assert.equal(unavailable.installedMb, null);
+  await writeFile(first + '.part', Buffer.alloc(1024 ** 2));
+  await writeFile(second, Buffer.alloc(2 * 1024 ** 2));
+  await mkdir(second + '.part');
+  const progress = await modelProgress(model);
+  assert.equal(progress.diskBytes, 3 * 1024 ** 2);
+  assert.equal(progress.bytes, progress.diskBytes);
+  const result = await listLocalModels();
+  const row = result.models.find(m => m.id === id)!;
+  assert.equal(row.storageIncomplete, true);
+  assert.equal(row.installedMb, 3);
+  assert.equal(row.partial, true);
+  assert.equal(row.installed, false);
+  assert.ok(result.totalInstalledMb && result.totalInstalledMb >= 3);
+  assert.equal(result.storageIncomplete, true);
+});

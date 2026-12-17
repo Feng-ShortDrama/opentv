@@ -492,3 +492,32 @@ test('active OpenSkydive models block model cleanup but leave archived logs clea
   t.after(h3);
   await assert.rejects(inventory.clean('logs', approve), /busy/);
 });
+
+test('OpenSkydive inventory reports an incomplete scan and keeps readable siblings after EACCES', async t => {
+  const { paths, inventory } = await fixture(t);
+  const dir = path.join(paths.home, '.opentv/openskydive/turn-detector');
+  await mkdir(dir, { recursive: true });
+  const denied = path.join(dir, 'added_tokens.json');
+  await writeFile(denied, 'private');
+  await writeFile(path.join(dir, 'tokenizer.json'), 'safe');
+  const stat = fs.promises.lstat;
+  const mock = t.mock.method(fs.promises, 'lstat', async (file: fs.PathLike, options?: fs.StatOptions) => {
+    if (file === denied) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return stat(file, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const row = (await inventory.scan()).find(row => row.group === 'models');
+  assert.equal(row?.partial, true);
+  assert.equal(row?.bytes, 4);
+  assert.equal(row?.reclaimable, 4);
+  await inventory.clean('models', approve);
+  assert.equal(await readFile(denied, 'utf8'), 'private');
+});
+
+test('storage labels distinguish unknown usage from an empty folder', async () => {
+  const { formatStorage } = await import('../shared/storage.ts');
+  assert.equal(formatStorage(0, 'en-US', true), '—');
+  assert.equal(formatStorage(1024, 'en-US', true), '≥ 1 KiB');
+  assert.equal(formatStorage(0, 'en-US'), '0 B');
+});

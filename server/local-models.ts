@@ -40,7 +40,8 @@ export interface LocalModelEntry {
   tier: 'core' | 'optional' | 'global';
   format: string;
   expectedMb: number;
-  installedMb: number;
+  installedMb: number | null;
+  storageIncomplete: boolean;
   installed: boolean;
   partial: boolean;
   running: boolean;
@@ -245,14 +246,15 @@ async function isHealthy(url?: string): Promise<boolean> {
 
 export async function listLocalModels(locale?: string): Promise<{
   models: LocalModelEntry[];
-  totalInstalledMb: number;
+  totalInstalledMb: number | null;
+  storageIncomplete: boolean;
 }> {
   const isZh = !locale || locale.toLowerCase().startsWith('zh');
   const now = Date.now();
   let totalBytes = 0;
   const entries = await Promise.all(
     MODEL_SPECS.map(async (spec): Promise<LocalModelEntry> => {
-      const [{ bytes, diskBytes }, running] = await Promise.all([
+      const [{ bytes, diskBytes, storageIncomplete }, running] = await Promise.all([
         modelProgress(spec),
         isHealthy(spec.healthUrl),
       ]);
@@ -321,7 +323,8 @@ export async function listLocalModels(locale?: string): Promise<{
         tier: spec.tier,
         format: spec.format,
         expectedMb,
-        installedMb: clampedMb,
+        installedMb: storageIncomplete && !bytes ? null : clampedMb,
+        storageIncomplete,
         installed,
         partial,
         running: installed && running,
@@ -344,8 +347,9 @@ export async function listLocalModels(locale?: string): Promise<{
     }),
   );
 
-  const totalInstalledMb = Math.round(totalBytes / (1024 * 1024));
-  return { models: entries, totalInstalledMb };
+  const storageIncomplete = entries.some(entry => entry.storageIncomplete);
+  const totalInstalledMb = storageIncomplete ? Math.floor(totalBytes / 1024 ** 2) || null : Math.round(totalBytes / 1024 ** 2);
+  return { models: entries, totalInstalledMb, storageIncomplete };
 }
 
 export async function startLocalModelDownload(

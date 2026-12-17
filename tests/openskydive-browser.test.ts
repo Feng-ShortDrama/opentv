@@ -184,3 +184,22 @@ test('settings disable unsupported MLX actions and keep other downloads availabl
   assert.deepEqual(buttons, [true, true, true, false]);
   assert.deepEqual(errors, []);
 });
+
+test('unknown usage never appears as zero in the OpenSkydive library', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
+      ? Promise.resolve(Response.json({ totalInstalledMb: null, storageIncomplete: true, models: [
+          { id: 'streaming-asr', name: 'Zipformer', role: 'ASR', expectedMb: 590, installedMb: null, storageIncomplete: true },
+        ] }))
+      : fetch(input, init);
+    window.render(true);
+  });
+  await page.waitForSelector('.otv-sk-set-model-row');
+  const text = await page.$eval('.otv-sk-set-model-row', row => row.closest('section')!.textContent!);
+  assert.match(text, /protected or unreadable|无法读取|読み込めない|읽을 수 없/);
+  assert.match(text, /—/);
+  assert.doesNotMatch(text, /\b0 MB/);
+  assert.deepEqual(errors, []);
+});

@@ -9,6 +9,7 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
+import { storageText } from '@shared/storage';
 import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSnapshot } from '../../host';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
@@ -27,7 +28,8 @@ import {
 
 // LocalModelEntry is defined and exported by OpenSkydiveLocalModelLibrary.
 
-function formatSize(mb: number): string {
+function formatSize(mb: number | null): string {
+  if (mb === null) return '—';
   if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
   return `${Math.round(mb)} MB`;
 }
@@ -44,7 +46,7 @@ export function OpenSkydiveSettingsSection() {
   const [visionModels, setVisionModels] = useState<VisionModelOption[]>([]);
   const [defaultVisionSpec, setDefaultVisionSpec] = useState<string>('');
   const [localModels, setLocalModels] = useState<LocalModelEntry[]>([]);
-  const [totalMb, setTotalMb] = useState(0);
+  const [totalMb, setTotalMb] = useState<number | null>(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [vlmStarting, setVlmStarting] = useState(false);
@@ -84,10 +86,10 @@ export function OpenSkydiveSettingsSection() {
         }
       }
       if (localRes.ok) {
-        const ldata = (await localRes.json()) as { models: LocalModelEntry[]; totalInstalledMb: number };
+        const ldata = (await localRes.json()) as { models: LocalModelEntry[]; totalInstalledMb: number | null };
         if (signal.aborted) return;
         setLocalModels(ldata.models || []);
-        setTotalMb(ldata.totalInstalledMb || 0);
+        setTotalMb(ldata.totalInstalledMb ?? null);
       }
     } catch {
       // Ignore transient poll errors.
@@ -148,9 +150,7 @@ export function OpenSkydiveSettingsSection() {
   useEffect(() => {
     const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting) || vlmStarting;
     if (!active) return;
-    const timer = window.setInterval(() => {
-      void fetchStatus();
-    }, 1500);
+    const timer = window.setInterval(() => void fetchStatus(), 1500);
     return () => window.clearInterval(timer);
   }, [localModels, vlmStarting, fetchStatus]);
 

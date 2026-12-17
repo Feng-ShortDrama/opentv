@@ -47,7 +47,7 @@ export function StoragePanel() {
           <div className="otv-sc-row-info">
             <div className="otv-sc-row-label">{t[group]}</div>
             <div className="otv-sc-row-desc">
-              {formatStorage(bytes, locale)}{partial && ` · ${t.partial}`}
+              {formatStorage(bytes, locale, partial)}{partial && ` · ${t.partial}`}
             </div>
           </div>
           <Button variant="secondary" size="sm" disabled={busy || !available} onClick={() => void manage('reveal', group)}>
