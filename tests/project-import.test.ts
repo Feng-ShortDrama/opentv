@@ -406,5 +406,5 @@ test('a project folder imports beside loose files at the archive root', async t 
   // match unrelated error rules in the UI.
   for (let i = 0; i < 50; i++) zip.file(`Timeout ${'x'.repeat(200)} ${i}/project.json`, JSON.stringify(project));
   await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })),
-    { message: 'Invalid OpenDesign TV archive: found 52 project folders; import one project at a time' });
+    { message: 'This archive contains 52 project folders. Import one project at a time.' });
 });
