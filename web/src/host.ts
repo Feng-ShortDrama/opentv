@@ -1,5 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage-contract.ts';
+import { parseUpdateReady } from './components/updates/updateReadyState.ts';
+import { parseUpdateStatus } from '../../shared/update-status.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
@@ -46,6 +48,7 @@ interface Preload {
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
+  subscribeUpdateStatus?: (callback: (state: unknown) => void) => () => void;
   subscribeUpdateReady?: (callback: (state: unknown) => void) => () => void;
   updateReadyAction?: (action: UpdateReadyAction, version: string, source?: 'banner' | 'settings') => Promise<void>;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
@@ -94,15 +97,7 @@ export const titleBar = 'opentv.titleBar@1';
 export const nativePermissions = 'opentv.nativePermissions@1';
 
 export type UpdateReadyAction = 'shown' | 'later' | 'restart';
-// A downloaded and verified desktop update. `dismissed` only hides the notice.
-export interface UpdateReadyState { version: string; dismissed: boolean }
-
-export function parseUpdateReady(value: unknown): UpdateReadyState | null {
-  if (!value || typeof value !== 'object') return null;
-  const { version, dismissed } = value as Record<string, unknown>;
-  return typeof version === 'string' && /^v?\d+\.\d+\.\d+[\w.+-]{0,48}$/.test(version) && typeof dismissed === 'boolean'
-    ? { version, dismissed } : null;
-}
+export { parseUpdateReady, type UpdateReadyState } from './components/updates/updateReadyState.ts';
 
 export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
@@ -191,7 +186,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
-  const { checkForUpdates, subscribeUpdateChecking, subscribeUpdateReady, updateReadyAction } = desktop ?? {};
+  const { checkForUpdates, subscribeUpdateChecking, subscribeUpdateStatus, subscribeUpdateReady, updateReadyAction } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
     const methods: Record<string, Handler> = { checkForUpdates: async () => hostOk(await checkForUpdates()) };
     if (typeof updateReadyAction === 'function') {
@@ -206,6 +201,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       id: appUpdates,
       methods,
       events: [
+        ...(subscribeUpdateStatus ? ['status'] : []),
         ...(subscribeUpdateChecking ? ['checking'] : []),
         ...(subscribeUpdateReady && updateReadyAction ? ['ready'] : []),
       ],
@@ -323,6 +319,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     },
     subscribe(id, event, callback) {
       try {
+        if (id === appUpdates && event === 'status' && checkForUpdates) return subscribeUpdateStatus?.(value => callback(parseUpdateStatus(value))) ?? noop;
         if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
         if (id === appUpdates && event === 'ready' && checkForUpdates && updateReadyAction) {
           return subscribeUpdateReady?.(state => callback(parseUpdateReady(state))) ?? noop;

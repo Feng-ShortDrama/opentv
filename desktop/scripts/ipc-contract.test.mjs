@@ -132,7 +132,7 @@ export function registerIpcContracts(desktopFixture) {
       const expected = new Set(['storage', 'update-ready-state', ...cases.map(([, name]) => name)]);
       assert.deepEqual([...handlers.keys()].sort(), [...expected].map(name => 'opentv:' + name).sort());
       const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag',
-        'subscribeUpdateReady', 'subscribeUpdateChecking', 'subscribeMenuActions']);
+        'subscribeUpdateReady', 'subscribeUpdateStatus', 'subscribeUpdateChecking', 'subscribeMenuActions']);
       assert.deepEqual(Object.keys(bridge).filter(k => typeof bridge[k] === 'function').sort(), [...methods].sort());
 
       // Stub only the native surfaces used by the guide, dialogs and window actions.
@@ -150,7 +150,8 @@ export function registerIpcContracts(desktopFixture) {
         close() { this.emit('closed'); }
       };
       const actions = [];
-      electron.app.relaunch = () => { actions.push('relaunch'); };
+      const relaunched = Promise.withResolvers();
+      electron.app.relaunch = () => { actions.push('relaunch'); relaunched.resolve(); };
       window.minimize = () => { actions.push('minimize'); };
       window.isMaximized = () => false;
       window.maximize = () => { actions.push('maximize'); };
@@ -161,6 +162,12 @@ export function registerIpcContracts(desktopFixture) {
       const stopMenu = bridge.subscribeMenuActions(value => menu.push(value));
       const stopCheck = bridge.subscribeUpdateChecking(value => checking.push(value));
       const stopReady = bridge.subscribeUpdateReady(value => ready.push(value));
+      const statuses = [];
+      const stopStatus = bridge.subscribeUpdateStatus(value => statuses.push(value));
+      window.webContents.send('opentv:update-status', { failure: 'network' });
+      stopStatus();
+      window.webContents.send('opentv:update-status', null);
+      assert.deepEqual(statuses, [null, { failure: 'network' }]);
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(ready, [null]);
       const state = { version: '0.1.1', dismissed: false };
@@ -192,6 +199,8 @@ export function registerIpcContracts(desktopFixture) {
         const response = bridge[method](...args);
         assert.equal(typeof response.then, 'function', method);
         assert.deepEqual(structuredClone(await response), result, method);
+        // The IPC result confirms acceptance. Shutdown completes after the asynchronous drain.
+        if (method === 'relaunchApp') await relaunched.promise;
       }
       // Release the draft database before Windows removes the fixture profile.
       f.app.emit('quit');

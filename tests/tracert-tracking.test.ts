@@ -1,3 +1,4 @@
+import { checkUpdateReplay } from './helpers/update-telemetry.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -64,7 +65,6 @@ import {
   UI_CLICK_REGISTRY,
   UI_VIEW_REGISTRY,
 } from '../shared/tracking-registry.ts';
-
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +73,7 @@ const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-
+checkUpdateReplay(startMockCollector);
 describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   it('reports one monotonic desktop launch and bounded memory totals, stopping on opt-out and quit', async t => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -152,16 +152,18 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(existsSync(marker), false);
     assert.equal(existsSync(path.join(dir, 'tracking-identity.json')), false);
     await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
-
     report({ type: 'check_started', trigger: 'scheduled', metadata_only: false });
     report({ type: 'check_finished', trigger: 'scheduled', metadata_only: false, target, outcome: 'available' });
     report({ type: 'download_finished', target, outcome: 'success', duration_ms: 123, differential: true, transferred_bytes: 2048, total_bytes: 4096 });
     report({ type: 'prompt_shown', target, prompt: 'restart' });
     report({ type: 'prompt_choice', target, prompt: 'restart', choice: 'restart_install' });
     report(install);
-    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), { target, mode: 'restart' });
+    const { startedAt, startId, finishId, ...saved } = JSON.parse(await readFile(marker, 'utf8'));
+    assert.ok(Number.isSafeInteger(startedAt) && startId !== finishId && [startId, finishId].every(id => /^[0-9a-f-]{36}$/.test(id)));
+    assert.deepEqual(saved, { target, mode: 'restart', from: '0.1.0' });
     report({ type: 'install_finished', mode: 'restart', target, outcome: 'failure', error_category: 'signature' });
     assert.equal(existsSync(marker), false);
+    await flush(); // The restart failure drains before the next simulated process.
     report(install);
     launch('0.1.0');
     launch('0.1.0');
@@ -175,7 +177,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     report(unsafe);
     report({ type: 'check_finished', trigger: 'manual', metadata_only: false, outcome: 'failure', error_category: 'network', target: unsafe.debug });
     await flush();
-
     const events = collector.events;
     assert.deepEqual(events.map(e => e.event), [
       'desktop_update_check_started', 'desktop_update_check_finished', 'desktop_update_download_finished',
@@ -221,7 +222,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(props[11].target_version, 'unknown');
     assert.equal(props[12].target_version, 'unknown');
     assert.doesNotMatch(JSON.stringify(events), /alice|private|invalid\.test/);
-
     collector.reset();
     // Squirrel may reject the ZIP before shutdown creates an install marker.
     report({ type: 'install_finished', mode: 'restart', target, outcome: 'failure', error_category: 'signature' });

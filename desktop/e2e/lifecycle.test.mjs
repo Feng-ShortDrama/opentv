@@ -501,3 +501,13 @@ test('shuffle is opt-in and never consumes the public smoke filter as a seed', a
   assert.equal(installedTests(filter, {}).includes('--shuffle'), false);
   assert.deepEqual(installedTests(filter, { OPENTV_E2E_SHUFFLE: 'true' }).slice(-2), [...filter, '--shuffle']);
 });
+
+test('Mac lifecycle installs use unique directories in the disposable user Applications folder', async t => {
+  const { installationDirectory } = await import('./lifecycle.mjs');
+  const home = await workspace(t);
+  const first = await installationDirectory('darwin', home);
+  const second = await installationDirectory('darwin', home);
+  assert.notEqual(first, second);
+  assert.ok(first.startsWith(join(home, 'Applications', 'otv-')));
+  assert.ok(second.startsWith(join(home, 'Applications', 'otv-')));
+});

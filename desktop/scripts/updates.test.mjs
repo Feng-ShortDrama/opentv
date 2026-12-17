@@ -1,8 +1,9 @@
 import { BRAND } from '../../shared/brand.ts';
 import { registerIpcContracts } from './ipc-contract.test.mjs';
 import { testStartupLocale } from './startup-locale.test.mjs';
-import './recovery.test.mjs';
 import './sidecar-brand.test.mjs';
+import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
+import { installTests } from './update-install.test.mjs';
 import './permissionGuide.test.mjs';
 import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
 import assert from 'node:assert/strict';
@@ -27,8 +28,9 @@ import { parse } from 'yaml';
 import JSZip from 'jszip';
 import './canvas-leave.test.mjs';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
-import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
-import { createDesktopUpdates, createShutdown, notificationErrorCategory } from '../src/updates.ts';
+import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, validPayload } from '../src/updateFeed.ts';
+import { updateReadiness } from '../src/updatePolicy.ts';
+import { createDesktopUpdates, createShutdown, updateErrorCategory as requireUpdateCategory, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
 import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
 import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
@@ -334,16 +336,16 @@ test('update telemetry distinguishes differential, full fallback, choices and in
   for (const mode of [undefined, 'delta', 'fallback']) {
     const list = await events({ mode, click: true });
     assert.deepEqual(list.map(e => e.type), [
-      'check_started', 'check_finished', 'download_finished', 'prompt_shown', 'prompt_choice', 'install_started',
+      'check_started', 'check_finished', 'download_started', 'download_finished', 'prompt_shown', 'prompt_choice', 'install_started',
     ]);
     assert.equal(list[1].outcome, 'available');
-    assert.equal(list[2].outcome, 'success');
-    assert.ok(Number.isInteger(list[2].duration_ms) && list[2].duration_ms >= 0);
-    assert.equal(list[2].differential, mode === 'delta');
-    assert.equal(list[3].prompt, 'notification');
-    assert.equal(list[5].mode, 'restart');
-    assert.equal(list[4].choice, 'restart_install');
-    assert.equal(list[5].target, '1.2.3');
+    assert.equal(list[3].outcome, 'success');
+    assert.ok(Number.isInteger(list[3].duration_ms) && list[3].duration_ms >= 0);
+    assert.equal(list[3].differential, mode === 'delta');
+    assert.equal(list[4].prompt, 'notification');
+    assert.equal(list[6].mode, 'restart');
+    assert.equal(list[5].choice, 'restart_install');
+    assert.equal(list[6].target, '1.2.3');
   }
   assert.equal((await events({ manual: true, accept: false })).at(-1).choice, 'later');
   assert.equal((await events({ failure: 'native' })).at(-1).error_category, 'signature');
@@ -372,7 +374,7 @@ test('update telemetry distinguishes differential, full fallback, choices and in
     const error = Object.assign(new Error('alice@example.invalid /Users/alice https://invalid.test?private'), { code });
     for (const failure of ['check', 'download']) {
       const list = await events({ failure, error });
-      assert.equal(list.length, failure === 'check' ? 2 : 3);
+      assert.equal(list.length, failure === 'check' ? 2 : 4);
       assert.equal(list.at(-1).type, failure + '_finished');
       assert.equal(list.at(-1).outcome, 'failure');
       assert.equal(list.at(-1).error_category, category);
@@ -498,13 +500,16 @@ test('each version shows the ready notice at most three times across launches', 
   timers.length = 0;
   now += 48 * 60 * 60 * 1000;
   second.banner.refresh();
-  assert.deepEqual(second.sent.at(-1), { version: '0.1.3', dismissed: true });
+  assert.deepEqual(second.sent.at(-1), { version: '0.1.3', dismissed: true, exhausted: true });
   assert.equal(timers.length, 0);
   assert.equal(second.banner.restart('0.1.3', 'settings'), true, 'Settings keeps the restart');
 
   const third = launch();
-  assert.deepEqual(third.sent, [{ version: '0.1.3', dismissed: true }]);
+  assert.deepEqual(third.sent, [{ version: '0.1.3', dismissed: true, exhausted: true }]);
   third.banner.shown('0.1.3');
+  third.banner.later('0.1.3');
+  assert.deepEqual(reports.at(-1), { type: 'prompt_choice', prompt: 'banner', target: '0.1.3', choice: 'later' });
+  assert.equal(timers.length, 0);
   assert.equal(reports.filter(event => event.type === 'prompt_shown').length, 3);
   // A newer staged version starts a new count. A corrupt store never blocks it.
   third.banner.sync('0.1.4');
@@ -628,6 +633,7 @@ test('only packaged releases check at launch, every four hours and 30 seconds af
     },
   });
   const options = {
+    random: () => 0.5,
     report: event => events.push(event),
     packaged: true, platform: 'win32', env: {},
     load: async () => updater,
@@ -781,7 +787,9 @@ describe('desktop update entry points', () => {
     const previousHome = startup.previousHome;
     const home = previousHome ?? await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
     if (!previousHome) t.after(() => rm(home, { recursive: true, force: true }));
-    const config = path.join(home, 'config.json');
+    const isolated = resolveIsolatedDesktopHome({ testChannel: channel === 'test' && !testApi }, home);
+    const config = path.join(isolated ?? home, 'config.json');
+    await mkdir(path.dirname(config), { recursive: true });
     if (startup.config !== null) await writeFile(config, JSON.stringify(startup.config ?? { settings: { locale } }));
     env = { ...env, OPENTV_CONFIG_PATH: config };
     const appData = path.join(home, 'appData');
@@ -822,7 +830,7 @@ describe('desktop update entry points', () => {
             startup.quit?.resolve();
           }
         },
-        getLocale: () => startup.systemLocale ?? (zh ? 'zh-CN' : 'en-US'), getVersion: () => '0.1.0',
+        getLocale: () => startup.systemLocale ?? (zh ? 'zh-CN' : 'en-US'), getVersion: () => startup.version ?? '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
         setPath(key, value) {
           assert.ok(statSync(value).isDirectory(), key);
@@ -941,20 +949,24 @@ describe('desktop update entry points', () => {
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
-        desktopEnvironment: testApi ? { candidate: { home, velaHome: home, saveSelection: next => actions.push('select ' + next) } } : undefined,
+        desktopEnvironment: testApi ? { candidate: { home, velaHome: home, saveSelection: next => actions.push('select ' + next) } } : { testChannel: channel === 'test' },
       },
+      '../../server/config-path.ts': { resolveIsolatedDesktopHome: env => resolveIsolatedDesktopHome(env, home) },
+      './import-bundle.ts': { uploadBundle: startup.uploadBundle },
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
-      './desktopTracking.ts': { createDesktopTracker: () => ({
+      './desktopTracking.ts': { createDesktopTracker: (_root, _version, trackerHome) => ({
+        profile: startup.onTrackerHome?.(trackerHome),
         isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
         capture: (event, facts) => (event === 'desktop_startup' ? launches : healthEvents).push({ event, ...facts }),
       }) },
       './updateTracking.ts': startup.tracking
-        ? { then: resolve => startup.tracking.promise.then(resolve) }
+        ? { then: (resolve, reject) => startup.tracking.promise.then(resolve, reject) }
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
         origin = 'http://localhost';
         constructor(options) {
           ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics, resolveProxy: this.resolveProxy } = options);
+          startup.onFocus?.(options.onFocusStudio);
         }
         async stop() {
           actions.push('stop');
@@ -974,9 +986,9 @@ describe('desktop update entry points', () => {
         }
       } },
       './updates.ts': {
-        createShutdown,
+        createShutdown, updateErrorCategory: requireUpdateCategory,
         createDesktopUpdates: options => updates = createDesktopUpdates({
-          ...options, platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
+          ...options, macLocation: async () => startup.location ?? 'applications', platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
         }),
       },
     };
@@ -1230,11 +1242,11 @@ describe('desktop update entry points', () => {
     assert.deepEqual([f.dialogs.length, f.actions], [1, ['save']]);
     saving.resolve(true);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['save', 'hide', 'stop']);
+    assert.deepEqual(f.actions, ['save', 'hide', 'flush:1000', 'stop']);
     stopping.resolve();
     assert.equal(await restart, true);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+    assert.deepEqual(f.actions, ['save', 'hide', 'flush:1000', 'stop', 'relaunch', 'quit']);
   });
 
   test('a failed sidecar stop still completes a permission relaunch and logs it', async t => {
@@ -1243,7 +1255,7 @@ describe('desktop update entry points', () => {
     stopping.reject(new Error('still running'));
     assert.equal(await f.bridge.relaunchApp(), true);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+    assert.deepEqual(f.actions, ['save', 'hide', 'flush:1000', 'stop', 'relaunch', 'quit']);
     assert.match(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /relaunch_after_failed_sidecar_stop/);
   });
 
@@ -1255,7 +1267,7 @@ describe('desktop update entry points', () => {
       else stopping.resolve();
       await f.handlers.get('opentv:switch-api-environment')(f.event, 'prod');
       await new Promise(resolve => setImmediate(resolve));
-      assert.deepEqual(f.actions, failed ? ['save', 'hide', 'stop', 'quit'] : ['save', 'hide', 'stop', 'select prod', 'relaunch', 'quit']);
+      assert.deepEqual(f.actions, failed ? ['save', 'hide', 'flush:1000', 'stop', 'quit'] : ['save', 'hide', 'flush:1000', 'stop', 'select prod', 'relaunch', 'quit']);
     }
   });
 
@@ -1282,7 +1294,7 @@ describe('desktop update entry points', () => {
     f.window.webContents.executeJavaScript = async () => (f.actions.push('save'), true);
     await f.handlers.get('opentv:relaunch-app')(guideEvent);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['close guide', 'save', 'hide', 'stop', 'relaunch', 'quit']);
+    assert.deepEqual(f.actions, ['close guide', 'save', 'hide', 'flush:1000', 'stop', 'relaunch', 'quit']);
   });
 
   test('a guide restart after the editor window closed skips the canvas save and still stops the sidecar first', async t => {
@@ -1292,7 +1304,7 @@ describe('desktop update entry points', () => {
     f.window.destroy();
     await f.handlers.get('opentv:relaunch-app')(guideEvent);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.actions, ['close guide', 'stop', 'relaunch', 'quit']);
+    assert.deepEqual(f.actions, ['close guide', 'flush:1000', 'stop', 'relaunch', 'quit']);
   });
 
   test('kills during an approved close or quit do not trigger recovery', async t => {
@@ -1698,7 +1710,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(f.actions, []);
     f.app.emit('before-quit', { preventDefault() {} });
     await quit.promise;
-    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'quit']);
+    assert.deepEqual(f.actions, ['save', 'hide', 'flush:1000', 'stop', 'quit']);
   });
 
   test('closing a loaded Mac window preserves the running session until quit', async t => {
@@ -2002,6 +2014,7 @@ describe('desktop update entry points', () => {
       assert.ok(f.reports.some(event => event.type === 'install_started' && event.mode === 'quit'), platform);
     }
   });
+  installTests({ nsisFixture, readyFixture, readyOffer, tick, desktopFixture });
 
   test('the in-app ready notice appears without notification permission and survives Later in Settings', async t => {
     for (const [platform, notification] of [['darwin', 'unsupported'], ['win32', 'failed'], ['darwin', 'show'], ['win32', 'silent']]) {
@@ -2548,59 +2561,6 @@ test('MacUpdater configures the local ZIP feed before deferred native verificati
   assert.equal(new URL(feed.url).hostname, '127.0.0.1');
   assert.equal((await updates.prepareInstall()).status, 'ready');
   assert.deepEqual(calls, ['check', 'feed', 'downloaded', 'check', 'native']);
-});
-
-test('Mac never hands a ZIP to Squirrel before the final online check and waits for verification', async () => {
-  for (const mode of ['same', 'withdrawn', 'offline', 'signature', 'changed-digest', 'no-offer']) {
-    let checks = 0;
-    const updater = Object.assign(new EventEmitter(), {
-      async checkForUpdates() {
-        assert.equal(this.autoInstallOnAppQuit, false);
-        if (++checks === 2 && mode === 'offline') throw new Error('offline');
-        return { isUpdateAvailable: checks !== 2 || mode !== 'withdrawn', updateInfo: {
-          version: '1.0.1', files: [{ url: 'test.zip', sha512: mode === 'changed-digest' && checks === 2 ? 'changed' : 'original' }],
-        },
-          downloadPromise: this.autoDownload ? Promise.resolve() : null };
-      },
-    });
-    let handoffs = 0;
-    const native = Object.assign(new EventEmitter(), {
-      checkForUpdates() {
-        handoffs++;
-        if (mode === 'signature') this.emit('error', new Error('bad signature'));
-        else this.emit(mode === 'no-offer' ? 'update-not-available' : 'update-downloaded');
-      },
-    });
-    const updates = createDesktopUpdates({
-      packaged: true, platform: 'darwin', signed: async () => true, nativeMacUpdater: native,
-      load: async () => updater, showReady() {},
-    });
-    await updates.check('startup');
-    assert.equal(handoffs, 0);
-    const actions = [];
-    const events = [];
-    updater.quitAndInstall = () => actions.push('install');
-    const shutdown = createShutdown(async () => { actions.push('stop'); }, () => actions.push('quit'),
-      reason => actions.push(reason), { report: event => events.push(event), staged: () => updates.staged, flush: async () => {} },
-      updates.prepareInstall);
-    await shutdown.restartAndInstall(updater, '1.0.1');
-    assert.equal(handoffs, ['same', 'signature', 'no-offer'].includes(mode) ? 1 : 0);
-    for (const name of ['update-downloaded', 'update-not-available', 'error']) assert.equal(native.listenerCount(name), 0);
-    assert.equal(Boolean(updates.staged), mode === 'same');
-    assert.equal(shutdown.active, mode === 'same');
-    if (mode === 'same') assert.deepEqual(actions, ['stop', 'install']);
-    else {
-      assert.deepEqual(actions, [mode === 'signature' ? 'failed' : mode === 'offline' ? 'offline' : 'withdrawn']);
-      assert.equal(updater.autoInstallOnAppQuit, false);
-      if (mode === 'signature' || mode === 'offline') {
-        assert.deepEqual(events, [{ type: 'install_finished', mode: 'restart', target: '1.0.1', outcome: 'failure',
-          error_category: mode === 'signature' ? 'signature' : 'network' }]);
-      } else assert.deepEqual(events, []);
-      await updates.check('scheduled');
-      assert.equal(checks, 3);
-      assert.equal(updates.staged.target, '1.0.1');
-    }
-  }
 });
 
 test('NSIS requires concrete publisher names before enabling downloads', () => {
