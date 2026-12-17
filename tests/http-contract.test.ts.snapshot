@@ -383,6 +383,7 @@ exports[`local HTTP methods and paths 1`] = `
   ],
   "voice": [
     "DELETE /api/voice-companion/local-models/:id",
+    "GET /api/voice-companion/amphion-worker.js",
     "GET /api/voice-companion/local-models",
     "GET /api/voice-companion/os-permissions",
     "GET /api/voice-companion/status",

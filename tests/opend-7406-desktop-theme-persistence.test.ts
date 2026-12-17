@@ -307,6 +307,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       }
       const original = api.updateSettings;
       t.after(() => { api.updateSettings = original; });
+      const updates = t.mock.method(service, 'updateUserSettings');
       api.updateSettings = service.updateUserSettings.bind(service);
       const menu: string[] = [];
       const start = async (locale: string, data: Record<string, string>) => {
@@ -339,6 +340,9 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
         sync.reconcileSettings(await service.getUserSettings(), {
           applyPatch: assert.fail, applyTheme: assert.fail, applyLocale: assert.fail,
         });
+        // Locale initialization and legacy theme migration write independently.
+        // Finish both before reading the config, restarting or removing the fixture.
+        await Promise.all(updates.mock.calls.map(call => call.result));
         if (!boot.values.locale) await waitForCondition(() => persisted.includes(expected), 'missing locale write');
         assert.equal(preferences.get('locale'), expected);
         unbind();
@@ -347,6 +351,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       const saved = JSON.parse(await readFile(configPath, 'utf8'));
       assert.equal(saved.settings.locale, expected);
       assert.equal(saved.uiPreferenceSources.locale, 'explicit');
+      if ('opentv.theme' in previous) assert.equal(saved.settings.theme, previous['opentv.theme']);
       if (name.startsWith('old config')) assert.equal(saved.settings.futureField, 42);
       assert.equal(readPersistedDesktopPreferences({ configPath }).locale, expected);
       await start(expected, {});

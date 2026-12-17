@@ -44,7 +44,15 @@ export function guardNavigation(win: BrowserWindow, currentUrl: () => string | u
   win.webContents.on('will-redirect', guard);
 }
 
+export function sidecarHeaders(headers: Record<string, string>, url: string, origin: string | null, token?: string) {
+  // Chromium can carry custom headers across redirects.
+  for (const key of Object.keys(headers)) if (key.toLowerCase() === 'x-opentv-token') delete headers[key];
+  if (token && isUiUrl(url, origin) && new URL(url).pathname.startsWith('/api/')) headers['X-OpenTV-Token'] = token;
+  return headers;
+}
+
 export interface SecureWindowMediaOptions {
+  apiToken?: () => string | undefined;
   onPermissionRequest?: (
     permission: 'media' | 'display-capture',
     callback: (granted: boolean) => void,
@@ -91,6 +99,10 @@ export function secureWindow(
     return typeof url === 'string' && isUiUrl(url, currentUrl());
   };
   for (const session of new Set([defaultSession, contents.session])) {
+    if (mediaOptions?.apiToken) session.webRequest.onBeforeSendHeaders((details, done) => {
+      const token = details.webContentsId === contents.id ? mediaOptions.apiToken?.() : undefined;
+      done({ requestHeaders: sidecarHeaders(details.requestHeaders, details.url, currentUrl(), token) });
+    });
     session.setDevicePermissionHandler(() => false);
     session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
       sender === contents && details.isMainFrame && permitted(permission, details, false) &&
@@ -127,7 +139,12 @@ export function secureWindow(
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {
     const uiUrl = currentUrl();
-    if (uiUrl && allowPopupTarget(url, uiUrl)) void openExternal(url).catch(() => undefined);
+    if (uiUrl && allowPopupTarget(url, uiUrl)) {
+      if (isUiUrl(url, uiUrl) && mediaOptions?.apiToken) {
+        const token = mediaOptions.apiToken();
+        if (token) contents.downloadURL(url, { headers: { 'X-OpenTV-Token': token } });
+      } else void openExternal(url).catch(() => undefined);
+    }
     return { action: 'deny' };
   });
 }

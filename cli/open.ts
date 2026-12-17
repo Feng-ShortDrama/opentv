@@ -1,4 +1,5 @@
 import { BRAND, DISPLAY_NAMES } from '../shared/brand.ts';
+import { desktopLink } from '../server/mcp/preview.ts';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { DEFAULT_OPENTV_PORT } from '../shared/ports.ts';
 import { readRuntimeState, resolveOpenTvHome, resolveRuntimeStatePath } from '../server/mcp/runtime-state.ts';
 import { REPO_ROOT } from '../server/paths.ts';
 import { CLI_EXIT, CliError } from './args.ts';
-import { CliClient, detectLiveRuntime } from './client.ts';
+import { CliClient, detectLiveRuntime, probeOriginHealth } from './client.ts';
 
 export type OpenStudioView = 'canvas' | 'projects' | 'assets' | 'plugins' | 'featured' | 'settings' | 'home';
 
@@ -27,7 +28,7 @@ export interface OpenStudioOptions {
 export interface OpenStudioResult {
   ok: true;
   mode: 'desktop-focus' | 'desktop-launch' | 'in-place-sse' | 'local-web' | 'dsh-panel' | 'url-only';
-  studioUrl: string;
+  studioUrl?: string;
   projectId?: string;
   canvasId?: string;
   view: OpenStudioView;
@@ -222,13 +223,8 @@ async function spawnDetachedLocalServer(
       });
     }
     const live = await detectLiveRuntime({ env });
-    if (live) return { origin: live.origin, pid: child.pid };
-    try {
-      const res = await fetch(`${fallbackOrigin}/api/health`, { signal: AbortSignal.timeout(800) });
-      if (res.ok) return { origin: fallbackOrigin, pid: child.pid };
-    } catch {
-      // Retry until ready
-    }
+    if (live && !live.runtime?.apiToken && !live.runtime?.mcpToken) return { origin: live.origin, pid: child.pid };
+    if (await probeOriginHealth(fallbackOrigin, 800)) return { origin: fallbackOrigin, pid: child.pid };
     await delay(180);
   }
   throw new CliError(
@@ -262,11 +258,8 @@ export async function openStudioCanvas(
       view,
       openBrowser: allowBrowser,
     });
-    const studioUrl = preview.studioUrl || buildStudioUrl(client.origin, {
-      projectId: options.projectId,
-      canvasId: options.canvasId,
-      view,
-    });
+    const studioUrl = client.runtime?.apiToken ? desktopLink(client.runtime.mcpProfile, options)
+      : preview.studioUrl || buildStudioUrl(client.origin, { projectId: options.projectId, canvasId: options.canvasId, view });
     if (isDshHost) {
       return {
         ok: true,
@@ -319,24 +312,19 @@ export async function openStudioCanvas(
       const launched = spawnDesktopDetached(desktopAppPath, launchArgs);
       if (launched) {
         const deadline = Date.now() + (options.waitMs ?? 8_000);
-        let liveOrigin: string | null = null;
+        let live: Awaited<ReturnType<typeof detectLiveRuntime>> = null;
         while (Date.now() < deadline) {
-          const live = await detectLiveRuntime({ env });
-          if (live) {
-            liveOrigin = live.origin;
-            break;
-          }
+          live = await detectLiveRuntime({ env });
+          if (live) break;
           await delay(250);
         }
-        const origin = liveOrigin || `http://127.0.0.1:${Number(env.PORT) || DEFAULT_OPENTV_PORT}`;
         return {
           ok: true,
           mode: 'desktop-launch',
-          studioUrl: buildStudioUrl(origin, {
-            projectId: options.projectId,
-            canvasId: options.canvasId,
-            view,
-          }),
+          ...(live
+            ? { studioUrl: live.runtime?.apiToken ? desktopLink(live.runtime.mcpProfile, options)
+              : buildStudioUrl(live.origin, { projectId: options.projectId, canvasId: options.canvasId, view }) }
+            : { hint: 'Studio is starting. Its URL is not yet available. Retry after the window opens.' }),
           ...(options.projectId ? { projectId: options.projectId } : {}),
           ...(options.canvasId ? { canvasId: options.canvasId } : {}),
           view,
@@ -371,14 +359,12 @@ export async function openStudioCanvas(
   // 5. Headless / --no-launch: return canonical URL only.
   const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null);
   const origin = runtime?.origin || `http://127.0.0.1:${Number(env.OPENTV_PORT || env.PORT) || DEFAULT_OPENTV_PORT}`;
+  const studioUrl = runtime?.apiToken ? desktopLink(runtime.mcpProfile, options)
+    : buildStudioUrl(origin, { projectId: options.projectId, canvasId: options.canvasId, view });
   return {
     ok: true,
     mode: 'url-only',
-    studioUrl: buildStudioUrl(origin, {
-      projectId: options.projectId,
-      canvasId: options.canvasId,
-      view,
-    }),
+    ...(studioUrl ? { studioUrl } : { hint: 'Open the desktop app to view this target.' }),
     ...(options.projectId ? { projectId: options.projectId } : {}),
     ...(options.canvasId ? { canvasId: options.canvasId } : {}),
     view,

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildPlugin } from '../integrations/dsh/build.ts';
 import {
   integrationConfig,
@@ -312,6 +312,33 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
       clientCode.includes('一键复刻并在右屏打开画布'),
       'client bundle includes polished TemplateRecommendationCard CTA',
     );
+  });
+
+  it('starts a separate embedded Studio when desktop authentication protects the selected port', async t => {
+    const tempOut = await mkdtemp(path.join(os.tmpdir(), 'opentv-dsh-auth-'));
+    tempDirs.push(tempOut);
+    const result = await buildPlugin({ root: REPO_ROOT, outDir: tempOut });
+    const plugin = await import(pathToFileURL(result.serverEntry).href);
+    t.mock.method(globalThis, 'fetch', async () => Response.json(
+      { ok: true, pid: 1234, version: '0.1.4' }, { headers: { 'X-OpenTV-Auth': 'required' } },
+    ));
+    // Stop before launching the child or connecting to a real MCP client.
+    const ctx = { logger: () => ({ info(message: string) { throw new Error(message); } }) };
+    await assert.rejects(plugin.apply(ctx, { root: REPO_ROOT, port: 41730 }),
+      /Starting OpenTV server at http:\/\/127\.0\.0\.1:0 /);
+  });
+
+  it('isolates DSH when the listener serves another project directory', async t => {
+    const tempOut = await mkdtemp(path.join(os.tmpdir(), 'opentv-dsh-root-'));
+    tempDirs.push(tempOut);
+    const result = await buildPlugin({ root: REPO_ROOT, outDir: tempOut });
+    const plugin = await import(pathToFileURL(result.serverEntry).href);
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, projectsDir: path.join(tempOut, 'other') }));
+    const ctx = { logger: () => ({ info(message: string) { throw new Error(message); } }) };
+    const open = () => plugin.apply(ctx, { root: REPO_ROOT, projectsDir: path.join(tempOut, '本地 projects') });
+    await assert.rejects(open(), /Starting OpenTV server at http:\/\/127\.0\.0\.1:0 /);
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+    await assert.rejects(open(), /Starting OpenTV server at http:\/\/127\.0\.0\.1:0 /);
   });
 
   it('registers all 5 native DSH Cordis UI slots and right-pane workflows on a mock ctx', async () => {

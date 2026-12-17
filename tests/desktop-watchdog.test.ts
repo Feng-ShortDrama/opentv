@@ -82,3 +82,21 @@ test('desktop readiness, refresh and RSS share the pre-listen watchdog and one s
   assert.equal((await closed)[0], 0);
   assert.deepEqual(output.trim().split(/\r?\n/), ['1 1', 'refresh', 'closed']);
 });
+
+test('the fallback watchdog probes the parent every three seconds', async t => {
+  const moduleUrl = new URL('../server/desktop-watchdog.ts', import.meta.url).href;
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import { watchDesktopParent } from ${JSON.stringify(moduleUrl)};
+    import { mock } from 'node:test';
+    mock.timers.enable({ apis: ['setInterval'] });
+    const probe = mock.method(process, 'kill', () => true);
+    watchDesktopParent(async () => {});
+    mock.timers.tick(3000);
+    console.log(probe.mock.callCount());
+  `], { env: { OPENTV_PARENT_PID: '123' }, timeout: 5000 });
+  t.after(() => { child.kill(); });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  assert.equal((await once(child, 'close'))[0], 0);
+  assert.equal(output.trim(), '2');
+});

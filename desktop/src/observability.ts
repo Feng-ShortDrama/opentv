@@ -1,11 +1,11 @@
 import { BRAND } from '../../shared/brand.ts';
-import { app, crashReporter, dialog, shell, type BrowserWindow, type MessageBoxOptions, type SaveDialogOptions } from 'electron';
+import { app, crashReporter, dialog, session, shell, type BrowserWindow, type MessageBoxOptions, type SaveDialogOptions } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import { mkdirSync, watchFile, unwatchFile } from 'node:fs';
 import path from 'node:path';
 import type { OpenTvTracker } from '../../server/tracking.ts';
 import { faultSummary, rendererFaults, sidecarFaults, validatedFault } from '../../shared/desktop-fault.ts';
-import { createDesktopArchive, dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
+import { dumps, gpuSnapshot, incidentId } from './diagnostics.ts';
 import { nativeStrings, type NativeLocale } from './i18n.ts';
 import { DesktopLogger } from './logger.ts';
 import { createReporter, endpoints, type Role } from './sentry.ts';
@@ -63,7 +63,13 @@ export function startDiagnostics(options: {
       },
     });
   } catch { logger.log('main', 'warn', 'crashpad_unavailable'); }
+  let gpu: ReturnType<typeof gpuSnapshot> | undefined;
   const reporter = createReporter({
+    // Persist pre-ready faults immediately. Let Chromium choose the system proxy
+    // or DIRECT for the ingest URL, including per-host PAC and bypass rules.
+    ready: app.whenReady(),
+    transport: (url, init) => session.defaultSession.fetch(url, init),
+    gpu: () => gpu,
     dsn, version, channel, dir: path.join(logs, 'sentry'), ids,
     allowed: () => gate?.isActive('diagnostics') === true, hasDump: time => dumps(crashDumps).some(d => d.time >= time),
   });
@@ -85,7 +91,6 @@ export function startDiagnostics(options: {
   }
   logger.state('session-state.json', { active: true, incidentId: id });
   logger.log('main', 'info', 'launch', { version, channel, incidentId: id, previousUnclean: last?.active === true });
-  let gpu: ReturnType<typeof gpuSnapshot> | undefined;
   let exporting = false;
   let processCrashRecorded = false;
 
@@ -131,6 +136,7 @@ export function startDiagnostics(options: {
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
       }, parent);
       if (result.canceled || !result.filePath) return;
+      const { createDesktopArchive } = await import('./desktopArchive.ts');
       const sidecar = await options.archive(client).catch(() => undefined);
       const shipIt = process.platform === 'darwin' ? path.join(app.getPath('home'), 'Library', 'Caches',
         channel === 'stable' ? 'io.opentv.desktop.ShipIt' : 'io.opentv.desktop.candidate.ShipIt', 'ShipIt_stderr.log') : undefined;
@@ -187,12 +193,16 @@ export function startDiagnostics(options: {
     if (options.stopping() || details.reason === 'clean-exit' || details.reason === 'killed') return;
     capture(details.type === 'GPU' ? 'gpu' : 'child', details.reason, null, true, details.exitCode);
   });
+  // OS logout may terminate the process without delivering will-quit.
+  function endSession() {
+    reporter.end();
+    logger.state('session-state.json', { active: false, incidentId: id });
+  }
   app.on('will-quit', () => {
     process.removeListener('uncaughtException', uncaught);
     process.removeListener('unhandledRejection', rejection);
     if (gate) unwatchFile(config, refreshConsent);
-    reporter.end();
-    logger.state('session-state.json', { active: false, incidentId: id });
+    endSession();
     logger.log('main', 'info', 'quit');
   });
 
@@ -210,7 +220,7 @@ export function startDiagnostics(options: {
     capture('sidecar', reason, fault, true, code);
   }
   return {
-    logger, incidentId: id, exportArchive, openLogs,
+    logger, incidentId: id, exportArchive, openLogs, endSession,
     sidecar: {
       logger,
       ready() { sidecarFault = false; },
@@ -257,7 +267,7 @@ export function startDiagnostics(options: {
       if (!processCrashRecorded) {
         capture('main', 'startup_failed', faultSummary(error));
       }
-      await Promise.race([reporter.flush(), new Promise(resolve => setTimeout(resolve, 3500).unref())]);
+      // The outbox is durable. A stalled proxy must not delay the failure dialog or quit.
       await showStartupFailure();
     },
   };

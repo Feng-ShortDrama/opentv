@@ -1,4 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
+import { loopbackFetch } from '../loopback-fetch.ts';
+import { authorization, type McpSession } from './session.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { buildExternalAgentEnv } from '../agents/environment.ts';
 import { spawn } from 'node:child_process';
@@ -398,8 +400,10 @@ export async function checkStdioMcpTransport(
 
 export async function checkHttpMcpEndpoint(
   endpoint: string,
-  options: { timeoutMs?: number; minTools?: number } = {},
+  options: { timeoutMs?: number; minTools?: number; session?: McpSession } = {},
 ): Promise<McpCheckResult> {
+  const auth = authorization(endpoint, options.session);
+  const send = auth.Authorization ? loopbackFetch : fetch;
   const startedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? 10_000;
   const minTools = options.minTools ?? 18;
@@ -415,9 +419,9 @@ export async function checkHttpMcpEndpoint(
   });
 
   try {
-    const initRes = await fetch(endpoint, {
+    const initRes = await send(endpoint, { redirect: 'error',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...auth, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -449,11 +453,11 @@ export async function checkHttpMcpEndpoint(
     }
 
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
+      ...auth, 'Content-Type': 'application/json',
       'Mcp-Session-Id': sessionId,
     };
 
-    const notifRes = await fetch(endpoint, {
+    const notifRes = await send(endpoint, { redirect: 'error',
       method: 'POST',
       headers,
       signal: AbortSignal.timeout(timeoutMs),
@@ -464,19 +468,19 @@ export async function checkHttpMcpEndpoint(
     }
 
     const [toolsRes, resourcesRes, probeRes] = await Promise.all([
-      fetch(endpoint, {
+      send(endpoint, { redirect: 'error',
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
       }),
-      fetch(endpoint, {
+      send(endpoint, { redirect: 'error',
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/list', params: {} }),
       }),
-      fetch(endpoint, {
+      send(endpoint, { redirect: 'error',
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(timeoutMs),
@@ -573,9 +577,9 @@ export async function checkHttpMcpEndpoint(
     return fail('MCP_HTTP_UNREACHABLE', message);
   } finally {
     if (sessionId) {
-      await fetch(endpoint, {
+      await send(endpoint, { redirect: 'error',
         method: 'DELETE',
-        headers: { 'Mcp-Session-Id': sessionId },
+        headers: { ...auth, 'Mcp-Session-Id': sessionId },
         signal: AbortSignal.timeout(3_000),
       }).catch(() => undefined);
     }

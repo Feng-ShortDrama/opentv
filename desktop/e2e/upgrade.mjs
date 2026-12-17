@@ -81,7 +81,7 @@ try {
     return current;
   }
   let before = await launchBaseline();
-  seed = await seedProject(before.origin);
+  seed = await seedProject(before.origin, before.apiToken);
   if (!dialogs) {
     await backgroundCheck(feed, async () => {
       await app.close();
@@ -101,7 +101,7 @@ try {
       verifyShipIt(request, target.root, feed.version, installedVersion);
     }, 180_000));
   assert.equal(installedVersion(), previous);
-  await verifyProject(seed, config, before.origin);
+  await verifyProject(seed, config, before.origin, before.apiToken);
   const staged = win && mode === 'quit' ? await stagedInstaller(target.root, env.LOCALAPPDATA, feed) : undefined;
   if (mode === 'restart') await restart();
   else await windowAction('Close', before.pid);
@@ -132,7 +132,7 @@ try {
     await windowAction('Window', current.pid);
     return current;
   });
-  await verifyProject(seed, config, updated.origin);
+  await verifyProject(seed, config, updated.origin, updated.apiToken);
   if (win) windows('Verify');
   const summary = {
     previous, version: feed.version, requestedMode, mode, dialogs, offlineChecks: feed.offlineChecks,

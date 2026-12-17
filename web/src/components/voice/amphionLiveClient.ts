@@ -1,3 +1,5 @@
+import { amphionWorkerUrl } from '../../api/voice';
+
 // Local full-duplex AmphionLive-1.0-9B-MLX WebSocket client (Profile A tuned).
 // Streams 16kHz mono PCM16 in exact 80ms binary frames (1280 samples / 2560 bytes)
 // and receives native mid-utterance `delegate` tool calls + neural `yield` interrupts
@@ -5,6 +7,7 @@
 
 export interface AmphionLiveSessionOptions {
   wsUrl: string;
+  signal: AbortSignal;
   locale: string;
   sceneInstructions: string;
   onReady: () => void;
@@ -78,8 +81,8 @@ function isLoopbackWsUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     return (
-      (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
-      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+      parsed.protocol === 'ws:' && !parsed.username && !parsed.password &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]')
     );
   } catch {
     // fail-open: invalid URL treated as non-loopback and rejected cleanly.
@@ -134,7 +137,8 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
 
   let stopped = false;
   let ready = false;
-  let ws: WebSocket | null = null;
+  let ws: Worker | null = null;
+  let cancelHandshake: (() => void) | undefined;
   let stream: MediaStream | null = null;
   let ctx: AudioContext | null = null;
   let processor: ScriptProcessorNode | null = null;
@@ -162,41 +166,31 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
       stream.getTracks().forEach((tr) => tr.stop());
       stream = null;
     }
-    if (ws) {
-      const sock = ws;
-      ws = null;
-      sock.onopen = null;
-      sock.onmessage = null;
-      sock.onerror = null;
-      sock.onclose = null;
-      try {
-        if (sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'session.end' }));
-        }
-        sock.close();
-      } catch {
-        // fail-open: WebSocket cleanup on stop.
-      }
-    }
+    opts.signal.removeEventListener('abort', cleanup);
+    cancelHandshake?.();
+    ws?.terminate();
+    ws = null;
   };
 
   try {
+    opts.signal.throwIfAborted();
+    opts.signal.addEventListener('abort', cleanup, { once: true });
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     if (stopped) {
-      cleanup();
+      stream.getTracks().forEach(track => track.stop());
       return { stop: cleanup };
     }
 
-    const socket = new WebSocket(opts.wsUrl);
-    socket.binaryType = 'arraybuffer';
+    const socket = new Worker(amphionWorkerUrl());
     ws = socket;
 
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => reject(new Error('AmphionLive handshake timeout')), 2500);
-      socket.onopen = () => {
-        socket.send(
+      cancelHandshake = () => { window.clearTimeout(timer); reject(opts.signal.reason); };
+      const onOpen = () => {
+        socket.postMessage(
           JSON.stringify({
             type: 'session.start',
             mode: 'delegation',
@@ -210,7 +204,10 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
         window.clearTimeout(timer);
         reject(new Error('AmphionLive WebSocket connection failed'));
       };
-      socket.onmessage = (ev) => {
+      socket.onmessage = ({ data: ev }) => {
+        if (stopped) return;
+        if (ev.type === 'open') return onOpen();
+        if (ev.type === 'close') return onClose();
         if (typeof ev.data !== 'string') return;
         let msg: Record<string, unknown>;
         try {
@@ -223,6 +220,7 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
         if (!ready) {
           if (mtype === 'session.ready') {
             ready = true;
+            cancelHandshake = undefined;
             window.clearTimeout(timer);
             opts.onReady();
             resolve();
@@ -257,7 +255,7 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
           opts.onYield();
         }
       };
-      socket.onclose = () => {
+      const onClose = () => {
         if (!ready) {
           window.clearTimeout(timer);
           reject(new Error('AmphionLive closed before ready'));
@@ -277,7 +275,7 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
     source = ctx.createMediaStreamSource(stream);
     processor = ctx.createScriptProcessor(2048, 1, 1);
     processor.onaudioprocess = (ev) => {
-      if (stopped || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (stopped || !ws || !ready) return;
       const input = ev.inputBuffer.getChannelData(0);
       let sumSq = 0;
       for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
@@ -294,7 +292,7 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
       let offset = 0;
       while (merged.length - offset >= FRAME_SAMPLES) {
         const frame = merged.slice(offset, offset + FRAME_SAMPLES);
-        ws.send(frame.buffer);
+        ws.postMessage(frame.buffer, [frame.buffer]);
         offset += FRAME_SAMPLES;
       }
       pendingPcm = merged.slice(offset);

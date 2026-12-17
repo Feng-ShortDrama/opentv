@@ -1,6 +1,8 @@
 import { BRAND } from '../shared/brand.ts';
 import path from 'node:path';
 import { DEFAULT_MCP_URL } from '../shared/ports.ts';
+import { readRuntimeState } from '../server/mcp/runtime-state.ts';
+import { liveRuntimeSession } from '../server/mcp/session.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from '../server/mcp/doctor.ts';
 import {
   bootstrapDetectedMcpHosts,
@@ -226,11 +228,12 @@ async function main(): Promise<void> {
     return;
   }
 
+  const session = await liveRuntimeSession(await readRuntimeState(opts.home ? path.join(opts.home, 'runtime.json') : undefined));
   if (opts.auto) {
     const bootstrap = await bootstrapDetectedMcpHosts({
       home: opts.home,
       projectsDir: opts.projectsDir,
-      endpoint: opts.endpoint,
+      session, endpoint: opts.endpoint ?? session?.endpoint,
       installSkills: opts.installSkills,
       dryRun: opts.dryRun,
     });
@@ -243,6 +246,7 @@ async function main(): Promise<void> {
 
   if (opts.sync) {
     const sync = await syncInstalledMcpHosts({
+      session,
       home: opts.home,
       projectsDir: opts.projectsDir,
     });
@@ -265,7 +269,7 @@ async function main(): Promise<void> {
   const setup = await setupMcpHost({
     host: opts.host,
     transport: opts.transport,
-    endpoint: opts.endpoint,
+    session, endpoint: opts.endpoint ?? session?.endpoint,
     home: opts.home,
     projectsDir: opts.projectsDir,
     configFile: opts.configFile,
@@ -301,7 +305,7 @@ async function main(): Promise<void> {
   if (opts.check && !opts.dryRun) {
     check =
       setup.transport === 'http'
-        ? await checkHttpMcpEndpoint(setup.endpoint)
+        ? await checkHttpMcpEndpoint(setup.endpoint, { session })
         : await checkStdioMcpTransport(setup.transportConfig as any);
   }
 

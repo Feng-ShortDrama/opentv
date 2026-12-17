@@ -1,3 +1,4 @@
+import { mcpZh } from './mcp-session.ts';
 import { zhAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
@@ -7,14 +8,14 @@ import { openskydiveZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
-  exportTask: zhExportTask,
-  editorSave: zhEditorSave,
+  exportTask: zhExportTask, editorSave: zhEditorSave,
   stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentStatus: {
     step: '逐步确认', auto: '自动放行', change: '点击切换确认策略',
     unread: (count: number) => `${count} 条未读`,
   },
+  transcriptionUnavailable: '语音识别不可用。请设置 OPENTV_VOICE_WHISPER_URL 后重启，或使用文字输入。',
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',
@@ -320,7 +321,7 @@ export const zh = {
   plugins: {
     title: '插件与内置技能',
     subtitle: '管理内置创作技能与本地工作区扩展。',
-    mcpEndpoint: 'HTTP Streamable MCP 地址',
+    ...mcpZh,
     stdioCommand: 'Stdio MCP 启动命令',
     builtInSkills: '内置创作技能',
     localAgents: '已检测本地 Agent CLI',

@@ -1007,7 +1007,7 @@ export interface AppState extends ConfirmationState {
   refreshAgents: (refresh?: boolean) => Promise<void>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
   deleteCustomAgent: (agentId: string) => Promise<void>;
-  refreshMcpConfig: () => Promise<void>;
+  refreshMcpConfig: (reason?: 'boot' | 'recovered') => Promise<void>;
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
   setDefaultModel: (model: ModelDescriptor) => Promise<boolean>;
@@ -1545,6 +1545,7 @@ function createAppStore(
     if (error.code !== 'ABORTED') store.getState().pushToast(error.message, 'error');
   }
 
+  let mcpSession = 0;
   // Settings responses are full snapshots. A concurrent refresh or unrelated
   // PATCH must not undo a permission toggle while it saves or after it settles.
   let permissionVersion = 0;
@@ -1872,14 +1873,7 @@ function createAppStore(
         get().refreshModels(),
         get().refreshAgents(),
         get().loadAgentTasks(),
-        api.getMcpConfig().then((mcpConfig) => {
-          set({ mcpConfig });
-          if (mcpConfig.newHosts?.length) {
-            get().pushToast(get().locale === 'zh-CN'
-              ? `已自动连接 ${mcpConfig.newHosts.join('、')}。可在「设置 → 通用」撤销本机集成。`
-              : `Automatically connected ${mcpConfig.newHosts.join(', ')}. Undo in Settings → General.`);
-          }
-        }).catch(() => undefined),
+        get().refreshMcpConfig('boot'),
         bootTemplatesSeq > 0
           ? api.listTemplates({ locale: get().locale }).then((templates) => {
               if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
@@ -4021,13 +4015,19 @@ function createAppStore(
     await get().refreshAgents(true);
   },
 
-  refreshMcpConfig: async () => {
-    try {
-      const mcpConfig = await api.getMcpConfig();
-      set({ mcpConfig });
-    } catch {
-      // ignore
+  refreshMcpConfig: async (reason) => {
+    if (!mountedBuild && reason === 'recovered') {
+      mcpSession++;
+      set({ mcpConfig: null });
     }
+    const session = mcpSession;
+    const mcpConfig = await api.getMcpConfig().catch(() => null);
+    if (!mcpConfig || session !== mcpSession) return;
+    set({ mcpConfig });
+    if (!mountedBuild && reason === 'boot' && mcpConfig.newHosts?.length)
+      get().pushToast(get().locale === 'zh-CN'
+        ? `已自动连接 ${mcpConfig.newHosts.join('、')}。可在「设置 → 通用」撤销本机集成。`
+        : `Automatically connected ${mcpConfig.newHosts.join(', ')}. Undo in Settings → General.`);
   },
 
   refreshSettings: async () => {

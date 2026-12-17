@@ -128,6 +128,12 @@ test('OPEND-7525: the lazy template and media catalog preserves existing error m
   assert.equal(formatUserError('Template not found', 'zh-CN'), '未找到该模板，请刷新后重试');
   assert.equal(formatUserError('Failed to instantiate template', 'zh-CN'), '打开模板失败，请稍后重试');
   assert.equal(formatUserError('Template name is required', 'en-US'), 'Template name is required.');
+  // A ZIP with several project folders explains itself instead of the generic invalid-archive text.
+  const multiple = 'Invalid archive: contains 2 project folders. Import one project at a time.';
+  assert.equal(formatUserError(multiple, 'zh-CN', { context: 'toast' }), '压缩包里有多个项目文件夹，请每次只导入一个项目');
+  assert.equal(formatUserError(multiple, 'en-US', { context: 'toast' }),
+    'This archive contains more than one project folder. Import one project at a time.');
+  assert.match(formatUserError(multiple, 'ja-JP', { context: 'toast' }), /複数のプロジェクトフォルダ/);
 });
 
 test('OPEND-7525: failed downloads never poison the cache or expose signed URLs', async t => {

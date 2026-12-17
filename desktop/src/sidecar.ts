@@ -12,7 +12,6 @@ import { prewarmAppImage } from './prewarm.ts';
 import { waitForSidecar } from './sidecar-ipc.ts';
 import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
@@ -74,52 +73,14 @@ export async function augmentDesktopPath(
   return merged.join(delimiter);
 }
 
-async function tryBindPort(port: number, host: string): Promise<boolean> {
-  return await new Promise<boolean>((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once('error', (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE' || err.code === 'EACCES') {
-        resolve(false);
-        return;
-      }
-      reject(err);
-    });
-    server.listen(port, host, () => {
-      server.close(err => (err ? reject(err) : resolve(true)));
-    });
-  });
+// A normal launch lets the child bind port zero. Only an explicit port or
+// recovery needs a probe. Import errors follow the normal startup failure path.
+export async function resolvePreferredPort(host = '127.0.0.1', preferredPort = DEFAULT_SIDECAR_PORT) {
+  return (await import('./sidecar-ports.ts')).resolvePreferredPort(host, preferredPort);
 }
 
-export async function resolvePreferredPort(
-  host = '127.0.0.1',
-  preferredPort = DEFAULT_SIDECAR_PORT,
-): Promise<{ port: number; usedPreferred: boolean }> {
-  if (Number.isInteger(preferredPort) && preferredPort > 0 && preferredPort <= 65535) {
-    const available = await tryBindPort(preferredPort, host);
-    if (available) {
-      return { port: preferredPort, usedPreferred: true };
-    }
-  }
-  const fallback = await findFreePort(host);
-  return { port: fallback, usedPreferred: false };
-}
-
-export async function findFreePort(host = '127.0.0.1'): Promise<number> {
-  return await new Promise<number>((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, host, () => {
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        server.close(() => reject(new Error('Could not bind an ephemeral localhost port')));
-        return;
-      }
-      const { port } = address;
-      server.close(err => (err ? reject(err) : resolve(port)));
-    });
-  });
+export async function findFreePort(host = '127.0.0.1') {
+  return (await import('./sidecar-ports.ts')).findFreePort(host);
 }
 
 // Managed startup uses IPC. Diagnostics and health probes run later.
@@ -182,6 +143,7 @@ export class DesktopSidecarManager {
   onUnexpectedExit?: () => void;
   private stopTask?: Promise<void>;
   private lastPort?: number;
+  private sessionToken?: string;
   private _origin = '';
   private _appUrl = '';
 
@@ -224,9 +186,11 @@ export class DesktopSidecarManager {
       options.preferredPort ??
       (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535
         ? envPort
-        // Leave the conventional MCP port to the stable profile, even if the
-        // candidate starts first or both apps probe for a port at once.
-        : (desktopEnvironment?.candidate || desktopEnvironment?.testChannel) ? 0 : DEFAULT_SIDECAR_PORT);
+        : 0);
+  }
+
+  get apiToken() {
+    return this.isRunning() ? this.sessionToken : undefined;
   }
 
   get origin(): string {
@@ -285,17 +249,18 @@ export class DesktopSidecarManager {
     }
 
     const network = prepareNetwork({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy, this.proxyOptions);
+    // A live renderer must be able to flush unsaved edits to its original origin after a crash.
+    const preferred = this.lastPort ?? this.preferredPort;
     const [{ port }, desktopPath, networkEnv, devTools] = await Promise.all([
-      resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort),
+      preferred ? resolvePreferredPort('127.0.0.1', preferred) : { port: 0 },
       process.env.PATH === '' ? '' : augmentDesktopPath(),
       network.startup,
       !this.packaged && import('./sidecar-network.ts'),
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
-    const origin = `http://127.0.0.1:${port}`;
-    this._origin = origin;
-    this._appUrl = origin;
+    this._origin = this._appUrl = '';
+    this.sessionToken = undefined;
 
     const installMarkerCandidates = [
       path.join(this.appRoot, 'shared', 'install-attribution.json'),
@@ -410,9 +375,11 @@ export class DesktopSidecarManager {
     });
 
     try {
-      await waitForSidecar(child, origin, this.packaged ? 90_000 : 45_000, signal);
+      const result = await waitForSidecar(child, port ? 'http://127.0.0.1:' + port : '', this.packaged ? 90_000 : 45_000, signal);
       if (this.child !== child || !this.isRunning()) throw new Error('Sidecar startup cancelled');
-      this.lastPort = port;
+      this._origin = this._appUrl = result.url;
+      this.sessionToken = result.apiToken;
+      this.lastPort = Number(new URL(result.url).port);
       ready = true;
       this.diagnostics?.ready();
     } catch (error) {
@@ -420,7 +387,7 @@ export class DesktopSidecarManager {
       throw spawnError ?? error;
     }
 
-    return { appUrl: origin, apiOrigin: origin, managed: true };
+    return { appUrl: this.appUrl, apiOrigin: this.origin, managed: true };
   }
 
   refreshProxy(): void {

@@ -123,9 +123,9 @@ test('desktop listen and projects work while startup watcher sync is blocked', a
   const health = await (await fetch(url + '/api/health?media=0')).json();
   assert.equal(health.ok, true);
   assert.ok(!('ffmpegPath' in health));
-  assert.equal((await fetch(url + '/api/projects')).status, 200);
+  assert.equal((await fetch(url + '/api/projects', { headers: { 'X-OpenTV-Token': server.apiToken } })).status, 200);
   const closing = server.close();
-  const retry = await server.app.request('/api/events');
+  const retry = await server.app.request('/api/events', { headers: { 'X-OpenTV-Token': server.apiToken } });
   assert.equal(retry.status, 204);
   assert.equal(retry.headers.get('connection'), 'close');
   sync.resolve(false);

@@ -116,7 +116,7 @@ export const test = base.extend({
       expect(info).toMatchObject({ appVersion: version, isPackaged: !asar, projectsDir: env.OPENTV_PROJECTS_DIR });
       const runtime = await readRuntime(env.OPENTV_RUNTIME_PATH, origin);
       expect(alive(runtime.pid)).toBe(true);
-      const health = await (await page.request.get(origin + '/api/health')).json();
+      const health = await (await page.request.get(origin + '/api/health', { headers: { 'X-OpenTV-Token': runtime.apiToken } })).json();
       expect(health).toMatchObject({ ok: true, version, projectsDir: info.projectsDir, ffmpegAvailable: !missing });
       if (app) await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(true);
       else await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('visible');

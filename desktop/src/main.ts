@@ -16,11 +16,11 @@ import { fileURLToPath } from 'node:url';
 import type { DesktopAppInfo, DesktopMenuAction, DesktopPlatform } from './preload.ts';
 import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
-import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
+import type { UpdateChannel } from './updatePolicy.ts';
 import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
 import { desktopTargetRoute, parseOpenTargetArgs, type DesktopOpenTarget } from './relaunchRoute.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory } from './updates.ts';
-import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
+import { ownsUpdateProtocol, toastRequest, updateProtocolFor, updateReadiness } from './updateActivation.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
 import { observeHome, splashUrl, startupTiming } from './startup.ts';
@@ -143,9 +143,8 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   onSpawn: () => timing.mark('sidecar_spawn'),
   proxyOptions: { ready: app.whenReady() },
   resolveProxy: url => session.defaultSession.resolveProxy(url),
-  appRoot,
+  appRoot, projectsDir,
   packaged: app.isPackaged,
-  projectsDir,
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
   onFocusStudio: (payload) => {
@@ -214,10 +213,10 @@ async function drainActivations(): Promise<void> {
           await navigateTo(mainWindow, activation.route);
           continue;
         }
-        // Capture the active sidecar URL before yielding to load the upload code.
-        const origin = sidecarAppUrl;
+        const origin = sidecarAppUrl, token = sidecar.apiToken;
         const { uploadBundle, importedCanvasRoute } = await import('./import-bundle.ts');
-        const route = importedCanvasRoute(await uploadBundle(origin, activation.file));
+        if (shutdown.active || sidecarAppUrl !== origin || sidecar.apiToken !== token) throw new Error('Local service unavailable');
+        const route = importedCanvasRoute(await uploadBundle(origin, activation.file, token));
         if (route && mainWindow && !mainWindow.isDestroyed()) await navigateTo(mainWindow, route);
       } catch (err) {
         const t = strings();
@@ -230,7 +229,7 @@ async function drainActivations(): Promise<void> {
   }
 }
 // Installation errors can arrive after the sidecar has exited.
-const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable');
+const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', undefined, diagnostics.incidentId);
 app.on('quit', () => health?.end());
 // Launch health and performance are independent of lazy update tracking.
 const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
@@ -259,10 +258,11 @@ const recovery = desktopRecovery({
   tracker, diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
   locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
   rendererGone: reason => { health?.rendererGone(reason); },
+  prepareStorage: async (url, ses) => sidecar.apiToken ? (await import('./renderer-storage.ts')).migrateRendererStorage(ses, url, warmProfile) : undefined,
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
-    if (mainWindow) void reportHome(mainWindow).catch(() => { /* fail-open: timing must not interrupt window recovery */ });
+    if (mainWindow) void reportHome(mainWindow).catch(() => diagnostics.logger.log('main', 'warn', 'home_timing_unavailable'));
     void drainActivations();
   },
 });
@@ -722,10 +722,10 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   );
   currentTheme = startupTheme.resolved;
   nativeTheme.themeSource = startupTheme.themeSource;
-
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   timing.mark('window_shown');
   secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
+    apiToken: () => sidecar.apiToken,
     onPermissionRequest: (permission, callback) =>
       void loadPermissionGuide().then(mod => mod.answerMediaPermission(permission, callback), () => callback(false)),
     onDisplayMediaRequest: (_request, callback) =>
@@ -737,7 +737,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
   let closing = false;
-  win.on('session-end', () => health?.end());
+  win.on('session-end', () => { health?.end(); diagnostics.endSession(); });
   win.once('ready-to-show', () => {
     if (closing || startupFailed || shutdown.active) return;
     health?.windowRevealed();
@@ -745,7 +745,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
       } catch {
-        // Ignore on unsupported Electron states.
+        // fail-open: Unsupported window states keep the default controls.
       }
     }
   });
@@ -850,10 +850,10 @@ app.on('window-all-closed', () => {
     app.quit();
   } else if (updates?.staged && !shutdown.active && !startupFailed) {
     const target = updates.staged.target;
-    void updateReadiness(sidecar.origin).then(async state => {
+    void updateReadiness(sidecar).then(async state => {
       if (state !== 'idle' || shutdown.active || mainWindow || opening || draining || pending.length || updates.staged?.target !== target) return;
       reopenRequested = false;
-      const result = await shutdown.quit(async () => await updateReadiness(sidecar.origin) === 'idle' &&
+      const result = await shutdown.quit(async () => await updateReadiness(sidecar) === 'idle' &&
         !reopenRequested && !mainWindow && !opening && !draining && !pending.length);
       if (!shutdown.active && (reopenRequested || pending.length)) void openMainWindow();
       if (result === 'withdrawn' && !shutdown.active && !updates.staged) void updates.check('scheduled').catch(() => diagnostics.logger.log('updater', 'warn', 'check_failed'));
@@ -878,7 +878,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   const win = mainWindow;
   void afterCanvasSave('quit', async () => {
-    if (updates?.mandatory && await updateReadiness(sidecar.origin) === 'busy') {
+    if (updates?.mandatory && await updateReadiness(sidecar) === 'busy') {
       const t = strings();
       const { response } = await dialog.showMessageBox(win, {
         type: 'warning', message: t.stopTasks,
@@ -895,7 +895,7 @@ app.on('before-quit', event => {
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
   if (shutdown.active || updates.staged?.target !== version) return;
   reopenRequested = false;
-  if (await updateReadiness(sidecar.origin) !== 'idle') {
+  if (await updateReadiness(sidecar) !== 'idle') {
     if (!updates.mandatory) dialog.showErrorBox(BRAND.displayName, strings().waitForTasks);
     return;
   }
@@ -954,7 +954,7 @@ function createUpdates() {
     },
     async required(version, ready, url, move) {
       const t = strings();
-      const state = await updateReadiness(sidecar.origin);
+      const state = await updateReadiness(sidecar);
       if (shutdown.active) return;
       const message = t.required(version);
       if (state === 'busy') {
@@ -1099,7 +1099,7 @@ function createUpdates() {
 void app.whenReady().then(async () => {
   timing.mark('electron_ready');
   health?.electronReady();
-  if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
+  if (platform !== 'win32') powerMonitor.on('shutdown', () => { health?.end(); diagnostics.endSession(); });
   app.setName(BRAND.displayName);
 
   if (!startupPreferences.locale && nativeLocale === 'system') {

@@ -50,9 +50,9 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     const { OPENTV_EXTRA_CA_CERTS, HOST, PORT, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY } = process.env;
     (await import('${module.href}')).installDesktopNetwork(process);
     const { NODE_USE_ENV_PROXY } = process.env;
-    http.createServer((req, res) => res.end(JSON.stringify({
+    const server = http.createServer((req, res) => res.end(JSON.stringify({
       ok: true, pid: process.pid, OPENTV_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY, flags: process.execArgv,
-    }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
+    }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + server.address().port }));
     process.on('message', msg => {
       if (msg === 'opentv:shutdown') process.exit(0);
       if (msg === 'opentv:rss') process.send({ type: 'opentv:rss', rss: 321 });
@@ -513,7 +513,7 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
     const { HOST, PORT } = process.env;
     const ready = (await import('${module.href}')).installDesktopNetwork(process);
     let waiting = false;
-    http.createServer(async (req, res) => {
+    const server = http.createServer(async (req, res) => {
       if (req.url === '/probe') {
         waiting = true;
         await ready;
@@ -528,7 +528,7 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
       res.setHeader('Connection', 'close');
       res.end(JSON.stringify({ ok: true, pid: process.pid, proxy: process.env.HTTPS_PROXY,
         waiting, lower: process.env.https_proxy, bypass: process.env.NO_PROXY }));
-    }).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
+    }).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + server.address().port }));
     process.on('message', msg => { if (msg === 'opentv:shutdown') process.exit(0); });
   `);
   isolateNetwork(t);
@@ -598,9 +598,9 @@ for (const override of [false, true]) {
     await writeFile(path.join(root, 'server', 'index.mjs'), `
       import http from 'node:http';
       const { HOST, PORT, NODE_USE_ENV_PROXY, HTTP_PROXY, HTTPS_PROXY } = process.env;
-      http.createServer((req, res) => res.end(JSON.stringify({ NODE_USE_ENV_PROXY, HTTP_PROXY, HTTPS_PROXY })))
-        .listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
-      process.on('message', () => process.exit(0));
+      const server = http.createServer((req, res) => res.end(JSON.stringify({ NODE_USE_ENV_PROXY, HTTP_PROXY, HTTPS_PROXY })))
+        .listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + server.address().port }));
+      process.on('message', msg => { if (msg === 'opentv:shutdown') process.exit(0); });
     `);
     if (!override) {
       const property = Object.getOwnPropertyDescriptor(http, 'setGlobalProxyFromEnv');

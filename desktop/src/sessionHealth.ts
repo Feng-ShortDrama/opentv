@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { OpenTvTracker } from '../../server/tracking.ts';
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
@@ -9,7 +9,9 @@ type Channel = 'stable' | 'candidate';
 const stages = ['electron', 'sidecar', 'window'] as const;
 type Stage = typeof stages[number];
 type State = Stage | 'running' | 'exited' | 'crashed';
-type Session = {
+export type Session = {
+  incidentId?: string;
+  durationMs?: number;
   sessionId: string;
   startedAt: number;
   current_version: string;
@@ -18,46 +20,36 @@ type Session = {
   state: State;
 };
 
-// Only inspect file metadata for an unclean exit. Never read or send a dump.
-// Crashpad uses reports on Windows and pending/completed on Unix.
-function hasDump(dir: string, start: number, end: number): boolean {
-  for (const name of ['', 'reports', 'pending', 'completed']) {
-    const folder = path.join(dir, name);
-    try {
-      for (const file of readdirSync(folder, { withFileTypes: true })) {
-        if (!file.isFile() || !file.name.endsWith('.dmp')) continue;
-        try {
-          const time = statSync(path.join(folder, file.name)).mtimeMs;
-          if (time >= start && time < end) return true;
-        } catch { /* Crashpad may have removed the file. */ }
-      }
-    } catch { /* This platform may not have a dump directory. */ }
-  }
-  return false;
-}
-
 export function createSessionHealth(
   tracker: Pick<OpenTvTracker, 'capture' | 'isActive' | 'flush'>,
   userData: string, version: string, channel: Channel,
   elapsed = () => Math.round(process.uptime() * 1000),
+  incidentId?: string,
 ) {
   const marker = path.join(userData, 'desktop-session.json');
   const start = Date.now() - elapsed();
   const current: Session = {
-    sessionId: randomUUID(), startedAt: start, current_version: desktopVersion(version) ?? 'unknown',
+    sessionId: randomUUID(), incidentId, startedAt: start, current_version: desktopVersion(version) ?? 'unknown',
     release_channel: channel, arch: process.arch, state: 'electron',
   };
   let active = tracker.isActive();
 
+  function clearMarker() {
+    try { unlinkSync(marker); } catch { /* No record to remove. */ }
+  }
+
+  // Revocation also invalidates a previous session awaiting the lazy import.
+  // Cancelling the new launch only removes its own marker.
   function forget() {
     active = false;
-    try { unlinkSync(marker); } catch { /* No record to remove. */ }
+    clearMarker();
   }
 
   function persist(state: State) {
     current.state = state;
     if (!active) return;
     if (!tracker.isActive()) return forget();
+    if (state === 'exited' || state === 'crashed') current.durationMs = elapsed();
     const tmp = marker + '.' + current.sessionId + '.tmp';
     try {
       writeFileSync(tmp, JSON.stringify(current), { mode: 0o600, flag: 'wx' });
@@ -78,7 +70,7 @@ export function createSessionHealth(
     }, { surface: 'desktop', sessionId: session.sessionId });
   }
 
-  function consumePrevious() {
+  async function consumePrevious() {
     if (!active) return forget();
     try {
       const raw = readFileSync(marker, 'utf8');
@@ -98,19 +90,14 @@ export function createSessionHealth(
           outcome: 'failure', failure_stage: stage, error_category: 'interrupted',
         });
       } else if (['running', 'exited', 'crashed'].includes(previous.state)) {
-        const crashpad = path.join(userData, 'Crashpad');
-        const uploadDir = channel === 'stable' ? 'upload-stable' : 'upload-candidate-prod';
-        const crashed = previous.state === 'crashed' ||
-          (previous.state === 'running' && [crashpad, path.join(crashpad, uploadDir)]
-            .some(dir => hasDump(dir, previous.startedAt, start)));
-        capture(previous, 'desktop_session_ended', {
-          status: crashed ? 'crashed' : previous.state === 'exited' ? 'exited' : 'abnormal',
-        });
+        const { sessionEnd } = await import('./sessionEnd.ts');
+        if (!active || !tracker.isActive()) return forget();
+        capture(previous, 'desktop_session_ended', sessionEnd(previous, userData, start));
       }
     } catch { /* First launch, invalid or unavailable record. */ }
   }
 
-  consumePrevious();
+  const recovered = consumePrevious();
   persist('electron');
   const timing: { electron_ready_ms?: number; sidecar_ready_ms?: number; window_revealed_ms?: number } = {};
   let loaded = false;
@@ -128,7 +115,7 @@ export function createSessionHealth(
   function cancelLaunch() {
     if (finished) return;
     finished = true;
-    forget();
+    clearMarker();
   }
 
   function fail(error: unknown) {
@@ -138,10 +125,11 @@ export function createSessionHealth(
       outcome: 'failure', failure_stage: current.state, error_category: classifyTrackingError(error),
       duration_ms: elapsed(), ...timing,
     });
-    forget();
+    clearMarker();
   }
 
   return {
+    recovered,
     electronReady() {
       if (finished || current.state !== 'electron') return;
       timing.electron_ready_ms = elapsed();
@@ -161,7 +149,7 @@ export function createSessionHealth(
     rendererGone(reason: string) {
       if (reason !== 'crashed' && reason !== 'oom') return;
       if (!finished) return new Error('Renderer crashed');
-      if (current.state === 'running') persist('crashed');
+      if (current.state === 'running' || current.state === 'crashed') persist('crashed');
     },
     cancelLaunch,
     end() {
@@ -172,6 +160,7 @@ export function createSessionHealth(
     },
     async failed(error: unknown) {
       fail(error);
+      await recovered;
     },
   };
 }

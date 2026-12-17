@@ -6,6 +6,7 @@ import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { installTests } from './update-install.test.mjs';
 import './permissionGuide.test.mjs';
 import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
+import { testShutdownHealth } from './shutdown-health.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -33,7 +34,7 @@ import { updateReadiness } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory as requireUpdateCategory, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
 import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
-import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
+import * as updateActivation from '../src/updateActivation.ts';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
 const toastUri = 'opentv-update://restart/' + toastId;
@@ -738,7 +739,6 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
     assert.deepEqual(downloads, platform === 'linux' ? [] : ['1.2.3', '1.2.4']);
   }
 });
-
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
   registerIpcContracts(desktopFixture);
@@ -763,7 +763,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
-    const defaultSession = {
+    const defaultSession = { fetch: startup.sessionFetch, webRequest: { onBeforeSendHeaders() {} },
       async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
       setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
     };
@@ -944,7 +944,7 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       get './storage.ts'() { return startup.loadStorage?.(); },
-      electron,
+      electron, ...startup.mocks,
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
@@ -952,7 +952,7 @@ describe('desktop update entry points', () => {
       },
       '../../server/config-path.ts': { resolveIsolatedDesktopHome: env => resolveIsolatedDesktopHome(env, home) },
       './import-bundle.ts': { uploadBundle: startup.uploadBundle },
-      './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
+      './updateActivation.ts': { ...updateActivation, updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: (_root, _version, trackerHome) => ({
         profile: startup.onTrackerHome?.(trackerHome),
         isActive: () => true, flush: async timeout => { actions.push(`flush:${timeout}`); },
@@ -1014,7 +1014,7 @@ describe('desktop update entry points', () => {
           module, require: id => {
             startup.onImport?.(id);
             if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
-            return startup.modules?.[id] ?? mocks[id] ?? require(id);
+            return startup.loadModule?.(id) ?? startup.modules?.[id] ?? mocks[id] ?? require(id);
           }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
@@ -1102,7 +1102,7 @@ describe('desktop update entry points', () => {
       assert.deepEqual(f.errors, []);
     });
   }
-
+  testShutdownHealth(desktopFixture);
   test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
     const { electron, logs, handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(electron.crashOptions.productName, BRAND.displayName);
@@ -2190,7 +2190,7 @@ describe('desktop update entry points', () => {
       const fixture = await desktopFixture(t, 'win32', false, 'show');
       const { app, result, actions } = fixture;
       const second = (...args) => app.emit('second-instance', {},
-        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', toastRequest(['--', ...args]));
+        ['OpenTV.exe', '--allow-file-access-from-files', '--', ...args], '', updateActivation.toastRequest(['--', ...args]));
       second(toastUri);
       result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.1' }, downloadPromise: Promise.resolve() });
       await fixture.updates.check('startup');
@@ -2267,7 +2267,7 @@ describe('desktop update entry points', () => {
     f.updater.checkForUpdates = async () => ({ isUpdateAvailable: false });
     await f.updates.check('scheduled');
     assert.equal(f.updates.staged, undefined);
-    f.app.emit('second-instance', {}, argv, '', toastRequest(argv.slice(1)));
+    f.app.emit('second-instance', {}, argv, '', updateActivation.toastRequest(argv.slice(1)));
     f.toast.emit('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['notify']);
@@ -2303,17 +2303,17 @@ describe('desktop update entry points', () => {
       getApplicationInfoForProtocol: async () => ({ path: exe.toLowerCase() }),
       isDefaultProtocolClient: () => true,
     };
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => assert.fail('HKCU command matched')), true);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => assert.fail('HKCU command matched')), true);
     handler.isDefaultProtocolClient = () => false;
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), true);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), true);
     for (const value of [command + ' --extra', command.replace(' -- ', ' '), command.replace('安装', 'other'), '']) {
-      assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => value), false);
+      assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => value), false);
     }
-    assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => { throw new Error('denied'); }), false);
+    assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => { throw new Error('denied'); }), false);
     handler.getApplicationInfoForProtocol = async () => ({ path: 'C:\\Other\\OpenTV.exe' });
     for (const user of [true, false]) {
       handler.isDefaultProtocolClient = () => user;
-      assert.equal(await ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), false);
+      assert.equal(await updateActivation.ownsUpdateProtocol(handler, exe, 'opentv-update', async () => command), false);
     }
   });
 
@@ -2440,11 +2440,11 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import { createServer } from 'node:http';
-    createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
+    const server = createServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid }))).listen(Number(process.env.PORT), '127.0.0.1', () => {
       process.send({ type: 'opentv:secret', id: '1', operation: 'seal', data: 'private-value' });
       console.log('OpenTV server listening private-stdout access_token=private-value');
       console.error('ENOSPC private-stderr');
-      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT });
+      process.send({ type: 'opentv:ready', url: 'http://127.0.0.1:' + server.address().port });
     });
     process.on('message', () => process.exit(0));
   `);
