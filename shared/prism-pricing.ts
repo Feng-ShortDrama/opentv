@@ -13,6 +13,7 @@ export const OPENTV_PRISM_WORKSPACE_ID = '8a88b13c-652c-42c6-8843-a847c7c876c5';
 export const PRISM_DEFAULT_CHANNEL = 'default';
 
 export type PricingPrismEnv = 'prod' | 'dev' | 'off';
+export type PricingCheckoutMode = 'direct' | 'console';
 
 export interface GoPricingRow {
   slug: string;
@@ -50,6 +51,7 @@ export interface OpenTvPricingCmsConfig {
   source: 'prism' | 'fallback';
   environment: PricingPrismEnv;
   locale: string;
+  checkoutMode: PricingCheckoutMode;
   presetsUsd: number[];
   minCustomUsd: number;
   largeAmountThresholdUsd: number;
@@ -88,6 +90,7 @@ export function buildFallbackPricingConfig(
     source: 'fallback',
     environment,
     locale,
+    checkoutMode: 'direct',
     presetsUsd: [...DEFAULT_PRESETS_USD],
     minCustomUsd: DEFAULT_MIN_CUSTOM_USD,
     largeAmountThresholdUsd: DEFAULT_LARGE_AMOUNT_THRESHOLD_USD,
@@ -304,6 +307,7 @@ const desktopModelRateSchema = z.object({
  * Prism resource hosted under the `od-motion` workspace.
  */
 export const desktopPricingResourceSchema = z.object({
+  checkoutMode: z.enum(['direct', 'console']).optional(),
   presetsUsd: z.array(z.number().int().min(DEFAULT_MIN_CUSTOM_USD)).min(1).max(10).optional(),
   minCustomUsd: z.number().int().min(1).max(10_000).transform(value => Math.max(DEFAULT_MIN_CUSTOM_USD, value)).optional(),
   largeAmountThresholdUsd: z.number().int().min(100).optional(),

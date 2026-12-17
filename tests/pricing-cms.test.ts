@@ -91,6 +91,7 @@ test('merges shared pricing v6 campaign.topup.tiers, corouterModels micros, and 
     if (url.pathname.includes(desktopResourceId) && url.pathname.endsWith('/zh.json')) {
       return Response.json(
         envelope(desktopResourceId, 'dev', 'zh', 1, '1.0.0-desktop', {
+          checkoutMode: 'console',
           presetsUsd: [25, 50, 100, 250, 500],
           minCustomUsd: 15,
           largeAmountThresholdUsd: 1500,
@@ -112,6 +113,7 @@ test('merges shared pricing v6 campaign.topup.tiers, corouterModels micros, and 
   assert.equal(config.source, 'prism');
   assert.equal(config.environment, 'dev');
   assert.equal(config.locale, 'zh');
+  assert.equal(config.checkoutMode, 'console');
   assert.deepEqual(config.presetsUsd, [25, 50, 100, 250, 500]);
   assert.equal(config.minCustomUsd, 15);
   assert.equal(config.largeAmountThresholdUsd, 1500);
@@ -153,6 +155,7 @@ test('supports v5 shared pricing payloads cleanly and never falls back from prod
 
   const v5Config = await getOpenTvPricingConfig({ environment: 'prod', locale: 'en-US' });
   assert.equal(v5Config.source, 'prism');
+  assert.equal(v5Config.checkoutMode, 'direct');
   assert.equal(v5Config.meta.sharedPricingSchemaVersion, 5);
   assert.deepEqual(v5Config.repeatTiers, DEFAULT_REPEAT_TIERS);
   assert.ok(requestedOrigins.every((origin) => origin === 'https://r.open-design.ai'));
@@ -183,6 +186,7 @@ test('supports v5 shared pricing payloads cleanly and never falls back from prod
   });
   const offConfig = await getOpenTvPricingConfig({ environment: 'off', locale: 'ko-KR' });
   assert.equal(offConfig.source, 'fallback');
+  assert.equal(offConfig.checkoutMode, 'direct');
   assert.equal(offConfig.environment, 'off');
   assert.equal(offOrigins.length, 0);
 });

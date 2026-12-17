@@ -641,17 +641,26 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-type AccountRequestOptions = { signal?: AbortSignal; intent?: { target: string } };
+type AccountRequestOptions = {
+  signal?: AbortSignal;
+  method?: 'GET' | 'POST';
+  body?: unknown;
+  headers?: Record<string, string>;
+  intent?: { target: string };
+};
 
 function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
   const account = input.kind === 'account' ? input : undefined;
+  const payload = account?.body !== undefined ? account.body : account?.intent;
+  const method = account?.method ?? (payload !== undefined ? 'POST' : 'GET');
   return fetch(account?.url ?? 'https://go.open-design.ai/models/', {
-    method: account?.intent ? 'POST' : 'GET',
-    body: account?.intent ? JSON.stringify(account.intent) : undefined,
+    method,
+    body: payload !== undefined ? JSON.stringify(payload) : undefined,
     headers: account ? {
+      ...(account.headers ?? {}),
       Authorization: `Bearer ${account.token}`,
       Accept: 'application/json',
-      ...(account.intent ? { 'Content-Type': 'application/json' } : {}),
+      ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
     signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
     redirect: account ? 'error' : 'follow',
@@ -671,10 +680,10 @@ export async function fetchOpenDesignJson(
 ): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
-    if (!res.ok) {
-      return { ok: false, status: res.status };
-    }
     const data = await res.json().catch(() => undefined);
+    if (!res.ok) {
+      return { ok: false, status: res.status, ...(data !== undefined ? { data } : {}) };
+    }
     return { ok: true, status: res.status, data };
   } catch {
     return { ok: false, status: 0, networkError: true };
@@ -1124,7 +1133,7 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
 
 // Preserve the workspace selected by ProviderService. An unscoped status refresh
 // here could switch to the default workspace before checking the caller's scope.
-export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string }> {
+export async function getRechargeCredentials(expectedScope: string): Promise<{ apiUrl: string; token: string; userId?: string }> {
   const { profile } = await resolveActiveCredentials();
   const token = nonEmptyString(profile?.controlKey);
   const current = cachedStatus;
@@ -1132,12 +1141,13 @@ export async function getRechargeCredentials(expectedScope: string): Promise<{ a
     throw Object.assign(new Error('Sign in to OpenDesign to recharge.'), { status: 401 });
   }
   const apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
-  const userId = nonEmptyString(profile?.user?.id);
+  const profileUserId = nonEmptyString(profile?.user?.id);
   if (!nonEmptyString(expectedScope) || expectedScope !== current.status.accountScope ||
-      token !== current.token || apiUrl !== current.apiUrl || (userId && userId !== current.status.userId)) {
+      token !== current.token || apiUrl !== current.apiUrl || (profileUserId && profileUserId !== current.status.userId)) {
     throw Object.assign(new Error('OpenDesign account changed. Refresh and try again.'), { status: 409 });
   }
-  return { apiUrl, token };
+  const userId = nonEmptyString(current.status.userId) ?? profileUserId;
+  return { apiUrl, token, ...(userId ? { userId } : {}) };
 }
 
 export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string, generation = false): Promise<{

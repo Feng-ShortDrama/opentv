@@ -127,6 +127,7 @@ export async function getOpenTvPricingConfig(
       anyPrismHit = true;
       config.meta.desktopPricingVersion = desktopResult.meta.version;
       const d = desktopResult.data;
+      if (d.checkoutMode) config.checkoutMode = d.checkoutMode;
       if (d.presetsUsd?.length) config.presetsUsd = [...d.presetsUsd];
       if (d.minCustomUsd !== undefined) config.minCustomUsd = d.minCustomUsd;
       if (d.largeAmountThresholdUsd !== undefined) {

@@ -56,6 +56,16 @@ export function safeRechargeUrl(value: unknown, fallback = endpoints.go + '/'): 
   return fallback;
 }
 
+export function isTrustedStripeCheckoutUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value || value.length > 4096 || value !== value.trim()) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'checkout.stripe.com' && !url.port && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 // Authentication intents must not carry marketing parameters or a desktop credential.
 export function rechargeIntentUrl(intentId: string, loginBaseUrl?: string): string {
   const expected = AMR_PROFILE_ENDPOINTS[API_ENV].loginUrl;

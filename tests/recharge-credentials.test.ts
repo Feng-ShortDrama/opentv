@@ -22,7 +22,7 @@ test('recharge binds the active control key to the exact signed-in workspace sco
   const first = await getAccountStatus(true, { workspaceId: 'team' });
   assert.ok(first.accountScope);
   assert.equal(first.workspaceId, 'team');
-  assert.deepEqual(await getRechargeCredentials(first.accountScope), { apiUrl, token: 'control' });
+  assert.deepEqual(await getRechargeCredentials(first.accountScope), { apiUrl, token: 'control', userId: 'one' });
   for (const invalid of ['', '   ', 'stale', ' ' + first.accountScope]) {
     await assert.rejects(getRechargeCredentials(invalid), { status: 409 });
   }

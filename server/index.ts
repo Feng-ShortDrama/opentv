@@ -3646,7 +3646,14 @@ export async function createServer(
     // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
-  app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
+  app.route(
+    standaloneApiPrefix + '/billing',
+    rechargeRoutes(
+      () => providers.getAccountStatus(),
+      undefined,
+      async (locale) => (await getOpenTvPricingConfig({ locale, onFailure: failure('pricing_sync') })).checkoutMode,
+    ),
+  );
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
     c.header('Cache-Control', 'no-store');
