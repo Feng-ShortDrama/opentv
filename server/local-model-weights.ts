@@ -4,8 +4,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { reserveH3 } from './storage-maintenance.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
-import pins from '../shared/local-models.json' with { type: 'json' };
+import localPins from '../shared/local-models.json' with { type: 'json' };
 import { downloadH3Artifact, matchesArtifact, regularFile } from './providers/h3-download.ts';
+
+import amphion from './amphion-live-files.json' with { type: 'json' };
+import { AMPHION_LIVE_MODEL_ID } from './amphion-live.ts';
+
+// AmphionLive owns a separate cache outside the desktop OpenSkydive cleanup root.
+const pins = { ...localPins, [AMPHION_LIVE_MODEL_ID]: amphion };
 
 export interface ModelLocation {
   id: keyof typeof pins;

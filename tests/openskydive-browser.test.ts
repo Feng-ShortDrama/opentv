@@ -179,9 +179,14 @@ test('settings disable unsupported MLX actions and keep other downloads availabl
   const buttons = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll('.otv-sc-row')).filter(row =>
       /Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall/.test(row.textContent ?? ''));
-    return rows.map(row => row.querySelector('button')?.disabled);
+    return rows.map(row => [
+      row.textContent?.match(/Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall/)?.[0],
+      row.querySelector('button')?.disabled,
+    ]);
   });
-  assert.deepEqual(buttons, [true, true, true, false]);
+  assert.deepEqual(buttons, [
+    ['Qwen2.5-VL', true], ['SenseVoiceSmall', false], ['Qwen2.5-VL', true], ['Dexter-1-0.8B', true],
+  ]);
   assert.deepEqual(errors, []);
 });
 

@@ -1,3 +1,4 @@
+import { storageText } from '@shared/storage';
 import { useMemo } from 'react';
 import { Button } from 'open-design-ui/button';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
@@ -7,6 +8,8 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { getTranslations, type Locale } from '../../i18n';
 
+export const mlxHardware = (id: string) => <span className="otv-sc-pill">Apple Silicon · ≥ 16 GiB{id === 'qwen2.5-vl-7b' && ' · macOS ≥ 15'}</span>;
+
 export interface LocalModelEntry {
   id: string;
   name: string;
@@ -14,7 +17,8 @@ export interface LocalModelEntry {
   tier: 'core' | 'optional' | 'global';
   format: string;
   expectedMb: number;
-  installedMb: number;
+  installedMb: number | null;
+  storageIncomplete?: boolean;
   installed: boolean;
   partial: boolean;
   running: boolean;
@@ -33,11 +37,11 @@ export interface LocalModelEntry {
 interface OpenSkydiveLocalModelLibraryProps {
   locale: Locale;
   localModels: LocalModelEntry[];
-  totalMb: number;
+  totalMb: number | null;
   loading: boolean;
   busyId: string | null;
   vlmStarting: boolean;
-  formatSize: (mb: number) => string;
+  formatSize: (mb: number | null) => string;
   onRefresh: () => void;
   onStartLocalVlm: () => void;
   onStopLocalVlm: () => void;
@@ -124,6 +128,7 @@ export function OpenSkydiveLocalModelLibrary({
           <p className="otv-sc-row-desc otv-sk-set-subdesc">{t.modelsGuide}</p>
           <p className="otv-sc-row-desc otv-sk-set-subdesc">
             {t.modelsUsedPrefix.replace('{size}', formatSize(totalMb))}
+            {localModels.some(m => m.storageIncomplete) && ` · ${storageText[locale].partial}`}
           </p>
         </div>
         <Button type="button" variant="ghost" size="sm" icon={<RiRefreshLine size={13} />} onClick={onRefresh}>
@@ -164,13 +169,14 @@ export function OpenSkydiveLocalModelLibrary({
                         </span>
                       )}
                       <span className="otv-sc-pill">{m.format}</span>
+                      {m.canDownload === false && mlxHardware(m.id)}
                       {m.running && <span className="otv-sc-pill otv-sc-pill--success">{t.modelsStatusRunning}</span>}
                       {!m.running && m.starting && <span className="otv-sc-pill">{t.modelsStatusStarting}</span>}
                       {!m.running && !m.starting && m.installed && (
                         <span className="otv-sc-pill">{t.modelsStatusInstalled}</span>
                       )}
                     </div>
-                    <div className="otv-sc-row-desc">{meta?.desc || m.role}</div>
+                    <div className="otv-sc-row-desc">{meta?.desc || m.role}{m.storageIncomplete && ` · ${storageText[locale].partial}`}</div>
                     {(isDownloading || isPaused) && (
                       <div className="otv-sk-set-progress">
                         <div className="otv-sk-progress-track">
@@ -229,7 +235,7 @@ export function OpenSkydiveLocalModelLibrary({
                         variant={isPrimaryRecommended ? 'primary' : 'secondary'}
                         size="sm"
                         icon={<RiDownload2Line size={13} />}
-                        disabled={isBusy}
+                        disabled={isBusy || m.canDownload === false}
                         onClick={() => onDownloadModel(m.id)}
                       >
                         {isPaused ? t.modelsBtnResume : t.modelsBtnDownload}

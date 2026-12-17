@@ -17,6 +17,7 @@ after(() => rm(profile, { recursive: true, force: true }));
 
 // Module constants are resolved on import, so isolate the data directory first.
 const testEnv = process.env;
+testEnv.HOME = testEnv.USERPROFILE = profile;
 testEnv.OPENTV_OPENSKYDIVE_HOME = home;
 for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'HF_ENDPOINT']) delete testEnv[key];
 delete process.env.OPENTV_VOICE_AMR_ENDPOINT;
@@ -234,6 +235,44 @@ test('all six repositories pin commits and SHA-256 for every runtime file', asyn
   }
 });
 
+test('AmphionLive verifies the complete pinned legacy cache and repairs only corrupt files', async t => {
+  const { default: pin } = await import('../server/amphion-live-files.json', { with: { type: 'json' } });
+  const { AMPHION_LIVE_MODEL_SPEC: spec, hasCachedAmphionLiveWeights } = await import('../server/amphion-live.ts');
+  const { downloadModel, expectedBytes, verifiedModel } = await import('../server/local-model-weights.ts');
+  assert.equal(spec.localPath, path.join(profile, '.cache', 'amphionlive-mlx', 'mlx-v4.3-9b'));
+  assert.equal(pin.revision, '594bd47df9722fd6fc21a2b69cfcace885d8dbc2');
+  assert.equal(new Set(pin.files.map(file => file.path)).size, 59);
+  assert.equal(expectedBytes(spec), 10_710_934_883);
+  assert.equal((await listLocalModels()).models.find(m => m.id === spec.id)?.expectedMb,
+    Math.ceil(expectedBytes(spec) / 1024 ** 2));
+  for (const file of pin.files) {
+    assert.match(file.sha256, /^[a-f0-9]{64}$/);
+    assert.ok(Number.isSafeInteger(file.size) && file.size > 0);
+    assert.ok(file.path === '.gitattributes' || /^(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*$/.test(file.path));
+  }
+  const names = ['duplex_heads.safetensors', 'encoder/config.json'];
+  for (const name of names) assert.ok(pin.files.some(file => file.path === name));
+  const fixture = names.map(name => ({ path: name, size: 4, sha256: createHash('sha256').update('good').digest('hex') }));
+  t.mock.property(pin, 'files', fixture);
+  await mkdir(path.join(spec.localPath, 'encoder'), { recursive: true });
+  t.after(() => rm(spec.localPath, { recursive: true, force: true }));
+  for (const name of names) await writeFile(path.join(spec.localPath, name), 'good');
+  assert.equal(hasCachedAmphionLiveWeights(), true);
+  assert.equal(await verifiedModel(spec), true);
+  const calls: string[] = [];
+  const repair = () => downloadModel(spec, 'https://huggingface.co', new AbortController().signal, async input => {
+    calls.push(String(input));
+    return new Response('good');
+  });
+  await repair();
+  assert.deepEqual(calls, []);
+  await writeFile(path.join(spec.localPath, names[1]), 'evil');
+  assert.equal(await verifiedModel(spec), false);
+  await repair();
+  assert.deepEqual(calls, [`https://huggingface.co/${pin.repo}/resolve/${pin.revision}/encoder/config.json`]);
+  assert.equal(await verifiedModel(spec), true);
+});
+
 test('in-process downloads abort on registry close, pause and explicit shutdown without starting Python', async t => {
   const pidFile = path.join(home, 'download.pids');
   await fakePython(path.join(home, 'mlx-router', '.venv', 'bin', 'python'), pidFile);
@@ -416,7 +455,7 @@ test('a malformed model directory does not hide other inventory entries', async 
   await writeFile(path.join(dir, 'onnx'), 'not a directory');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { models } = await listLocalModels();
-  assert.equal(models.length, 6);
+  assert.equal(models.length, 7);
   assert.equal(models.find(model => model.id === 'livekit-eou')?.installed, false);
 });
 
@@ -493,7 +532,7 @@ test('one parent link loop cannot block unrelated inventory entries', {
   const dir = path.join(home, 'turn-detector');
   await symlink(dir, dir);
   t.after(() => rm(dir));
-  assert.equal((await listLocalModels()).models.length, 6);
+  assert.equal((await listLocalModels()).models.length, 7);
 });
 
 test('VLM status and inventory agree when a verified shard has stale partial bytes', async t => {

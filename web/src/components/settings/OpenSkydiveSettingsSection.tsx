@@ -9,12 +9,11 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
-import { storageText } from '@shared/storage';
 import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSnapshot } from '../../host';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
-import { OpenSkydiveLocalModelLibrary, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
+import { OpenSkydiveLocalModelLibrary, mlxHardware, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
 import {
   observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
@@ -182,7 +181,6 @@ export function OpenSkydiveSettingsSection() {
   );
 
   const localVlmEntry = localModels.find((m) => m.id === 'qwen2.5-vl-7b');
-  const mlxHardware = (id: string) => <span className="otv-sc-pill">Apple Silicon · ≥ 16 GiB{id === 'qwen2.5-vl-7b' && ' · macOS ≥ 15'}</span>;
 
   const handleSelectVisionModel = (spec: string) => {
     writeOpenSkydivePrefs({ visionModelSpec: spec });

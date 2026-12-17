@@ -26,12 +26,10 @@ export const AMPHION_LIVE_MODEL_SPEC = {
   roleEn: 'Full-duplex speak-while-acting speech model (Apple Silicon MLX 4-bit, with barge-in)',
   tier: 'optional' as const,
   format: 'MLX 4-bit',
-  expectedMb: 7580,
   localPath: AMPHION_LIVE_MODEL_DIR,
   healthUrl: `http://${AMPHION_HOST}:${AMPHION_PORT}/healthz`,
   deletable: true,
-  hfRepo: 'AmphionLive/AmphionLive-1.0-9B-MLX-4bit',
-};
+} as const;
 
 export function hasCachedAmphionLiveWeights(): boolean {
   return existsSync(path.join(AMPHION_LIVE_MODEL_DIR, 'duplex_heads.safetensors'));
