@@ -1,4 +1,5 @@
 import { RouterProvider } from 'react-router';
+import { LoginNotice } from './components/chrome/LoginNotice';
 import { IconTooltips } from './components/common/IconTooltips';
 import { createAppRouter } from './router';
 import { registerTrackingLoader } from './tracking/tracert';
@@ -18,6 +19,7 @@ export function App() {
   return (
     <>
       <RouterProvider router={getAppRouter()} />
+      <LoginNotice />
       <IconTooltips />
     </>
   );

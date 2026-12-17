@@ -1,3 +1,4 @@
+import './login-notice.css';
 import { Button } from 'open-design-ui/button';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import type { LoginError } from '../../../../shared/account-login.ts';

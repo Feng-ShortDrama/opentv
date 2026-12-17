@@ -16,7 +16,6 @@ import { BillingProvider } from '../components/billing/Billing';
 import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
-import { LoginNotice } from '../components/chrome/LoginNotice';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 const LazyVoiceCompanion = lazy(() =>
   import('../components/voice/VoiceCompanion').then((m) => ({ default: m.VoiceCompanion })),
@@ -500,7 +499,6 @@ export function RootLayout() {
       </ProjectActionsProvider>
 
       <LazyModalHost />
-      {!hosted && <LoginNotice />}
       {!hosted && (
         <Suspense fallback={null}>
           <LazyVoiceCompanion />

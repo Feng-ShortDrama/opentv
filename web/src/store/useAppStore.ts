@@ -28,6 +28,7 @@ import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import {
   readLastAgentSelection,
   writeLastAgentSelection,
@@ -1513,7 +1514,7 @@ function createAppStore(
   }
 
   // Mounted builds always receive the shell's session and account capabilities.
-  const standalone = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+  const standalone = mountedBuild
     ? undefined
     : createStandaloneCapabilities(
         api,
@@ -1604,7 +1605,7 @@ function createAppStore(
 
   // Mounted builds delegate UI preferences to the host shell and omit local config persistence.
   const uiPrefsSync =
-    typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__
+    mountedBuild
       ? undefined
       : host
         ? undefined
@@ -1651,7 +1652,7 @@ function createAppStore(
   // A reload loses the timer, but the local Vela process can still be authorizing.
   function startLoginPoll(status: AccountStatus, attempt = loginAttempt) {
     // Mounted builds use the shell's sign-in events and never need the local Vela poller.
-    if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return;
+    if (mountedBuild) return;
     if (signal.aborted || !store.getState().standalone || status.signedIn || status.error ||
         !status.connectorInstalled || stopLoginPoll?.isActive()) return;
     const { getState: get, setState: set } = store;
@@ -4000,7 +4001,7 @@ function createAppStore(
   dismissLoginNotice: () => set({ loginNotice: undefined }),
   cancelLogin: async (restart = false) => {
     const id = get().accountStatus?.loginId;
-    if (!get().standalone || !id || get().loginNotice !== 'pending') return;
+    if (mountedBuild || !get().standalone || !id || get().loginNotice !== 'pending') return;
     const attempt = ++loginAttempt;
     ++accountRequest;
     stopLoginPoll?.();
@@ -4026,6 +4027,7 @@ function createAppStore(
 
   loginOpenDesign: async (opts) => {
     if (!capabilities.auth?.login) return false;
+    const localLogin = !mountedBuild && get().standalone;
     const hookId: OpenTvHookId = opts?.hookId ?? 'settings_account_signin';
     const entryId = parseTrackingUuid(opts?.entryId) ?? createTrackingEntryId();
     const entryOccurredAt = new Date().toISOString();
@@ -4039,23 +4041,23 @@ function createAppStore(
     cancelCheckout();
     const attempt = ++loginAttempt;
     const version = ++accountRequest;
-    if (get().standalone) {
+    if (localLogin) {
       lastLoginHook = hookId;
       openLoginTab = true;
       set({ loginNotice: 'starting', loginIncomplete: false });
     }
     const result = await changingAccount(capabilities.auth.login(
-      get().standalone ? { hookId, entryId, entryOccurredAt } : undefined,
+      localLogin ? { hookId, entryId, entryOccurredAt } : undefined,
     ));
     if (result.ok && result.data.account?.state === 'signed-in') notifyAccountChange();
     if (attempt !== loginAttempt) return false;
     if (!result.ok) {
-      if (get().standalone) set({ loginNotice: 'network_error' });
+      if (localLogin) set({ loginNotice: 'network_error' });
       else reportCapabilityError(result.error);
       return false;
     }
     const { account, started } = result.data;
-    if (get().standalone && version !== accountRequest) {
+    if (localLogin && version !== accountRequest) {
       if (get().loginNotice === 'starting') set({ loginNotice: undefined });
       await get().refreshAccount(true, { skipModels: true });
       return started;
@@ -4072,7 +4074,7 @@ function createAppStore(
       if (!get().modelsLoaded) {
         void get().refreshModels();
       }
-      if (get().standalone && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
+      if (localLogin && (accountStatus.loginError || accountStatus.error || !accountStatus.connectorInstalled)) {
         set({ loginNotice: accountStatus.loginError ?? (accountStatus.connectorInstalled ? 'runtime' : 'vela_binary_missing'), loginIncomplete: true });
         return false;
       }
