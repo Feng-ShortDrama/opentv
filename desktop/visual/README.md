@@ -1,7 +1,9 @@
 # Renderer screenshots and contract checks
 
-The first Linux browser shard compares the built standalone renderer with the
-checked-in PNGs. The pinned Playwright Chromium headless shell uses a 1280 × 800
+The second Linux browser shard compares the built standalone renderer with the
+checked-in PNGs. CI caches the Chromium headless shell separately from the
+full-browser fallback, keyed by OS, architecture and the desktop lockfile's
+Playwright version. The pinned shell uses a 1280 × 800
 viewport, English locale, UTC, a fixed clock and synthetic API responses.
 Unknown API requests fail the test. External requests are blocked. The About
 version is masked. The comparison allows 0.1% different pixels at a per-pixel
@@ -21,6 +23,14 @@ repository root or in the failed browser job's diagnostics artifact. For an
 intentional change, rerun the last command with `-g 'about' --update-snapshots`
 (substitute the affected page), inspect the new image and commit it alongside
 the UI change. Keep the Mac and Windows packaged smoke captures separate.
+
+CI runs on Ubuntu 24.04. If local font rendering differs, open the failed
+GitHub Actions run for the exact commit and download `browser-2-<attempt>`
+within seven days. In the extracted `visual/` directory, compare the affected
+page's `*-expected.png`, `*-actual.png` and `*-diff.png`. After confirming
+the intended change, copy just that actual PNG over the matching file in
+`desktop/visual/baselines/`, dropping the `-actual` suffix. Check that the
+next CI run passes on the updated baseline.
 
 ## Wire contracts
 
