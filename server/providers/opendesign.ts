@@ -3023,7 +3023,13 @@ export async function generateOpenDesignImage(opts: {
   };
 }
 
-function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
+function checkVideoImages(
+  modelId: string,
+  frames: number,
+  references: number,
+  model?: ModelDescriptor,
+  hasVideoInput = false,
+) {
   if (frames && references) {
     const conflict = videoFrameReferenceError(`opendesign:${modelId}`, model);
     if (conflict) throw new Error(conflict);
@@ -3031,6 +3037,17 @@ function checkVideoImages(modelId: string, frames: number, references: number, m
   const limit = model?.capabilities?.maxInputImages;
   if (limit !== undefined && frames + references > limit) {
     throw new Error(`${model?.displayName || modelId} 最多支持 ${limit} 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。`);
+  }
+  if (
+    references > 0 &&
+    !frames &&
+    !hasVideoInput &&
+    (FIRST_FRAME_RATIO_VIDEO_MODELS.has(modelId) || isLiteModelId(modelId)) &&
+    !model?.supportedModes?.includes('reference-to-video')
+  ) {
+    throw new Error(
+      `${model?.displayName || modelId} 不支持「全能参考 / 参考图生视频」，请改用「首帧生视频」或切换至支持全能参考的模型。`,
+    );
   }
 }
 
@@ -3052,7 +3069,7 @@ export function buildOpenDesignVideoPayload(
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
   const frameCount = images.filter((img) => img.role === 'first_frame' || img.role === 'last_frame').length;
-  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc);
+  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc, videos.length > 0);
 
   let effectiveDuration = opts.duration;
   if (caps?.durations?.length) {
@@ -3276,7 +3293,7 @@ export async function generateOpenDesignVideo(opts: {
   if (isExtension && (!modelDesc || !openDesignModelSupportsRequest(modelDesc, 'video', { mode: opts.mode }))) {
     throw new Error(`Cannot confirm video-extend support for "${modelId}" in the OpenDesign catalog.`);
   }
-  checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
+  checkVideoImages(modelId, frameCount, referenceCount, modelDesc, Boolean(opts.video));
   const baseTaskKey = opts.idempotencyKey?.trim() || randomUUID();
   const queue = opts.videoQueue ?? getOpenDesignVideoQueue();
   const bucketKey = buildOpenDesignVideoQueueKey({

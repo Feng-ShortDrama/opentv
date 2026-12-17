@@ -450,6 +450,15 @@ export function formatUserError(
       : 'Network connection failed. Check your network or proxy settings and try again.';
   }
 
+  // 20b. Upstream HTTP 400 invalid_request / parameter mismatch
+  if (
+    /code=invalid_request|"error"\s*:\s*"invalid_request"|check\s+the\s+request\s+parameters/i.test(raw)
+  ) {
+    return isZh
+      ? '生成模式或参数与当前模型不兼容，请检查所选模式、输入素材或切换模型后重试'
+      : 'The selected mode or parameters are incompatible with this model. Check mode, inputs, or switch models and try again.';
+  }
+
   // 21. Generic English fallbacks when locale is zh-CN
   if (isZh) {
     for (const [pattern, zhText] of ZH_EXACT_FALLBACKS) {

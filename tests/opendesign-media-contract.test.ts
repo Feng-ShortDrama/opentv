@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { ProjectStore } from '../server/projects/store.ts';
+import { openDesignModelSupportsRequest } from '../shared/model-capabilities.ts';
+import { resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
 import {
   buildOpenDesignImagePayload,
   buildOpenDesignVideoPayload,
@@ -108,6 +110,21 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.equal(desc.supportsReferenceImages, true);
     assert.equal(desc.supportsFirstLastFrame, false);
     assert.equal(desc.supportsAudioOutput, true);
+    assert.equal(openDesignModelSupportsRequest(desc, 'video', { mode: 'image-to-video' }), true);
+    assert.equal(openDesignModelSupportsRequest(desc, 'video', { mode: 'reference-to-video' }), false);
+    assert.throws(
+      () =>
+        buildOpenDesignVideoPayload(
+          {
+            modelId: 'doubao-seedance-2-5-flash-261115',
+            mode: 'reference-to-video',
+            prompt: 'dance',
+            images: [{ asset_id: 'img-1', role: 'reference' }],
+          },
+          desc,
+        ),
+      /不支持「全能参考/,
+    );
     assert.equal(desc.defaultParams?.aspectRatio, '16:9');
     assert.equal(desc.defaultParams?.resolution, '720p');
     assert.equal(desc.defaultParams?.durationSec, 5);
@@ -167,7 +184,12 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
     assert.equal(payload.ratio, 'adaptive');
     assert.equal('aspect_ratio' in payload, false);
 
-    // Reference-only images (not first_frame/last_frame) keep the requested fixed ratio.
+    // Reference-only images (not first_frame/last_frame) keep the requested fixed ratio
+    // on models that advertise reference-to-video support.
+    const multiRefSeedance = normalizeOpenDesignRow({
+      ...SEEDANCE_FLASH_ROW,
+      recommended_capabilities: ['MULTI_REFERENCE'],
+    })!;
     const refPayload = buildOpenDesignVideoPayload(
       {
         modelId: 'doubao-seedance-2-5-flash-261115',
@@ -175,9 +197,44 @@ describe('OpenDesign AMR media model contracts & wire parameter mapping', () => 
         images: [{ asset_id: 'asset-ref', role: 'reference' }],
         aspectRatio: '16:9',
       },
-      seedance,
+      multiRefSeedance,
     );
     assert.equal(refPayload.ratio, '16:9');
+  });
+
+  it('switches away from Seedance 2.5 Flash to a reference-capable model when selecting reference-to-video', () => {
+    const seedance = normalizeOpenDesignRow(SEEDANCE_FLASH_ROW)!;
+    const happywan = normalizeOpenDesignRow({
+      model: 'happywan',
+      kind: 'video',
+      display_name: 'HappyWan',
+      recommended_capabilities: ['MULTI_REFERENCE'],
+      capabilities: {
+        max_input_images: 50,
+        max_input_videos: 10,
+        durations: { values: [2, 3, 4, 5], default: 5 },
+        resolutions: { values: ['480p', '720p'], default: '720p' },
+        ratios: { values: ['adaptive', '9:16', '16:9'], default: '16:9' },
+      },
+    })!;
+    const patch = resolveNodeModeSwitchPatch({
+      nodeType: 'video',
+      nodeData: {
+        nodeType: 'video',
+        label: '视频节点',
+        status: 'idle',
+        mode: 'image-to-video',
+        model: seedance.id,
+        providerId: 'opendesign-account',
+      },
+      modeId: 'reference-to-video',
+      models: [seedance, happywan],
+      providers: [{ id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: true }],
+      accountStatus: { mode: 'opendesign', signedIn: true, connectorInstalled: true, checkedAt: '2026-12-17T00:00:00Z' },
+    });
+    assert.equal(patch.mode, 'reference-to-video');
+    assert.equal(patch.model, happywan.id);
+    assert.equal(patch.providerId, 'opendesign-account');
   });
 
   it('respects per-model generate_audio constraints for wan-2.7 and magi-2', () => {
