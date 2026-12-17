@@ -1,3 +1,4 @@
+import { toAssetRef } from '../projects/asset-paths.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
@@ -39,7 +40,6 @@ import {
 } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
-  AssetItem,
   AssetRef,
   CanvasDocument,
   CanvasEdge,
@@ -186,6 +186,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     model: string;
     providerId?: string;
     costUsd?: number;
+    imageEdited?: boolean;
   }>;
 
   recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
@@ -419,24 +420,6 @@ function resolveEditorShots(
     }
   }
   return matched.size ? clipNodeIds.map((_, i) => matched.get(i) ?? {}) : [];
-}
-
-function toAssetRef(item: AssetItem): AssetRef {
-  return {
-    id: item.id,
-    relativePath: item.relativePath,
-    url: item.url,
-    kind: item.kind,
-    category: item.category,
-    role: item.role,
-    mimeType: item.mimeType,
-    name: item.name,
-    width: item.width,
-    height: item.height,
-    durationSec: item.durationSec,
-    sizeBytes: item.sizeBytes,
-    createdAt: item.createdAt,
-  };
 }
 
 function extFromMime(mimeType: string | undefined, fallbackExt: string): string {
@@ -2765,6 +2748,14 @@ export class WorkflowExecutor {
               mimeType: out.mimeType,
               canvasId: canvas.id,
               nodeId: effectiveNode.id,
+              imageOrigin: usedModel ? {
+                model: usedModel,
+                providerId: res.providerId,
+                mode: usedModel === 'local:previous-frame' ? 'extracted-frame'
+                  : imageMode === 'upscale' ? 'upscale'
+                  : (res.imageEdited ?? (imageMode === 'image-to-image' || validationContext.imagePaths?.length ||
+                    validationContext.consistencyImagePaths?.length)) ? 'image-to-image' : 'text-to-image',
+              } : undefined,
               model: usedModel,
               prompt: combinedPrompt,
               source: 'generated',

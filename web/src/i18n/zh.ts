@@ -196,6 +196,8 @@ export const zh = {
     },
   },
   workspace: {
+    portraitHint: '含写实人脸的参考图可能受到限制。',
+    editRejectedInput: '修改输入',
     cameraRecorded: '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成',
     cameraRecordingFailed: '录制 3D 运镜白模失败',
     cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
@@ -400,6 +402,8 @@ export const zh = {
   },
   remake: {
     studio: {
+      editedPortraitAuto: '编辑过的写实人像可能触发当前视频模型的审核，自动拍摄已暂停。请在模型设置中换用其他模型，或手动指定当前模型。',
+      editedPortraitFixed: '如果首帧包含编辑过的写实人像，当前模型可能拒绝生成。建议先试拍或更换视频模型。',
       title: '短剧改编',
       subtitle: '从视频或故事中拆解人物与剧情，选择改编方向，制作你的短剧。',
       sources: '参考素材来源',

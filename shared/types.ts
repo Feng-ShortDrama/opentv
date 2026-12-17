@@ -1,3 +1,4 @@
+import type { AssetRef } from './asset-types.ts';
 import type {
   AgentApproval,
   AgentChoiceCard,
@@ -46,32 +47,7 @@ export type CostTier = 'budget-10x' | 'standard' | 'flagship';
 
 export type AspectRatio = 'auto' | '9:16' | '16:9' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9' | '2.39:1';
 
-export type AssetKind = 'image' | 'video' | 'audio' | 'script' | 'model3d' | 'other';
-
-export type AssetCategory =
-  | 'character'
-  | 'scene'
-  | 'item'
-  | 'image'
-  | 'video'
-  | 'final'
-  | 'audio'
-  | 'script'
-  | 'model3d'
-  | 'other';
-
-export type AssetRole =
-  | 'first_frame'
-  | 'end_frame'
-  | 'reference'
-  | 'character'
-  | 'scene'
-  | 'clip'
-  | 'final'
-  | 'voiceover'
-  | 'bgm'
-  | 'sfx'
-  | 'output';
+export * from './asset-types.ts';
 
 export interface CanvasRef {
   agentSourceCanvasId?: string;
@@ -211,25 +187,6 @@ export interface MissingArchiveAsset {
   nodeId: string;
   nodeLabel: string;
   relativePath: string;
-}
-
-export interface AssetRef {
-  id: string;
-  relativePath: string;
-  /** Older canvases may reference files owned by another project. */
-  sourceProjectId?: string;
-  /** External URL or a derived local file URL in API responses. */
-  url?: string;
-  kind: AssetKind;
-  category?: AssetCategory;
-  role?: AssetRole;
-  mimeType?: string;
-  name: string;
-  width?: number;
-  height?: number;
-  durationSec?: number;
-  sizeBytes?: number;
-  createdAt: string;
 }
 
 export interface Stage3DCameraPin {

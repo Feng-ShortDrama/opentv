@@ -10,6 +10,7 @@ import {
   type UiPreferenceSource,
   type UiPreferenceSources,
 } from '../../shared/ui-preferences.ts';
+import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -271,6 +272,8 @@ export interface ResolveModelContext {
 }
 
 export interface NodeModelBindingInput {
+  imageInputCount?: number;
+  generateAudio?: boolean;
   nodeType: NodeType;
   previousProviderId?: string;
   graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
@@ -302,6 +305,7 @@ export interface MediaAssetBuffer {
 }
 
 export interface MediaGenerationResult {
+  imageEdited?: boolean;
   voiceId?: string;
   modelId: string;
   providerId: string;
@@ -2491,13 +2495,7 @@ export class ProviderService {
             const odModels = odCatalog.filter(isModelAvailable);
             const userDefaults = (await this.getUserSettings()).defaultModels;
             const picked = pickPreferredOpenDesignModel(modality, odModels, {
-              preferredModelId: userDefaults?.[modality],
-              mode: effectiveMode,
-              audioTrackKind: input.audioTrackKind,
-              hasFirstFrame: input.hasFirstFrame,
-              hasLastFrame: input.hasLastFrame,
-              hasReferenceImages: input.hasReferenceImages,
-              hasVideoInput: input.hasVideoInput,
+              ...input, mode: effectiveMode, preferredModelId: userDefaults?.[modality],
             });
             if (
               picked &&
@@ -2633,13 +2631,7 @@ export class ProviderService {
 
     const pickFallback = () =>
       pickPreferredOpenDesignModel(modality, odModels, {
-        preferredModelId: userDefaults?.[modality],
-        mode: effectiveMode,
-        audioTrackKind: input.audioTrackKind,
-        hasFirstFrame: input.hasFirstFrame,
-        hasLastFrame: input.hasLastFrame,
-        hasReferenceImages: input.hasReferenceImages,
-        hasVideoInput: input.hasVideoInput,
+        ...input, mode: effectiveMode, preferredModelId: userDefaults?.[modality],
       });
 
     // Never silently substitute an unrelated general model when the node requests a specialized
@@ -2666,7 +2658,9 @@ export class ProviderService {
       };
     }
 
-    const picked = matchedFamily ?? pickFallback();
+    const fallback = matchedFamily ?? pickFallback();
+    const picked = !rawModel && input.graphMedia && fallback
+      ? graphVideoDefault(input, odModels, fallback) : fallback;
 
     if (!picked) {
       if (wasOpenDesignBound && rawModel) return { clearModel: true };
@@ -2908,6 +2902,7 @@ export class ProviderService {
       return {
         modelId: model.id,
         providerId: provider.id,
+        imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
           actualCostUsd: res.actualCostUsd,
@@ -3688,6 +3683,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         })),
         model: res.modelId,
         providerId: res.providerId,
+        imageEdited: res.imageEdited,
         costUsd: res.estimatedCostUsd,
       };
     },

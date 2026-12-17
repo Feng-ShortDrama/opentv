@@ -196,6 +196,8 @@ export const en = {
     },
   },
   workspace: {
+    portraitHint: 'Reference images with realistic faces may be restricted.',
+    editRejectedInput: 'Edit inputs',
     cameraRecorded: 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
     cameraRecordingFailed: 'Failed to record 3D camera move',
     cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
@@ -401,6 +403,8 @@ export const en = {
   },
   remake: {
     studio: {
+      editedPortraitAuto: 'Automatic filming paused because the current model may reject edited portraits. In model settings, choose a different video model or explicitly select the current one.',
+      editedPortraitFixed: 'This model may reject an edited first frame with realistic faces. Try a preview first or switch video models.',
       title: 'Drama adaptation',
       subtitle: 'Turn a video or story into a short drama.',
       sources: 'Source material',

@@ -99,3 +99,22 @@ export function storedNodes(nodes: CanvasNode[], projectId?: string): CanvasNode
 export function storedCanvas(canvas: CanvasDocument): CanvasDocument {
   return { ...canvas, nodes: storedNodes(canvas.nodes, canvas.projectId) };
 }
+
+export function toAssetRef(item: AssetItem): AssetRef {
+  return {
+    ...(item.imageOrigin && { imageOrigin: item.imageOrigin }),
+    id: item.id,
+    relativePath: item.relativePath,
+    url: item.url,
+    kind: item.kind,
+    category: item.category,
+    role: item.role,
+    mimeType: item.mimeType,
+    name: item.name,
+    width: item.width,
+    height: item.height,
+    durationSec: item.durationSec,
+    sizeBytes: item.sizeBytes,
+    createdAt: item.createdAt,
+  };
+}

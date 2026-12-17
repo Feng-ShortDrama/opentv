@@ -78,7 +78,6 @@ import {
   audioEditorPrompt,
   audioGenerationPrompt,
   connectedImageAssets,
-  lipsyncInputConflict,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
@@ -153,6 +152,7 @@ import {
   type IncompatibleModelEntry,
 } from './DockModelPickerContent';
 import { ImageSpecPopoverContent, VideoSpecPopoverContent } from './DockSpecControls';
+import { DockPortraitHint } from './DockPortraitHint';
 import { RatioGlyph } from './RatioGlyph';
 import { useDockCostLabel } from './useDockCostLabel';
 import {
@@ -1201,7 +1201,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const catalogLabel = nodeModelCheck.catalogState === 'loading'
     ? (isZh ? '正在检查模型' : 'Checking model')
     : (isZh ? '目录加载失败' : 'Catalog error');
-  const conflict = lipsyncInputConflict(canvas, node, locale);
+  const validationIssue = useMemo(() => node.type === 'editor' ? null : validateCanvasNodeInputs(canvas, node, {
+    locale, entities: activeProjectEntities, models, mediaHealth: canvasMediaHealth,
+  }), [canvas, node, locale, activeProjectEntities, models, canvasMediaHealth]);
+  const frameConflict = validationIssue?.code === 'video_frame_reference_conflict';
+  const conflict = frameConflict || validationIssue?.code === 'video_lipsync_model_conflict' ||
+    validationIssue?.code === 'video_lipsync_input_conflict' ? validationIssue : null;
   const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
     ? (isZh ? '请选择模型' : 'Choose model')
     : (isZh ? '请选择输入' : 'Choose inputs');
@@ -1362,6 +1367,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const audioModesFor = (model: ModelDescriptor) => model.supportedModes?.length
     ? model.supportedModes.map(mode => normalizeAudioMode(mode))
     : modeOptions.filter(mode => modelMatchesMediaMode(model, 'audio', mode.id)).map(mode => mode.id);
+
+  const selectModel = (m: ModelDescriptor, patch: Partial<CanvasNode['data']>) => {
+    const route = resolveTrackingBillingRoute(m.providerId);
+    const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
+    trackUiClick('node_dock', 'select_model', {
+      ...(safeModel ? { option_value: safeModel } : {}),
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
+    updateNode(node.id, patch);
+    setOpenPop(null);
+  };
 
   const handleSelectMode = (modeId: string) => {
     if (upscaler && modeId === 'upscale') {
@@ -1601,12 +1617,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       ...(pid ? { work_id: pid } : {}),
     });
     if (node.type !== 'editor') {
-      const validationIssue = validateCanvasNodeInputs(canvas, node, {
-        locale,
-        entities: activeProjectEntities,
-        models,
-        mediaHealth: canvasMediaHealth,
-      });
       if (validationIssue && validationIssue.code !== 'image_reference_model_conflict') {
         const promptFocusCodes = new Set<NodeValidationReasonCode>([
           'text_missing_input',
@@ -3384,7 +3394,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         </div>
 
         {conflict && (
-          <div role="alert" className="otv-dock-status-banner" data-testid="dock-lipsync-conflict">
+          <div role="alert" className="otv-dock-status-banner" data-testid={frameConflict ? 'dock-frame-conflict' : 'dock-lipsync-conflict'}>
             {conflict.message}
           </div>
         )}
@@ -3559,6 +3569,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
 
+              {!isRunning && !isRunBlocked && canvas && effectiveModel && activeVideoMode && (
+                <DockPortraitHint canvasId={canvas.id} nodeId={node.id} model={effectiveModel} mode={activeVideoMode} />
+              )}
               {openPop?.kind === 'models' && (
                 <DockPopoverPortal
                   kind="models"
@@ -3611,16 +3624,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       useAppStore.getState().openSettings('local');
                     }}
                     onSelectModel={(m, selectionPlan) => {
-                      const route = resolveTrackingBillingRoute(m.providerId);
-                      const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
-                      trackUiClick('node_dock', 'select_model', {
-                        ...(safeModel ? { option_value: safeModel } : {}),
-                        ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                      });
-                      const nextPatch: Partial<CanvasNode['data']> = {
-                        model: m.id,
-                        providerId: m.providerId,
-                      };
+                      const nextPatch: Partial<CanvasNode['data']> = { model: m.id, providerId: m.providerId };
                       let crossModeToast: string | undefined;
                       if (node.type === 'audio') {
                         const normalizedModes = audioModesFor(m);
@@ -3641,30 +3645,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           nextPatch.mode = normalizedModes[0];
                         }
                       } else if (node.type === 'video' && m.modality === 'video') {
-                        const effectivePlan =
-                          selectionPlan ??
-                          resolveVideoModelSelectionPlan({
-                            model: m,
-                            currentMode: activeVideoMode ?? 'text-to-video',
-                            media: videoMediaInputs,
-                            isZh,
-                          });
+                        const effectivePlan = selectionPlan ?? resolveVideoModelSelectionPlan({
+                          model: m, currentMode: activeVideoMode ?? 'text-to-video', media: videoMediaInputs, isZh,
+                        });
                         if (effectivePlan.modeChanged) {
                           nextPatch.mode = effectivePlan.targetMode;
                           crossModeToast = effectivePlan.toastMessage;
                         }
                       }
                       if (node.type === 'image' || node.type === 'video') {
-                        Object.assign(
-                          nextPatch,
-                          reconcileDockParams({ ...node.data, ...nextPatch }, m),
-                        );
+                        Object.assign(nextPatch, reconcileDockParams({ ...node.data, ...nextPatch }, m));
                       }
-                      updateNode(node.id, nextPatch);
-                      if (crossModeToast) {
-                        pushToast(crossModeToast, 'info');
-                      }
-                      setOpenPop(null);
+                      selectModel(m, nextPatch);
+                      if (crossModeToast) pushToast(crossModeToast, 'info');
                     }}
                   />
                 </DockPopoverPortal>

@@ -265,15 +265,16 @@ describe('OPEND-7565: content moderation rejections show a clear message', () =>
   const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'InputImageSensitiveContentDetected.PrivacyInformation' } });
   const messages = [
     new OpenDesignMediaError('video', 400, body).message,
+    new OpenDesignMediaError('video', 403, body).message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'content_policy_violation', message: 'rejected' }, ' (task_id=vwt_x)').message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'input_policy', message: 'The input image may contain real person.' }).message,
     createOpenDesignTaskFailureError('video', 'failed', { code: 'InputImageSensitiveContentDetected.PrivacyInformation' }).message,
   ];
   for (const [index, message] of messages.entries()) {
     it(`maps rejection ${index + 1} to the content safety message`, () => {
-      assert.equal(formatUserError(message, 'zh-CN', { context: 'node' }), '提示词或参考图触发了安全审核，请调整描述后重试');
+      assert.equal(formatUserError(message, 'zh-CN', { context: 'node' }), '内容未通过审核，请修改提示词或更换参考图。');
       assert.equal(formatUserError(message, 'en-US', { context: 'node' }),
-        'Your prompt or reference image triggered content safety checks. Adjust it and try again.');
+        'Content review failed. Edit the prompt or replace the reference image.');
     });
   }
 });
@@ -283,7 +284,7 @@ describe('OPEND-7565: one content safety check for canvas, adaptation and server
     for (const text of ['content_policy_violation', 'input_policy', 'InputImageSensitiveContentDetected.PrivacyInformation', 'moderation_blocked']) {
       assert.equal(isContentSafetyError(text), true, text);
     }
-    for (const text of ['tier_limit_exceeded', 'server_busy', 'fetch failed']) {
+    for (const text of ['tier_limit_exceeded', 'server_busy', 'fetch failed', 'needs_reconciliation', 'request_state_unknown']) {
       assert.equal(isContentSafetyError(text), false, text);
     }
   });
