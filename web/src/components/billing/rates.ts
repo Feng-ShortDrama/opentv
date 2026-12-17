@@ -64,12 +64,12 @@ const featured = [
     name: 'GPT Image 2.6', slug: 'gpt-image-2-6-flare', icon: 'openai',
     unit: 'image',
     settings: [
-      { label: 'medium · generate', micros: 14536 },
-      { label: 'medium · edit', micros: 40136 },
-      { label: 'low · generate', micros: 8704 },
-      { label: 'low · edit', micros: 34304 },
-      { label: 'high · generate', micros: 46144 },
-      { label: 'high · edit', micros: 71744 },
+      { label: '1K · medium · generate', micros: 14536 },
+      { label: '1K · medium · edit', micros: 40136 },
+      { label: '1K · low · generate', micros: 8704 },
+      { label: '1K · low · edit', micros: 34304 },
+      { label: '1K · high · generate', micros: 46144 },
+      { label: '1K · high · edit', micros: 71744 },
     ],
   },
   {
@@ -89,12 +89,12 @@ const more = [
   ['Seedance 2.0', 'doubao-seedance-2-0-260128', 'seedance', 'clip', '720p · 5s · no video input', 756000],
   ['Wan 2.7', 'wan-2-7', 'happywan', 'clip', '720p · 5s', 500000],
   ['GPT Image 2.6 Sunburst', 'gpt-image-2-6-sunburst', 'openai', 'image', '1K · medium · generate', 14536],
-  ['GPT Image 2.0', 'gpt-image-2', 'openai', 'image', 'Medium · generate', 56000],
+  ['GPT Image 2.0', 'gpt-image-2', 'openai', 'image', '1K · medium · generate', 56000],
   ['Nano Banana 2', 'nano-banana-2', 'nano', 'image', '1K · generation or edit', 80000],
-  ['Nano Banana 2 Lite', 'nano-banana-2-lite', 'nano', 'image', 'Standard', 42000],
-  ['Seedream 5.0', 'seedream-5', 'seedance', 'image', 'Standard', 35000],
-  ['Seedream 5.0 Flash', 'seedream-5-0-flash', 'seedance', 'image', 'Standard', 18000],
-  ['Seedream 5.0 Pro', 'seedream-5-0-pro', 'seedance', 'image', '≤ 2.36 MP', 67500],
+  ['Nano Banana 2 Lite', 'nano-banana-2-lite', 'nano', 'image', '1K', 42000],
+  ['Seedream 5.0', 'seedream-5', 'seedance', 'image', '2K', 35000],
+  ['Seedream 5.0 Flash', 'seedream-5-0-flash', 'seedance', 'image', '2K', 18000],
+  ['Seedream 5.0 Pro', 'seedream-5-0-pro', 'seedance', 'image', '1K · ≤ 2.36 MP', 67500],
 ] as const;
 
 export const rates = [

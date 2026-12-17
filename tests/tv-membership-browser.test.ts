@@ -124,15 +124,22 @@ test('Membership compares effective unit prices separately from regular output a
   assert.match(await page.$eval('.tm-output th[scope=row]', el => el.textContent ?? ''), /Seedance 2\.6 1080p · 有参/);
   assert.match(await page.$eval('.tm-output .tv-info', el => el.getAttribute('data-icon-tooltip') ?? ''), /参考视频 4 秒 · 生成 5 秒/);
   assert.doesNotMatch(await page.$eval('.tv-membership', e => e.textContent ?? ''), /无视频输入|中等质量 · 生图/);
-  for (const table of ['.tm-prices', '.tm-output']) {
-    const label = await page.$$eval(table + ' th[scope=row]', cells =>
-      cells.find(c => c.textContent?.startsWith('GPT Image 2.6'))?.textContent);
-    assert.equal(label, 'GPT Image 2.6 1K');
-  }
+  const specs = (table: string) => page.$$eval(table + ' th[scope=row]', cells =>
+    cells.map(cell => cell.querySelector('small')?.textContent));
+  const common = ['720p · 有参', '1080p', '720p', '480p', '1K', '1K', '1K', '2K'];
+  assert.deepEqual(await specs('.tm-output'), ['1080p · 有参', ...common]);
+  assert.deepEqual((await specs('.tm-prices')).slice(3), common);
+  assert.deepEqual(normal.slice(-3), ['3,428 张', '8,571 张', '20,000 张']);
   assert.equal(normal[18], '8,255 张');
   assert.equal(normal[3], '868 秒');
   await page.click('.tm-prices header button');
   assert.match(await page.$eval('.tm-prices', el => el.textContent ?? ''), /HappyWan.*1080p.*\$0\.0825\/秒/);
+  assert.deepEqual((await specs('.tm-prices')).slice(-4), ['1K', '2K', '1K', '2K']);
+  const imageRows = await page.$$eval('.tm-prices tbody:last-child tr:has(td)', rows =>
+    rows.map(row => [row.querySelector('button')?.getAttribute('data-icon-tooltip'),
+      ...Array.from(row.querySelectorAll('td'), td => td.textContent)]));
+  assert.deepEqual(imageRows.slice(-4, -2).map(row => row[0]), ['画幅 1:1', '画幅 1:1']);
+  assert.deepEqual(imageRows.at(-2), imageRows.at(-1));
   assert.deepEqual(await output(), normal);
   await page.click('.tm-prices header button');
   assert.equal(normal[15], '3,571 张');

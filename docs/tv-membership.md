@@ -14,6 +14,8 @@ The separate unit price table multiplies the media charge per second or image by
 
 For a video-reference comparison, configure the model’s `referenceExample` with input `referenceSeconds` and output `durationSeconds`. Only quotes matching both durations are eligible. Prices are per output second. The review fixture uses 4 seconds of video input and 5 seconds of output at 16:9 and 24 fps. At 1080p this is 48,600 tokens/s × 9 s × $7.40 per million ÷ 5 output seconds. Use localized `details` for secondary parameters in the output tooltip. Wallet examples are independent.
 
+Use resolution as the comparison label (e.g. 2K or 1080p). Retain the video-reference qualifier for Seedance. Keep other billing conditions such as aspect ratio, audio or quality in the localized details tooltip for each specification, including expanded rows. Seedream 5.0 uses the 2K example by default and also supports 1K at the same unit price.
+
 ## Cloud dependencies
 
 - Workspace commerce catalog supplies current tier, purchasable actions, checkout prices and renewal prices. Pricing links open existing Cloud plan management. The billing service remains responsible for payment and fulfillment.

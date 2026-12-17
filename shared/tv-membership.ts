@@ -29,7 +29,7 @@ export const membershipConfig = z.object({
     name: id, specification: id, details: id.optional(), unit: z.enum(['second', 'image']),
     microsPerUnit: z.number().int().positive(), model: id.optional(),
     otherSpecs: z.array(z.object({
-      specification: id, microsPerUnit: z.number().int().positive(),
+      specification: id, details: id.optional(), microsPerUnit: z.number().int().positive(),
     })).max(16).optional(),
   })).max(32).optional(),
   campaign: period.and(z.object({

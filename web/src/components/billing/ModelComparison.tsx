@@ -52,7 +52,7 @@ export function ModelComparison({ plans, config, quotes, period, text: t }: {
       : [row];
     for (const spec of specs) {
       prices.push({
-        name: row.name, unit: row.unit, specification: spec.specification, details: spec === row ? row.details : undefined,
+        name: row.name, unit: row.unit, specification: spec.specification, details: spec.details,
         values: plans.map(p => effectiveUnitPrice(p.offer, spec.microsPerUnit / 1e6)),
       });
     }
