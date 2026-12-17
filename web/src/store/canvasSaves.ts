@@ -45,7 +45,11 @@ export function createCanvasSaves() {
     const save = pending.get(key);
     if (!save) return;
     clearTimeout(save.timer);
-    return save.inFlight ??= drain(key, save);
+    if (!save.inFlight) {
+      save.inFlight = drain(key, save);
+      notify();
+    }
+    return save.inFlight;
   }
 
   function enqueue(key: string, write: Save['write']) {
@@ -102,6 +106,11 @@ export function createCanvasSaves() {
       throw new Error('Failed to save canvas changes before unmount');
     },
     hasUnsavedChanges: (key?: string) => key === undefined ? pending.size > 0 : pending.has(key),
+    statusFor(key: string) {
+      const save = pending.get(key);
+      if (!save) return 'synced';
+      return save.failures && !save.inFlight ? 'error' : 'syncing';
+    },
     status: () => {
       for (const save of pending.values()) if (save.failures) return 'error';
       return pending.size ? 'syncing' : 'synced';

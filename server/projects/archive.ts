@@ -1,3 +1,4 @@
+import { compression, compressedStream } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import type { ZipFile } from 'yauzl';
 import { archiveEntries, extractFile, readDocument, withArchive } from './archive-reader.ts';
@@ -179,6 +180,7 @@ async function addDirectoryToZip(
   relPrefix: string,
   serialize: (value: unknown) => string,
   opts: {
+    signal?: AbortSignal;
     canvasFiles?: Set<string>;
     skipFiles?: Set<string>;
     includeAsset?: (rel: string) => boolean;
@@ -189,6 +191,7 @@ async function addDirectoryToZip(
   if (!existsSync(absDir)) return;
   const entries = await readdir(absDir, { withFileTypes: true });
   for (const entry of entries) {
+    opts.signal?.throwIfAborted();
     if (entry.name.startsWith('.') || entry.name === 'node_modules') {
       continue;
     }
@@ -206,7 +209,7 @@ async function addDirectoryToZip(
         }
         // Open each input only as JSZip consumes it, even with thousands of clips.
         zipFolder.file(rel, Readable.from((async function* () {
-          yield* createReadStream(full);
+          yield* createReadStream(full, { signal: opts.signal });
         })(), { objectMode: false }));
       } else if (opts.canvasFiles && (rel.endsWith('.canvas.json') || opts.canvasFiles.has(rel))) {
         const canvas = storedCanvas(await readProjectFile('canvas', full));
@@ -323,6 +326,7 @@ async function projectArchive(
   projectId: string,
   optsOrMode: ProjectExportOptions | ArchiveMode = {},
   canAccessProject?: (id: string) => boolean,
+  signal?: AbortSignal,
 ) {
   const opts: ProjectExportOptions = typeof optsOrMode === 'string'
     ? { includeSessions: optsOrMode === 'backup-with-sessions' }
@@ -392,6 +396,7 @@ async function projectArchive(
   }
 
   for (const rel of canvasRelFiles) {
+    signal?.throwIfAborted();
     const abs = path.join(project.rootDir, rel);
     if (!existsSync(abs)) continue;
     const normalized = storedCanvas(await readProjectFile('canvas', abs));
@@ -490,7 +495,7 @@ async function projectArchive(
   // The directory walk skips child symlinks but still needs a trusted root.
   await store.resolveAssetAbsolutePath(projectId, 'assets');
   await addDirectoryToZip(rootFolder, project.rootDir, 'assets', serialize, {
-    includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
+    signal, includeAsset: mode === 'lightweight' ? (rel) => referencedPaths.has(rel) : undefined,
   });
 
   for (const { absPath, targetRelPath } of inlinedAssets.values()) {
@@ -498,7 +503,7 @@ async function projectArchive(
     rootFolder.file(
       targetRelPath,
       Readable.from((async function* () {
-        yield* createReadStream(absPath);
+        yield* createReadStream(absPath, { signal });
       })(), { objectMode: false }),
     );
   }
@@ -509,21 +514,21 @@ async function projectArchive(
     rootFolder.file(rel, serialize(canvas));
   }
   await addDirectoryToZip(rootFolder, project.rootDir, 'canvases', serialize, {
-    canvasFiles: listedCanvasFiles,
+    signal, canvasFiles: listedCanvasFiles,
     skipFiles: processedCanvasFiles,
     missing: missingAssets,
   });
   if (missingAssets.length) throw new MissingArchiveAssetsError(missingAssets);
   // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
   if (includeSessions) {
-    await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize);
+    await addDirectoryToZip(rootFolder, project.rootDir, PORTABLE_SESSIONS, serialize, { signal });
     // Overlay current sessions by filename in the existing portable layout.
     // Never include other agent state or copy session JSON without redaction.
     const runtimeDir = path.join(project.rootDir, RUNTIME_SESSIONS);
     if (existsSync(runtimeDir)) {
       for (const entry of await readdir(runtimeDir, { withFileTypes: true })) {
         if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
-        const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name)));
+        const session = sessionDocument(await readFile(path.join(runtimeDir, entry.name), { signal }));
         if (session && `${session.id}.json` === entry.name && Array.isArray(session.messages)) {
           rootFolder.file(`${PORTABLE_SESSIONS}/${entry.name}`, serialize(session));
         }
@@ -535,8 +540,6 @@ async function projectArchive(
 
   return { zip, filename: `${slug}.opendesign-tv.zip` };
 }
-
-const compression = { compression: 'DEFLATE', compressionOptions: { level: 6 } } as const;
 
 export async function exportProjectZip(
   store: ProjectStore,
@@ -554,17 +557,11 @@ export async function streamProjectZip(
   progress: (percent: number) => void,
   optsOrMode?: ProjectExportOptions | ArchiveMode,
   canAccessProject?: (id: string) => boolean,
+  signal?: AbortSignal,
 ) {
-  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject);
-  let last = 0;
-  const stream = zip.generateNodeStream({ ...compression, streamFiles: true }, ({ percent }) => {
-    const step = Math.min(95, Math.floor(percent / 5) * 5);
-    if (step > last) {
-      last = step;
-      progress(step);
-    }
-  });
-  return { filename, stream };
+  const { zip, filename } = await projectArchive(store, projectId, optsOrMode, canAccessProject, signal);
+  signal?.throwIfAborted();
+  return { filename, stream: compressedStream(zip, progress) };
 }
 
 async function parseArchiveZip(zip: ZipFile) {

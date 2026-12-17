@@ -85,7 +85,6 @@ import type {
   CanvasNode,
   CanvasNodeData,
   ConsistencyLock,
-  EditorTimelineState,
   LocalAgentInfo,
   MentionItem,
   MaterialPreset,
@@ -966,21 +965,8 @@ export interface AppState extends ConfirmationState {
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
   updateCanvasConsistencyLock: (patch: Partial<ConsistencyLock>) => Promise<void>;
-  stitchCanvas: (opts?: {
-    nodeId?: string;
-    clipPaths?: string[];
-    audioPaths?: string[];
-    aspectRatio?: AspectRatio;
-    outputName?: string;
-    subtitles?: Array<{ startSec: number; endSec: number; text: string }>;
-    generateSrt?: boolean;
-    burnSubtitles?: boolean;
-    timeline?: EditorTimelineState;
-    keepClipAudio?: boolean;
-    resolution?: '720p' | '1080p';
-    fps?: number;
-    silentToast?: boolean;
-  }) => Promise<AssetItem | undefined>;
+  stitchCanvas: (opts?: NonNullable<Parameters<typeof api.stitchCanvas>[2]> & { silentToast?: boolean },
+    onSubmitted?: (job: WorkflowJob) => void) => Promise<AssetItem | undefined>;
 
   refreshTemplates: () => Promise<RefreshTemplatesResult>;
   saveTemplate: (input: {
@@ -3472,13 +3458,13 @@ function createAppStore(
     if (await confirmOtherBranches(get(), canvas, downstream) && stillOnCanvas(canvas)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
   },
 
-  stitchCanvas: async (opts) => {
+  stitchCanvas: async (opts, onSubmitted) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     const { silentToast, ...stitchOpts } = opts ?? {};
     try {
-      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined);
+      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }

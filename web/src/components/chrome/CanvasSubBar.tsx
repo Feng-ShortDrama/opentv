@@ -1,3 +1,4 @@
+import { ExportJobActions, exportStage } from '../common/ExportJobActions';
 import { mediaLimitMessage } from '@shared/media-limit';
 import type { WorkflowJob } from '@shared/types';
 import { formatQueuedReason, queueCopy, videoOrders } from '../../i18n/video-orders';
@@ -66,6 +67,10 @@ const SUBBAR_BP = {
   ULTRA_NARROW: 460,
 } as const;
 
+const jobBadge: Partial<Record<WorkflowJob['status'], string>> = {
+  running: 'otv-badge-cyan', completed: 'otv-badge-success', error: 'otv-badge-danger',
+};
+
 export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const t = useI18n();
   const location = useLocation();
@@ -83,7 +88,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
-  const saveFailed = locale === 'zh-CN' ? '保存失败' : 'Save failed';
+  const saveFailed = t.editorSave.failed;
   const allJobs = useAppStore((s) => s.jobs);
   const agentTasks = useAppStore((s) => s.agentTasks);
   const openAgentTask = useAppStore((s) => s.openAgentTask);
@@ -236,6 +241,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
       case 'queued':
         return qCopy.queued;
       case 'running': {
+        if (j.kind === 'stitch' || j.kind === 'export') return exportStage(j, t.exportTask);
         const pct = typeof j.progress === 'number' && Number.isFinite(j.progress) && j.progress > 0
           ? Math.round(j.progress)
           : 0;
@@ -251,21 +257,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
         return qCopy.failed;
     }
   };
-  const jobStatusBadgeClass = (status: WorkflowJob['status']): string => {
-    switch (status) {
-      case 'running':
-        return 'otv-badge otv-badge-cyan';
-      case 'completed':
-        return 'otv-badge otv-badge-success';
-      case 'error':
-        return 'otv-badge otv-badge-danger';
-      case 'queued':
-      case 'cancelled':
-      default:
-        return 'otv-badge';
-    }
-  };
   const formatJobMessage = (j: WorkflowJob): string | undefined => {
+    if ((j.kind === 'stitch' || j.kind === 'export') && j.status !== 'error') return;
     if (j.status === 'queued') return formatQueuedReason(j, isZh);
     if (j.videoDispatch?.status === 'stopped') {
       return videoCopy.stoppedDuringSubmit(j.videoDispatch.workspaceId || videoCopy.original);
@@ -656,10 +649,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 {agentTasks.slice(0, 5).map((task) => (
                   <div
                     key={`${task.projectId}:${task.id}`}
+                    className="otv-queue-row"
                     style={{
                       padding: 'var(--od-space-8) var(--od-space-10)',
                       borderRadius: 'var(--otv-radius-sm)',
-                      background: 'var(--otv-surface-2)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -758,10 +751,10 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               return (
                 <div
                   key={wf.id}
+                  className="otv-queue-row"
                   style={{
                     padding: 'var(--od-space-8) var(--od-space-10)',
                     borderRadius: 'var(--otv-radius-sm)',
-                    background: 'var(--otv-surface-2)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -819,50 +812,51 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 return (
                   <div
                     key={j.id}
+                    className="otv-queue-row"
                     style={{
                       padding: 'var(--od-space-8) var(--od-space-10)',
                       borderRadius: 'var(--otv-radius-sm)',
-                      background: 'var(--otv-surface-2)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 'var(--od-space-4)',
                     }}
                   >
-                    <div className="otv-form-row" style={{ gap: 'var(--od-space-6)', minWidth: 0 }}>
-                      <span
-                        title={jobTitle}
-                        style={{
-                          fontWeight: 600,
-                          fontSize: 'var(--od-text-sm)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          minWidth: 0,
-                        }}
-                      >
-                        {jobTitle}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-4)', flexShrink: 0 }}>
-                        <span className={jobStatusBadgeClass(j.status)}>{formatJobStatus(j)}</span>
-                        {j.cancellable !== false && (j.status === 'running' || isQueuedRow) && (
-                          <IconButton
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => {
-                              trackUiClick('canvas_run', 'cancel_job', {
-                                option_value: j.kind,
-                                ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                              });
-                              void cancelJob(j.id);
-                            }}
-                            title={isQueuedRow ? qCopy.cancelQueue : t.workspace.cancelJob}
-                            aria-label={isQueuedRow ? qCopy.cancelQueue : t.workspace.cancelJob}
-                            icon={<RiStopFill size={14} aria-hidden="true" />}
-                            data-testid={`cancel-job-${j.id}`}
-                          />
-                        )}
+                    <div className="otv-queue-heading">
+                      <div className="otv-queue-identity">
+                        <span
+                          title={jobTitle}
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 'var(--od-text-sm)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            minWidth: 0,
+                          }}
+                        >
+                          {jobTitle}
+                        </span>
+                        <span className={('otv-badge ' + (jobBadge[j.status] ?? '')).trim()}>{formatJobStatus(j)}</span>
                       </div>
+                      {j.cancellable !== false && (j.status === 'running' || isQueuedRow) && (
+                        <IconButton
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            trackUiClick('canvas_run', 'cancel_job', {
+                              option_value: j.kind,
+                              ...(activeProjectId ? { work_id: activeProjectId } : {}),
+                            });
+                            void cancelJob(j.id);
+                          }}
+                          title={isQueuedRow ? qCopy.cancelQueue : t.workspace.cancelJob}
+                          aria-label={isQueuedRow ? qCopy.cancelQueue : t.workspace.cancelJob}
+                          icon={<RiStopFill size={14} aria-hidden="true" />}
+                          data-testid={`cancel-job-${j.id}`}
+                        />
+                      )}
+                      {(j.kind === 'stitch' || j.kind === 'export') && <ExportJobActions job={j} />}
                     </div>
                     {!isQueuedRow && j.videoDispatch?.status === 'submitting' && (
                       <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>

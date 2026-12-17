@@ -126,7 +126,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     }
   });
 
-  async function editorFixture(t: TestContext) {
+  async function editorFixture(t: TestContext, beforeSave?: () => Promise<boolean>) {
     const executablePath = resolveChromeBinary();
     if (!executablePath || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
       t.skip('Requires built web/dist and local Chrome binary');
@@ -159,6 +159,12 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     await page.setRequestInterception(true);
     page.on('request', async request => {
       if (request.url().includes('/media/probe?')) await probe.promise;
+      if (beforeSave && request.method() === 'PUT' && request.url().endsWith('/canvases/' + canvas.id)) {
+        if (!await beforeSave()) {
+          await request.respond({ status: 503, contentType: 'application/json', body: '{"error":"Test write failure"}' });
+          return;
+        }
+      }
       await request.continue();
     });
     await page.setViewport({ width: 1280, height: 800 });
@@ -204,10 +210,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     return { tmp, handle, project, canvas, page, open, probe };
   }
 
-  it('previews, saves and restores individual and batch subtitle styles', async t => {
-    const fixture = await editorFixture(t);
-    if (!fixture) return;
-    const { handle, project, canvas, page, open, probe } = fixture;
+  async function seedCaptions({ handle, project, canvas }: NonNullable<Awaited<ReturnType<typeof editorFixture>>>) {
     const assetPath = 'assets/background.mp4';
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=320x180:d=3',
       '-c:v', 'libx264', path.join(project.rootDir, assetPath)]);
@@ -223,6 +226,86 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
         },
       } }], edges: [],
     });
+  }
+
+  it('reports pending and failed writes and closes only after the last editor edit is acknowledged', async t => {
+    let gate = Promise.withResolvers<void>();
+    let started = Promise.withResolvers<void>();
+    let fail = false;
+    let failedWrites = 0;
+    const fixture = await editorFixture(t, async () => {
+      started.resolve();
+      await gate.promise;
+      if (fail) failedWrites++;
+      return !fail;
+    });
+    if (!fixture) return;
+    gate.resolve();
+    const { handle, project, canvas, page, open, probe } = fixture;
+    probe.resolve();
+    await seedCaptions(fixture);
+    const editor = '[data-testid="video-editor-workbench"]';
+    const saved = '.otv-ve-save-pill[data-saving="false"]';
+    const saving = '.otv-ve-save-pill[data-saving="true"]';
+    const retry = '[data-testid="editor-save-retry"]';
+    const dialog = '[data-testid="editor-save-recovery"]';
+    const close = '[data-testid="close-video-editor-btn"]';
+    const selectCaption = async () => {
+      await page.locator('::-p-aria(字幕[role="tab"]), ::-p-aria(Subtitles[role="tab"])').click();
+      await page.locator('.otv-ve-sub-cue-card').click();
+      await page.waitForSelector(saved);
+    };
+    await open();
+    await selectCaption();
+    const edit = (text: string) => page.locator('#ve-sub-text').fill(text);
+    started = Promise.withResolvers<void>();
+    gate = Promise.withResolvers<void>();
+    await edit('Pending revision');
+    await Promise.race([started.promise, delay(8000).then(() => { throw new Error('Editor PUT did not start'); })]);
+    await page.waitForSelector(saving);
+    await edit('Last revision before close');
+    await page.locator(close).click();
+    assert.ok(await page.$(editor));
+    const before = await handle.store.getCanvas(project.id, canvas.id);
+    assert.notEqual(before.nodes[0].data.editorTimeline!.subtitles[0].text, 'Last revision before close');
+    gate.resolve();
+    await page.waitForSelector(editor, { hidden: true });
+    const after = await handle.store.getCanvas(project.id, canvas.id);
+    assert.equal(after.nodes[0].data.editorTimeline!.subtitles[0].text, 'Last revision before close');
+
+    await open();
+    await selectCaption();
+    fail = true;
+    await edit('Recover this caption');
+    // Let the automatic backoff finish before exercising the manual retry.
+    const deadline = AbortSignal.timeout(16000);
+    while (failedWrites < 4) await delay(50, undefined, { signal: deadline });
+    await page.waitForSelector(retry);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(dialog);
+    await page.locator('[data-testid="editor-save-recovery-cancel"]').click();
+    await page.waitForSelector(dialog, { hidden: true });
+    assert.equal(await page.$eval('#ve-sub-text', el => (el as HTMLTextAreaElement).value), 'Recover this caption');
+    fail = false;
+    await page.locator(retry).click();
+    await page.waitForSelector(saved);
+    fail = true;
+    await edit('Final recovered caption');
+    await page.waitForSelector(retry);
+    await page.locator(close).click();
+    await page.waitForSelector(dialog);
+    fail = false;
+    await page.locator('[data-testid="editor-save-recovery-confirm"]').click();
+    await page.waitForSelector(editor, { hidden: true });
+    const recovered = await handle.store.getCanvas(project.id, canvas.id);
+    assert.equal(recovered.nodes[0].data.editorTimeline!.subtitles[0].text, 'Final recovered caption');
+  });
+
+  it('previews, saves and restores individual and batch subtitle styles', async t => {
+    const fixture = await editorFixture(t);
+    if (!fixture) return;
+    const { handle, project, canvas, page, open, probe } = fixture;
+    await seedCaptions(fixture);
     const click = (selector: string) => page.locator(selector).click();
     const tab = '::-p-aria(字幕[role="tab"]), ::-p-aria(Subtitles[role="tab"])';
     const firstCue = '.otv-ve-sub-cue-card';

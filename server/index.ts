@@ -993,12 +993,12 @@ export async function createServer(
     }
     const canAccessProject = (id: string) => allowed(c, id);
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
+    return jobs.run(c, { kind: 'export', projectId, exportOptions: exportOpts, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject);
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject, signal);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
           const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts, canAccessProject);
@@ -1759,6 +1759,7 @@ export async function createServer(
       audioPaths?: string[];
       aspectRatio?: AspectRatio;
       outputName?: string;
+      downloadName?: string;
       subtitlesSrt?: string;
       subtitles?: SubtitleCue[];
       generateSrt?: boolean;
@@ -1770,7 +1771,7 @@ export async function createServer(
     };
 
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+    return jobs.run(c, { kind: 'stitch', projectId, canvasId, exportOptions: body, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
       const stitchStartedMs = Date.now();
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
@@ -2278,7 +2279,7 @@ export async function createServer(
         ctx: stitchCtx,
       });
 
-      return { job: completedJob, asset, canvas };
+      return { job: completedJob, asset, canvas, downloadName: body.downloadName };
       } catch (error) {
         if (!stitchTracked) {
           tracker.trackExportFinished({
