@@ -9,6 +9,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { closePackagedApp, quitDiagnostics } from './close.mjs';
 import { COMPILE_TIMEOUT, run, windowBinary, windowSource, windowTool } from './window.mjs';
 
+// The macOS diagnostics read the process table with POSIX ps.
+const noPs = { skip: process.platform === 'win32' && 'POSIX ps unavailable' };
+
 function fakeApp() {
   const app = new EventEmitter();
   Object.assign(app, { pid: 4242, exitCode: null, signalCode: null, signals: [] });
@@ -105,12 +108,12 @@ test('a compile or Close failure kills the app before surfacing the error', asyn
     await assert.rejects(closePackagedApp(app, undefined, 1000, '/Apps/OpenTV',
       { platform: 'darwin', root, exec, log: m => messages.push(m) }), new RegExp(failing + ' failed'));
     assert.deepEqual(app.signals, ['SIGKILL']);
-    if (failing === 'helper') assert.match(messages.at(-1), /quit request failed after \d+ ms: helper failed\n.*\nPID PPID/);
+    if (failing === 'helper') assert.match(messages.at(-1), /quit request failed after \d+ ms: helper failed\n/);
     assert.equal(app.listenerCount('exit'), 0);
   }
 });
 
-test('an app that ignores Close is killed after the deadline with its state and logs reported', async t => {
+test('an app that ignores Close is killed after the deadline with its state and logs reported', noPs, async t => {
   const root = scratch(t);
   const logs = join(root, 'Logs');
   mkdirSync(join(logs, 'OpenTV Test'), { recursive: true });
@@ -126,7 +129,7 @@ test('an app that ignores Close is killed after the deadline with its state and 
   assert.ok(!messages.some(m => m.includes('exited')));
 });
 
-test('quit diagnostics list the app and its child processes', () => {
+test('quit diagnostics list the app and its child processes', noPs, () => {
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
   try {
     const report = quitDiagnostics(process.pid);
