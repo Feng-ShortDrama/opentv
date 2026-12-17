@@ -11,7 +11,8 @@ import puppeteer from 'puppeteer-core';
 import type { InteractiveStoryDocument, PlaySessionState, PlayerSpoilerSafeTree, ValidationReport } from '../shared/interactive-types.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { exportInteractiveStory } from '../server/interactive/exporter.ts';
-import { registerInteractiveRoutes } from '../server/interactive/routes.ts';
+import { lazyInteractive, mountLazyInteractive } from '../server/interactive/lazy.ts';
+import { registerInteractiveRoutes, type RegisterInteractiveRoutesOptions } from '../server/interactive/routes.ts';
 import { createInteractiveMcpTools } from '../server/mcp/interactive-tools.ts';
 import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -425,4 +426,61 @@ test('P0/P1 hardening: canAccessProject scopes GET /interactive/stories, hosted 
     !/<(?:script|iframe|foreignObject)/i.test(svgContent) && !/onclick=/i.test(svgContent),
     `SVG asset must strip nested scripts, iframes, foreignObject and event handlers: ${svgContent}`,
   );
+});
+
+
+test('lazyInteractive shares the in-flight router and retries after a failed init', async context => {
+  const { store } = await setup(context);
+  let failures = 1;
+  const options = {
+    get store() {
+      if (failures-- > 0) throw new Error('interactive init failed');
+      return store;
+    },
+  } as RegisterInteractiveRoutesOptions;
+  const load = lazyInteractive(options);
+  const first = load();
+  const second = load();
+  assert.strictEqual(first, second);
+  await assert.rejects(first, /interactive init failed/);
+  const retry = load();
+  assert.notStrictEqual(retry, first);
+  const { app } = await retry;
+  assert.equal((await app.request('/api/interactive/templates')).status, 200);
+  assert.strictEqual(load(), retry);
+});
+
+test('mountLazyInteractive serves both API prefixes and enforces project access', async context => {
+  const { store, projectId } = await setup(context);
+  const { project: secretProject } = await store.createProject({ name: '私密项目' });
+  const app = new Hono();
+  mountLazyInteractive(app, lazyInteractive({
+    store,
+    canAccessProject: (_c, id) => id === projectId,
+  }));
+  const request = (route: string, data?: unknown, method = data === undefined ? 'GET' : 'POST') =>
+    app.request(route, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+
+  for (const prefix of ['/api', '/api/opentv']) {
+    const templates = await request(`${prefix}/interactive/templates`);
+    assert.equal(templates.status, 200);
+    assert.equal((await templates.json()).templates.find((item: { featured: boolean }) => item.featured).id, sample.templateId);
+  }
+  const created = await request(`/api/opentv/projects/${projectId}/interactive`, sample);
+  assert.equal(created.status, 201);
+  const { story } = await created.json();
+  const listed = await request(`/api/projects/${projectId}/interactive`);
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).stories.map((item: { id: string }) => item.id), [story.id]);
+  const fetched = await request(`/api/opentv/projects/${projectId}/interactive/${story.id}`);
+  assert.equal(fetched.status, 200);
+  assert.equal((await fetched.json()).story.id, story.id);
+
+  assert.equal((await request(`/api/projects/${secretProject.id}/interactive`)).status, 404);
+  assert.equal((await request(`/api/opentv/projects/${secretProject.id}/interactive`)).status, 404);
+  assert.equal((await request(`/api/projects/${secretProject.id}/interactive/${story.id}`)).status, 404);
+  assert.equal((await request(`/api/opentv/projects/${secretProject.id}/interactive/${story.id}`)).status, 404);
+  const all = await request('/api/interactive/stories');
+  assert.equal(all.status, 200);
+  assert.deepEqual((await all.json()).stories.map((item: { projectId: string }) => item.projectId), [projectId]);
 });

@@ -47,12 +47,14 @@ function rewriteHostedUrls<T>(value: T, context: Context): T {
   return walk(value) as T;
 }
 
-export function registerInteractiveRoutes(app: Hono, opts: {
+export type RegisterInteractiveRoutesOptions = {
   store: ProjectStore;
   providers?: InteractiveMediaProviders;
   service?: InteractiveStoryService;
   canAccessProject?: (c: Context, projectId: string) => boolean;
-}): InteractiveStoryService {
+};
+
+export function registerInteractiveRoutes(app: Hono, opts: RegisterInteractiveRoutesOptions): InteractiveStoryService {
   const service = opts.service ?? new InteractiveStoryService(opts.store, opts.providers);
   const api = new Hono();
   const collection = '/projects/:projectId/interactive';

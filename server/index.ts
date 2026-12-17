@@ -172,7 +172,7 @@ import {
   parseUiPreferenceSource,
 } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
-import { registerInteractiveRoutes } from './interactive/routes.ts';
+import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
 import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
@@ -3696,9 +3696,9 @@ export async function createServer(
   });
 
   mountLazyRemake(app, remake);
-  registerInteractiveRoutes(app, {
+  mountLazyInteractive(app, lazyInteractive({
     store, providers, canAccessProject: options.canAccessProject ? canReadProject : undefined,
-  });
+  }));
   registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================
