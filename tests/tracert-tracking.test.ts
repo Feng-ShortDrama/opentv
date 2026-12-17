@@ -446,7 +446,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     const dir = await makeTempDir('opentv-health-off-');
     const configFilePath = path.join(dir, 'config.json');
     const marker = path.join(dir, 'desktop-session.json');
-    const tracker = new OpenTvTracker({ configFilePath, env: {}, forceAllowInTests: true, endpoint: 'http://127.0.0.1:1' });
+    const tracker = new OpenTvTracker({ configFilePath, env: {}, environment: 'test', forceAllowInTests: true, endpoint: 'http://127.0.0.1:1' });
     const start = (client = tracker) => createSessionHealth(client, dir, '0.1.0', 'stable');
     const launch = start();
     assert.ok(existsSync(marker));
