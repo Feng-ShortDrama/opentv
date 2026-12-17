@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { clearOpenDesignCaches, getAccountStatus, getRechargeCredentials } from '../server/providers/opendesign.ts';
+import { clearOpenDesignCaches, fetchOpenDesignJson, getAccountStatus, getRechargeCredentials } from '../server/providers/opendesign.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
 test('recharge binds the active control key to the exact signed-in workspace scope', async (t) => {
@@ -38,4 +38,20 @@ test('recharge binds the active control key to the exact signed-in workspace sco
     await save({ ...profile, ...change });
     await assert.rejects(getRechargeCredentials(next.accountScope), { status: 401 });
   }
+});
+
+test('fetchOpenDesignJson keeps data undefined on non-2xx responses and exposes errorData separately', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ id: 'err_req_1', email: 'wrong@example.com', error: 'offer_changed', actualBonusCents: 0 }, { status: 409 }),
+  );
+  const res = await fetchOpenDesignJson('https://amr-api.open-design.ai/api/v1/me', 'mock-token');
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 409);
+  assert.equal(res.data, undefined);
+  assert.deepEqual((res as { errorData?: unknown }).errorData, {
+    id: 'err_req_1',
+    email: 'wrong@example.com',
+    error: 'offer_changed',
+    actualBonusCents: 0,
+  });
 });

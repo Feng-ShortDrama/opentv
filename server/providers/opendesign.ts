@@ -677,14 +677,14 @@ export async function fetchOpenDesignJson(
   url: string,
   token: string,
   options: AccountRequestOptions = {},
-): Promise<{ ok: boolean; status: number; data?: unknown; networkError?: boolean }> {
+): Promise<{ ok: boolean; status: number; data?: unknown; errorData?: unknown; networkError?: boolean }> {
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
-    const data = await res.json().catch(() => undefined);
+    const parsed = await res.json().catch(() => undefined);
     if (!res.ok) {
-      return { ok: false, status: res.status, ...(data !== undefined ? { data } : {}) };
+      return { ok: false, status: res.status, ...(parsed !== undefined ? { errorData: parsed } : {}) };
     }
-    return { ok: true, status: res.status, data };
+    return { ok: true, status: res.status, data: parsed };
   } catch {
     return { ok: false, status: 0, networkError: true };
   }
@@ -1030,7 +1030,7 @@ async function runVelaWhoami(
     if (!profile?.controlKey || profile.pendingLogin) return { ok: false };
     // Same endpoint as Vela whoami. Never materialize a plaintext file for refresh.
     const me = await fetchOpenDesignJson(resolveAmrProfile().apiUrl + '/api/v1/me', profile.controlKey);
-    const user = me.data as VelaProfile['user'];
+    const user = me.ok ? (me.data as VelaProfile['user']) : undefined;
     const email = nonEmptyString(user?.email);
     const userId = nonEmptyString(user?.id);
     return { ok: me.ok && Boolean(email || userId), email, userId, failed: me.status === 401 || me.status === 403 };

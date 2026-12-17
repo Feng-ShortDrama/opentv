@@ -24,8 +24,13 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
     request = undefined;
   }
 
-  async function poll() {
-    if (disposed || document.visibilityState !== 'visible' || request) return;
+  async function poll(force = false) {
+    if (disposed || document.visibilityState !== 'visible') return;
+    if (request) {
+      if (!force) return;
+      request.abort();
+      request = undefined;
+    }
     window.clearTimeout(timer);
     const controller = new AbortController();
     request = controller;
@@ -103,7 +108,9 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
         timer = window.setTimeout(refresh, POLL_INTERVAL);
       }
     },
-    refresh: poll,
+    refresh(options?: { force?: boolean }) {
+      return poll(Boolean(options?.force));
+    },
     dispose() {
       disposed = true;
       window.removeEventListener('focus', onReturn);

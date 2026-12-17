@@ -716,3 +716,185 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   assert.match(await pollPage.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? ''), /Payment is being confirmed/);
   assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
 });
+
+test('Pricing preserves idempotency across failed amount switches, clears cancelled async login stashes, and recovers from order_conflict / 502', async t => {
+  const executablePath = resolveChrome();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
+  resetPricingCmsCache();
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-edge-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
+  });
+  const handle = await createServer({
+    port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+
+  // Part A: Amount-switch failure idempotency & order_conflict / 502 recovery.
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.setRequestInterception(true);
+  const posts: Array<Record<string, unknown>> = [];
+  let mode: 'ok_20' | 'fail_503' | 'order_conflict' | 'fail_502' | 'ok_next' = 'ok_20';
+  const OP_20 = '11111111-2222-4333-8444-555555555520';
+  const OP_NEXT = '11111111-2222-4333-8444-555555555521';
+  page.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown, status = 200) =>
+      req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-edge' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      posts.push(JSON.parse(req.postData()!));
+      if (mode === 'ok_20') {
+        return void respond({ mode: 'direct', operationId: OP_20, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_20' });
+      }
+      if (mode === 'fail_503') return void respond({ error: 'wallet_unavailable' }, 503);
+      if (mode === 'order_conflict') return void respond({ error: 'order_conflict' }, 409);
+      if (mode === 'fail_502') return void respond({ error: 'invalid_checkout_url' }, 502);
+      return void respond({ mode: 'direct', operationId: OP_NEXT, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_next' });
+    }
+    void req.continue();
+  });
+  await page.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.tv-wallet strong');
+  await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+
+  // 1. Start $20 -> gets OP_20 and cid20.
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_20');
+  const cid20 = posts[0].clientOperationId;
+
+  // 2. Switch to $100 -> 503 failure -> retry $100 must reuse the exact same cid100 and still pass previousOperationId=OP_20.
+  mode = 'fail_503';
+  await page.click('.tv-packs article:nth-child(3) .tv-pay');
+  await page.waitForSelector('.tv-packs article:nth-child(3) .tv-checkout-error');
+  const cid100First = posts[1].clientOperationId;
+  assert.equal(posts[1].previousOperationId, OP_20);
+  await page.click('.tv-packs article:nth-child(3) .tv-pay');
+  await page.waitForFunction(() => document.querySelectorAll('.tv-packs article:nth-child(3) .tv-checkout-error').length === 1);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(posts.length, 3);
+  assert.equal(posts[2].clientOperationId, cid100First);
+  assert.equal(posts[2].previousOperationId, OP_20);
+
+  // 3. Switch back to $20 after failed $100 attempt -> must NOT reuse cancelled cid20, and still pass previousOperationId=OP_20.
+  mode = 'ok_next';
+  await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_next');
+  assert.equal(posts.length, 4);
+  assert.notEqual(posts[3].clientOperationId, cid20);
+  assert.equal(posts[3].previousOperationId, OP_20);
+
+  // 4. 409 order_conflict must NOT lock page with workspaceChanged warning and must allow fresh retry.
+  mode = 'order_conflict';
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForSelector('.tv-packs article:nth-child(1) .tv-checkout-error');
+  assert.equal(await page.$('.tv-warning'), null);
+  assert.ok(await page.$('.tv-packs article:nth-child(1) .tv-pay:not(:disabled)'));
+  const cidConflict = posts[4].clientOperationId;
+
+  // 5. 502 must clear stale activeOrder so the subsequent click uses a fresh clientOperationId.
+  mode = 'fail_502';
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForSelector('.tv-packs article:nth-child(1) .tv-checkout-error');
+  const cid502 = posts[5].clientOperationId;
+  assert.notEqual(cid502, cidConflict);
+  mode = 'ok_next';
+  await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_next');
+  assert.notEqual(posts[6].clientOperationId, cid502);
+
+  // Part B: Cancelled async login must clear pendingRecharge so a later unrelated login never hijacks into checkout.
+  const asyncPage = await browser.newPage();
+  asyncPage.setDefaultTimeout(8000);
+  await asyncPage.setRequestInterception(true);
+  let accountState: 'signed_out' | 'pending' | 'signed_in' = 'signed_out';
+  let asyncRechargeCount = 0;
+  asyncPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      if (accountState === 'signed_in') {
+        return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-later' } });
+      }
+      if (accountState === 'pending') {
+        return void respond({ account: { signedIn: false, connectorInstalled: true, loginPending: true, loginId: 'login-1' } });
+      }
+      return void respond({ account: { signedIn: false, connectorInstalled: true } });
+    }
+    if (target.pathname === '/api/account/login') {
+      accountState = 'pending';
+      return void respond({ account: { signedIn: false, connectorInstalled: true, loginPending: true, loginId: 'login-1' } });
+    }
+    if (target.pathname === '/api/account/login/cancel') {
+      accountState = 'signed_out';
+      return void respond({ ok: true });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      asyncRechargeCount += 1;
+      return void respond({ mode: 'direct', operationId: OP_NEXT, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_hijack' });
+    }
+    void req.continue();
+  });
+  await asyncPage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await asyncPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await asyncPage.waitForSelector('.tv-packs article:nth-child(2) .tv-pay:not(:disabled)');
+  await asyncPage.click('.tv-packs article:nth-child(2) .tv-pay');
+  await asyncPage.waitForSelector('[data-testid="login-notice"][data-state="pending"]');
+  // Cancel the async login via the notice cancel button.
+  await asyncPage.click('[data-testid="login-notice"] button');
+  await asyncPage.waitForSelector('[data-testid="login-notice"][data-state="cancelled"]');
+  // Later the user signs in separately (focus refresh picks up signed_in).
+  accountState = 'signed_in';
+  await asyncPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await asyncPage.waitForSelector('.tv-wallet strong');
+  await asyncPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(asyncRechargeCount, 0);
+  assert.equal(await asyncPage.evaluate(() => document.documentElement.dataset.opened), undefined);
+  assert.equal(await asyncPage.$('[data-testid="pricing-resume-banner"]'), null);
+});

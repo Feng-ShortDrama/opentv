@@ -129,6 +129,7 @@ interface ActiveDirectOrder {
   amount: number;
   clientOperationId: string;
   operationId?: string;
+  pendingCancelOperationId?: string;
   baselineBalanceCents: number;
 }
 
@@ -145,6 +146,7 @@ function loginInProgress(state: ReturnType<typeof useAppStore.getState>) {
 
 function useWallet() {
   const loggingIn = useAppStore(loginInProgress);
+  const loginIncomplete = useAppStore(s => s.loginIncomplete);
   const account = useAppStore(s => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
   const toast = useAppStore(s => s.pushToast);
@@ -165,6 +167,7 @@ function useWallet() {
   const tRef = useRef(t);
   tRef.current = t;
   const wasSignedIn = useRef(signedIn);
+  const wasLoggingIn = useRef(loggingIn);
   const cached = !workspaceConfirmationRequired && scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId
     ? result.wallet
     : undefined;
@@ -180,6 +183,13 @@ function useWallet() {
     }
     wasSignedIn.current = signedIn;
   }, [signedIn]);
+
+  useEffect(() => {
+    if (loginIncomplete || (wasLoggingIn.current && !loggingIn && !signedIn)) {
+      setPendingRecharge(undefined);
+    }
+    wasLoggingIn.current = loggingIn;
+  }, [loginIncomplete, loggingIn, signedIn]);
 
   useEffect(() => {
     if (!pendingRecharge) return;
@@ -324,7 +334,7 @@ function useWallet() {
         hookId: 'pricing_modal_signin', entryId, inlineError: true,
       });
       if (!started) return 'loginFailed';
-      polling.current?.refresh();
+      polling.current?.refresh({ force: true });
     } catch {
       return 'loginFailed';
     } finally {
@@ -370,9 +380,9 @@ function useWallet() {
         : null;
     const sameAmountOrder = existingOrder && existingOrder.amount === amount ? existingOrder : null;
     const previousOperationId =
-      existingOrder && existingOrder.amount !== amount && existingOrder.operationId
-        ? existingOrder.operationId
-        : undefined;
+      sameAmountOrder
+        ? sameAmountOrder.pendingCancelOperationId
+        : (existingOrder?.operationId ?? existingOrder?.pendingCancelOperationId);
     const clientOperationId = sameAmountOrder?.clientOperationId ?? createClientOperationId();
     const attemptOrder: ActiveDirectOrder = {
       scope,
@@ -380,11 +390,9 @@ function useWallet() {
       amount,
       clientOperationId,
       operationId: sameAmountOrder?.operationId,
-      baselineBalanceCents: sameAmountOrder?.baselineBalanceCents ?? wallet.balanceCents,
+      pendingCancelOperationId: previousOperationId,
+      baselineBalanceCents: existingOrder?.baselineBalanceCents ?? wallet.balanceCents,
     };
-    if (!previousOperationId) {
-      activeOrderRef.current = attemptOrder;
-    }
     let tab: Window | null = null;
     let stage: 'prepare' | 'popup' | 'request' | 'response' | 'scope_changed' | 'open' | 'dispatched' = 'prepare';
     let requestSent = false;
@@ -403,6 +411,9 @@ function useWallet() {
         meta.content = 'no-referrer';
         tab.document.head.append(meta);
       }
+      // Record the in-flight attempt after popup reservation succeeds so retries reuse the
+      // same clientOperationId and carry forward any pendingCancelOperationId.
+      activeOrderRef.current = attemptOrder;
       stage = 'request';
       requestSent = true;
       const res = await apiFetch('/billing/recharge', {
@@ -442,8 +453,17 @@ function useWallet() {
             controller?.clearCheckout();
             tab?.close();
             tab = null;
-            await controller?.refresh();
+            await controller?.refresh({ force: true });
             if (controller === polling.current) return 'offerChanged';
+            return;
+          }
+          if (conflictCode === 'order_conflict') {
+            activeOrderRef.current = null;
+            controller?.clearCheckout();
+            tab?.close();
+            tab = null;
+            await controller?.refresh({ force: true });
+            if (controller === polling.current) return 'unavailable';
             return;
           }
           if (conflictCode === 'workspace_changed') {
@@ -455,7 +475,7 @@ function useWallet() {
             // discard the interrupted selection or automatically restart checkout.
             tab?.close();
             tab = null;
-            await controller?.refresh();
+            await controller?.refresh({ force: true });
             if (controller === polling.current) return 'workspaceRetry';
             return;
           }
@@ -474,6 +494,10 @@ function useWallet() {
           activeOrderRef.current = null;
           return 'selectionInvalid';
         }
+        if (res.status === 502) {
+          activeOrderRef.current = null;
+          return 'unavailable';
+        }
         if (res.status === 429) return 'rateLimited';
         return 'unavailable';
       }
@@ -489,7 +513,7 @@ function useWallet() {
         tab?.close();
         tab = null;
         aborted = true;
-        await controller.refresh();
+        await controller.refresh({ force: true });
         if (controller === polling.current) {
           toast(tRef.current.rechargeCredited, 'success');
         }
@@ -499,9 +523,10 @@ function useWallet() {
       if (data.mode === 'direct') {
         const operationId = typeof data.operationId === 'string' ? data.operationId.trim() : '';
         if (!operationId || !isTrustedStripeCheckoutUrl(data.checkoutUrl)) {
+          activeOrderRef.current = null;
           throw new Error('Invalid checkout URL');
         }
-        activeOrderRef.current = { ...attemptOrder, operationId };
+        activeOrderRef.current = { ...attemptOrder, operationId, pendingCancelOperationId: undefined };
         url = data.checkoutUrl;
       } else {
         const intentId = typeof data.intentId === 'string' ? data.intentId.trim() : '';

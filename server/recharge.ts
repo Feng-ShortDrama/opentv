@@ -84,7 +84,9 @@ function hasTrustedOrigin(originHeader: string, requestHostHeader: string | unde
       parsedOrigin.username || parsedOrigin.password) {
     return false;
   }
-  const rawHost = requestHostHeader?.trim() || URL.parse(requestUrl)?.host;
+  const parsedRequest = URL.parse(requestUrl);
+  if (!parsedRequest || parsedOrigin.protocol !== parsedRequest.protocol) return false;
+  const rawHost = requestHostHeader?.trim() || parsedRequest.host;
   if (!rawHost) return false;
   const normalizedHost = URL.parse(`${parsedOrigin.protocol}//${rawHost}`)?.host;
   if (!normalizedHost) return false;
@@ -124,15 +126,20 @@ export function rechargeRoutes(
     }
   });
 
-  async function resolve(scope: string) {
+  async function resolveSession(scope: string) {
     const current = await account();
     if (!current.signedIn || !scope) throw Object.assign(new Error('Sign in required'), { status: 401 });
     if (current.workspaceConfirmationRequired || current.accountScope !== scope || !current.workspaceId) {
       throw Object.assign(new Error('Account changed'), { status: 409 });
     }
     const { apiUrl, token, userId } = await credentials(scope);
+    return { workspaceId: current.workspaceId, apiUrl, token, userId };
+  }
+
+  async function resolve(scope: string) {
+    const { workspaceId, apiUrl, token, userId } = await resolveSession(scope);
     const wallet = await readRechargeWallet(apiUrl, token);
-    if (wallet.workspaceId !== current.workspaceId) {
+    if (wallet.workspaceId !== workspaceId) {
       throw Object.assign(new Error('Workspace changed'), { status: 409 });
     }
     const after = await credentials(scope);
@@ -151,18 +158,18 @@ export function rechargeRoutes(
     const operationId = c.req.param('operationId');
     if (!UUID_RE.test(operationId)) return c.json({ error: 'invalid_operation_id' }, 400);
     const scope = c.req.header('X-OpenTV-Account-Scope') ?? '';
-    const { wallet, apiUrl, token, userId } = await resolve(scope);
+    const { workspaceId, apiUrl, token, userId } = await resolveSession(scope);
     const activeProfile = resolveAmrProfile();
     if (apiUrl !== activeProfile.apiUrl) return c.json({ error: 'unknown_cloud_origin' }, 503);
     const signal = AbortSignal.timeout(STATUS_POLL_TIMEOUT_MS);
     const response = await fetchOpenDesignJson(
-      `${apiUrl}/api/v1/workspaces/${encodeURIComponent(wallet.workspaceId)}/billing/desktop-recharges/${encodeURIComponent(operationId)}`,
+      `${apiUrl}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/desktop-recharges/${encodeURIComponent(operationId)}`,
       token,
       { method: 'GET', headers: expectedUserHeaders(userId), signal },
     );
     if (!response.ok) {
       if (response.status === 404) return c.json({ error: 'not_found' }, 404);
-      if (response.status === 409 && readStringField(response.data, 'error') === 'account_changed') {
+      if (response.status === 409 && readStringField(response.errorData, 'error') === 'account_changed') {
         return c.json({ error: 'account_changed' }, 409);
       }
       if (response.networkError) {
@@ -174,7 +181,7 @@ export function rechargeRoutes(
       ? (response.data as { operation?: unknown }).operation
       : response.data;
     const parsedOp = rechargeStatusOperation.safeParse(rawOperation);
-    if (!parsedOp.success || parsedOp.data.operationId !== operationId) {
+    if (!parsedOp.success || parsedOp.data.operationId.toLowerCase() !== operationId.toLowerCase()) {
       return c.json({ error: 'wallet_unavailable' }, 502);
     }
     await credentials(scope);
@@ -242,7 +249,7 @@ export function rechargeRoutes(
           return c.json({ error: 'wallet_unavailable' }, 502);
         }
       } else if (cancelRes.status !== 404) {
-        if (cancelRes.status === 409 && readStringField(cancelRes.data, 'error') === 'account_changed') {
+        if (cancelRes.status === 409 && readStringField(cancelRes.errorData, 'error') === 'account_changed') {
           return c.json({ error: 'account_changed' }, 409);
         }
         if (cancelRes.networkError) {
@@ -274,9 +281,9 @@ export function rechargeRoutes(
     );
     if (!createRes.ok) {
       if (createRes.status === 409) {
-        const errorCode = readStringField(createRes.data, 'error');
+        const errorCode = readStringField(createRes.errorData, 'error');
         if (errorCode === 'offer_changed') {
-          const actualBonusCents = readNonNegativeIntField(createRes.data, 'actualBonusCents');
+          const actualBonusCents = readNonNegativeIntField(createRes.errorData, 'actualBonusCents');
           return c.json({
             error: 'offer_changed',
             ...(actualBonusCents !== undefined ? { actualBonusCents } : {}),
@@ -285,7 +292,7 @@ export function rechargeRoutes(
         if (errorCode === 'account_changed') {
           return c.json({ error: 'account_changed' }, 409);
         }
-        return c.json({ error: 'wallet_unavailable' }, 409);
+        return c.json({ error: 'order_conflict' }, 409);
       }
       if (createRes.status === 400) return c.json({ error: 'invalid_selection' }, 400);
       if (createRes.networkError) {

@@ -196,3 +196,50 @@ test('direct checkout polling invokes onCheckoutTimeout once at 60s cap and stop
   assert.equal(timeouts, 1);
   assert.deepEqual(calls, [0, 0, 5_000, 15_000, 30_000, 60_000, 360_000, 360_000, 365_000]);
 });
+
+test('forced refresh aborts an in-flight balance check and completes with fresh data', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let nextTimerId = 1;
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  const win = Object.assign(new EventTarget(), {
+    setTimeout: (fn: () => void, delay: number) => {
+      const id = nextTimerId++;
+      timers.set(id, setTimeout(() => { timers.delete(id); fn(); }, delay));
+      return id;
+    },
+    clearTimeout: (id?: number) => {
+      if (id === undefined) return;
+      const handle = timers.get(id);
+      if (handle !== undefined) {
+        clearTimeout(handle);
+        timers.delete(id);
+      }
+    },
+  });
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+  const signals: AbortSignal[] = [];
+  let attempt = 0;
+  const completed: number[] = [];
+  const polling = createBalancePolling({
+    window: win,
+    document: doc,
+    async refresh(signal) {
+      const idx = ++attempt;
+      signals.push(signal);
+      if (idx === 1) {
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return undefined;
+      }
+      completed.push(idx);
+      return 5000;
+    },
+  });
+  t.after(polling.dispose);
+
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, false);
+  await (polling.refresh as (opts?: { force?: boolean }) => Promise<void>)({ force: true });
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals.length, 2);
+  assert.deepEqual(completed, [2]);
+});

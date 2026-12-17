@@ -198,6 +198,11 @@ test('blocks cross-site and cross-origin localhost write requests with 403 and n
   assert.equal(nullOrigin.status, 403);
   assert.deepEqual(await nullOrigin.json(), { error: 'cross_origin_forbidden' });
 
+  // Protocol mismatch (https Origin hitting http localhost)
+  const protoMismatch = await f.open(20, 'A', {}, { Host: '127.0.0.1:3001', Origin: 'https://127.0.0.1:3001' });
+  assert.equal(protoMismatch.status, 403);
+  assert.deepEqual(await protoMismatch.json(), { error: 'cross_origin_forbidden' });
+
   // Non-JSON Content-Type rejected with 415
   const textBody = await f.app.request('/recharge', {
     method: 'POST',
@@ -304,6 +309,12 @@ test('forwards 409 offer_changed with actualBonusCents and 409 account_changed',
   const accountRes = await f.open(20, 'A', { expectedBonusCents: 0 });
   assert.equal(accountRes.status, 409);
   assert.deepEqual(await accountRes.json(), { error: 'account_changed' });
+
+  // Other Cloud 409 conflicts map to order_conflict rather than masquerading as workspace change.
+  f.direct.errorBody = { error: 'operation_already_completed' };
+  const conflictRes = await f.open(20, 'A', { expectedBonusCents: 0 });
+  assert.equal(conflictRes.status, 409);
+  assert.deepEqual(await conflictRes.json(), { error: 'order_conflict' });
 });
 
 test('polls GET /recharge/:operationId with UUID validation, scope check, and user header', async t => {
@@ -315,7 +326,7 @@ test('polls GET /recharge/:operationId with UUID validation, scope check, and us
   assert.deepEqual(await badId.json(), { error: 'invalid_operation_id' });
   assert.equal(f.requests.length, 0);
 
-  // Valid UUID returns paymentStatus and entitlementStatus
+  // Valid UUID (including uppercase) returns paymentStatus and entitlementStatus without redundant wallet reads
   f.statusQuery.status = 200;
   f.statusQuery.body = {
     operation: {
@@ -324,7 +335,7 @@ test('polls GET /recharge/:operationId with UUID validation, scope check, and us
       entitlementStatus: 'applied',
     },
   };
-  const ok = await f.pollStatus(OP_ID_1);
+  const ok = await f.pollStatus(OP_ID_1.toUpperCase());
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), {
     operationId: OP_ID_1,
@@ -332,10 +343,10 @@ test('polls GET /recharge/:operationId with UUID validation, scope check, and us
     entitlementStatus: 'applied',
   });
   const pollCalls = f.requests.splice(0);
-  assert.equal(pollCalls.length, 3);
-  assert.equal(pollCalls[2].url, `${OPENDESIGN_API_URL}/api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}`);
-  assert.equal(pollCalls[2].headers.get('x-expected-app-user-id'), 'user-owner-1');
-  assert.equal(pollCalls[2].headers.get('x-opentv-account-scope'), null);
+  assert.equal(pollCalls.length, 1);
+  assert.equal(pollCalls[0].url, `${OPENDESIGN_API_URL}/api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1.toUpperCase()}`);
+  assert.equal(pollCalls[0].headers.get('x-expected-app-user-id'), 'user-owner-1');
+  assert.equal(pollCalls[0].headers.get('x-opentv-account-scope'), null);
 
   // 404 propagates as 404 not_found
   f.statusQuery.status = 404;
