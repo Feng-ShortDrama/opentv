@@ -45,6 +45,7 @@ import {
 } from '../../shared/agent-utils.ts';
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
+import { rankAgentModels } from './model-catalog.ts';
 import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
@@ -2129,6 +2130,7 @@ ${modeHint}
 
 模型渠道路由规范:
 ${channelModelGuidance}
+用户明确指定的模型和渠道优先。新建节点时，优先使用列表中符合任务要求且可用的 isUserDefault: true 模型。列表顺序不代表推荐程度。遇到精简列表时，用 query 查询目标模型的参数再判断兼容性。
 
 执行与排版规范:
 - 分别传入 providerId 和目录中的原始 model ID，不要拼接供应商前缀。若工具返回 blockedNodes，请说明缺少的能力并提示选择可用模型。
@@ -2981,9 +2983,11 @@ ${choiceHint}
         if (providerId && args.modality === 'audio' && !models.length && !args.query) {
           return { result: { models: [], reason: `Provider "${providerId}" 没有可用的 TTS 模型，请先确认配音渠道。` } };
         }
+        const ranked = rankAgentModels(models, (await this.providers.getUserSettings()).defaultModels);
         return {
-          result: models.slice(0, 30).map((m) => ({
+          result: ranked.slice(0, 30).map((m) => ({
             id: m.id,
+            isUserDefault: m.isUserDefault,
             displayName: m.displayName,
             modality: m.modality,
             providerId: m.providerId,
