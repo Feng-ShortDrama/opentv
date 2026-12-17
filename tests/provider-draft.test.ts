@@ -212,3 +212,27 @@ test('an explicit MCP catalog refresh can recover a failed provider immediately'
   await callOpenTvMcpTool('opentv_list_models', { ...opts, refresh: true }, api);
   assert.equal(calls, 2);
 });
+
+test('partial catalogs replace stale fast results and retain the aggregate throttle for other providers', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'fal', enabled: true, apiKey: 'mock', baseUrl: 'https://fal.invalid' });
+  let offline = false;
+  let fal = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('fal.invalid')) fal++;
+    if (url.includes('saved.invalid') && !offline) return Response.json({ data: [{ id: 'old-model' }] });
+    return new Response(null, { status: 502 });
+  });
+  const hasRelay = (models: Array<{ providerId: string }>) => models.some(model => model.providerId === 'relay');
+  assert.equal(hasRelay(await api.providers.listModels()), true);
+  offline = true;
+  assert.equal(hasRelay(await api.providers.listModels({ refresh: true })), false);
+  assert.equal(hasRelay(await api.providers.listModelsFast()), false);
+  const query = { query: 'uncached' };
+  await api.providers.listModels(query);
+  assert.ok(fal > 0);
+  const before = fal;
+  for (let i = 0; i < 5; i++) await api.providers.listModels(query);
+  assert.equal(fal, before);
+});

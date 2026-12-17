@@ -787,7 +787,7 @@ export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog }>();
+  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; deferred: boolean }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
   private modelCatalogEpoch = 0;
   private lastAccountCacheKey: string | null = null;
@@ -1473,28 +1473,27 @@ export class ProviderService {
     const now = Date.now();
     if (!opts.refresh && !opts.signal) {
       const cached = this.modelCatalogCache.get(cacheKey);
-      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
+      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
+        (!cached.deferred || opts.retry === 'background')) {
         return { models: cached.result.models, warnings: cached.result.warnings };
       }
       const inFlight = this.modelCatalogInFlight.get(cacheKey);
-      if (inFlight) {
-        return inFlight;
-      }
+      if (inFlight) return inFlight;
     }
 
     const epoch = this.modelCatalogEpoch;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      let incomplete = false;
+      let deferred = false;
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
-        kind => { if (kind === 'openai-compatible') incomplete = true; });
+        kind => { if (kind === 'openai-compatible' && opts.retry === 'background') deferred = true; });
       for (const provider of providers) {
         if (provider.credentialError) result.warnings.push({
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
         });
       }
-      if (!incomplete && this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
+      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
+        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result, deferred });
       }
       return result;
     })();
@@ -1532,7 +1531,7 @@ export class ProviderService {
     const cacheKey = '||';
     const cached = this.modelCatalogCache.get(cacheKey);
     if (cached) {
-      if (Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+      if (cached.deferred || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
         void this.listModelsWithWarnings({}).catch(() => {});
       }
       return cached.result.models;
