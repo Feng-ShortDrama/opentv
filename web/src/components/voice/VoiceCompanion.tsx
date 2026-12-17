@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
 import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
-import { canvasKey, useAppStore } from '../../store/useAppStore';
+import { canOpenExport, canvasKey, useAppStore } from '../../store/useAppStore';
 import {
   captureFrameAndThumb,
   collectVisibleElementTable,
@@ -265,6 +265,7 @@ export function VoiceCompanion() {
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const exportOpen = useAppStore(s => s.modal?.kind === 'export');
   const isZh = locale === 'zh-CN';
   const demoChips = isZh ? DEMO_CHIPS_ZH : DEMO_CHIPS_EN;
 
@@ -733,6 +734,10 @@ export function VoiceCompanion() {
               state.openSettings('providers');
               flyCursorTo('[data-testid="settings-modal"]', '打开设置');
             } else if (action.target === 'export') {
+              if (!canOpenExport(state)) {
+                state.pushToast(state.locale === 'zh-CN' ? '请先在画布中添加节点' : 'Add a node to the canvas first', 'warning');
+                break;
+              }
               state.openModal('export');
               flyCursorTo('.otv-modal', '打开导出');
             } else if (action.target === 'canvas') {
@@ -3061,7 +3066,8 @@ export function VoiceCompanion() {
   }, []);
 
   const isCompactOrb = pillCollapsed && !micOn && !open && !pendingConfirm && !dryRunPreview;
-  const isCompletelyHidden = pillHidden && !micOn && !open && !pendingConfirm && !dryRunPreview;
+  // The idle orb sits over the export action on narrow screens. Keep active voice controls available.
+  const isCompletelyHidden = (pillHidden || (exportOpen && pillCollapsed)) && !micOn && !open && !pendingConfirm && !dryRunPreview;
 
   // Default-docked compact orb: step aside when the bottom-right corner holds a control
   // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
