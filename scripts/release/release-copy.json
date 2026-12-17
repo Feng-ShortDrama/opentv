@@ -6,5 +6,11 @@
     "approver": "审批人：{actor}",
     "approvalTime": "审批时间：{time}",
     "timeZone": "{time} 北京时间"
+  },
+  "notes": {
+    "chinese": "## 中文说明",
+    "chineseIntro": "<!-- 用一两句中文概括本次更新，并在下面的 feishu-summary 区块写 3–6 条摘要。 -->",
+    "features": "### 新功能与改进",
+    "fixes": "#### 问题修复"
   }
 }
