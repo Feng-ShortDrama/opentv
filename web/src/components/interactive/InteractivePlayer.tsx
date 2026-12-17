@@ -22,7 +22,8 @@ import type { Preferences } from '@/store/preferences';
 import { useAppStore } from '@/store/useAppStore';
 import { PlayerStoryTreeModal } from './PlayerStoryTreeModal';
 import { PlayableDecisionOverlay } from './PlayableDecisionOverlay';
-import './interactive.css';
+import { LazyStyle } from '../common/LazyStyle';
+import interactiveCss from './interactive.css?inline';
 
 export interface InteractivePlayerProps {
   story: InteractiveStoryDocument;
@@ -391,6 +392,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
   return (
     <section className="otv-ig-player" data-testid="interactive-player" data-aspect={story.aspectRatio}
       data-node-id={node.id} data-status={status} style={{ position: 'relative', minWidth: 0, overflow: 'auto' }}>
+      <LazyStyle id="interactive" css={interactiveCss} />
       <header className="otv-ig-player-hud" style={row}>
         <strong style={{ marginInlineEnd: 'auto' }}>{title ? story.title : `${node.code} · ${node.title}`}</strong>
         {!title && story.variables.filter(variable => variable.showInHud).map(variable => (

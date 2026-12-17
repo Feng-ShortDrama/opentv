@@ -18,7 +18,6 @@ import { storyMediaUrl } from '@/api/interactive';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { modelOption, useProductionModels } from '@/components/remake/ProductionSettings';
 import { englishIssues, RemoveItem, StoryNumber, StoryText } from './StoryNodeInspector';
-import './interactive.css';
 
 export interface StoryVariablesAndDiagnosticsProps {
   story: InteractiveStoryDocument;

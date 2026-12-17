@@ -6,7 +6,6 @@ import { getInteractivePlayerCopy } from '@/i18n/interactive-player';
 import { buildInitialVariables } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, PlaySessionState, StoryVariableMap } from '@shared/interactive-types';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
-import './interactive.css';
 
 export interface InteractiveDebuggerPanelProps {
   story: InteractiveStoryDocument;

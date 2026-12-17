@@ -7,7 +7,6 @@ import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
-import puppeteer from 'puppeteer-core';
 import type { InteractiveStoryDocument, PlaySessionState, PlayerSpoilerSafeTree, ValidationReport } from '../shared/interactive-types.ts';
 import type { CanvasNode } from '../shared/types.ts';
 import { exportInteractiveStory } from '../server/interactive/exporter.ts';
@@ -16,7 +15,7 @@ import { registerInteractiveRoutes, type RegisterInteractiveRoutesOptions } from
 import { createInteractiveMcpTools } from '../server/mcp/interactive-tools.ts';
 import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { ProjectStore } from '../server/projects/store.ts';
-import { resolveChromeBinary } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 
 const sample = { mode: 'template', templateId: 'midnight-station' } as const;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -297,7 +296,7 @@ test('offline player in Chrome restores progress, rewinds variables, gates choic
     for (const event of node.events) event.triggerAtMs = 60;
     if (node.choiceTrigger?.mode === 'at_time') node.choiceTrigger.triggerAtMs = 60;
   }
-  const browser = await puppeteer.launch({ executablePath, headless: true });
+  const browser = await launchBrowser(context, { executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);

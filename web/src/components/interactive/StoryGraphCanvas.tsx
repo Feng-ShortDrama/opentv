@@ -23,7 +23,6 @@ import { autoLayoutStoryNodes, getStoryEdges, getStoryNodeProductionStage } from
 import type { InteractiveStoryDocument, StoryNode, ValidationReport } from '@shared/interactive-types';
 import { storyMediaUrl } from '@/api/interactive';
 import { LazyStyle } from '../common/LazyStyle';
-import './interactive.css';
 
 export interface StoryGraphCanvasProps {
   story: InteractiveStoryDocument;

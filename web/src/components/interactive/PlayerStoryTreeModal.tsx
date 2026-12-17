@@ -11,7 +11,6 @@ import { getSpoilerSafeTree } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, PlaySessionState } from '@shared/interactive-types';
 import { storyMediaUrl } from '@/api/interactive';
 import { LazyStyle } from '../common/LazyStyle';
-import './interactive.css';
 
 export interface PlayerStoryTreeModalProps {
   open: boolean;

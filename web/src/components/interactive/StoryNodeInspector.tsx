@@ -18,7 +18,6 @@ import { SelectDropdown, type SelectDropdownOption } from '@/components/common/S
 import {
   BranchEditor, Coordinates, Media, Select, StoryNumber, StoryText, type Editor, type Fields,
 } from './StoryNodeProduction';
-import './interactive.css';
 
 export interface StoryNodeInspectorProps {
   story: InteractiveStoryDocument;

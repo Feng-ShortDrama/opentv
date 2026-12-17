@@ -45,7 +45,8 @@ import { ScriptImport } from './InteractiveHubView';
 import { StoryGraphCanvas } from './StoryGraphCanvas';
 import { StoryNodeInspector } from './StoryNodeInspector';
 import { StoryVariablesAndDiagnostics } from './StoryVariablesAndDiagnostics';
-import './interactive.css';
+import { LazyStyle } from '../common/LazyStyle';
+import interactiveCss from './interactive.css?inline';
 
 export interface InteractiveStudioViewProps {
   projectId: string;
@@ -520,6 +521,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   return (
     <section className="otv-ig-studio" data-testid="interactive-studio" data-mode={mode}
       style={{ minWidth: 0, minHeight: 0, height: '100%', flex: 1, display: 'flex', flexDirection: 'column' }}>
+      <LazyStyle id="interactive" css={interactiveCss} />
       <input type="file" hidden accept=".json,application/json" ref={manifestFile} onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';

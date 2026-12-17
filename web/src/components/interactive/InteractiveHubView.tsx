@@ -16,11 +16,13 @@ import type { InteractiveStorySummary } from '@shared/interactive-types';
 import { interactiveApi } from '@/api/interactive';
 import { productMediaUrl } from '@/api/transport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
+import { LazyStyle } from '../common/LazyStyle';
+import interactiveCss from './interactive.css?inline';
+import interactiveHubCss from './interactive-hub.css?inline';
 import { buildWorkspacePath } from '@/router/paths';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { difficultyLabels, TemplateTopologyPreview } from './TemplateTopologyPreview';
-import './interactive.css';
 
 const HUB_POSTERS = [
   { name: 'midnight-station', focus: '50% 28%' },
@@ -238,6 +240,8 @@ export function InteractiveHubView() {
   );
   return (
     <div className="otv-ig-hub" data-testid="interactive-hub">
+      <LazyStyle id="interactive" css={interactiveCss} />
+      <LazyStyle id="interactive-hub" css={interactiveHubCss} />
       <header className="otv-ig-hub-hero" aria-labelledby="otv-ig-hub-title">
         <div className="otv-ig-poster-strip" aria-hidden="true">
           <div className="otv-ig-poster-track" style={{ '--poster-count': HUB_POSTERS.length } as CSSProperties}>

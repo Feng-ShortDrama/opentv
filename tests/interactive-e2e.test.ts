@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer, { type Page } from 'puppeteer-core';
-import { resolveChromeBinary } from './helpers/browser.ts';
+import type { Page } from 'puppeteer-core';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -76,8 +76,7 @@ describe('Interactive Film-Game Full-Stack Browser E2E Acceptance', () => {
     t.after(() => handle.close());
     const { url } = await handle.listen(0, '127.0.0.1');
 
-    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
 
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
