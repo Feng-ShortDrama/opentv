@@ -385,6 +385,8 @@ test('the built-in local vision server is reaped with its process group', {
   const started = await registry.run(() => startLocalVlmServer());
   assert.equal(started.ok, true, started.error);
   let pids = await readPids(pidFile);
+  const { removeModelFiles } = await import('../server/local-model-weights.ts');
+  await assert.rejects(removeModelFiles({ id: 'qwen2.5-vl-7b', localPath: weights }), { code: 'ELOCKED' });
   await registry.close();
   await assertReaped(pids);
 
@@ -393,6 +395,7 @@ test('the built-in local vision server is reaped with its process group', {
   pids = await readPids(pidFile);
   await stopLocalModelProcesses();
   await assertReaped(pids);
+  assert.equal((await deleteLocalModel('qwen2.5-vl-7b')).ok, true);
 });
 
 test('deletion respects a different downloader owning the model lock', async t => {
@@ -547,6 +550,14 @@ case "$1" in
   pip) echo 'offline fixture' >&2; exit 1 ;;
 esac
 `, { mode: 0o700 });
+  const { default: lockfile } = await import('proper-lockfile');
+  const release = await lockfile.lock(BUILTIN_LOCAL_VLM_DIR);
+  try {
+    assert.match((await startLocalVlmServer()).error!, /busy|locked/i);
+    await assert.rejects(readFile(log), { code: 'ENOENT' });
+  } finally {
+    await release();
+  }
   for (let i = 0; i < 2; i++) {
     assert.equal((await startLocalVlmServer()).ok, false);
     assert.equal((await getLocalVlmStatus()).runtimeReady, false);

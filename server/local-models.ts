@@ -3,6 +3,7 @@
 // and safe weight-only cleanup.
 
 import type { ChildProcess } from 'node:child_process';
+import lockfile from 'proper-lockfile';
 import { copyFileSync, existsSync, mkdirSync, rmdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -445,7 +446,10 @@ export async function deleteLocalModel(id: string): Promise<{ ok: boolean; error
     cancelLocalModelDownload(id);
     await activeDownloads.get(id)?.done;
     activeDownloads.delete(id);
-    if (id === BUILTIN_LOCAL_VLM_MODEL_ID) stopLocalVlmServer();
+    if (id === BUILTIN_LOCAL_VLM_MODEL_ID) {
+      stopLocalVlmServer();
+      await releasedVlm;
+    }
     await removeModelFiles(spec);
     return { ok: true };
   } catch (err) {
@@ -646,6 +650,7 @@ export async function getLocalVlmStatus(): Promise<{
 type VlmStart = { ok: boolean; running?: boolean; starting?: boolean; error?: string };
 let pendingStart: Promise<VlmStart> | undefined;
 let startController: AbortController | undefined;
+let releasedVlm: Promise<void> | undefined;
 
 export function startLocalVlmServer(): Promise<VlmStart> {
   if (pendingStart) return pendingStart;
@@ -671,32 +676,53 @@ async function startVlm(signal: AbortSignal): Promise<VlmStart> {
     return { ok: false, error: error instanceof Error ? error.message : 'Model storage is busy' };
   }
   let launched = false;
+  let unlock: (() => Promise<void>) | undefined;
+  const releaseAll = async () => {
+    try {
+      await unlock?.();
+    } catch (error) {
+      console.warn('Failed to release the MLX model lock', error);
+    } finally {
+      await release?.();
+    }
+  };
   try {
     signal.throwIfAborted();
-    return await launchVlm(signal, proc => {
+    const st = await getLocalVlmStatus();
+    signal.throwIfAborted();
+    if (st.running) return { ok: true, running: true };
+    if (!st.installed) {
+      return { ok: false, error: '请先下载 Qwen2.5-VL-7B-Instruct 模型权重' };
+    }
+    if (localVlmState.proc) return { ok: true, starting: true };
+    await releasedVlm;
+    // A second sidecar may share this installation. The same lock protects
+    // provisioning, loading and inference against replacement or deletion.
+    const lost = new AbortController();
+    try {
+      unlock = await lockfile.lock(BUILTIN_LOCAL_VLM_DIR, { onCompromised: error => lost.abort(error) });
+    } catch {
+      return { ok: false, error: 'MLX model storage is busy or unavailable' };
+    }
+    const active = AbortSignal.any([signal, lost.signal]);
+    active.throwIfAborted();
+    const spec = MODEL_SPECS.find(m => m.id === BUILTIN_LOCAL_VLM_MODEL_ID)!;
+    if (!await verifiedModel(spec)) return { ok: false, error: 'MLX model changed during startup' };
+    active.throwIfAborted();
+    return await withJobSignal(active, () => launchVlm(active, proc => {
       launched = true;
-      proc.once('close', () => { void release?.(); });
-    });
+      releasedVlm = new Promise<void>(resolve => proc.once('close', () => resolve()))
+        .then(releaseAll).catch(error => console.warn('Failed to release MLX storage', error));
+    }));
   } finally {
-    if (!launched) await release?.();
+    if (!launched) await releaseAll();
   }
 }
 
 async function launchVlm(signal: AbortSignal, onLaunch: (proc: ChildProcess) => void): Promise<VlmStart> {
-  const st = await getLocalVlmStatus();
-  signal.throwIfAborted();
-  if (st.running) {
-    return { ok: true, running: true };
-  }
-  if (!st.installed) {
-    return { ok: false, error: '请先下载 Qwen2.5-VL-7B-Instruct 模型权重' };
-  }
   const scriptPath = resolveLocalVlmScript();
   if (!scriptPath) {
     return { ok: false, error: '未找到内置 mlx_vlm_server.py 启动脚本' };
-  }
-  if (localVlmState.proc && localVlmState.starting) {
-    return { ok: true, starting: true };
   }
   if (!runtimeReady()) {
     const provisioned = await ensureLocalVlmRuntime();
@@ -787,6 +813,7 @@ export async function stopLocalModelProcesses(): Promise<void> {
   localVlmState.proc = null;
   localVlmState.starting = false;
   await Promise.all([pendingStart, stopped, ...downloads.map(download => download.done)]);
+  await releasedVlm;
 }
 
 // Wait up to waitMs for the built-in local VLM to finish booting (auto-starts if weights are installed).
