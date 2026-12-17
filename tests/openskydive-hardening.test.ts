@@ -384,3 +384,38 @@ test('the built-in local vision server is reaped with its process group', {
   await stopLocalModelProcesses();
   await assertReaped(pids);
 });
+
+test('deletion respects a different downloader owning the model lock', async t => {
+  const { default: lockfile } = await import('proper-lockfile');
+  const dir = path.join(home, 'models/whisper-base-global');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'ggml-base.bin.part');
+  await writeFile(file, 'active');
+  const release = await lockfile.lock(dir);
+  t.after(async () => { await release(); await rm(file, { force: true }); });
+  assert.equal((await deleteLocalModel('whisper-base-global')).ok, false);
+  assert.equal(await readFile(file, 'utf8'), 'active');
+});
+
+test('a malformed model directory does not hide other inventory entries', async t => {
+  const dir = path.join(home, 'turn-detector');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'onnx'), 'not a directory');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { models } = await listLocalModels();
+  assert.equal(models.length, 6);
+  assert.equal(models.find(model => model.id === 'livekit-eou')?.installed, false);
+});
+
+test('fallback Python selection skips incompatible interpreters before creating a venv', async () => {
+  const { selectMlxPython } = await import('../server/local-models.ts');
+  const seen: string[] = [];
+  const python = await selectMlxPython(['old', 'supported'], async (binary, args) => {
+    seen.push(binary);
+    assert.equal(args[0], '-c');
+    assert.match(args[1], /\(3, 11\).*version_info.*\(3, 15\)/);
+    return { ok: binary === 'supported', stderr: '' };
+  });
+  assert.deepEqual(seen, ['old', 'supported']);
+  assert.equal(python, 'supported');
+});

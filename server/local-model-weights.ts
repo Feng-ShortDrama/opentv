@@ -39,7 +39,7 @@ export async function modelProgress(model: ModelLocation) {
     const target = path.join(model.localPath, item.path);
     for (const file of [target, target + '.part']) {
       const stat = await lstat(file).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
+        if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
       });
       if (stat?.isFile()) {
         bytes += stat.size;
@@ -51,11 +51,30 @@ export async function modelProgress(model: ModelLocation) {
 }
 
 export async function removeModelFiles(model: ModelLocation) {
+  try {
+    await targetPath(model, '.opendive-manifest.json', false);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const lost = new AbortController();
+  const release = await lockfile.lock(model.localPath, { onCompromised: error => lost.abort(error) });
+  try {
+    await removeLocked(model, lost.signal);
+  } finally {
+    await release();
+  }
+}
+
+async function removeLocked(model: ModelLocation, signal: AbortSignal) {
   for (const name of [...pins[model.id].files.map(item => item.path), '.opendive-manifest.json']) {
     try {
       const target = await targetPath(model, name, false);
       for (const file of [target, target + '.part']) {
-        if (await regularFile(file)) await rm(file, { force: true });
+        if (await regularFile(file)) {
+          signal.throwIfAborted();
+          await rm(file, { force: true });
+        }
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

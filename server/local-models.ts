@@ -479,6 +479,15 @@ function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promis
   });
 }
 
+export async function selectMlxPython(candidates: string[], probe = runSubprocess) {
+  const check = "import sys, platform; sys.exit(0 if sys.implementation.name == 'cpython' and " +
+    "platform.machine() == 'arm64' and (3, 11) <= sys.version_info < (3, 15) else 1)";
+  for (const binary of candidates) {
+    if ((await probe(binary, ['-c', check], 5_000)).ok) return binary;
+  }
+  return null;
+}
+
 // Automatically provision <OpenSkydive home>/mlx-vlm/.venv with mlx-vlm when starting on a clean Mac.
 async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }> {
   if (existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
@@ -531,20 +540,11 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
         return { ok: true };
       }
 
-      const pyCandidates = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3', 'python3'];
-      let pyBin: string | null = null;
-      for (const candidate of pyCandidates) {
-        if (candidate === 'python3' || existsSync(candidate)) {
-          const probe = await runSubprocess(candidate, ['--version'], 5_000);
-          if (probe.ok) {
-            pyBin = candidate;
-            break;
-          }
-        }
-      }
-      if (!pyBin) {
-        return { ok: false, error: '未检测到 Python 3，请先安装 Python 3 或 uv 后再启动内置本地视觉模型' };
-      }
+      const pyBin = await selectMlxPython([
+        '/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3', 'python3',
+        'python3.14', 'python3.13', 'python3.12', 'python3.11',
+      ]);
+      if (!pyBin) return { ok: false, error: 'MLX requires arm64 CPython 3.11–3.14 or uv.' };
 
       if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
         const mk = await runSubprocess(pyBin, ['-m', 'venv', venvDir], 60_000);
