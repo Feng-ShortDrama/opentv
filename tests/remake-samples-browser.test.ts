@@ -3,15 +3,16 @@ import { existsSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { createServer } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
-test('remake shows both covers and keeps a sample selectable when only its cover fails', async context => {
+async function openStudio(context: TestContext) {
   const executablePath = process.env.CHROME_PATH;
   const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
   if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
-    return context.skip('Requires CHROME_PATH and a built web UI');
+    context.skip('Requires CHROME_PATH and a built web UI');
+    return;
   }
   const home = await mkdtemp(path.join(os.tmpdir(), 'remake-covers-'));
   const fixture = manageOpenDesignFixture(context, home);
@@ -31,6 +32,13 @@ test('remake shows both covers and keeps a sample selectable when only its cover
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 800 });
   await page.setCacheEnabled(false);
+  return { page, url };
+}
+
+test('remake shows both covers and keeps a sample selectable when only its cover fails', async context => {
+  const studio = await openStudio(context);
+  if (!studio) return;
+  const { page, url } = studio;
   await page.setRequestInterception(true);
   let failCover = false;
   page.on('request', request => {
@@ -58,4 +66,74 @@ test('remake shows both covers and keeps a sample selectable when only its cover
   await page.click('.adp-sample:last-child');
   assert.ok(await page.$('.adp-sample:last-child[aria-pressed="true"] .adp-sample-thumb svg'));
   assert.ok(await page.$('[data-testid="adapt-analyze-btn"]:enabled'));
+});
+
+test('remake keeps independent source drafts through navigation, failure and successful analysis', async context => {
+  const studio = await openStudio(context);
+  if (!studio) return;
+  const { page, url } = studio;
+  page.setDefaultTimeout(8000);
+  let succeed = false;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (request.url().endsWith('/api/remake/adapt/analyze')) {
+      const analysis = {
+        id: 'draft-test', sourceKind: 'story', sourceTitle: 'Title', aspectRatio: '9:16',
+        characters: [], relationships: [], beats: [], suggestions: [], viralFormula: {},
+      };
+      return void request.respond({
+        status: succeed ? 200 : 500, contentType: 'application/json',
+        body: JSON.stringify(succeed ? { analysis } : { error: 'analysis failed' }),
+      });
+    }
+    if (request.url().startsWith(url + '/') || request.url().startsWith('data:')) return void request.continue();
+    void request.abort();
+  });
+  const tab = (name: string) => page.locator('::-p-aria(' + name + '[role="tab"])').click();
+  const value = (selector: string) => page.$eval(selector, el => (el as HTMLInputElement).value);
+  const link = '[data-testid="adapt-link-input"]';
+  const title = '.adp-story-title';
+  const story = '[data-testid="adapt-story-input"]';
+  const submit = '[data-testid="adapt-analyze-btn"]:enabled';
+  const body = 'A lighthouse keeper finds a letter from tomorrow.';
+  await page.goto(url + '/remake?lang=zh');
+  await page.locator(link).fill('share https://example.org/movie');
+  await tab('内置样片');
+  await page.locator('.adp-sample:last-child').click();
+  await tab('短篇故事');
+  await page.locator(title).fill('Title');
+  await page.locator(story).fill(body);
+  await page.locator('a[href="/assets"]').click();
+  await page.waitForFunction(() => location.pathname === '/assets');
+  await page.goBack();
+  await page.waitForSelector(story);
+  assert.equal(await value(title), 'Title');
+  assert.equal(await value(story), body);
+  await Promise.all([
+    page.waitForResponse(res => res.url().endsWith('/api/remake/adapt/analyze') && res.status() === 500),
+    page.click(submit),
+  ]);
+  await page.waitForSelector(submit);
+  await page.reload();
+  await page.waitForSelector(story);
+  assert.equal(await value(story), body);
+  assert.equal(await value(title), 'Title');
+  await page.click('[data-testid="adapt-clear-draft"]');
+  await page.locator('[data-testid="adapt-clear-dialog-cancel"]').click();
+  assert.equal(await value(story), body);
+  succeed = true;
+  await page.click(submit);
+  await page.locator('[data-testid="adapt-back-to-hub"]').click();
+  await page.waitForSelector(story);
+  assert.equal(await value(title), '');
+  assert.equal(await value(story), '');
+  await tab('内置样片');
+  await page.waitForSelector('.adp-sample:last-child[aria-pressed="true"]');
+  await page.reload();
+  await page.waitForSelector('.adp-sample:last-child[aria-pressed="true"]');
+  await page.click('[data-testid="adapt-clear-draft"]');
+  await page.locator('[data-testid="adapt-clear-dialog-confirm"]').click();
+  await page.waitForSelector('.adp-sample:first-child[aria-pressed="true"]');
+  await tab('视频链接');
+  assert.equal(await value(link), 'share https://example.org/movie');
 });
