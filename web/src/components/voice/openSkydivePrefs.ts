@@ -101,6 +101,23 @@ export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSky
   return next;
 }
 
+// Each foreground period owns its requests and timers. Closing the view also ends that period.
+export function observeOpenSkydiveVisibility(onVisible: (signal: AbortSignal) => void): () => void {
+  let controller: AbortController | undefined;
+  const refresh = () => {
+    controller?.abort();
+    if (document.hidden) return;
+    controller = new AbortController();
+    onVisible(controller.signal);
+  };
+  refresh();
+  document.addEventListener('visibilitychange', refresh);
+  return () => {
+    document.removeEventListener('visibilitychange', refresh);
+    controller?.abort();
+  };
+}
+
 export function subscribeOpenSkydivePrefs(cb: (prefs: OpenSkydivePrefs) => void): () => void {
   const onEvent = (e: Event) => {
     const detail = (e as CustomEvent<OpenSkydivePrefs>).detail;

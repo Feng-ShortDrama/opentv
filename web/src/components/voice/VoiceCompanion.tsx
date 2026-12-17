@@ -16,6 +16,7 @@ import {
 import { FreefallOverlay } from './FreefallOverlay';
 import {
   formatShortVisionLabel,
+  observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
   subscribeOpenSkydivePrefs,
   writeOpenSkydivePrefs,
@@ -368,7 +369,7 @@ export function VoiceCompanion() {
   const specAbortRef = useRef<AbortController | null>(null);
   const specPlanRef = useRef<{ transcript: string; plan: TurnPlanResponse } | null>(null);
   const specPromiseRef = useRef<{ transcript: string; promise: Promise<TurnPlanResponse | null> } | null>(null);
-  const lastEscAtRef = useRef(0);
+  const lastEscAtRef = useRef<number | null>(null);
   const controlModeRef = useRef<ControlMode>('bridge');
   controlModeRef.current = controlMode;
   const freefallModeRef = useRef<FreefallMode>('drive');
@@ -430,34 +431,34 @@ export function VoiceCompanion() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const poll = () => {
-      fetch(`/api/voice-companion/status?locale=${encodeURIComponent(locale)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!active || !data) return;
-          setBackendStatus(data);
-          // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
-          if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
-            const cur = visionModelSpecRef.current;
-            const curValid = (data.visionModels as FreefallModelOption[]).some(
-              (m) => m.spec === cur && m.available,
-            );
-            if (!cur || !curValid) {
-              setVisionModelSpec(data.defaultVisionModel);
-              writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel });
+    if (!open) return;
+    return observeOpenSkydiveVisibility((signal) => {
+      const poll = () => {
+        if (document.hidden || signal.aborted) return;
+        fetch(`/api/voice-companion/status?locale=${encodeURIComponent(locale)}`, { signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (signal.aborted || !data) return;
+            setBackendStatus(data);
+            // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
+            if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
+              const cur = visionModelSpecRef.current;
+              const curValid = (data.visionModels as FreefallModelOption[]).some(
+                (m) => m.spec === cur && m.available,
+              );
+              if (!cur || !curValid) {
+                setVisionModelSpec(data.defaultVisionModel);
+                writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel });
+              }
             }
-          }
-        })
-        .catch(() => undefined);
-    };
-    poll();
-    const timer = window.setInterval(poll, 12_000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [locale]);
+          })
+          .catch(() => undefined);
+      };
+      poll();
+      const timer = window.setInterval(poll, 12_000);
+      signal.addEventListener('abort', () => window.clearInterval(timer));
+    });
+  }, [open, locale]);
 
   const flyCursorTo = useCallback((selector: string | null, label: string, isOs = false) => {
     let x = window.innerWidth * 0.5;
@@ -2806,12 +2807,15 @@ export function VoiceCompanion() {
   // Global shortcuts: Option+Space toggles mic, Double-Esc emergency stop.
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.repeat) return;
       if (ev.altKey && ev.code === 'Space') {
+        if (pillHidden || /^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent)) return;
+        const target = ev.composedPath()[0];
+        if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
         ev.preventDefault();
-        if (pillHidden || pillCollapsed) {
-          setPillHidden(false);
+        if (pillCollapsed) {
           setPillCollapsed(false);
-          writeOpenSkydivePrefs({ hidden: false, collapsed: false });
+          writeOpenSkydivePrefs({ collapsed: false });
         }
         setOpen(true);
         if (micOn) stopMic();
@@ -2819,6 +2823,10 @@ export function VoiceCompanion() {
         return;
       }
       if (ev.key === 'Escape') {
+        if (!micOn && !isDrivingRef.current && !pendingConfirm) {
+          lastEscAtRef.current = null;
+          return;
+        }
         if (isDrivingRef.current) {
           yieldedRef.current = true;
           freefallAbortRef.current?.abort();
@@ -2829,7 +2837,8 @@ export function VoiceCompanion() {
           setPendingConfirm(null);
         }
         const now = performance.now();
-        if (now - lastEscAtRef.current < 450) {
+        if (lastEscAtRef.current !== null && now - lastEscAtRef.current < 450) {
+          lastEscAtRef.current = null;
           stopMic();
           setGuideAnnotations([]);
           setGuideAnswer(null);
@@ -2840,13 +2849,14 @@ export function VoiceCompanion() {
           const sid = pid ? (cid ? s.activeSessionId[canvasKey(pid, cid)] : undefined) || s.activeSessionId[pid] : undefined;
           if (pid && sid) void s.stopAgentSession(pid, sid).catch(() => undefined);
           s.pushToast(isZh ? '已急停 OpenSkydive 与 Agent' : 'Emergency stopped OpenSkydive & Agent', 'info');
+        } else {
+          lastEscAtRef.current = now;
         }
-        lastEscAtRef.current = now;
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [micOn, pendingConfirm, startMic, stopMic]);
+  }, [isZh, micOn, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
   useEffect(() => stopMic, [stopMic]);
 

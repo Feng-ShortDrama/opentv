@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import childProcess, { execFile, type SpawnOptions } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -11,7 +12,7 @@ import { CLI_EXIT, getBoolFlag, getNumberFlag, getStringFlag, getStringListFlag,
 import { CliClient } from '../cli/client.ts';
 import { PROJECT_BINDING_FILENAME, readProjectBinding } from '../cli/context.ts';
 import { isDirectCliEntry, runCli } from '../cli/index.ts';
-import { buildStudioUrl } from '../cli/open.ts';
+import { buildStudioUrl, spawnDesktopDetached } from '../cli/open.ts';
 import { checkClientUpdate, compareSemver, getDesktopDownloadUrl, parseUpdateManifestYaml } from '../cli/update-check.ts';
 import { createServer } from '../server/index.ts';
 import { eventBus } from '../server/events.ts';
@@ -33,6 +34,28 @@ const TINY_PNG_BYTES = Buffer.from(
 );
 
 describe('OpenDesign TV CLI (opentv)', () => {
+  it('launches the desktop GUI without inheriting the CLI shim Node mode', (t) => {
+    const parent = t.mock.property(process, 'env');
+    parent.env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', OPENTV_LAUNCH_MARKER: 'keep' };
+    const calls: Array<{ command: string; env?: NodeJS.ProcessEnv }> = [];
+    const mock = t.mock.method(childProcess, 'spawn', (command: string, _args: string[], options: SpawnOptions) => {
+      calls.push({ command, env: options.env });
+      return { on() {}, unref() {} };
+    });
+    syncBuiltinESMExports();
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+
+    assert.ok(spawnDesktopDetached('OpenTV.exe', [], 'win32'));
+    assert.ok(spawnDesktopDetached('opentv', [], 'linux'));
+    assert.ok(spawnDesktopDetached('OpenTV.app', [], 'darwin'));
+    assert.deepEqual(calls.map(call => call.command), ['OpenTV.exe', 'opentv', 'open']);
+    for (const { env } of calls) {
+      assert.equal(env?.OPENTV_LAUNCH_MARKER, 'keep');
+      assert.equal(env?.ELECTRON_RUN_AS_NODE, undefined);
+    }
+    assert.equal(process.env.ELECTRON_RUN_AS_NODE, '1');
+  });
+
   it('parses flags, short aliases, repeatable refs, inline --json payload, and rejects invalid short flags', () => {
     const parsed = parseArgv([
       'video',
