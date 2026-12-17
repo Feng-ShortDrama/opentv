@@ -2,13 +2,14 @@ import { Button } from 'open-design-ui/button';
 import VideoGenerate from 'open-design-ui/icons/video-on-ai-line';
 import { applyNodeOverrides } from '@shared/node-validation';
 import type { CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '@shared/types';
-import { videoOrderInputsChanged } from '@shared/video-order-inputs';
+import { outstandingVideoOrder, videoOrderInputsChanged } from '@shared/video-order-inputs';
 import { api, ApiError } from '../../api/client';
 import { videoOrders } from '../../i18n/video-orders';
 import { useAppStore } from '../../store/useAppStore';
 
 export interface ShotRecovery {
   id: string;
+  nodeId: string;
   jobId: string;
   label: string;
   pending: boolean;
@@ -26,6 +27,17 @@ export function nodePrimaryAssetUrl(projectId: string, node?: CanvasNode): strin
   if (!rel) return null;
   const rev = node?.data.takeHistory?.length ?? 1;
   return `${api.getAssetFileUrl(projectId, rel)}&v=${rev}`;
+}
+
+/** The order each shot would check on its next run, as the server decides it. */
+export function shotRecoveries(project: ProjectMetadata, canvasId: string, nodes: CanvasNode[]): ShotRecovery[] {
+  return nodes.flatMap(node => {
+    const order = outstandingVideoOrder(project, canvasId, node.id);
+    return order ? [{
+      id: order.id, nodeId: node.id, jobId: order.jobId ?? order.id, label: node.data.label, pending: order.status === 'pending',
+      order, project: { aspectRatio: project.aspectRatio, entities: project.entities },
+    }] : [];
+  });
 }
 
 /** The production model or shot settings differ from the shot's unconfirmed order. */

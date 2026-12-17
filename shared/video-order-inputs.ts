@@ -14,23 +14,30 @@ declare module './types.ts' {
   }
 }
 
+// The order a run checks for this node. A superseded order stays recoverable
+// from Jobs, but runs no longer check it.
+export function outstandingVideoOrder(project: Pick<ProjectMetadata, 'videoOrders'>, canvasId: string, nodeId: string) {
+  return project.videoOrders?.findLast(order => order.canvasId === canvasId && order.nodeId === nodeId &&
+    !order.supersededBy && (order.status === 'pending' || order.status === 'succeeded'));
+}
+
 function modelKey(model?: string) {
   return model?.trim().replace(/^opendesign:/i, '').toLowerCase() || undefined;
 }
 
 /**
  * Request settings that change what a video order generates: model, mode,
- * duration, resolution, aspect ratio and the consumed frames or reference media.
+ * duration, resolution, aspect ratio, native audio and the consumed frames or reference media.
  * The prompt is excluded, so a rerun with an edited prompt still only checks the
  * original order. The key is stored on the order and compared on the next run.
  */
 export function videoOrderInputKey(project: ProjectInputs, canvas: CanvasDocument | undefined, node: CanvasNode): string {
-  const { model, mode, durationSec, resolution, aspectRatio } = node.data;
+  const { model, mode, durationSec, resolution, aspectRatio, generateAudio } = node.data;
   const media = collectConsumedNodeMediaRefs(canvas, node, { entities: project.entities })
     .map(ref => [ref.sourceProjectId ?? '', ref.kind, ref.relativePath]);
   return JSON.stringify([
-    modelKey(model) ?? '', mode ?? '', durationSec ?? 5, resolution ?? '',
-    aspectRatio ?? project.aspectRatio ?? '9:16', media,
+    modelKey(model) ?? '', mode?.trim().toLowerCase() ?? '', durationSec ?? 5, resolution?.trim().toLowerCase() ?? '',
+    aspectRatio ?? project.aspectRatio ?? '9:16', media, generateAudio ?? false,
   ]);
 }
 

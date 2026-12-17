@@ -2353,7 +2353,8 @@ export class WorkflowExecutor {
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let videoOrder: VideoOrder | undefined;
-    let supersededOrder: VideoOrder | undefined;
+    let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
+    const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
     const setVideoOrder = (order: VideoOrder) => {
       videoOrder = order;
@@ -2459,7 +2460,7 @@ export class WorkflowExecutor {
           return { node, canvas, job };
         }
         const last = latest.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId);
-        if (options.confirmedVideoOrderId && options.confirmedVideoOrderId !== last?.id) {
+        if (options.confirmedVideoOrderId && (options.confirmedVideoOrderId !== last?.id || last.supersededBy)) {
           throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
         }
         // A failed original order is final, so changed settings need no reorder confirmation.
@@ -2810,7 +2811,7 @@ export class WorkflowExecutor {
         const usesVideoInput =
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
         const inputKey = videoOrderInputKey(project, canvas, requestedNode);
-        const batchCount = Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
+        const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const savedRefs: AssetRef[] = [];
         let totalVideoCost = 0;
         let hasVideoProviderCost = false;
@@ -2926,8 +2927,7 @@ export class WorkflowExecutor {
                 mode: validationContext.mode, costUsd: actualCostUsd ?? estimatedCostUsd,
               };
               job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
-              if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId });
-              supersededOrder = undefined;
+              await markSuperseded();
               await setVideoOrder({
                 ...task, id: orderId, jobId, canvasId: canvas.id, nodeId, take, inputKey,
                 completionDigest: guarded ? receipt.completionDigest : undefined,
@@ -2966,6 +2966,7 @@ export class WorkflowExecutor {
             },
             signal: controller.signal,
           });
+          await markSuperseded();
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
           if (typeof res.costUsd === 'number') {
@@ -4457,8 +4458,8 @@ export class WorkflowExecutor {
               ) {
                 adaptationPauseError = new Error('当前工作区套餐不含此模型。请在「模型与声音设置」更换模型，已完成的素材会保留。');
               } else if (node.type === 'video') {
-                const orders = (await this.store.getProject(project.id).catch(() => project)).videoOrders;
-                if (orders?.some((o) => o.canvasId === initialCanvas.id && o.nodeId === node.id && o.status === 'pending')) {
+                const latest = await this.store.getProject(project.id).catch(() => project);
+                if (outstandingVideoOrder(latest, initialCanvas.id, node.id)?.status === 'pending') {
                   adaptationPauseError = new Error('视频订单待确认，已暂停后续拍摄。请先查询原订单。');
                 }
               }

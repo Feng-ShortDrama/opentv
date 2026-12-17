@@ -34,7 +34,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
-import { isNodeDone, nodePrimaryAssetUrl, ShotOrderChoice, switchedOrderError, switchedShotOrder, type ShotRecovery } from './ShotOrderChoice';
+import { isNodeDone, nodePrimaryAssetUrl, ShotOrderChoice, shotRecoveries, switchedOrderError, switchedShotOrder, type ShotRecovery } from './ShotOrderChoice';
 
 interface AdaptProductionStageProps {
   analysisId?: string;
@@ -234,11 +234,7 @@ export function AdaptProductionStage({
     if (!candidates.length) return;
     void api.getProject(workflow.projectId).then(({ project }) => {
       if (!current) return;
-      setRecoveries(candidates.flatMap(node => {
-        const order = project.videoOrders?.find(o => o.canvasId === workflow.canvasId &&
-          o.nodeId === node.id && (o.jobId ?? o.id) === node.data.lastJobId && (o.status === 'succeeded' || o.status === 'pending'));
-        return order ? [{ id: order.id, jobId: order.jobId ?? order.id, label: node.data.label, pending: order.status === 'pending', order, project }] : [];
-      }));
+      setRecoveries(shotRecoveries(project, workflow.canvasId, candidates));
     }).catch(() => {});
     return () => { current = false; };
   }, [canvas, isGenerating, workflow.projectId, workflow.canvasId]);
@@ -1117,7 +1113,7 @@ export function AdaptProductionStage({
             const reviewingShot = adjustable && revision?.number === num;
             const direction = vidNode?.data.adaptDirection;
             const shotLabel = direction ? '改拍 · ' + direction.summary : direct ? '原分镜 · ' + shot.title : shot.title;
-            const original = recoveries.find(order => order.jobId === vidNode?.data.lastJobId);
+            const original = recoveries.find(order => order.nodeId === vidNode?.id);
             const switched = switchedShotOrder(original, vidNode, canvas, activeVideoModel);
             const checkingOrder = isGenerating && errNode === vidNode &&
               vidNode?.data.errorMessage?.includes('still pending confirmation');
@@ -1228,7 +1224,7 @@ export function AdaptProductionStage({
                     </div>
                   ) : checkingOrder ? (
                     <p className="adp-note">本轮结束后可查询原订单，暂时无需重拍。</p>
-                  ) : original ? (
+                  ) : switched ? null : original ? (
                     <p className="adp-note">{original.pending ? '订单待确认，查询后可取回已生成的视频。' : '云端已生成，取回原视频即可继续。'}</p>
                   ) : !redrawn && errNode ? (
                     <p className="adp-prod-shot-err">{humanizeNodeError(errNode.data.errorMessage)}</p>

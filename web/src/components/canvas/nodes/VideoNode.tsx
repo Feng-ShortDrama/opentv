@@ -11,7 +11,7 @@ import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
 import { normalizeVideoMode } from '@shared/node-validation';
-import { videoOrderInputsChanged } from '@shared/video-order-inputs';
+import { outstandingVideoOrder, videoOrderInputsChanged } from '@shared/video-order-inputs';
 import type { CanvasNodeData } from '@shared/types';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { GenerationModeIcon } from '../GenerationModeIcon';
@@ -119,8 +119,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const switchedOrder = useAppStore(s => {
     const project = s.getActiveProject();
     if (!project || !s.activeCanvasId) return undefined;
-    const open = project.videoOrders?.findLast(o => o.canvasId === s.activeCanvasId && o.nodeId === id &&
-      !o.supersededBy && (o.status === 'pending' || o.status === 'succeeded'));
+    const open = outstandingVideoOrder(project, s.activeCanvasId, id);
     if (open?.status !== 'pending') return undefined;
     const canvas = s.canvases[canvasKey(project.id, s.activeCanvasId)];
     const node = canvas?.nodes.find(n => n.id === id);

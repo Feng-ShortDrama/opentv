@@ -69,11 +69,10 @@ export async function runNode(
   const changed = Boolean(lastOrder && targetNode && activeProject && currentCanvas &&
     videoOrderInputsChanged(lastOrder, activeProject, currentCanvas, applyNodeOverrides(targetNode, overrides)));
   // If the order or settings changed since the choice, this is an ordinary run.
-  const supersede = Boolean(supersedeOrderId && changed && lastOrder?.id === supersedeOrderId && lastOrder.status === 'pending');
-  if (supersede) {
-    const { videoOrders } = await import('../i18n/video-orders');
-    if (!await get().requestConfirmation(videoOrders[locale].confirmNewOnceWarning(lastOrder!.taskId))) return;
-  }
+  const supersede = Boolean(supersedeOrderId && changed && lastOrder?.id === supersedeOrderId &&
+    lastOrder.status === 'pending' && !lastOrder.supersededBy);
+  // Without that choice the server only checks an unconfirmed order and places nothing.
+  const checkOnly = changed && lastOrder?.status === 'pending' && !supersede;
   if (lastOrder?.waitTimedOut && !changed && (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
     return get().recoverVideoOrder(lastOrder.id);
   }
@@ -174,7 +173,7 @@ export async function runNode(
   if (!stillOnCanvas(currentCanvas)) return;
   // Flush pending canvas edits BEFORE setting optimistic running status so debounced PUT cannot clobber terminal state
   const revision = await prepareCanvas(activeProjectId, activeCanvasId, 'run');
-  if (!revision || (!needsReview && !supersede && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
+  if (!revision || (!needsReview && !supersede && !checkOnly && targetNode && !await confirmVideoRegeneration(activeCanvasId, [targetNode]))) return;
   const confirmation = needsReview && currentCanvas
     ? await reviewBeforeRun(
         { reviewRun: api.reviewRun, store, signal, stillOnCanvas, regenerationWarning },
@@ -182,6 +181,15 @@ export async function runNode(
   if (needsReview && !confirmation) return;
   const confirmations: [RunConfirmation?, string?] = confirmation ? [confirmation] : [];
   if (supersede) {
+    // Ask only once the new request passed every check. The order may settle meanwhile.
+    const { videoOrders } = await import('../i18n/video-orders');
+    if (!await get().requestConfirmation(videoOrders[locale].confirmNewOnceWarning(lastOrder!.taskId))) return;
+    await get().refreshProjects();
+    const latest = get().getActiveProject()?.videoOrders?.findLast(o => o.canvasId === activeCanvasId && o.nodeId === nodeId);
+    if (latest?.id !== lastOrder!.id || latest.status !== 'pending' || latest.supersededBy) {
+      get().pushToast(videoOrders[locale].orderChanged, 'warning');
+      return;
+    }
     confirmations[1] = lastOrder!.id;
   } else if (lastOrder?.waitTimedOut && !(changed && lastOrder.status !== 'saved')) {
     // With changed settings the server first checks an open order and places
