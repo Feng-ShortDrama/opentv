@@ -3,7 +3,7 @@ import { BRAND } from '../../shared/brand.ts';
 import { registerIpcContracts } from './ipc-contract.test.mjs';
 import { nativeWindowTests, nativeWindowMocks } from './native-window.test.mjs';
 import { testLaunchTracking } from './launch-tracking.mjs';
-import './recovery.test.mjs';
+import { testUpdateDialogs } from './update-dialogs.mjs';
 import './sidecar-brand.test.mjs';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { installTests } from './update-install.test.mjs';
@@ -1010,9 +1010,12 @@ describe('desktop update entry points', () => {
       } },
       './updates.ts': {
         createShutdown, updateErrorCategory: requireUpdateCategory,
-        createDesktopUpdates: options => updates = createDesktopUpdates({
-          ...options, macLocation: async () => startup.location ?? 'applications', platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
-        }),
+        createDesktopUpdates: options => {
+          startup.onUpdateOptions?.(options);
+          return updates = createDesktopUpdates({
+            ...options, macLocation: async () => startup.location ?? 'applications', platform, env: { APPIMAGE: 'app' }, signed: async () => true, load: async () => updater,
+          });
+        },
       },
     };
     const runtime = Object.assign(new EventEmitter(), {
@@ -2001,6 +2004,7 @@ describe('desktop update entry points', () => {
       assert.ok(f.reports.some(event => event.type === 'install_started' && event.mode === 'quit'), platform);
     }
   });
+  testUpdateDialogs({ readyFixture, requiredOffer, tick });
   installTests({ nsisFixture, readyFixture, readyOffer, tick, desktopFixture });
 
   test('the in-app ready notice appears without notification permission and survives Later in Settings', async t => {

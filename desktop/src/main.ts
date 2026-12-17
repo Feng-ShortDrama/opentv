@@ -361,12 +361,13 @@ function sendUpdateStatus() {
 }
 
 // The in-app notice works without notification permission. Load it only once
-// an update is staged, and never while a minimum version is enforced.
+// an update is staged. A required dialog takes priority unless it failed to load.
+let fallbackVersion: string | undefined;
 let updateBanner: UpdateBanner | undefined;
 let loadingBanner: Promise<void> | undefined;
 function syncUpdateBanner() {
   const staged = updates?.staged;
-  const ready = staged && !updates.mandatory ? staged.target : undefined;
+  const ready = staged && (!updates.mandatory || staged.target === fallbackVersion) ? staged.target : undefined;
   if (updateBanner || !ready) return updateBanner?.sync(ready);
   loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
     updateBanner = createUpdateBanner({
@@ -927,14 +928,30 @@ function createUpdates() {
   }
 
   let loadingDialogs: Promise<ReturnType<typeof import('./updateDialogs.ts').createUpdateDialogs>> | undefined;
-  function dialogs() {
-    return loadingDialogs ??= import('./updateDialogs.ts').then(({ createUpdateDialogs }) => createUpdateDialogs({
+  async function dialogs(version?: string, current = false) {
+    if (shutdown.active) return;
+    loadingDialogs ??= import('./updateDialogs.ts').then(({ createUpdateDialogs }) => createUpdateDialogs({
       show, currentLocale, stopping: () => shutdown.active, readiness: () => updateReadiness(sidecar),
       messages: () => updates.installMessages,
-    })).catch(error => {
+    }));
+    try {
+      const loaded = await loadingDialogs;
+      if (shutdown.active) return;
+      if (fallbackVersion) {
+        fallbackVersion = undefined;
+        syncUpdateBanner();
+      }
+      return loaded;
+    } catch {
       loadingDialogs = undefined;
-      throw error;
-    });
+      diagnostics.logger.log('updater', 'warn', 'update_dialog_unavailable');
+      if (shutdown.active) return;
+      if (version) {
+        fallbackVersion = version;
+        syncUpdateBanner();
+      }
+      dialog.showErrorBox(BRAND.displayName, version ? strings().required(version) : current ? strings().upToDate : strings().checkFailed);
+    }
   }
 
   return createDesktopUpdates({
@@ -963,8 +980,11 @@ function createUpdates() {
         installMenu();
       }
     },
-    async required(...args) { return (await dialogs()).required(...args); },
-    async notify(notice) { return (await dialogs()).notify(notice); },
+    async required(...args) {
+      const loaded = await dialogs(args[0]);
+      if (!shutdown.active) return loaded ? loaded.required(...args) : 'wait';
+    },
+    async notify(notice) { return (await dialogs(undefined, notice === 'current'))?.notify(notice); },
     userData: app.getPath('userData'),
     openExternal: url => shell.openExternal(url),
     async promptRelease(version, shown) {
