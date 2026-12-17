@@ -651,3 +651,28 @@ test('registry reads retry only transient failures with bounded backoff', async 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('npm audit signatures retries registry fetch errors but never invalid signatures', { skip: process.platform === 'win32' }, () => {
+  const { audit } = parse(read(workflows + 'dependency-review.yml')).jobs;
+  const step = audit.steps.find((s: { name?: string }) => s.name === 'Verify registry signatures and provenance');
+  const run = (outputs: string[]) => {
+    // Each fake npm call prints the next scripted output; "ok" succeeds.
+    const fake = `npm() { echo x >> "$SCRIPT.calls"; out=$(sed -n "$(wc -l < "$SCRIPT.calls" | tr -d ' ')p" "$SCRIPT"); echo "$out" >&2; [[ "$out" == ok ]]; }; sleep() { :; }\n`;
+    const dir = mkdtempSync(join(tmpdir(), 'opentv-audit-'));
+    try {
+      writeFileSync(join(dir, 'script'), outputs.join('\n') + '\n');
+      const result = spawnSync('bash', ['-e', '-c', fake + step.run], {
+        encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), PROJECT: 'x', SCRIPT: join(dir, 'script') },
+      });
+      return { status: result.status, calls: read(join(dir, 'script.calls')).trim().split('\n').length };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  assert.deepEqual(run(['npm error code FETCH_ERROR', 'ok']), { status: 0, calls: 2 });
+  assert.deepEqual(run(['npm error code E503', 'npm error code ECONNRESET', 'ok']), { status: 0, calls: 3 });
+  assert.equal(run(Array(5).fill('npm error code E429')).status, 1);
+  assert.ok(run(Array(5).fill('npm error code E429')).calls <= 3);
+  // A verdict about the packages is final.
+  assert.deepEqual(run(['1 package has an invalid registry signature', 'ok']), { status: 1, calls: 1 });
+});
