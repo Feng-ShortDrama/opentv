@@ -662,7 +662,7 @@ esac
         assert.equal(sync.status, 200);
         assert.equal((await sync.json() as { job: WorkflowJob }).job.status, 'completed');
       }
-      assert.equal(await poll(url, await submit(canvasPath + '/stitch'), 'error'), undefined);
+      assert.deepEqual(await poll(url, await submit(canvasPath + '/stitch'), 'error'), { exportOptions: {} });
 
       for (const [operation, payload] of [
         ['build', { code: 'box()' }],
