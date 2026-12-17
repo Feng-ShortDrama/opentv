@@ -333,11 +333,6 @@
       "count": 1
     }
   },
-  "desktop/src/startup.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "desktop/src/updatePolicy.ts": {
     "od/no-api-path-literal": {
       "count": 1

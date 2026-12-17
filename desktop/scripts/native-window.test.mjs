@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -172,16 +172,24 @@ export function nativeWindowTests(desktopFixture) {
     }
   });
 
-  test('a splash crash and interrupted navigation share a single fatal startup path', async t => {
-    const splash = Promise.withResolvers();
-    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', { splash });
-    f.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
-    splash.reject(new Error('ERR_ABORTED'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(f.navigations, []);
-    assert.deepEqual(f.healthEvents.map(item => item.outcome), ['failure']);
-    assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
-    assert.equal(f.dialogs.length, 1);
-    assert.match(f.dialogs[0].detail, /Incident ID/);
-  });
+  for (const state of ['failed', 'exited', 'pending']) {
+    test('Mac reopen after closing the splash shares or retries a ' + state + ' boot', async t => {
+      const sidecar = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { sidecar, exited: state === 'exited' });
+      const closed = once(f.window, 'closed');
+      f.window.close();
+      await closed;
+      assert.deepEqual(f.actions, []);
+      assert.deepEqual(f.dialogs, []);
+      if (state === 'failed') sidecar.reject(new Error('first boot failed'));
+      if (state === 'exited') sidecar.resolve({ appUrl: 'http://old', managed: true });
+      await new Promise(resolve => setImmediate(resolve));
+      f.app.emit('activate');
+      if (state === 'pending') sidecar.resolve({ appUrl: 'http://localhost', managed: true });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.starts, state === 'pending' ? 1 : 2);
+      assert.deepEqual(f.navigations, ['http://localhost/']);
+      assert.deepEqual(f.errors, []);
+    });
+  }
 }

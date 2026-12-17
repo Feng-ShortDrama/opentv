@@ -534,7 +534,9 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
           extraConfig: {
             queueStorage: surface === 'desktop' ? 'localStorage' : 'sessionStorage',
             beforeSend(draft: TrackingEventDraftLike) {
-              if (!shouldCollectNow()) return null;
+              // Tracert updates local identity before this hook. Its separate
+              // identify envelope has no event by design and is not a capture.
+              if (!shouldCollectNow() || draft.type !== 'capture' || !hasEventName(draft.event)) return null;
               const snapshot = syncInboundUtmAttribution();
               const utmProps = buildUtmEventProperties(snapshot);
               const utmContext = buildUtmContextAttribution(snapshot);
@@ -685,12 +687,14 @@ export function syncTrackingLocale(locale: string): void {
   }
 }
 
+const hasEventName = (event: unknown) => typeof event === 'string' && event.trim().length > 0;
+
 export function trackEvent(
   event: string,
   properties?: Record<string, unknown>,
   options?: { readonly sendInstantly?: boolean },
 ): void {
-  if (mounted || !loadTracking || consentEnabled === false || isBrowserDntEnabled()) return;
+  if (mounted || !loadTracking || !hasEventName(event) || consentEnabled === false || isBrowserDntEnabled()) return;
   if (runtimeConfig && (!runtimeConfig.enabled || runtimeConfig.locked || isViteDevBlockedForProd(runtimeConfig))) return;
 
   const surface = detectClientSurface();
@@ -711,11 +715,7 @@ export function trackEvent(
 
   if (lensClient) {
     try {
-      lensClient.track(
-        event,
-        cleaned,
-        options?.sendInstantly ? { immediate: true } : undefined,
-      );
+      lensClient.track(event, cleaned, options?.sendInstantly ? { immediate: true } : undefined);
     } catch {
       // Never throw from analytics.
     }

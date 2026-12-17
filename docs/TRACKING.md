@@ -9,7 +9,7 @@
 - **SDK**：`@powerformer/lens@^0.1.7`（统一埋点 Facade，内部托管 `@powerformer/tracert@^0.10.1`）
   - 浏览器 / Electron Renderer：`@powerformer/lens/web`（`createWebLens`，独立懒加载分包 `vendor-tracking`；未配置 `spmA` 时零下载、零初始化；显式关闭 `fallbackSession` 与全量 DOM `autoClick`/`autoExpo`/`autoSubmit`/`autoChange`/`autoDeadClick` 以及 `webPerformance.resources`，通过 `tracker.extraConfig.beforeSend` 保障全事件 UTM 注入与脱敏兜底）
   - Node 服务端 / HTTP MCP / Stdio MCP：`@powerformer/lens/plugins/tracert/node`（`TracertNode`，避免污染 MCP stdio `stdout` 并完整保留 `context.attribution`）
-  - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数；未注册 loader 时 `shouldCollectNow` / `syncTrackingConsent` / `getTrackingAttributionHeaders` 严格零操作，挂载包不包含 SDK、不写浏览器存储、不缓存本地事件。
+  - 挂载版由宿主负责埋点。仅 standalone 入口注册浏览器 SDK 的动态加载函数；未注册 loader 时 `shouldCollectNow` / `syncTrackingConsent` / `getTrackingAttributionHeaders` 严格零操作，挂载包不包含 SDK 和独立版出站归因参数写入逻辑，不写浏览器存储、不缓存本地事件。
 - **默认采集入口**：`https://tracert-analytics.com/t/events`
 - **基础配置文件**：[`shared/tracking-config.json`](../shared/tracking-config.json)
 
@@ -48,6 +48,7 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | Studio 内置 / 托管 Agent | 继承发起轮次的 `web` / `desktop` | 继承提交轮次时内存缓存的 `trackingContext`（不落盘、不进 SSE） | 同上 | 同上 | 内存队列；`POST /mcp?turn=...` 通过 `TurnGuard.trackingContext` 复用 |
 | 外部 HTTP / Stdio MCP | `external_mcp` | HTTP 优先读请求头，否则回退 `installation_id`；Stdio 用 `installation_id` | HTTP 优先读请求头，否则进程会话 UUID | 同上 | 内存队列；退出时 `shutdown(3000)` 排空，零 `stdout` 输出 |
 
+- 浏览器与桌面渲染器仅发送 `type=capture` 且 `event` 非空白的事件。首次绑定账号时继续调用 `identify(userId)` 更新 SDK 本地身份，后续事件保留 `identity.user_id`，登出照常重置。SDK 的 `type=identify` 身份消息按协议没有 `event`，在 `beforeSend` 丢弃，不再单独上送 `previous_identity` 与账号属性。跨登录分析可用同一匿名 ID 或会话 ID 关联。历史事件统计应筛选 `type=capture`。
 - 浏览器端启用 `httpPropagation` 插件（`targets: [window.location.origin]`，排除当前 API 前缀下的 `/events` SSE 与 `/tracking/config`，独立运行用 `/api`，平台挂载用 `/api/opentv`），自动向同源 `/api/*` 注入 `X-Tracert-Session-Id` 与 `X-Tracert-Anonymous-Id`；同时 [`web/src/api/client.ts`](../web/src/api/client.ts) 在允许采集时附带 `X-OpenTV-Utm-*` / `X-OpenTV-Ref` 请求头，使前端 `page_view` / `element_viewed` / `element_clicked` / `draft_edited` 与后端 `work_created` / `generation_finished` / `workflow_run_finished` / `export_finished` / `turn_finished` / `feedback_submitted` / `account_sign_in_result` 共享同一会话与归因链路。
 
 ### AMR 请求关联
@@ -88,12 +89,12 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `element_clicked` | 界面交互 | Web / Desktop 前端 | 首页启创、模板探索、画布编辑/运行、3D 舞台、故事板、Agent 协作、导出、生态连接、付费转化与弹窗关闭 `dismiss` | [`web/src/tracking/tracert.ts`](../web/src/tracking/tracert.ts) 及各交互入口 | 功能渗透率、主漏斗点击意图与主动放弃 |
 | `draft_edited` | 界面交互 | Web / Desktop 前端 | 首页导演输入框首次有效动笔输入（带中文输入法合成防抖，单草稿只报一次，不含文本） | [`web/src/components/home/HomeView.tsx`](../web/src/components/home/HomeView.tsx) | 拆分「到达未动笔」vs「动笔未提交」 |
 | `external_navigation_result` | 外部跳转诊断 | Web / Desktop 前端 | 尝试打开外部服务后记录客户端处理结果 | [Billing.tsx](../web/src/components/billing/Billing.tsx) | 区分跳转发起、失败与中止 |
-| `desktop_startup` | 性能 | Electron 主进程 | 首次首页可见 | [启动阶段计时](../desktop/src/startup.ts) | 各阶段 P50 / P95 |
+| `desktop_startup` | 性能 | Electron 主进程 | 首页或画布首次可见 | [首帧采集](../desktop/src/firstFrame.ts) | 各阶段 P50 / P95 |
 | `desktop_recovery_event` | 稳定性 | Electron 主进程 | 空白窗口请求重载，每进程抽样 5%，每分钟最多一次 | [白屏探针](../desktop/src/blank-window.ts) | 自动恢复尝试 |
 | `daemon-health` | 性能 | Desktop sidecar | 每进程抽样 5%，每分钟最多一次 | [看门狗](../server/desktop-watchdog.ts) | V8 堆压力 |
 | `desktop_fps_sample` | 性能 | Desktop 前端 | 每页抽样 5%，前台每分钟最多一次 | [帧采样](../web/src/tracking/fps.ts) | 前台帧率 |
 | `desktop_memory_sample` | 性能 | Electron 主进程 | 首次采样后每 60 秒 | [内存采样](../desktop/src/memory-sampler.ts) | 分进程 RSS |
-| `desktop_launch_finished` | 业务事实 | Electron 主进程 | 首次窗口显示且加载成功、启动失败或发现上次启动中断 | [会话健康](../desktop/src/sessionHealth.ts) | 启动成功率、分阶段耗时 |
+| `desktop_launch_finished` | 业务事实 | Electron 主进程 | 进程首次启动成功或失败、补报上次启动、进程内重开或唤起窗口 | [会话健康](../desktop/src/sessionHealth.ts) | 冷启动成功率、分阶段耗时、热启动次数 |
 | `desktop_session_ended` | 业务事实 | Electron 主进程 | 下次启动回报上次运行终态 | 同上 | 无崩溃会话和设备占比、异常退出率 |
 | `agent_connect_finished` | 业务事实 | Node 服务端 | 本机 Agent 检测、MCP 检查、配置、手动同步或启动自动连接完成 | [连接结果](../server/connection-tracking.ts) | 连接成功率 |
 | `desktop_update_check_started` | 业务事实 | Electron 主进程 | 支持的安装包实际开始检查 | [更新流程](../desktop/src/updates.ts) | 检查次数 |
@@ -336,13 +337,16 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 
 [主进程](../desktop/src/main.ts) 获得单实例锁后，启动、会话和原生更新共用一个 [OpenTvTracker](../desktop/src/desktopTracking.ts)。健康事件带 `surface=desktop`、`current_version`（三段数字，可带 `-test.N` 后缀，N 为 1–9 位数字。去除可选前缀 `v`，无法解析时为 `unknown`）、`release_channel`（`stable` 正式构建或 `candidate` 测试渠道、关闭更新或可切环境的候选构建）、`platform`、`arch`。分发来源另用已有的 `first_utm_source`。候选包只有使用 Prod API 时才可能记录健康事件。更新渠道独立选择，stable 和 test 渠道均可上报更新事件。开发版、Test API、CI、环境禁用、缺少站点配置或配置损坏均停报。首次安装还没有 config.json 时沿用使用统计默认开启的规则，不另设诊断通道。
 
-- `desktop_launch_finished` 每个主进程至多一次。首次 `loadURL` 成功且窗口已在 `ready-to-show` 显示后记 `outcome=success`。以进程启动为零点，`electron_ready_ms`、`sidecar_ready_ms`、`window_revealed_ms` 是各节点累计整数毫秒，`duration_ms` 为到终态的总耗时。该指标衡量窗口启动，不代表 React 已可交互。重开窗口不重复计数。
+- 从 0.1.4 起，`desktop_launch_finished` 新增 `launch_type`，枚举值为 `cold`（进程首次启动）和 `warm`（同一进程内重新打开窗口或从后台唤起）。看板按 `launch_type` 分组。计算进程启动次数、成功率和分阶段耗时只取 `cold`，单独统计 `warm` 次数。历史无此字段的数据单列，不能用 `startup_type` 推断。
+- `launch_type=cold` 每个主进程至多一次，已有用户配置也算冷启动。首次 `loadURL` 成功且窗口已在 `ready-to-show` 显示后记 `outcome=success`。以进程启动为零点，`electron_ready_ms`、`sidecar_ready_ms`、`window_revealed_ms` 是各节点累计整数毫秒，`duration_ms` 为到终态的总耗时。该指标衡量窗口启动，不代表 React 已可交互。失败和下次启动补报的原进程启动结果也标为 `cold`。
+- `launch_type=warm` 仅记录成功唤起（`outcome=success`）。macOS 关闭最后一个窗口后从 Dock 重开，等新窗口显示且工作区加载成功。已有窗口在后台、隐藏或最小化时，应用激活、`opendesign-tv://` 深链或第二实例转交等外部请求使主窗口重新获得焦点，计一次。一次唤起中的恢复、聚焦、导航合计一次。普通切换焦点、前台内导航、启动时随进程传入的链接不额外计数。热启动沿用原 `identity.session_id`，不创建会话、不重复发送 `desktop_startup` 或 `desktop_session_ended`，不带冷启动耗时和首帧数据。
+- `startup_type=cold / warm` 保留 4.8 的配置判定，始终反映进程启动前 Chromium Preferences 是否存在。冷启动成功时另附 `home_interactive_ms`，沿用字段名表示首页或直达画布首次可交互的近似值。窗口启动耗时和运行状态在加载、显示时确定，仅发送等待首帧，最多等 10 秒。超时、观察失败、关闭、崩溃或首次热唤起时先报已有结果，缺失值不填 0，不因晚到首帧重报。等待首帧时若主进程意外退出，下次同渠道启动按原会话补报成功及已到达节点耗时。旧版中断记录可能没有 `startup_type`。
 - 启动异常记 `outcome=failure`、`failure_stage=electron / sidecar / window`、`classifyTrackingError` 分类的 `error_category` 和已到达节点耗时，退出前最多排空 1 秒。若进程消失且只留下启动阶段，下次启动补记 `error_category=interrupted`，不推测耗时。用户确认退出或关闭尚在加载的窗口后取消启动记录，不算失败。选择「留下」则继续记录启动结果。启动失败不再计入运行期会话。
 - `desktop_session_ended` 在下次同渠道启动时回报已成功启动的上一会话。按事件属性 `current_version`、`arch` 和原 `identity.session_id` 归属，采集时的 `context.app_version` 可能已升级。接受三段数字版本及其 `-test.N` 后缀（N 为 1–9 位数字），可带前缀 `v`。版本无法解析时，当次启动记为 `unknown`，下次启动丢弃无法归属版本的记录。主窗口渲染器 `crashed` / `oom` 或未正常退出且期间发现新 Crashpad `.dmp` 记 `status=crashed`。正常退出、系统关机或注销沿用 `status=exited`。无崩溃证据的非正常退出记 `abnormal`，单独观察。只检查文件时间，不读内容、不传文件名或路径。检查本地 Crashpad 目录及当前渠道独立的上传目录。Crashpad 启动失败或转储已清理时，主进程崩溃可能落入 `abnormal`。
   - `session_duration_ms` 为上次会话的非负整数毫秒数。正常结束用进程运行时长，渲染器崩溃后未退出时用最后记录的崩溃时长，只有转储时用会话内最后一次转储修改时间估算。旧记录或异常中断无法确定时为 `null`，不把两次启动之间的停机时间算入。
   - `process_role` 取 `main`（正常退出）、`renderer`（主窗口渲染器崩溃或内存不足）、`unknown`（只有转储或异常中断）。不从转储文件名推断进程。
   - `incident_id` 为上次启动生成的随机诊断编号，与该次 Sentry 事件的同名标签一致。旧记录缺少编号或格式不合法时省略，不补用本次启动的编号。
-- 用户数据目录 `desktop-session.json` 只保留一条记录（随机会话 UUID、启动时间、版本、渠道、架构、状态、诊断编号和已知时长）。复用现有匿名安装身份，不新增设备标识。写入、发送和退出时复核授权。检测到撤回、渠道不符或记录损坏时丢弃，不在恢复授权后补发。没有再次启动、创建记录前退出、离线或磁盘故障均可能缺样。
+- 用户数据目录 `desktop-session.json` 只保留一条记录（随机会话 UUID、启动时间、版本、渠道、架构、状态、诊断编号、已知时长、启动类型和等待首帧期间的启动耗时）。复用现有匿名安装身份，不新增设备标识。写入、发送和退出时复核授权。检测到撤回、渠道不符或记录损坏时丢弃，不在恢复授权后补发。没有再次启动、创建记录前退出、离线或磁盘故障均可能缺样。
 
 - `desktop_recovery_event` 在主窗口加载完成或重新显示 15 秒后检查 React 根节点，间隔 5 秒在同一路由复核。仅在前台、服务正常、根节点无可见子元素和可见文字（忽略隐藏的工具提示）且未挂载画布保存钩子时，走已有的保存保护请求重载，每个窗口最多一次。事件只表示尝试，`reason=blank_screen`、`action=reload`，不采集页面内容。撤销使用统计不关闭自愈。
 
@@ -355,7 +359,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 
 稳定版主进程复用原生更新的 `OpenTvTracker`、授权和环境检查，两项事件都带 `platform`、`arch` 和 `surface=desktop`。开发版、候选版和自动化测试不发送。无项目内容、路径、PID、堆快照或新增持久标识。
 
-- `desktop_startup` 每个进程最多一次。以 Node 单调时钟原点为零，记录 `process_entry_ms`、`electron_ready_ms`、`sidecar_spawn_ms`、`sidecar_ready_ms`、`window_shown_ms`、`home_interactive_ms`，单位为毫秒。窗口创建即显示，服务与窗口的先后顺序可变。首页挂载并经过两帧、元素可见时记录最后一项，作为可交互近似值。未到达首页的启动不计入。启动前已有 Chromium Preferences 时 `startup_type=warm`，否则为 `cold`，仅区分已有和新建配置，无法判断 OS 页缓存。
+- `desktop_startup` 每个进程最多一次。以 Node 单调时钟原点为零，记录 `process_entry_ms`、`electron_ready_ms`、`sidecar_spawn_ms`、`sidecar_ready_ms`、`window_shown_ms`、`home_interactive_ms`，单位为毫秒。窗口创建即显示，服务与窗口的先后顺序可变。首页或画布挂载并经过两帧、元素可见时记录最后一项，作为可交互近似值。首个窗口加载后 30 秒内未观察到这两类页面时不计入。启动前已有 Chromium Preferences 时 `startup_type=warm`，否则为 `cold`，仅区分已有和新建配置，无法判断 OS 页缓存。
 - `desktop_memory_sample` 首次在初始化采样器 30 秒后，每 60 秒一次。记录 `uptime_ms` 和以字节计的 `main_rss_bytes`、`renderer_rss_bytes`、`gpu_rss_bytes`、`utility_rss_bytes`、`sidecar_rss_bytes`。同类 Chromium 进程按工作集求和，缺失的项省略。主进程只在授权时请求子进程 RSS，等待期间撤回授权也会丢弃本次采样。
 
 ---

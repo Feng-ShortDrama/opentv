@@ -9,6 +9,7 @@ type Channel = 'stable' | 'candidate';
 const stages = ['electron', 'sidecar', 'window'] as const;
 type Stage = typeof stages[number];
 type State = Stage | 'running' | 'exited' | 'crashed';
+type LaunchTiming = { electron_ready_ms?: number; sidecar_ready_ms?: number; window_revealed_ms?: number };
 export type Session = {
   incidentId?: string;
   durationMs?: number;
@@ -18,6 +19,8 @@ export type Session = {
   release_channel: Channel;
   arch: string;
   state: State;
+  startup_type?: 'cold' | 'warm';
+  pendingLaunch?: LaunchTiming & { duration_ms: number };
 };
 
 export function createSessionHealth(
@@ -25,12 +28,13 @@ export function createSessionHealth(
   userData: string, version: string, channel: Channel,
   elapsed = () => Math.round(process.uptime() * 1000),
   incidentId?: string,
+  warm = false,
 ) {
   const marker = path.join(userData, 'desktop-session.json');
   const start = Date.now() - elapsed();
   const current: Session = {
     sessionId: randomUUID(), incidentId, startedAt: start, current_version: desktopVersion(version) ?? 'unknown',
-    release_channel: channel, arch: process.arch, state: 'electron',
+    release_channel: channel, arch: process.arch, state: 'electron', startup_type: warm ? 'warm' : 'cold',
   };
   let active = tracker.isActive();
 
@@ -61,12 +65,20 @@ export function createSessionHealth(
     }
   }
 
-  function capture(session: Session, event: 'desktop_launch_finished' | 'desktop_session_ended', facts: Record<string, unknown>) {
+  function capture(
+    session: Session, event: 'desktop_launch_finished' | 'desktop_session_ended',
+    facts: Record<string, unknown>, launchType: 'cold' | 'warm' = 'cold',
+  ) {
     if (!active) return;
     if (!tracker.isActive()) return forget();
     tracker.capture(event, {
       current_version: session.current_version, release_channel: channel, arch: session.arch,
-      platform: process.platform, ...facts,
+      platform: process.platform,
+      ...(event === 'desktop_launch_finished' && {
+        launch_type: launchType,
+        ...((session.startup_type === 'warm' || session.startup_type === 'cold') && { startup_type: session.startup_type }),
+      }),
+      ...facts,
     }, { surface: 'desktop', sessionId: session.sessionId });
   }
 
@@ -92,6 +104,17 @@ export function createSessionHealth(
       } else if (['running', 'exited', 'crashed'].includes(previous.state)) {
         const { sessionEnd } = await import('./sessionEnd.ts');
         if (!active || !tracker.isActive()) return forget();
+        // A main-process exit can interrupt the short wait for the first frame.
+        // Read only bounded numeric offsets from the untrusted local marker.
+        const pending = previous.pendingLaunch;
+        if (previous.state === 'running' && pending && Number.isSafeInteger(pending.duration_ms) && pending.duration_ms >= 0) {
+          const offsets: LaunchTiming = {};
+          for (const key of ['electron_ready_ms', 'sidecar_ready_ms', 'window_revealed_ms'] as const) {
+            const ms = pending[key];
+            if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 0 && ms <= pending.duration_ms) offsets[key] = ms;
+          }
+          capture(previous, 'desktop_launch_finished', { outcome: 'success', duration_ms: pending.duration_ms, ...offsets });
+        }
         capture(previous, 'desktop_session_ended', sessionEnd(previous, userData, start));
       }
     } catch { /* First launch, invalid or unavailable record. */ }
@@ -99,20 +122,44 @@ export function createSessionHealth(
 
   const recovered = consumePrevious();
   persist('electron');
-  const timing: { electron_ready_ms?: number; sidecar_ready_ms?: number; window_revealed_ms?: number } = {};
+  const timing: LaunchTiming = {};
   let loaded = false;
   let finished = false;
+  let waiting = false;
+  let interactive: number | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  function reportSuccess() {
+    const pending = current.pendingLaunch;
+    if (!pending) return;
+    clearTimeout(timeout);
+    delete current.pendingLaunch;
+    persist('running');
+    capture(current, 'desktop_launch_finished', {
+      outcome: 'success', ...pending,
+      ...(interactive !== undefined && { home_interactive_ms: interactive }),
+    });
+  }
+
+  function frameSettled(ms?: number) {
+    waiting = false;
+    interactive = ms;
+    reportSuccess();
+  }
 
   function ready() {
     // ready-to-show may precede loadURL resolution (including an error page).
     if (finished || !loaded || timing.window_revealed_ms === undefined) return;
     finished = true;
+    current.pendingLaunch = { duration_ms: elapsed(), ...timing };
+    if (!waiting) return reportSuccess();
     persist('running');
-    capture(current, 'desktop_launch_finished', { outcome: 'success', duration_ms: elapsed(), ...timing });
+    timeout = setTimeout(reportSuccess, 10_000);
   }
 
   // Closing the last window on macOS can leave a running app alive.
   function cancelLaunch() {
+    reportSuccess();
     if (finished) return;
     finished = true;
     clearMarker();
@@ -130,6 +177,12 @@ export function createSessionHealth(
 
   return {
     recovered,
+    warmLaunch() {
+      if (current.state !== 'running' && current.state !== 'crashed') return;
+      // A backgrounded window may still be waiting for its first visible frame.
+      reportSuccess();
+      capture(current, 'desktop_launch_finished', { outcome: 'success' }, 'warm');
+    },
     electronReady() {
       if (finished || current.state !== 'electron') return;
       timing.electron_ready_ms = elapsed();
@@ -145,14 +198,25 @@ export function createSessionHealth(
       timing.window_revealed_ms ??= elapsed();
       ready();
     },
-    loaded() { loaded = true; ready(); },
+    loaded(observe?: () => Promise<number | undefined>) {
+      if (finished || loaded) return;
+      loaded = true;
+      if (observe) {
+        waiting = true;
+        // A missing observer chunk must not prevent launch delivery.
+        void observe().then(frameSettled, () => frameSettled());
+      }
+      ready();
+    },
     rendererGone(reason: string) {
       if (reason !== 'crashed' && reason !== 'oom') return;
       if (!finished) return new Error('Renderer crashed');
+      reportSuccess();
       if (current.state === 'running' || current.state === 'crashed') persist('crashed');
     },
     cancelLaunch,
     end() {
+      reportSuccess();
       if (!finished) return cancelLaunch();
       if (current.state === 'running' || current.state === 'crashed') {
         persist(current.state === 'crashed' ? 'crashed' : 'exited');

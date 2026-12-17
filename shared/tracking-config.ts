@@ -1140,9 +1140,8 @@ export function isBillingDashboard(url: URL): boolean {
   return url.origin === endpoints.web && /^\/cloud\/dashboard\/?$/.test(url.pathname);
 }
 
-export function buildOpenDesignOutboundUrl(
-  input: OutboundAttributionInput,
-): BuiltOutboundLink {
+// Let mounted builds discard the entire standalone attribution writer.
+export function buildOpenDesignOutboundUrl(input: OutboundAttributionInput): BuiltOutboundLink {
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
   if (input.target === 'billing_plan' || input.target === 'billing_recharge') {
     const destination = new URL(input.billingUrl ? safeRechargeUrl(input.billingUrl) : cleanUrl);
@@ -1166,7 +1165,7 @@ export function buildOpenDesignOutboundUrl(
   const utmMedium = sanitizeSafeSegment(input.medium, defaultOutboundMedium(input.hookId));
   const utmCampaign = sanitizeSafeSegment(input.campaign, defaultOutboundCampaign(input.target));
 
-  if (input.telemetryEnabled === false) {
+  if ((typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) || input.telemetryEnabled === false) {
     return Object.freeze({
       url: cleanUrl,
       cleanUrl,

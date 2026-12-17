@@ -197,6 +197,15 @@ async function waitFor(read) {
   assert.fail('Timed out waiting for the mounted product');
 }
 
+test('the mounted product omits standalone outbound attribution parameters', async () => {
+  const dist = new URL('./dist/', import.meta.url);
+  for (const name of await readdir(dist)) {
+    if (!name.endsWith('.js')) continue;
+    const source = await readFile(new URL(name, dist), 'utf8');
+    assert.equal(source.includes('od_entry_source'), false, name);
+  }
+});
+
 test('entry CSS keeps Stage3D and shared balance cards while loading route-specific styles on demand', async () => {
   const dist = new URL('./dist/', import.meta.url);
   const styles = (await readdir(dist)).filter((name) => /^opentv-[\w-]+\.css$/.test(name));
