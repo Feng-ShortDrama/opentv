@@ -287,7 +287,7 @@ only after the user chooses a destination, keeping the startup limit unchanged.
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside
-Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Linux
+Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Installed Linux, macOS and Windows
 renderer smoke also measures launch through the full health response (6 s)
 and visible home (9 s), on fresh and reused profiles. Sidecar RSS limits
 are 250 MiB on home and 384 MiB on canvas. Renderer processes together

@@ -51,8 +51,8 @@ test('installed sidecar, MCP, media, saved project and clean restart', async ({ 
     const manifest = JSON.parse(readFileSync(path.join(profile, 'layout.json'), 'utf8'));
     expect(manifest).toMatchObject({ formatVersion: 1, profile, runtime: desktop.env.OPENTV_RUNTIME_PATH });
   }
+  await sampleMemory(first, 'create-home');
   if (process.platform === 'linux') {
-    await sampleMemory(first, 'create-home');
     const proc = '/proc/' + runtime.pid;
     const [exe, script] = readFileSync(proc + '/cmdline', 'utf8').split('\0');
     expect(exe).toBe(desktop.executable);
@@ -83,14 +83,14 @@ test('installed sidecar, MCP, media, saved project and clean restart', async ({ 
   if (!missing) await checkExport(origin, project, health, desktop.home);
   await stop();
   const next = await desktop.start({ measure: 'reopen' });
-  if (process.platform === 'linux') await sampleMemory(next, 'reopen-home');
+  await sampleMemory(next, 'reopen-home');
   await verifyProject(seed, desktop.config, next.origin);
   const opened = await next.page.request.get(next.origin + '/api/projects/' + project.id);
   expect(await opened.json()).toMatchObject({ project: { name: project.name }, activeCanvas: { id: project.activeCanvasId } });
   await next.page.goto(next.origin + '/projects/' + project.id + '/canvas/' + project.activeCanvasId);
   await expect(next.ui('canvas-sub-bar')).toBeVisible();
   await expect(next.page.locator('.react-flow')).toBeVisible();
-  if (process.platform === 'linux') await sampleMemory(next, 'reopen-canvas');
+  await sampleMemory(next, 'reopen-canvas');
   await next.stop();
   await verifyProject(seed, desktop.config);
 });

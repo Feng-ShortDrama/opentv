@@ -345,3 +345,17 @@ test('desktop previews supply the reusable candidate contract and resolve a vali
     }
   }
 });
+
+test('installed smoke measures all platforms and shuffles only nightly previews', () => {
+  const source = (path: string) => readFileSync('desktop/' + path, 'utf8');
+  assert.equal(source('e2e/fixture.mjs').match(/if \(measure\)/g)?.length, 2);
+  const packaged = source('e2e/packaged.spec.mjs');
+  for (const label of ['create-home', 'reopen-home', 'reopen-canvas']) {
+    assert.match(packaged, new RegExp("^  await sampleMemory\\(\\w+, '" + label + "'\\);", 'm'));
+  }
+  assert.match(source('e2e/playwright.config.ts'), /retryStrategy: 'deferred'/);
+  assert.match(pkg.env.OPENTV_E2E_SHUFFLE, /inputs.preview_id == 'nightly'/);
+  for (const path of ['e2e/install.mjs', 'scripts/smoke-linux.mjs']) {
+    assert.match(source(path), /execFileSync\(process.execPath, installedTests\(/);
+  }
+});
