@@ -1,15 +1,10 @@
+import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
+import { openskydiveZh } from './openskydive.ts';
+
 export const zh = {
   exportTask: zhExportTask,
-  editorSave: {
-    saving: '保存中…',
-    saved: '已自动保存',
-    retryStatus: '保存失败 · 重试',
-    failed: '保存失败',
-    description: '最近的编辑还未保存。重试成功后会关闭剪辑台。',
-    retry: '重试保存',
-    resume: '继续编辑',
-  },
+  editorSave: zhEditorSave,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
@@ -795,4 +790,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
+  openskydive: openskydiveZh,
 } as const;

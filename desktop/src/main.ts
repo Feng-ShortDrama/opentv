@@ -17,6 +17,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
 import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
@@ -67,7 +68,7 @@ const logs = platform === 'darwin'
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
 mkdirSync(crashDumps, { recursive: true, mode: 0o700 });
-try { mkdirSync(logs, { recursive: true, mode: 0o700 }); } catch { /* Logging is best effort. */ }
+try { mkdirSync(logs, { recursive: true, mode: 0o700 }); } catch { /* fail-open: logging is best effort. */ }
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setPath('crashDumps', crashDumps);
@@ -314,7 +315,7 @@ async function reportHome(win: BrowserWindow) {
   if (performanceTracker.isActive()) timing.home(performanceTracker, warmProfile);
 }
 
-let switchCandidate: (() => void) | undefined;
+let relaunchAfterStop: PendingRelaunch | undefined;
 const recovery = desktopRecovery({
   diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
   locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
@@ -331,9 +332,8 @@ shutdown = createShutdown(
     // Shutdown has been approved. Stopping the sidecar can reject startup
     // before Electron emits quit, while the final telemetry flush is pending.
     health?.cancelLaunch();
-    await recovery.stop();
-    // No connector may still be writing to the outgoing candidate session.
-    switchCandidate?.();
+    await stopThenRelaunch(() => recovery.stop(), () => relaunchAfterStop,
+      () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop'));
   },
   () => app.quit(),
   reason => {
@@ -345,9 +345,9 @@ shutdown = createShutdown(
   {
     report: event => updateTracking?.report(event),
     flush: () => updateTracking?.flush(),
-    staged: () => updates?.staged,
+    staged: () => relaunchAfterStop ? undefined : updates?.staged,
   },
-  async mode => updates ? updates.prepareInstall(mode) : { status: 'withdrawn' },
+  prepareInstallUnlessRelaunching(() => Boolean(relaunchAfterStop), () => updates),
 );
 
 // open() joins this supervised launch and handles any failure with the window.
@@ -356,6 +356,15 @@ void recovery.start().then(started => {
 }, () => {});
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
+async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch?: () => void) {
+  const proceed = () => {
+    relaunchAfterStop = { afterFailedStop: !beforeRelaunch, run() { beforeRelaunch?.(); app.relaunch(); } };
+    if (win && !win.isDestroyed()) win.hide();
+    void shutdown.quit();
+  };
+  if (!shutdown.active) await (win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed());
+  return Boolean(relaunchAfterStop);
+}
 
 async function confirmDiscard(win: BrowserWindow) {
   const t = strings();
@@ -539,23 +548,13 @@ function registerIpc(): void {
       if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
       const t = strings();
       const { response } = await dialog.showMessageBox(win, {
-        title: 'OpenDesign TV',
-        type: 'info',
+        title: 'OpenDesign TV', type: 'info',
         message: t.switchTo(next.toUpperCase()),
-        detail: (next === 'prod' ? t.charges : '') +
-          t.tasksStop,
+        detail: (next === 'prod' ? t.charges : '') + t.tasksStop,
         buttons: t.switchButtons,
         defaultId: 0, cancelId: 0,
       });
-      if (response !== 1 || win !== mainWindow || shutdown.active) return;
-      await afterCanvasSave('quit', () => {
-        switchCandidate = () => {
-          candidate.saveSelection(next);
-          app.relaunch();
-        };
-        win.hide();
-        void shutdown.quit();
-      });
+      if (response === 1 && win === mainWindow) await requestRelaunch(win, () => candidate.saveSelection(next));
     });
   }
 
@@ -592,10 +591,9 @@ function registerIpc(): void {
     if (strings() !== menuStrings) installMenu();
   });
 
-  // Permission guide IPC is validated and served by the lazily loaded guide module.
-  // The open guide window may use everything except the status read.
+  // Permission guide IPC is validated and served by the lazily loaded guide module; main-only channels stay restricted.
   const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
-    fromMain(event) || name !== 'get-native-permissions' && guideModule?.isPermissionGuideSender(event.sender);
+    fromMain(event) || !['get-native-permissions', 'capture-window', 'cursor-overlay'].includes(name) && guideModule?.isPermissionGuideSender(event.sender);
   const guideHost: PermissionIpcHost = {
     mainWindow: () => mainWindow,
     fromMain,
@@ -603,9 +601,9 @@ function registerIpc(): void {
     iconPath: resolveDesktopIconPath,
     focusMain: focusMainWindow,
   };
-  for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app']) {
-    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name)
-      ? loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, name, event, args)) : undefined);
+  for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app', 'capture-window', 'cursor-overlay']) {
+    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then<unknown>(mod => name !== 'relaunch-app'
+      ? mod.handlePermissionIpc(guideHost, name, event, args) : (mod.closePermissionGuideWindow(), requestRelaunch(mainWindow))) : undefined);
   }
   ipcMain.on?.('opentv:start-app-drag', event => {
     if (guideAllowed(event, 'start-app-drag')) void loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, 'start-app-drag', event, []));
@@ -637,7 +635,7 @@ function registerIpc(): void {
               height: 40,
             });
           } catch {
-            // Ignore on unsupported Electron platforms.
+            // fail-open: setBackgroundColor is unsupported on some Electron platforms.
           }
         }
       }

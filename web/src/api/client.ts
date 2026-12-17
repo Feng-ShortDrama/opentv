@@ -1304,10 +1304,8 @@ export const api = {
   },
 
   async connectLocalH3(input?: {
-    baseUrl?: string;
-    engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-    h3cBin?: string;
-    h3cModelDir?: string;
+    baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn';
+    h3cBin?: string; h3cModelDir?: string; roughMode?: 0 | 1 | 2 | 3;
   }): Promise<{ provider: ProviderConfig; report: LocalH3DoctorReport }> {
     return request<{ provider: ProviderConfig; report: LocalH3DoctorReport }>(
       '/local-h3/connect',
@@ -1323,10 +1321,8 @@ export const api = {
   },
 
   async startLocalH3(input?: {
-    modelFolder?: string;
-    mirror?: 'default' | 'cn';
-    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-    port?: number;
+    modelFolder?: string; mirror?: 'default' | 'cn';
+    engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c' | 'h3-ncnn'; port?: number; roughMode?: 0 | 1 | 2 | 3;
   }): Promise<{
     started: boolean;
     alreadyRunning?: boolean;

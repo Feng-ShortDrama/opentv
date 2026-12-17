@@ -8,6 +8,9 @@ import { promisify } from 'node:util';
 
 import { classifyTrackingError } from '../../shared/tracking-config.ts';
 import type { UpdateErrorCategory, UpdateEvent, UpdateTrigger } from './updateTracking.ts';
+import { notificationErrorCategory } from './notificationErrors.ts';
+
+export { notificationErrorCategory };
 
 type Report = (event: UpdateEvent) => void;
 
@@ -19,18 +22,6 @@ function updateErrorCategory(error: unknown): UpdateErrorCategory {
   if (/\b(ENOSPC|EDQUOT|EACCES|EPERM|EROFS|EIO)\b|no space|disk full|out of space/i.test(detail)) return 'disk';
   if (statusCode || /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENET|EHOST|net::ERR_|offline|http error|socket hang up/i.test(detail)) return 'network';
   return ['network', 'timeout'].includes(classifyTrackingError(error)) ? 'network' : 'other';
-}
-
-// Electron passes a Windows HRESULT description or a localized macOS
-// UNUserNotificationCenter message. Keep only a bounded category.
-export function notificationErrorCategory(error: unknown): UpdateErrorCategory {
-  const detail = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
-  if (/HRESULT: -21434(?:20143|20142|20140)\b|0x803E01(?:11|12|14)\b|not (?:allowed|authori[sz]ed)|permission|不允许|未授权|未允許|許可されて|허용되지/i.test(detail)) {
-    return 'notification_disabled';
-  }
-  if (/HRESULT: -21434(?:20155|19896)\b|0x803E0(?:105|208)\b|platform is unavailable|proper privileges/i.test(detail)) return 'platform_unavailable';
-  if (/HRESULT: -2143419897\b|0x803E0207\b|dropped without being displayed/i.test(detail)) return 'dropped';
-  return 'other';
 }
 
 function failure(error?: unknown) {
@@ -316,6 +307,14 @@ export function createDesktopUpdates({
     }
   }
 
+  // A plain relaunch keeps a downloaded update for a later quit. Stop further
+  // checks and disarm the NSIS quit hook now, even for a download that is still
+  // in progress and finishes during shutdown, so no installer races app.relaunch().
+  function prepareRelaunch() {
+    closing = true;
+    if (updater) updater.autoInstallOnAppQuit = false;
+  }
+
   async function enforce(target: string) {
     if (!required || closing) return;
     const choice = await required(target, downloaded === target, installer);
@@ -520,7 +519,7 @@ export function createDesktopUpdates({
   }
 
   return {
-    check, start, prepareInstall,
+    check, start, prepareInstall, prepareRelaunch,
     get mandatory() { return Boolean(mandatoryTarget); },
     get manual() { return manual; },
     get staged() {

@@ -1,15 +1,10 @@
+import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
+import { openskydiveEn } from './openskydive.ts';
+
 export const en = {
   exportTask: enExportTask,
-  editorSave: {
-    saving: 'Saving…',
-    saved: 'Saved',
-    retryStatus: 'Save failed · Retry',
-    failed: 'Save failed',
-    description: 'Your latest edits are pending. A successful retry will close the editor.',
-    retry: 'Retry save',
-    resume: 'Continue editing',
-  },
+  editorSave: enEditorSave,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
@@ -794,4 +789,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
+  openskydive: openskydiveEn,
 } as const;
