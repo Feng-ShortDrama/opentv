@@ -304,9 +304,10 @@ test('the persistent Mac mini never writes the release cache channel outside gua
     entry.runner === 'macos-15' && entry.arch === 'arm64'));
 });
 
-test('signed candidates never use the persistent Mac mini and it cannot write release caches', () => {
+// The plan step is bash with embedded Node. Windows has no POSIX /usr/bin or default bash.
+test('signed candidates never plan a build on the persistent Mac mini', { skip: process.platform === 'win32' }, () => {
   const workflow = parse(read(workflows + 'desktop-candidate.yml'));
-  const { validate, package: pkg } = workflow.jobs;
+  const { validate } = workflow.jobs;
   const plan = validate.steps.find((step: { id?: string }) => step.id === 'plan');
   const run = (env: Record<string, string>) => spawnSync('bash', ['-eo', 'pipefail', '-c', plan.run.replace('>> "$GITHUB_OUTPUT"', '')], {
     encoding: 'utf8',
@@ -328,7 +329,10 @@ test('signed candidates never use the persistent Mac mini and it cannot write re
   for (const host of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
     assert.equal(run({ MAC_ARM64_RUNNER: host }).status, 0, host);
   }
+});
 
+test('the persistent Mac mini cannot write release or GitHub Actions caches from candidate jobs', () => {
+  const pkg = parse(read(workflows + 'desktop-candidate.yml')).jobs.package;
   const environment = (host: string) => runInNewContext(pkg.environment.slice(3, -2), {
     matrix: { runner: 'macos-15', host, arch: 'arm64' },
     needs: { validate: { outputs: { signing_ready: 'true' } } },
@@ -340,6 +344,15 @@ test('signed candidates never use the persistent Mac mini and it cannot write re
     const step = pkg.steps.find((s: { name?: string }) => s.name === name);
     assert.match(step.if, /matrix\.host != 'opentv-macos-arm64'/, name);
   }
+  // Unsigned Mac mini builds must not seed the GHA npm or media caches either.
+  const media = pkg.steps.find((s: { name?: string }) => s.name === 'Cache verified media before packaging (GHA fallback)');
+  assert.match(media.if, /matrix\.host != 'opentv-macos-arm64'/);
+  const setup = pkg.steps.find((s: { uses?: string }) => s.uses?.startsWith('actions/setup-node@'));
+  const npmCache = (host: string) => runInNewContext(setup.with.cache.slice(3, -2), {
+    inputs: { preview_sha: '', sign: false }, matrix: { certum: false, host }, runner: { os: 'macOS' },
+  });
+  assert.equal(npmCache('blacksmith-6vcpu-macos-15'), 'npm');
+  assert.equal(npmCache('opentv-macos-arm64'), '');
 });
 
 test('release cache readers and writers share keys that exclude entries written by the Mac mini', () => {

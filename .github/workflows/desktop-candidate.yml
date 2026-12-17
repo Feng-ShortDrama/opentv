@@ -281,7 +281,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-          cache: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
+          cache: ${{ !inputs.preview_sha && matrix.host != 'opentv-macos-arm64' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
@@ -394,7 +394,7 @@ jobs:
             --path desktop/.media \
             --path desktop/media.sha256
       - name: Cache verified media before packaging (GHA fallback)
-        if: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.preview_sha && matrix.host != 'opentv-macos-arm64' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
