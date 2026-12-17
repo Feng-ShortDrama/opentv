@@ -144,8 +144,10 @@ export function registerIpcContracts(desktopFixture) {
       electron.shell.openPath = async () => '';
       electron.screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }) };
       electron.BrowserWindow = class extends EventEmitter {
-        webContents = { executeJavaScript: async () => true };
-        loadURL() {}
+        webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' }, setWindowOpenHandler() {}, executeJavaScript: async () => true,
+      });
+        loadURL(url) { this.webContents.mainFrame.url = url; }
         showInactive() {}
         isDestroyed() { return false; }
         close() { this.emit('closed'); }

@@ -20,12 +20,14 @@ test('permissionGuide capture-window is main-frame only and guide sets skipTrans
       super();
       this.destroyed = false;
       this.workspaceCalls = [];
-      this.webContents = { executeJavaScript: async () => true };
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' }, setWindowOpenHandler() {}, executeJavaScript: async () => true,
+      });
       guideWindows.push(this);
     }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces(visible, opts) { this.workspaceCalls.push({ visible, opts }); }
-    async loadURL() {}
+    async loadURL(url) { this.webContents.mainFrame.url = url; }
     showInactive() {}
     moveTop() {}
     isDestroyed() { return this.destroyed; }
@@ -66,6 +68,8 @@ test('permissionGuide capture-window is main-frame only and guide sets skipTrans
     autoCloseDelayMs: 50,
   });
   assert.equal(guideWindows[0].workspaceCalls[0]?.opts?.skipTransformProcessType, true);
+  const sender = guideWindows[0].webContents;
+  assert.ok(mod.exports.isPermissionGuideSender({ sender, senderFrame: sender.mainFrame }));
 
   const mainWithCapture = {
     isDestroyed: () => false,
@@ -88,6 +92,10 @@ test('permissionGuide capture-window is main-frame only and guide sets skipTrans
   assert.equal(
     await handlePermissionIpc(captureHost, 'capture-window', { sender: 'main-frame', senderFrame: null }, []),
     'data:image/jpeg;base64,' + Buffer.from('fake-jpeg').toString('base64'),
+  );
+  assert.equal(
+    await handlePermissionIpc(captureHost, 'capture-window', { sender, senderFrame: sender.mainFrame }, []),
+    undefined,
   );
   assert.equal(
     await handlePermissionIpc(captureHost, 'capture-window', { sender: guideWindows[0].webContents, senderFrame: null }, []),
