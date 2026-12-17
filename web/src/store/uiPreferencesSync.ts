@@ -309,12 +309,17 @@ export function createUiPreferencesSync(options: {
       const backfillPatch: Partial<UserSettingsConfig> = {};
       const explicitSyncPatch: Partial<UserSettingsConfig> = {};
       const statePatch: UiPrefReconcilePatch = {};
+      // Without HTML bootstrap, a sync marker distinguishes previously synced
+      // preferences (including failed edits to retry) from a legacy origin.
+      const initializeLocale = bootstrappedUi.values.locale
+        ? legacyLocale
+        : !loadedSettings.locale || (legacyLocale && initialSynced.locale === undefined);
 
       for (const key of UI_PREFERENCE_KEYS) {
         if (uiPrefVersions[key] > 0) continue;
         const serverVal = loadedSettings[key];
         const storageKey = storageKeys[key];
-        if (desktop && key === 'locale' && (legacyLocale || (!bootstrappedUi.values.locale && !serverVal))) {
+        if (desktop && key === 'locale' && initializeLocale) {
           // A concurrent manual choice can win the config lock. Only cache
           // the confirmed locale, never the provisional startup fallback.
           const source = legacyLocale ? 'legacy-locale' : 'initial-locale';

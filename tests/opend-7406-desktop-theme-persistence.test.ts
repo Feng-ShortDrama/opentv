@@ -587,6 +587,42 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     }, 'expected __syncedUiPrefs to converge on the local theme');
   });
 
+  it('retries a desktop language edit without bootstrap data when the last PATCH failed', async t => {
+    const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
+    const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+    t.after(bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux', startupLocale: 'en-US' } })));
+    const { preferences } = createMemoryPreferences({
+      locale: 'ja-JP',
+      [UI_PREFERENCES_SYNCED_STORAGE_KEY]: JSON.stringify({ locale: 'en-US' }),
+    });
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-locale-retry-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const service = new ProviderService(path.join(dir, 'config.json'));
+    await service.updateUserSettings({ locale: 'en-US' });
+    const original = api.updateSettings;
+    t.after(() => { api.updateSettings = original; });
+    api.updateSettings = service.updateUserSettings.bind(service);
+    const confirmed: string[] = [];
+    const sync = createUiPreferencesSync({
+      preferences,
+      storageKeys: {
+        theme: 'theme', locale: 'locale', canvasInputMode: 'canvasInputMode',
+        canvasScrollbarMode: 'canvasScrollbarMode', canvasMinimapVisible: 'canvasMinimapVisible',
+        drawerPinned: 'drawerPinned',
+      },
+      signal: new AbortController().signal,
+      onPersistedUiPrefs(value: UserSettingsConfig) { if (value.locale) confirmed.push(value.locale); },
+    });
+    assert.equal(sync.initial.languagePreference, 'ja-JP');
+    sync.reconcileSettings(await service.getUserSettings(), {
+      applyPatch() {}, applyTheme: assert.fail, applyLocale() {},
+    });
+    await waitForCondition(() => confirmed.length > 0, 'expected confirmation of a locale write');
+    assert.equal((await service.getUserSettings()).locale, 'ja-JP');
+    assert.equal(preferences.get('locale'), 'ja-JP');
+    assert.equal(JSON.parse(preferences.get(UI_PREFERENCES_SYNCED_STORAGE_KEY)!).locale, 'ja-JP');
+  });
+
   it('handles unconfirmed local preference divergence without an SSR bootstrap payload (dev mode)', async (t) => {
     const { createUiPreferencesSync, api } = await loadUiPreferencesSync(t);
     const { preferences } = createMemoryPreferences({
