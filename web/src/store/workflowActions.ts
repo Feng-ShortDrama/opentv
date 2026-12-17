@@ -61,8 +61,10 @@ export async function runNode(
   // An accepted task can be retrieved even if the current draft or catalog
   // no longer passes the preflight for a new paid generation.
   const activeProject = get().getActiveProject();
-  const lastOrder = targetNode?.type === 'video' ? activeProject?.videoOrders?.findLast(
+  // A superseded order no longer gates runs. It stays recoverable from Jobs.
+  const latestOrder = targetNode?.type === 'video' ? activeProject?.videoOrders?.findLast(
     o => o.canvasId === activeCanvasId && o.nodeId === nodeId) : undefined;
+  const lastOrder = latestOrder?.supersededBy ? undefined : latestOrder;
   // Changed model or video settings: the server checks the original order first
   // and submits nothing new unless it failed or the user confirmed one new order.
   const { videoOrderInputsChanged } = await import('@shared/video-order-inputs');

@@ -2465,7 +2465,7 @@ export class WorkflowExecutor {
         }
         // A failed original order is final, so changed settings need no reorder confirmation.
         const failedBefore = !guarded && last?.status === 'failed' && videoOrderInputsChanged(last, latest, canvas, requestedNode);
-        if (last?.waitTimedOut && !failedBefore && (guarded || options.confirmedVideoOrderId !== last.id)) {
+        if (last?.waitTimedOut && !last.supersededBy && !failedBefore && (guarded || options.confirmedVideoOrderId !== last.id)) {
           if (guarded) await receipt.check();
           throw new NodeValidationError('Confirm a new order on the video node. Another charge may apply. / 请在视频节点确认重新下单，可能重复扣费。');
         }
