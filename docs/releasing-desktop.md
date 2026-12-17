@@ -109,6 +109,18 @@ gh workflow run desktop-install-check.yml --ref main -f candidate_run="$RUN_ID" 
 
 ## 3. 从候选包发布或创建草稿
 
+### 生成发布说明草稿
+
+发布说明以合入 `main` 的 PR 为素材。在本地运行下面的命令，列出上一版本以来合入的 PR，按新功能、问题修复和内部改动分组，生成中英文发布说明草稿：
+
+```sh
+node --experimental-strip-types scripts/release/draft-notes.ts v0.1.1 --to main --out docs/release-notes/v0.1.1.md
+```
+
+上一版本默认取更早的已发布版本：正式版对比上一正式版，测试版对比上一个已发布的测试版或正式版。可用 `--from v0.1.0` 指定。草稿只列 PR 标题。请改写成面向使用者的条目，给每条加简短的加粗开头，删去 PR 号，填写下一节的飞书摘要，最后删除开头的 `<!-- release-notes-draft -->` 标记和说明注释，再通过普通 PR 合入。
+
+创建草稿而不直接发布时，如果没有传 `notes_path`，工作流会用同样的方法生成草稿正文，在 GitHub 上编辑后再发布。生成失败时只在运行中给出警告，草稿正文留空。正式版直接发布（`publish_and_sync=true`）必须传 `notes_path`，任何直接发布的说明都不能带草稿标记，否则工作流在调用 GitHub 前就失败。
+
 ### 准备飞书更新摘要
 
 发布前，在 GitHub Release 草稿正文或 `notes_path` 指向的发布说明中加入下面的区块。用 3–6 条中文短句告诉使用者这次能做什么、修复了什么。每条写在一行，最多 60 个字符，不写 PR 号、提交号、运行号或内部问题编号。保留中间单独的 `<!--` 和 `-->`，这样 GitHub 页面也会隐藏列表内容。
@@ -127,7 +139,9 @@ gh workflow run desktop-install-check.yml --ref main -f candidate_run="$RUN_ID" 
 
 含工程链接、Linear 域名或以 `.net`、`.space`、`.invalid` 结尾的域名（含根域名和子域名）的摘要条目会被整条跳过，其他 Markdown 链接只保留文字。超出条数或长度时，卡片会截短摘要并附上「查看完整说明」。没有可用条目时，直接链接到发布说明。
 
-仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。发布和回滚时自动通知，卡片会写明当前推送比例。手动扩量、全量或其他手动同步需另选 `notify=true`。只补写文件、未改动渠道指针的同步不发卡。
+卡片在摘要下方列出推送范围（全量、统一灰度比例或 macOS 与 Windows 各自的比例）、审批人和北京时间。审批人是触发本次发布或同步的 GitHub 账号（`github.triggering_actor`），即手动发布草稿或调度工作流的人。新发布取 GitHub 的发布时间，`feeds_only` 调整和回滚取执行时间。回滚卡片不显示推送范围。
+
+仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。回滚时自动通知，其他手动同步需另选 `notify=true`。
 
 要预览卡片，请按第 4 节用已发布的 tag 预演 `release-sync.yml`。在运行摘要或 `desktop-release-preview` 产物的 `card.json` 中核对卡片。预演不会发送通知，下载按钮指向 GitHub，实际同步成功后指向 R2。下方 `desktop-release.yml` 的发布预演不会生成卡片。预览或重跑最新正式版时，不传比例会沿用公网更新源当前的推送比例：已全量的保持全量，灰度中的保持当前比例，只有尚未上线的新版本才按 10% 首发。
 
@@ -140,13 +154,13 @@ gh workflow run desktop-release.yml -R github.com/nexu-io/opendesign-tv --ref ma
   -f candidate_run_id="$RUN_ID" -f tag=v0.1.1 -f publish_and_sync=true -f dry_run=true
 ```
 
-正式草稿和自动发布均要求 main 候选的两种 Mac 完成公证、Windows 通过签名校验。创建时会同时检查带 v 和不带 v 的标签及草稿，不能用另一种写法重复发布同一版本。CI 下载候选产物、校验并合并更新清单，上传全部附件后发布，再直接调用同一次运行中的 `sync` 作业。无需本地搬运安装包或手动发布。飞书通知仍受仓库开关和 Webhook 配置控制。
+正式版直接发布须追加 `-f notes_path=docs/release-notes/v0.1.1.md`，见[生成发布说明草稿](#生成发布说明草稿)。正式草稿和自动发布均要求 main 候选的两种 Mac 完成公证、Windows 通过签名校验。创建时会同时检查带 v 和不带 v 的标签及草稿，不能用另一种写法重复发布同一版本。CI 下载候选产物、校验并合并更新清单，上传全部附件后发布，再直接调用同一次运行中的 `sync` 作业。无需本地搬运安装包或手动发布。飞书通知仍受仓库开关和 Webhook 配置控制。
 
 安装包或其他资产有任何字节变化都必须递增版本号，禁止移动已发布的 tag。补写只能恢复原始字节。
 
 ### 保留草稿供人工核对
 
-运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。只想预演时改用 `-f dry_run=true`，不会创建草稿。
+运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。不传时草稿正文是根据合入 PR 生成的草稿，发布前须改写并删除草稿标记。只想预演时改用 `-f dry_run=true`，不会创建草稿。
 
 ```sh
 printf 'Desktop candidates run ID: '
@@ -321,6 +335,10 @@ node scripts/release/verify-mirror.ts /path/to/latest.json
 2. **任一组触线且该项受影响设备 ≥ 5 台**，立即停止扩量，核对上一可信版本，按上节预演并在获批后用 `rollback_to` 恢复指针，复核第 5 步。P0 数据丢失、安全或鉴权事故不受样本限制。已升级设备需更高版本修复。
 3. 样本不足、触线但不足 5 台、异常退出激增、采集断流或发现新 P1 时维持当前档，补真机复现并交发布负责人决定。按目标版本并列查看 `install_started`、确认终态数和差额。尚未重启、撤回授权、旧客户端漏报均可能造成差额，不能把差额视为成功或直接记为失败。会话同样依赖再次启动，`abnormal` 需单列。崩溃上报接通前不可把缺失转储当作稳定性达标。
 4. 首个含此修复的版本无法补齐旧版发起下载时缺失的数据，尤其是安装失败后仍运行旧代码的设备。首次灰度需并行核对签名包升级样本和用户反馈，待来源版本也包含修复后再用完整漏斗作比较。
+
+## 发版后复盘
+
+发生回滚、停止扩量、触发灰度红线、热修复或对外出错时，按 [发版复盘](postmortems/README.md) 的要求，用[复盘模板](postmortems/TEMPLATE.md)在恢复后 3 个工作日内写复盘，并把防复发措施落到测试、CI 或发版脚本的门禁上。
 
 ## 常见故障处理手册
 
