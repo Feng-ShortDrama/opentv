@@ -21,9 +21,16 @@ export class VideoPendingError extends Error {
   readonly taskId: string;
   /** `needs_reconciliation`: the platform has not confirmed the submission result yet. */
   readonly timedOut: boolean | 'needs_reconciliation';
+  /** The node now requests other settings. Nothing was submitted for them. */
+  readonly inputsChanged: boolean;
+  readonly orderId?: string;
+  readonly nodeId?: string;
 
-  constructor(taskId: string, timedOut: boolean | 'needs_reconciliation') {
-    super(timedOut === 'needs_reconciliation'
+  constructor(taskId: string, timedOut: boolean | 'needs_reconciliation', changed?: { orderId: string; nodeId: string }) {
+    super(changed
+      ? `Current model not submitted. Checking original task ${taskId}, which is still unconfirmed. ` +
+        'Check it again, or confirm one new order on the video node. Another charge may apply.'
+      : timedOut === 'needs_reconciliation'
       ? `Submission result for cloud video task ${taskId} is pending confirmation. Do not submit another order. Check the original task in Jobs later.`
       : (timedOut ? 'Local wait timed out. ' : '') +
       `Cloud video task ${taskId} may still be processing and may incur charges. Check the original task in Jobs. Do not submit another order. ` +
@@ -33,6 +40,9 @@ export class VideoPendingError extends Error {
     this.name = 'VideoPendingError';
     this.taskId = taskId;
     this.timedOut = timedOut;
+    this.inputsChanged = Boolean(changed);
+    this.orderId = changed?.orderId;
+    this.nodeId = changed?.nodeId;
   }
 }
 

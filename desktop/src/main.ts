@@ -5,7 +5,7 @@ import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { isUiUrl, secureWindow } from './window-security.ts';
+import { mainFrameGuard, secureWindow } from './window-security.ts';
 import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
@@ -26,7 +26,8 @@ import { startMemorySampler } from './memory-sampler.ts';
 import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
 import type { createUpdateTracking } from './updateTracking.ts';
 import type { UpdateBanner } from './updateBanner.ts';
-import { guardCanvasLeave } from './canvasLeave.ts';
+import { draftHandler } from './canvasDraftFrame.ts';
+import type { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
@@ -329,8 +330,8 @@ const recovery = desktopRecovery({
 });
 shutdown = createShutdown(
   async () => {
-    // Shutdown has been approved. Stopping the sidecar can reject startup
-    // before Electron emits quit, while the final telemetry flush is pending.
+    // Only after the final update check can the pending discard commit.
+    await afterCanvasSave?.beforeStop();
     health?.cancelLaunch();
     await stopThenRelaunch(() => recovery.stop(), () => relaunchAfterStop,
       () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop'));
@@ -364,20 +365,6 @@ async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch?: () =>
   };
   if (!shutdown.active) await (win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed());
   return Boolean(relaunchAfterStop);
-}
-
-async function confirmDiscard(win: BrowserWindow) {
-  const t = strings();
-  const result = await dialog.showMessageBox(win, {
-    title: 'OpenDesign TV',
-    type: 'info',
-    message: t.saveFailed,
-    detail: t.leaveWarning,
-    buttons: t.leaveButtons,
-    defaultId: 0,
-    cancelId: 0,
-  });
-  return result.response === 1;
 }
 
 function resolveDesktopIconPath(): string | undefined {
@@ -485,11 +472,7 @@ function checkForUpdates() {
 }
 
 function registerIpc(): void {
-  const fromMain = ({ sender, senderFrame: frame }: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => {
-    const win = mainWindow;
-    return win && !win.isDestroyed() && sidecarAppUrl && sender === win.webContents && frame &&
-      frame === win.webContents.mainFrame && isUiUrl(frame.url, sidecarAppUrl) ? win : undefined;
-  };
+  const { fromMain, recheck } = mainFrameGuard(() => mainWindow, () => sidecarAppUrl);
   function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
     ipcMain.handle(channel, (event, ...args: Args) => {
       const win = fromMain(event);
@@ -497,11 +480,17 @@ function registerIpc(): void {
     });
   }
 
+  handle('opentv:save-media', (win, source: unknown, title: unknown) => {
+    const { origin, apiToken }: import('./saveMedia.ts').MediaService = sidecar;
+    const session = { origin, apiToken, sidecar, trusted: recheck(win) };
+    return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, session, diagnostics.logger))
+      .catch(() => false);
+  });
+
+  ipcMain.handle('opentv:canvas-drafts', draftHandler(() => mainWindow,
+    async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
-    const frame = win.webContents.mainFrame;
-    // Recheck after asynchronous scans and the native confirmation dialog.
-    const trusted = () => win === mainWindow && !win.isDestroyed() &&
-      frame === win.webContents.mainFrame && isUiUrl(frame.url, sidecarAppUrl);
+    const trusted = recheck(win);
     if (command === 'scan') return inventory.scan();
     if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
     if (command === 'reveal') {
@@ -767,7 +756,7 @@ function installMenu(): void {
 
 function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
   if (startupFailed || shutdown.active) return Promise.resolve();
-  if (mainWindow) return opening ?? Promise.resolve();
+  if (mainWindow || opening) return opening ?? Promise.resolve();
   // A Mac window can close before its service is ready. Its pending launch
   // must neither block a reopen nor drain activations for the replacement.
   const task = createMainWindow(preferences, initial).finally(() => {
@@ -779,8 +768,11 @@ function openMainWindow(preferences = readDesktopPreferences(), initial = false)
 }
 
 async function createMainWindow(preferences: typeof startupPreferences, initial: boolean): Promise<void> {
+  // Load the guard before creating the first window. A closing window
+  // never has to load code to wait for its pending SQLite removals.
+  const { guardCanvasLeave, confirmDiscard } = await import('./canvasLeave.ts');
+  if (startupFailed || shutdown.active) return;
   const preloadPath = path.join(srcDir, 'preload.cjs');
-
   const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
     // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
@@ -819,9 +811,8 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
     }
   });
 
-  // On macOS closing a window can abort navigation before 'closed' without
-  // quitting the app. A cancelled save prompt must leave startup untouched.
-  afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win), {
+  // A cancelled close must leave startup untouched, including on macOS.
+  afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win, dialog, strings()), {
     canFlush: recovery.canFlush,
     onCloseApproved() {
       closing = true;

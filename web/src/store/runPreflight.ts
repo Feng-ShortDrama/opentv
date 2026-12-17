@@ -91,20 +91,24 @@ export function videoOrderChecks(
 ) {
   function handlePendingVideo(err: unknown, projectId: string, canvasId: string) {
     if (!(err instanceof ApiError)) return false;
-    const detail = err.body as { code?: string; taskId?: string; timedOut?: boolean | 'needs_reconciliation' } | undefined;
+    const detail = err.body as {
+      code?: string; taskId?: string; timedOut?: boolean | 'needs_reconciliation'; inputsChanged?: boolean;
+    } | undefined;
     if (detail?.code !== 'video_pending') return false;
     const state = store.getState();
     const copy = videoOrders[state.locale];
     refreshRemoteCanvas(projectId, canvasId);
     void state.refreshProjects();
-    state.pushToast(`${pendingOrderNotice(copy, detail.timedOut)} ${detail.taskId}`, 'warning');
+    // The video node offers to check the original order or confirm one new order.
+    state.pushToast(detail.inputsChanged ? copy.switchedPending(detail.taskId ?? '')
+      : `${pendingOrderNotice(copy, detail.timedOut)} ${detail.taskId}`, 'warning');
     return true;
   }
 
   function regenerationWarning(canvasId: string, targets: CanvasNode[]) {
     const state = store.getState();
     const outstanding = state.getActiveProject()?.videoOrders?.some(order =>
-      order.canvasId === canvasId && (order.status === 'succeeded' || order.status === 'pending') &&
+      order.canvasId === canvasId && !order.supersededBy && (order.status === 'succeeded' || order.status === 'pending') &&
       targets.some(node => node.type === 'video' && node.id === order.nodeId));
     return outstanding ? videoOrders[state.locale].regenerate : undefined;
   }

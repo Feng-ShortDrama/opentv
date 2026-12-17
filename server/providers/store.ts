@@ -10,6 +10,7 @@ import {
   type UiPreferenceSource,
   type UiPreferenceSources,
 } from '../../shared/ui-preferences.ts';
+import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
@@ -19,7 +20,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
-import { desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
+import {
+  checkSavedKey, credentialWarnings, desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider,
+  openProvider, sealProvider, unreadableKeyMessage, type SecretBox,
+} from './desktop-secrets.ts';
 import { withProviderConfigLock } from './config-lock.ts';
 import { readLocalEnvValues, resolveIsolatedDesktopHome, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
@@ -271,7 +275,10 @@ export interface ResolveModelContext {
 }
 
 export interface NodeModelBindingInput {
+  imageInputCount?: number;
+  generateAudio?: boolean;
   nodeType: NodeType;
+  initializeVoice?: boolean;
   previousProviderId?: string;
   graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
   model?: string;
@@ -291,7 +298,7 @@ export interface NodeModelBindingResult {
   model?: string;
   providerId?: string;
   clearModel?: boolean;
-  reconciledParams?: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>>;
+  reconciledParams?: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'voiceId' | 'speakerVoice' | 'voiceSource'>>;
 }
 
 export interface MediaAssetBuffer {
@@ -302,6 +309,7 @@ export interface MediaAssetBuffer {
 }
 
 export interface MediaGenerationResult {
+  imageEdited?: boolean;
   voiceId?: string;
   modelId: string;
   providerId: string;
@@ -873,14 +881,8 @@ export class ProviderService {
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
     if (!stored.length) return defaults;
 
-    const byId = new Map<string, ProviderConfig>();
-    const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets).catch(error => {
-      if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
-      return lockedProvider(p);
-    })));
-    for (const provider of opened) {
-      if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
-    }
+    const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets, allowPartial)));
+    const byId = new Map(opened.filter(p => typeof p?.id === 'string').map(p => [p.id, p]));
     for (const def of defaults) {
       const existing = byId.get(def.id);
       byId.set(def.id, existing ? withDefaultKey(existing, def) : def);
@@ -889,14 +891,14 @@ export class ProviderService {
   }
 
   async listProviders(): Promise<ProviderConfig[]> {
-    const providers = await this.loadInternalProviders(true);
-    return providers.map(sanitizeProviderForClient);
+    return (await this.loadInternalProviders(true)).map(sanitizeProviderForClient);
   }
 
   // Server only. Re-check the full endpoint identity in case settings changed during discovery.
   async getAgentProviderApiKey(expected: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>): Promise<string | undefined> {
     if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible') return undefined;
     const providers = await this.loadInternalProviders();
+    checkSavedKey(providers, expected.id);
     const provider = providers.find((p) => p.enabled && p.id === expected.id &&
       p.kind === expected.kind && p.baseUrl === expected.baseUrl);
     // Empty string is an enabled keyless endpoint. A missing match means settings changed.
@@ -905,8 +907,7 @@ export class ProviderService {
   }
 
   async listProviderDiagnostics() {
-    const providers = await this.loadInternalProviders();
-    return providers.map(({ kind, enabled, apiKey, baseUrl }) => ({
+    return (await this.loadInternalProviders()).map(({ kind, enabled, apiKey, baseUrl }) => ({
       kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
         ? kind : 'unknown',
       enabled: enabled === true,
@@ -1292,8 +1293,9 @@ export class ProviderService {
   async testProvider(id: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     const providers = await this.loadInternalProviders();
     const provider = providers.find((p) => p.id === id);
-    if (!provider) {
-      return { ok: false, message: `Provider "${id}" not found.` };
+    if (!provider) return { ok: false, message: `Provider "${id}" not found.` };
+    if (provider.credentialError === 'API_KEY_UNREADABLE' && !input.apiKey?.trim()) {
+      return { ok: false, message: unreadableKeyMessage(id) };
     }
     if (endpointChanged(provider, input)) {
       return { ok: false, message: 'Provider settings changed. Reload before testing. 供应商配置已变更，请刷新后重试。' };
@@ -1490,14 +1492,10 @@ export class ProviderService {
       const retries: Array<() => number> = [];
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
         deadline => { if (deadline) retries.push(deadline); });
-      for (const provider of providers) {
-        if (provider.credentialError) result.warnings.push({
-          providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
-        });
-      }
+      result.warnings.push(...credentialWarnings(providers));
       // A slower partial lookup must not overwrite a recovered catalog.
       if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
-      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
+      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE' || w.code === 'API_KEY_UNREADABLE')) {
         this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retries });
       }
       return result;
@@ -1683,6 +1681,7 @@ export class ProviderService {
     const context = typeof options === 'boolean' ? { requireProvider: options } : options;
     const requireProvider = context?.requireProvider;
     const providers = await this.loadInternalProviders();
+    checkSavedKey(providers, explicitProviderId);
     let rawId = modelIdOrAlias?.trim() || '';
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
@@ -1751,6 +1750,7 @@ export class ProviderService {
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
       const { entry: model, providerId, conflict, model: bare } = select(fallbackModality, media);
+      if (!conflict) checkSavedKey(providers, providerId);
       const provider = pickProvider(providerId);
       if (!model && !conflict && missingArkKey(providers, fallbackModality, bare, providerId ?? media.prefix)) {
         const disabled = providers.find(item => !item.enabled && (!providerId || providerId === item.id) &&
@@ -2044,6 +2044,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('fal:')) {
+      if (pinned?.kind !== 'fal') checkSavedKey(providers, 'fal');
       const provider = pinned?.kind === 'fal' ? pinned : pickProvider('fal', 'fal');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('fal.ai API key is missing.');
       if (provider) {
@@ -2063,6 +2064,7 @@ export class ProviderService {
       }
     }
     if (resolvedId.startsWith('wavespeed:')) {
+      if (pinned?.kind !== 'wavespeed') checkSavedKey(providers, 'wavespeed');
       const provider = pinned?.kind === 'wavespeed' ? pinned : pickProvider('wavespeed', 'wavespeed');
       if (!provider?.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
       if (provider) {
@@ -2415,22 +2417,22 @@ export class ProviderService {
     }
 
     const providers = await this.loadInternalProviders();
+    checkSavedKey(providers, rawProviderId);
     const enabled = providers.filter((p) => p.enabled);
 
     const reconcileForPicked = (
       picked: ModelDescriptor,
       effectiveMode?: string,
     ): NodeModelBindingResult['reconciledParams'] => {
+      // Only new shots opt in. A model change must never replace a user's voice.
+      if (input.initializeVoice && input.nodeType === 'audio' && effectiveMode === 'text-to-speech') {
+        const patch = reconcileNodeParamsForModel('audio', { mode: effectiveMode }, picked);
+        return Object.keys(patch).length ? patch : undefined;
+      }
       if (input.nodeType !== 'image' && input.nodeType !== 'video') return undefined;
+      const { aspectRatio, resolution, durationSec } = input;
       const fullPatch = reconcileNodeParamsForModel(
-        input.nodeType,
-        {
-          aspectRatio: input.aspectRatio,
-          resolution: input.resolution,
-          durationSec: input.durationSec,
-          mode: effectiveMode,
-        },
-        picked,
+        input.nodeType, { aspectRatio, resolution, durationSec, mode: effectiveMode }, picked,
       );
       const filtered: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>> = {};
       if (fullPatch.aspectRatio !== undefined && input.aspectRatio !== undefined) {
@@ -2491,13 +2493,7 @@ export class ProviderService {
             const odModels = odCatalog.filter(isModelAvailable);
             const userDefaults = (await this.getUserSettings()).defaultModels;
             const picked = pickPreferredOpenDesignModel(modality, odModels, {
-              preferredModelId: userDefaults?.[modality],
-              mode: effectiveMode,
-              audioTrackKind: input.audioTrackKind,
-              hasFirstFrame: input.hasFirstFrame,
-              hasLastFrame: input.hasLastFrame,
-              hasReferenceImages: input.hasReferenceImages,
-              hasVideoInput: input.hasVideoInput,
+              ...input, mode: effectiveMode, preferredModelId: userDefaults?.[modality],
             });
             if (
               picked &&
@@ -2633,13 +2629,7 @@ export class ProviderService {
 
     const pickFallback = () =>
       pickPreferredOpenDesignModel(modality, odModels, {
-        preferredModelId: userDefaults?.[modality],
-        mode: effectiveMode,
-        audioTrackKind: input.audioTrackKind,
-        hasFirstFrame: input.hasFirstFrame,
-        hasLastFrame: input.hasLastFrame,
-        hasReferenceImages: input.hasReferenceImages,
-        hasVideoInput: input.hasVideoInput,
+        ...input, mode: effectiveMode, preferredModelId: userDefaults?.[modality],
       });
 
     // Never silently substitute an unrelated general model when the node requests a specialized
@@ -2666,7 +2656,9 @@ export class ProviderService {
       };
     }
 
-    const picked = matchedFamily ?? pickFallback();
+    const fallback = matchedFamily ?? pickFallback();
+    const picked = !rawModel && input.graphMedia && fallback
+      ? graphVideoDefault(input, odModels, fallback, userDefaults?.[modality]) : fallback;
 
     if (!picked) {
       if (wasOpenDesignBound && rawModel) return { clearModel: true };
@@ -2908,6 +2900,7 @@ export class ProviderService {
       return {
         modelId: model.id,
         providerId: provider.id,
+        imageEdited: Boolean(req.referenceImages?.length),
         predictionId: res.taskId,
         estimatedCostUsd: estimateModelGenerationCostUsd(model, {
           actualCostUsd: res.actualCostUsd,
@@ -3688,6 +3681,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         })),
         model: res.modelId,
         providerId: res.providerId,
+        imageEdited: res.imageEdited,
         costUsd: res.estimatedCostUsd,
       };
     },

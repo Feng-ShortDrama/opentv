@@ -2871,10 +2871,10 @@
       "count": 5
     },
     "od/no-cjk-literal": {
-      "count": 206
+      "count": 200
     },
     "od/no-locale-branch": {
-      "count": 201
+      "count": 195
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -2999,10 +2999,10 @@
   },
   "web/src/components/canvas/nodes/Stage3DNode.tsx": {
     "od/no-cjk-literal": {
-      "count": 26
+      "count": 24
     },
     "od/no-locale-branch": {
-      "count": 18
+      "count": 16
     },
     "unicorn/no-useless-spread": {
       "count": 2
@@ -3171,10 +3171,10 @@
   },
   "web/src/components/drawers/AssetLibraryDrawer.tsx": {
     "od/no-cjk-literal": {
-      "count": 42
+      "count": 41
     },
     "od/no-locale-branch": {
-      "count": 33
+      "count": 32
     },
     "od/no-raw-fetch": {
       "count": 1
@@ -3348,7 +3348,7 @@
   },
   "web/src/components/modals/ExportModal.tsx": {
     "od/no-cjk-literal": {
-      "count": 65
+      "count": 63
     },
     "od/no-raw-storage": {
       "count": 2
@@ -3580,10 +3580,10 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 181
+      "count": 180
     },
     "od/no-locale-branch": {
-      "count": 167
+      "count": 166
     },
     "od/no-swallowed-catch": {
       "count": 1
@@ -3707,10 +3707,10 @@
   },
   "web/src/components/workbenches/director3d/Director3DWorkbench.tsx": {
     "od/no-cjk-literal": {
-      "count": 168
+      "count": 164
     },
     "od/no-locale-branch": {
-      "count": 150
+      "count": 146
     },
     "od/no-swallowed-catch": {
       "count": 1

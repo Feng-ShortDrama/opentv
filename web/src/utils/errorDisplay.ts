@@ -147,7 +147,7 @@ const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
 // Content moderation rejections, including input-image privacy checks
 // (e.g. `input_policy`, `InputImageSensitiveContentDetected.PrivacyInformation`).
 export function isContentSafetyError(raw: string): boolean {
-  return /content[_\s]*policy|input[_\s]*policy|sensitive[_\s]*content|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw);
+  return /^内容未通过审核|^提示词或参考图触发了安全审核|content[_\s]*policy|input[_\s]*policy|sensitive[_\s]*content|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw);
 }
 
 export function formatUserError(
@@ -336,8 +336,8 @@ export function formatUserError(
   // 14. Content Safety / Moderation
   if (isContentSafetyError(raw)) {
     return isZh
-      ? '提示词或参考图触发了安全审核，请调整描述后重试'
-      : 'Your prompt or reference image triggered content safety checks. Adjust it and try again.';
+      ? '内容未通过审核，请修改提示词或更换参考图。'
+      : 'Content review failed. Edit the prompt or replace the reference image.';
   }
 
   // 15. Connector / Vela / OpenDesign Upload & Download

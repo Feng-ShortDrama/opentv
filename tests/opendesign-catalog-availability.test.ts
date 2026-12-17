@@ -15,6 +15,7 @@ import { missingAccountRequirement } from '../shared/account-models.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode } from '../shared/types.ts';
+import { checkDirectorVoices, speechRows } from './fixtures/director-speech.ts';
 import { NodeValidationError } from '../server/workflows/executor.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import {
@@ -294,19 +295,6 @@ async function createCatalogFixture(t: TestContext) {
   return { home, runtime, apiUrl, state, providers, signIn, signOut, audio };
 }
 
-const speechRows = [
-  {
-    model: 'elevenlabs-v3', kind: 'audio_speech', capabilities: {},
-    input_schema: { required: ['model', 'voice', 'parameters'], properties: { voice: { enum: ['el1', 'el2'] } } },
-    limits: { max_prompt_length: 5000 },
-  },
-  {
-    model: 'byteplus-tts-2', kind: 'audio_speech',
-    capabilities: { voices: ['bp1', { id: ' bp2 ' }, 'bp1', '', null], default_voice: 'bp2' },
-    limits: { max_prompt_length: 1024 },
-  },
-];
-
 test('media models expose only declared positive character limits for the main prompt', () => {
   const limit = (kind: string, row: Record<string, unknown>) =>
     normalizeOpenDesignRow({ kind, model: 'example', ...row })?.capabilities?.maxTextLength;
@@ -324,6 +312,13 @@ test('media models expose only declared positive character limits for the main p
   for (const value of [undefined, null, 0, -2, 3.5, '500']) {
     assert.equal(limit('video', { limits: { max_prompt_length: value } }), undefined);
   }
+});
+
+test('OPEND-7433: director shots persist the model default and blank legacy shots pass voice preflight', async t => {
+  const { state, signIn, providers, home } = await createCatalogFixture(t);
+  state.mediaModels = [speechRows[1], speechRows[0]];
+  await signIn();
+  await checkDirectorVoices(providers, home);
 });
 
 test('OPEND-7130: model picker reconciles both voice fields using speech schemas and catalog defaults', () => {

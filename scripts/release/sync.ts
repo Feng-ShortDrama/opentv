@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
+import { recordSyncAction, syncActionTime, withReleaseFacts } from './feishu-release-facts.ts';
 import { liveRollout, loadStartRollout, stableStartPercentage, startRollout } from './default-rollout.ts';
 import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, updateNotes, type Release } from './github.ts';
+import { releaseTarget } from './tag.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { checkPromotion, pendingPromotion } from './prepare-draft.ts';
 import { updatePointers } from './pointers.ts';
@@ -69,7 +71,13 @@ function releaseCard(mirrorBase?: string) {
   const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
   const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
   const rollbackFrom = env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined;
-  return buildCard(manifest, env.SYNCED === 'true', release.body, rollbackFrom, mirrorBase, env);
+  const card = buildCard(manifest, env.SYNCED === 'true', release.body, rollbackFrom, mirrorBase, env);
+  // Report only what this run did: dry runs preview the planned pointers, real
+  // runs need confirmed pointer changes. Backfills of older releases keep them.
+  const pointersChanged = dryRun ? env.LATEST_RELEASE !== 'false' : env.POINTERS_UPDATED === 'true';
+  return withReleaseFacts(card, {
+    rollout: percentage, actor: env.RELEASE_ACTOR, at: syncActionTime(dir), rollback: Boolean(rollbackFrom), pointersChanged,
+  });
 }
 
 switch (process.argv[2]) {
@@ -95,6 +103,7 @@ switch (process.argv[2]) {
     }, dryRun ? undefined : r2Store(env.BUCKET!, env.ENDPOINT!));
     summary(`### ${dryRun ? 'Preview' : 'Updated'} ${manifest.channel} ${feedsOnly ? 'feeds' : 'rollback'} · ${previous} → ${manifest.version}`);
     if (target) {
+      recordSyncAction(dir);
       writeFileSync(snapshot, json(target));
       if (!feedsOnly) writeFileSync(join(dir, 'rollback-from'), previous);
       promoted(target);
@@ -109,6 +118,9 @@ switch (process.argv[2]) {
     versionOf(tag);
     const release: Release = JSON.parse(execFileSync('gh', ['api', `repos/${repo}/releases/tags/${tag}`], { encoding: 'utf8' }));
     if (release.tag_name !== tag) throw new Error('Release tag mismatch');
+    if (env.GITHUB_REF_TYPE === 'tag' && !dryRun && releaseTarget(tag).prerelease !== release.prerelease) {
+      throw new Error('Published channel does not match the release tag');
+    }
     inspectRelease(release, env.PUBLIC_ORIGIN || undefined);
     execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--dir', files], { stdio: 'inherit' });
     const manifest = await completeRelease(release, files, env.PUBLIC_ORIGIN || undefined);
@@ -168,6 +180,7 @@ switch (process.argv[2]) {
     const { status, pointersUpdated } = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true',
       percentage, env.MIN_VERSION, promoting => checkPromotion(manifest, release.id, repo, undefined, promoting),
       () => pendingPromotion(manifest, release.id, repo));
+    recordSyncAction(dir);
     summary(`R2 synchronized. ${status}.`);
     if (!pointersUpdated) appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\npointers_updated=false\nfull=false\n');
     else promoted(release);

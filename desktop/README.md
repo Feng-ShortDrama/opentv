@@ -287,13 +287,24 @@ only after the user chooses a destination, keeping the startup limit unchanged.
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside
-Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Linux
+Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Installed Linux, macOS and Windows
 renderer smoke also measures launch through the full health response (6 s)
 and visible home (9 s), on fresh and reused profiles. Sidecar RSS limits
 are 250 MiB on home and 384 MiB on canvas. Renderer processes together
 have a 512 MiB limit at each checkpoint. Time and memory warn above 80%.
 These are initial safety ceilings for heterogeneous runners. Review job
 logs and explain any intentional increase alongside the corresponding change.
+
+Before attestation and upload, `node desktop/scripts/check-package.mjs`
+checks every DMG (198 MB), updater ZIP (192 MB), NSIS installer (180 MB),
+AppImage (201 MB) and the packaged ASAR (1.85 MB). These decimal limits
+allow about 5% over the largest 0.1.3-test.3 download per format and
+about 11% for the ASAR. The AppImage and ASAR references were built on
+Linux x64 at a25a4215. The Actions summary compares unpacked resources
+with `scripts/package-resources.json` from the same build. Review changes
+to shared resources separately from expected platform differences in media,
+Vela and H3. To refresh after review, serialize the result of
+`inventory('release/linux-unpacked/resources')` from the same script.
 
 Only an external development API uses HTTP readiness checks. The bundled
 sidecar announces its bound origin over IPC. A single supervisor starts
@@ -422,21 +433,22 @@ The optional portable target has its own filename and only prompts for updates.
 
 ## Manual candidate workflow
 
-Desktop candidates runs only via workflow_dispatch. It creates Actions
+Protected release tags dispatch Desktop candidates at the tagged commit.
+Previews and nightlies call the same workflow with a pinned preview SHA. It creates Actions
 artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 `include_mac_x64` for Intel Macs or `include_linux` for the Linux x64
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
-For manual stable releases, `mac_arm64_runner` can also select GitHub's
-`macos-15` or `macos-26`. Before checkout and signing, those GitHub labels
-require `runner.environment` to be `github-hosted`. The Blacksmith option
-requires a self-hosted macOS ARM64 runner whose name starts with
-`blacksmith-6vcpu-macos-15-`. The persistent `opentv-macos-arm64` Mac minis
-are excluded from public attestations. PR previews keep
+Apple silicon builds default to GitHub-hosted `macos-15`. Stable releases
+can also use `macos-26`. Before checkout and signing, the attested jobs
+require `runner.environment` to be `github-hosted`, so every public
+attestation passes `gh attestation verify --deny-self-hosted-runners`.
+Blacksmith's `blacksmith-6vcpu-macos-15` and the persistent
+`opentv-macos-arm64` Mac minis remain available for candidates but never
+mint public attestations. Persistent minis reject signed builds and never write the R2 release cache. PR previews keep
 GitHub's `macos-15`. [Verify release attestations](../docs/releasing-desktop.md#验证安装包来源和-sbom)
-against the candidate workflow and the main branch.
+against the candidate workflow and the protected release tag.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 
@@ -483,8 +495,8 @@ or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
 signing, configure these settings in order.
 
 1. Create the GitHub environment `windows-signing` with required reviewers
-   and allow the `main` branch only. Review the selected commit before
-   approval. Release sync only copies published files and needs no tag access.
+   and allow protected `v*` tags for release builds. Review the selected commit before
+   approval. The publication and sync environment must also allow those tags.
 2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
    TOTP seed, never a one-time code. Check the authenticator URI. A bare
    Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.

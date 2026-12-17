@@ -44,6 +44,8 @@ on:
       # Used by manual dispatch only. Preview callers do not forward these.
       APPLE_APP_SPECIFIC_PASSWORD: { required: false }
       APPLE_ID: { required: false }
+      FEISHU_DESKTOP_NOTIFY_WEBHOOK: { required: false }
+      FEISHU_DESKTOP_NOTIFY_SECRET: { required: false }
       CERTUM_EMAIL: { required: false }
       CERTUM_OTP: { required: false }
       CLOUDFLARE_R2_CI_CACHE_BUCKET: { required: false }
@@ -75,9 +77,9 @@ on:
         default: auto
         options: [auto, stable, test, none]
       mac_arm64_runner:
-        description: Apple silicon runner (Blacksmith or GitHub-hosted for stable releases, Mac minis cannot attest)
+        description: Apple silicon runner (only GitHub-hosted runners attest stable releases)
         type: choice
-        default: blacksmith-6vcpu-macos-15
+        default: macos-15
         options:
           - opentv-macos-arm64
           - blacksmith-6vcpu-macos-15
@@ -114,18 +116,18 @@ env:
 jobs:
   validate:
     permissions:
+      contents: read
       actions: read
     runs-on: ubuntu-24.04
     outputs:
       # Public attestations are permanent. Limit them to publishable production builds.
-      attest: >-
-        ${{ github.repository_id == '1496612577' && github.ref == 'refs/heads/main' &&
+      attest: &stable_candidate >-
+        ${{ github.repository_id == '1496612577' && github.ref_type == 'tag' && steps.tag.outcome == 'success' &&
             github.event_name == 'workflow_dispatch' && !inputs.preview_sha && !inputs.validate_only &&
             inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
             inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
             vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true' &&
-            (inputs.mac_arm64_runner == 'blacksmith-6vcpu-macos-15' ||
-             inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') && 'true' || 'false' }}
+            (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') }}
       matrix: ${{ steps.plan.outputs.matrix }}
       update_channel: ${{ steps.channel.outputs.channel }}
       signing_ready: ${{ steps.signing.outputs.ready }}
@@ -154,6 +156,31 @@ jobs:
             *) echo "::error::Invalid API environment and update channel combination"; exit 1 ;;
           esac
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref_type == 'tag'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            docs/release-notes
+            shared
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.ref_type == 'tag'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify protected release tag before signing
+        id: tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_CHANNEL: ${{ steps.channel.outputs.channel }}
+          SIGNING_READY: ${{ steps.signing.outputs.ready }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
+          [[ "$SIGNING_READY" == true ]]
       - name: Check signing options and build matrix
         id: plan
         env:
@@ -205,9 +232,33 @@ jobs:
               if (process.env.INCLUDE_MAC_X64 === "true") include.push({ runner: "macos-15-intel", arch: "x64" });
               if (process.env.INCLUDE_LINUX === "true") include.push(platforms.linux);
             }
+            // The persistent Mac mini also runs tests, so it must never hold signing keys.
+            if (process.env.SIGN === "true" && include.some(entry => entry.host === "opentv-macos-arm64")) {
+              throw new Error("Signed builds cannot use the persistent Mac mini. Choose an ephemeral Apple silicon runner.");
+            }
             console.log(JSON.stringify({ include }));
           ')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Require stable release notes and a curated Feishu summary
+        id: changelog
+        if: *stable_candidate
+        run: |
+          node --input-type=module <<'JS'
+          import { announceBuild } from './scripts/release/build-start.ts';
+          await announceBuild(process.env.GITHUB_REF_NAME);
+          JS
+      - name: Announce stable packaging to Feishu
+        if: steps.changelog.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
+          SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}
+        run: |
+          node --input-type=module <<'JS'
+          import { announceBuild } from './scripts/release/build-start.ts';
+          await announceBuild(process.env.GITHUB_REF_NAME, { webhook: process.env.WEBHOOK, secret: process.env.SIGNING_SECRET });
+          JS
 
   package:
     permissions:
@@ -215,9 +266,11 @@ jobs:
     if: ${{ !inputs.validate_only && needs.validate.outputs.attest != 'true' }}
     name: package (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
     needs: validate
+    # One environment per job: production signing waits for approval, test and preview signing do not.
     environment: &package_environment >-
       ${{ matrix.certum && needs.validate.outputs.signing_ready == 'true' && 'windows-signing' ||
-          inputs.profile == 'release' && !matrix.certum && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
+          inputs.profile == 'release' && inputs.sign && startsWith(matrix.runner, 'macos') && 'macos-signing' ||
+          inputs.profile == 'release' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && github.ref == 'refs/heads/main' && 'ci-cache-write' || '' }}
     concurrency: &package_concurrency
       group: ${{ matrix.certum && 'opentv-windows-signing' || format('desktop-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.runner) }}
       # Serialize Certum sessions without evicting other pending releases.
@@ -233,6 +286,7 @@ jobs:
       }}
     timeout-minutes: 90
     env: &package_env
+      OPENTV_E2E_SHUFFLE: ${{ inputs.preview_id == 'nightly' }}
       OPENTV_API_ENV: ${{ inputs.api_env }}
       OPENTV_UPDATE_CHANNEL: ${{ inputs.profile == 'release' && inputs.sign && (matrix.certum || !startsWith(matrix.runner, 'windows')) && needs.validate.outputs.update_channel || 'none' }}
     steps: &package_steps
@@ -241,13 +295,10 @@ jobs:
         if: needs.validate.outputs.attest == 'true'
         shell: bash
         env:
-          # The Apple silicon scale set names its runners after the selected label.
+          # Only GitHub-hosted runners, so attestations pass --deny-self-hosted-runners.
           APPROVED: >-
-            ${{ (runner.environment == 'github-hosted' &&
-                 (!matrix.host || matrix.host == 'macos-15' || matrix.host == 'macos-26')) ||
-                (runner.environment == 'self-hosted' && matrix.host == 'blacksmith-6vcpu-macos-15' &&
-                 matrix.arch == 'arm64' && runner.os == 'macOS' && runner.arch == 'ARM64' &&
-                 startsWith(runner.name, 'blacksmith-6vcpu-macos-15-')) }}
+            ${{ runner.environment == 'github-hosted' &&
+                (!matrix.host || matrix.host == 'macos-15' || matrix.host == 'macos-26') }}
         run: |
           if [[ "$APPROVED" != true ]]; then
             echo "::error::Unexpected runner for release signing and attestations."
@@ -278,7 +329,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-          cache: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
+          cache: ${{ !inputs.preview_sha && matrix.host != 'opentv-macos-arm64' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
@@ -305,7 +356,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          MEDIA_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts restore \
             --channel release \
@@ -320,7 +371,8 @@ jobs:
           path: |
             desktop/.media
             desktop/media.sha256
-          key: media-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          # v2: entries before the Mac mini was removed must not be restored.
+          key: media-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
       - name: Prepare MinGW
         if: steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' && runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -374,14 +426,15 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.media_r2.outputs.cache-hit != 'true'
+        # Only promote media built here from pinned sources, never a GitHub Actions cache hit.
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
-          MEDIA_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          MEDIA_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
         run: |
           node scripts/ci/r2-cache.ts save \
             --channel release \
@@ -391,7 +444,7 @@ jobs:
             --path desktop/.media \
             --path desktop/media.sha256
       - name: Cache verified media before packaging (GHA fallback)
-        if: ${{ !inputs.preview_sha && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.preview_sha && matrix.host != 'opentv-macos-arm64' && (!matrix.certum && (!inputs.sign || runner.os != 'macOS')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -407,7 +460,7 @@ jobs:
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_READ_SK }}
-          ELECTRON_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+          ELECTRON_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
         run: |
           case "$RUNNER_OS" in
             Linux)   base_dir="$HOME/.cache" ;;
@@ -420,6 +473,10 @@ jobs:
             --namespace electron \
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
+      - name: Inject release version after restoring caches keyed by the original lockfile
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: node scripts/release/sync-versions.ts "$GITHUB_REF_NAME"
       - name: Configure isolated test update cache and provider
         run: node desktop/scripts/update-channel.mjs
       - name: Build application
@@ -749,6 +806,8 @@ jobs:
           # The workflow run API omits dispatch inputs. Keep the channel with each artifact.
           printf '%s\n' "$OPENTV_API_ENV" > candidate-api-env.txt
           printf '%s\n' "$OPENTV_UPDATE_CHANNEL" > candidate-update-channel.txt
+      - name: Check final package sizes and resource changes
+        run: node desktop/scripts/check-package.mjs
       - name: Generate desktop CycloneDX SBOM
         if: inputs.profile == 'release'
         id: sbom
@@ -792,14 +851,14 @@ jobs:
             desktop/release/OpenDesign-TV-*.blockmap
             desktop/release/latest*.yml
       - name: Save Electron cache to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && steps.electron_r2.outputs.cache-hit != 'true'
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.electron_r2.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
           R2_CACHE_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_AK }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_WRITE_SK }}
-          ELECTRON_KEY: ${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+          ELECTRON_KEY: v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/package-lock.json') }}
         run: |
           case "$RUNNER_OS" in
             Linux)

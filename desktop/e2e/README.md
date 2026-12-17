@@ -4,7 +4,7 @@ Use Node 24, `npm ci --include=optional` and `npm --prefix desktop ci` at the re
 
 ## Candidates
 
-The [candidate workflow](../../.github/workflows/desktop-candidate.yml) runs Playwright against the installed app. For a local run use the candidate checkout and set `OPENTV_API_ENV=test` only for a test API build. Example commands assume the installer is in `desktop/release`.
+The [candidate workflow](../../.github/workflows/desktop-candidate.yml) runs Playwright against the installed app. For a local run use the candidate checkout and set `OPENTV_API_ENV=test` only for a test API build. For a production API build on the test update channel, set `OPENTV_UPDATE_CHANNEL=test` so the tests use the isolated production profile. Example commands assume the installer is in `desktop/release`.
 
 On the Mac mini use the native architecture of Node and Xcode Command Line Tools.
 
@@ -42,11 +42,11 @@ Reports go to `.e2e-artifacts/desktop` or `OPENTV_E2E_REPORTS`. Inspect `junit.x
 
 ## Previous release to candidate
 
-[Desktop install check](../../.github/workflows/desktop-install-check.yml) is a separate read-only manual workflow on main for Windows x64 and macOS arm64 and x64. An omitted Intel candidate runs the public installer check only on Intel. The public 0.1.2 check keeps one event stream open during the health request and omits the storage manifest added in 0.1.3. All candidates and newer releases require eight streams and layout.json. With no candidate ID it verifies the public stable installer against the GitHub release SHA-256 and OS signature, installs it and runs the compatible packaged spec. For a pre-release rehearsal, supply the completed main Desktop candidates run ID, choose restart or quit and optionally select the legacy Mac bundle name. Use signed prod API packages with a strictly higher stable version. No signing, publication or channel writes occur.
+[Desktop install check](../../.github/workflows/desktop-install-check.yml) is a separate read-only workflow on main or a protected release tag for Windows x64 and macOS arm64 and x64. An omitted Intel candidate runs the public installer check only on Intel. The public 0.1.2 check keeps one event stream open during the health request and omits the storage manifest added in 0.1.3. All candidates and newer releases require eight streams and layout.json. With no candidate ID it verifies the public stable installer against the GitHub release SHA-256 and OS signature, installs it and runs the compatible packaged spec. For a pre-release rehearsal, select the same protected tag and supply its completed Desktop candidates run ID, choose restart or quit and optionally select the legacy Mac bundle name. Use signed prod API packages with a strictly higher stable version. No signing, publication or channel writes occur.
 
 ```sh
 gh workflow run desktop-install-check.yml --ref main
-gh workflow run desktop-install-check.yml --ref main -f candidate_run=RUN_ID -f mode=restart -f legacy=true
+gh workflow run desktop-install-check.yml --ref "$tag" -f candidate_run=RUN_ID -f mode=restart -f legacy=true
 ```
 
 For local rehearsal verify the previous public installer checksum and signature first. Unpack the trusted candidate artifact into one directory per architecture, including `candidate-api-env.txt`, the generated latest YML, ZIP or setup EXE and its blockmap. Keep the previous blockmap alongside the baseline when available. Allow loopback and block external network access during the exercise, including for children launched by Explorer or ShipIt. Keep telemetry disabled. Use a clean snapshot with the disposable flag above and **unset** `OPENTV_REQUIRE_NSIS_LOG`.

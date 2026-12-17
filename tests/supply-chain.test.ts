@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { renderTestInstaller } from '../scripts/release/r2.ts';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -47,6 +47,42 @@ test('weekly Dependabot checks cover all npm projects with grouped updates and a
   assert.ok(npm.groups['electron-stack']);
 });
 
+test('the root undici dependency and both npm overrides pin the same fixed release', () => {
+  const { dependencies, overrides } = JSON.parse(read('package.json'));
+  const { packages } = JSON.parse(read('package-lock.json'));
+  const version = dependencies.undici;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.ok(Number(version.split('.')[0]) >= 8);
+  assert.equal(overrides.undici, version);
+  assert.equal(JSON.parse(read('desktop/package.json')).overrides.undici, version);
+  assert.equal(packages[''].dependencies.undici, version);
+  assert.equal(packages['node_modules/undici'].version, version);
+});
+
+test('npm locks resolve undici at or above the CVE-2026-139849 fixes', () => {
+  // GHSA-5p8q-mfqp-v63m: EnvHttpProxyAgent drops TLS options on one route. Pi pins 8.12.4,
+  // so the root lock relies on an override. First affected and first fixed release per major.
+  const ranges: Record<string, [number[], number[]]> = {
+    6: [[6, 14, 0], [6, 29, 2]], 7: [[7, 0, 0], [7, 30, 4]], 8: [[8, 0, 0], [8, 14, 1]],
+  };
+  const compare = (a: number[], b: number[]) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const expected = JSON.parse(read('package.json')).dependencies.undici;
+  let checked = 0;
+  for (const lock of ['package-lock.json', 'desktop/package-lock.json', 'integrations/dsh/package-lock.json', 'packages/opentv/package-lock.json']) {
+    const { packages } = JSON.parse(read(lock)) as { packages: Record<string, { version?: string }> };
+    for (const [path, { version }] of Object.entries(packages)) {
+      if (!path.endsWith('node_modules/undici')) continue;
+      assert.ok(version, lock + ' ' + path);
+      assert.equal(version, expected, lock + ' ' + path);
+      checked += 1;
+      const parts = version.split(/[.-]/).slice(0, 3).map(Number);
+      const range = ranges[parts[0]];
+      if (range && compare(parts, range[0]) >= 0) assert.ok(compare(parts, range[1]) >= 0, lock + ' ' + path + ' ' + version);
+    }
+  }
+  assert.ok(checked > 0);
+});
+
 test('macOS installer pins both identities before removing quarantine', () => {
   const script = read('scripts/release/install-test-mac.sh');
   assert.ok(script.indexOf('case "$BUNDLE_ID"') > script.indexOf('CFBundleIdentifier'));
@@ -82,7 +118,8 @@ test('release preflight rejects self-hosted substitutes before checkout or signi
     assert.equal(check(matrix), 1, host);
     assert.equal(check(matrix, { environment: '' }), 1, host);
   }
-  assert.equal(check(mac), 0);
+  // Stable attestations must pass `gh attestation verify --deny-self-hosted-runners`.
+  assert.equal(check(mac), 1);
   assert.equal(check(mac, { name: 'unrelated-runner' }), 1);
   assert.equal(check(mac, { os: 'Linux' }), 1);
   assert.equal(check(mac, { arch: 'X64' }), 1);
@@ -118,13 +155,13 @@ test('only trusted release packaging has OIDC and attests the verified files bef
 
 test('release verification pins both the signing workflow and source ref for all three checks', () => {
   const guide = read('docs/releasing-desktop.md');
-  assert.ok(!guide.includes('--deny-self-hosted-runners'));
   assert.match(guide, /^repo=nexu-io\/opentv$/m);
   const commands = guide.split('\n').filter(line => line.startsWith('gh attestation verify '));
   assert.equal(commands.length, 3);
   for (const command of commands) {
     assert.ok(command.includes('--signer-workflow "$repo/.github/workflows/desktop-candidate.yml"'));
-    assert.ok(command.includes('--source-ref refs/heads/main'));
+    assert.ok(command.includes('--source-ref "refs/tags/$tag"'));
+    assert.ok(command.includes('--deny-self-hosted-runners'));
   }
   assert.ok(commands.some(command => command.includes('--predicate-type https://cyclonedx.org/bom')));
 });
@@ -217,4 +254,425 @@ test('rendered installer validates the bundle and signature before removing quar
     assert.ok(result.stdout.indexOf('com.apple.quarantine') > result.stdout.indexOf('--verify'));
     assert.ok(readdirSync(dir).includes(name));
   }
+});
+
+const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao';
+
+function codeOwners(path: string) {
+  let match: string[] = [];
+  for (const line of read('.github/CODEOWNERS').split('\n')) {
+    const [pattern, ...rest] = line.trim().split(/\s+/);
+    if (!pattern || pattern.startsWith('#')) continue;
+    assert.ok(pattern.startsWith('/'), 'CODEOWNERS patterns are anchored: ' + pattern);
+    const rule = pattern.slice(1);
+    if (rule.endsWith('/') ? path.startsWith(rule) : path === rule) match = rest;
+  }
+  return match.join(' ');
+}
+
+test('code owners review every desktop and release trust root', () => {
+  for (const path of [
+    '.github/CODEOWNERS', '.github/workflows/desktop-candidate.yml', '.github/dependabot.yml',
+    'desktop/config/runtime-config-roots.json', 'desktop/config/runtime-config/stable.payload.json',
+    'desktop/build/entitlements.mac.plist', 'desktop/build/installer.nsh', 'desktop/electron-builder.yml',
+    'server/signed-config/verifier.ts', 'server/signed-config/canonical.ts', 'server/desktop-extra-ca.ts',
+    'shared/runtime-config.ts', 'scripts/sign-desktop-config.ts', 'scripts/ci/r2-cache.ts', 'scripts/release/sbom.ts',
+    '.npmrc', 'desktop/.npmrc', 'packages/opentv/.npmrc', 'integrations/dsh/.npmrc',
+  ]) assert.equal(codeOwners(path), owners, path);
+});
+
+function runsOnMacMini(job: object) {
+  return JSON.stringify(job).includes('opentv-macos-arm64');
+}
+
+test('the persistent Mac mini never writes the release cache channel outside guarded candidate jobs', () => {
+  let checked = 0;
+  for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml') && name !== 'desktop-candidate.yml')) {
+    const { jobs } = parse(read(workflows + file));
+    for (const [name, job] of Object.entries<{ environment?: unknown }>(jobs)) {
+      if (!runsOnMacMini(job)) continue;
+      checked++;
+      const text = JSON.stringify(job);
+      assert.doesNotMatch(text, /CLOUDFLARE_R2_CI_CACHE_WRITE|r2-cache\.ts save/, `${file} ${name}`);
+      assert.doesNotMatch(String(job.environment ?? ''), /ci-cache-write/, `${file} ${name}`);
+    }
+  }
+  assert.ok(checked > 0, 'the Mac mini still runs main-only model tests');
+  const maintenance = parse(read(workflows + 'cache-maintenance.yml'));
+  // Signed Windows builds never save to R2, so a key change must rewarm on merge.
+  assert.ok(maintenance.on.push.paths.includes('.github/workflows/cache-maintenance.yml'));
+  const warm = maintenance.jobs['warm-media-cache'];
+  assert.equal(runsOnMacMini(warm), false);
+  assert.ok(warm.strategy.matrix.include.some((entry: { runner: string; arch: string }) =>
+    entry.runner === 'macos-15' && entry.arch === 'arm64'));
+});
+
+// The plan step is bash with embedded Node. Windows has no POSIX /usr/bin or default bash.
+test('signed candidates never plan a build on the persistent Mac mini', { skip: process.platform === 'win32' }, () => {
+  const workflow = parse(read(workflows + 'desktop-candidate.yml'));
+  const { validate } = workflow.jobs;
+  const plan = validate.steps.find((step: { id?: string }) => step.id === 'plan');
+  const run = (env: Record<string, string>) => spawnSync('bash', ['-eo', 'pipefail', '-c', plan.run.replace('>> "$GITHUB_OUTPUT"', '')], {
+    encoding: 'utf8',
+    env: {
+      // Only Node and bash are needed; keep the host environment out of the plan.
+      PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), PROFILE: 'release', SIGN: 'true', NOTARIZE: 'false', WINDOWS_SIGNER: 'none',
+      MAC_ARM64_RUNNER: 'opentv-macos-arm64', INCLUDE_MAC_X64: 'false', INCLUDE_LINUX: 'false', TEST_PLATFORM: 'windows', ...env,
+    },
+  });
+  const signed = run({});
+  assert.notEqual(signed.status, 0);
+  assert.match(signed.stderr, /persistent Mac mini/);
+  assert.notEqual(run({ PROFILE: 'test', TEST_PLATFORM: 'mac-arm64' }).status, 0);
+  // The host is irrelevant when the selected test platform does not build on it.
+  assert.equal(run({ PROFILE: 'test', TEST_PLATFORM: 'windows' }).status, 0);
+  const unsigned = run({ SIGN: 'false' });
+  assert.equal(unsigned.status, 0, unsigned.stderr);
+  assert.match(unsigned.stdout, /"host":"opentv-macos-arm64"/);
+  for (const host of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
+    assert.equal(run({ MAC_ARM64_RUNNER: host }).status, 0, host);
+  }
+});
+
+test('the persistent Mac mini cannot write release or GitHub Actions caches from candidate jobs', () => {
+  const pkg = parse(read(workflows + 'desktop-candidate.yml')).jobs.package;
+  const environment = (host: string) => runInNewContext(pkg.environment.slice(3, -2), {
+    matrix: { runner: 'macos-15', host, arch: 'arm64' },
+    needs: { validate: { outputs: { signing_ready: 'true' } } },
+    inputs: { profile: 'release' }, github: { ref: 'refs/heads/main' },
+  });
+  assert.equal(environment('blacksmith-6vcpu-macos-15'), 'ci-cache-write');
+  assert.equal(environment('opentv-macos-arm64'), '');
+  for (const name of ['Save native media tools to R2', 'Save Electron cache to R2']) {
+    const step = pkg.steps.find((s: { name?: string }) => s.name === name);
+    assert.match(step.if, /matrix\.host != 'opentv-macos-arm64'/, name);
+  }
+  // Unsigned Mac mini builds must not seed the GHA npm or media caches either.
+  const media = pkg.steps.find((s: { name?: string }) => s.name === 'Cache verified media before packaging (GHA fallback)');
+  assert.match(media.if, /matrix\.host != 'opentv-macos-arm64'/);
+  const setup = pkg.steps.find((s: { uses?: string }) => s.uses?.startsWith('actions/setup-node@'));
+  const npmCache = (host: string) => runInNewContext(setup.with.cache.slice(3, -2), {
+    inputs: { preview_sha: '', sign: false }, matrix: { certum: false, host }, runner: { os: 'macOS' },
+  });
+  assert.equal(npmCache('blacksmith-6vcpu-macos-15'), 'npm');
+  assert.equal(npmCache('opentv-macos-arm64'), '');
+});
+
+test('release cache readers and writers share keys that exclude entries written by the Mac mini', () => {
+  const keys: Record<string, Set<string>> = { MEDIA_KEY: new Set(), ELECTRON_KEY: new Set() };
+  for (const file of ['cache-maintenance.yml', 'desktop-candidate.yml']) {
+    for (const [, name, value] of read(workflows + file).matchAll(/^\s+(MEDIA_KEY|ELECTRON_KEY): (.+)$/gm)) {
+      keys[name].add(value);
+    }
+  }
+  for (const [name, values] of Object.entries(keys)) {
+    assert.equal(values.size, 1, name);
+    // Bumped once when the Mac mini stopped writing release/media; older entries are never read.
+    assert.match([...values][0], /^v2-\$\{\{ matrix\.runner \}\}-\$\{\{ matrix\.arch \}\}-/, name);
+  }
+});
+
+test('every npm project applies the same release-age cooldown and audit threshold', () => {
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const npm = updates.find((update: Record<string, string>) => update['package-ecosystem'] === 'npm');
+  // npm reads only the project's own .npmrc, so `npm --prefix <dir>` ignores the root file.
+  for (const dir of npm.directories) {
+    const path = (dir === '/' ? '' : dir.slice(1) + '/') + '.npmrc';
+    const config = Object.fromEntries(read(path).split('\n').filter(Boolean).map(line => line.split('=')));
+    assert.ok(Number(config['min-release-age']) >= 5, path);
+    assert.equal(config['audit-level'], 'high', path);
+    assert.equal(config['allow-git'], 'none', path);
+    // Older npm ignores min-release-age and allow-git, so declare the minimum and keep the lockfile in sync.
+    const manifest = path.replace('.npmrc', 'package.json');
+    const lockfile = JSON.parse(read(path.replace('.npmrc', 'package-lock.json')));
+    assert.equal(JSON.parse(read(manifest)).engines?.npm, '>=11.10.0', manifest);
+    assert.equal(lockfile.packages[''].engines?.npm, '>=11.10.0', manifest);
+    assert.ok(!JSON.stringify(lockfile).includes('"resolved":"git'), manifest);
+  }
+});
+
+test('dependency review blocks high-severity additions and audits registry signatures for every npm project', () => {
+  const workflow = parse(read(workflows + 'dependency-review.yml'));
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  // A required check must report on every PR, so the workflow cannot use path filters.
+  assert.equal(workflow.on.pull_request.paths, undefined);
+  assert.equal(workflow.on.pull_request['paths-ignore'], undefined);
+  assert.deepEqual(workflow.on.pull_request.branches, ['main']);
+  assert.ok(workflow.on.schedule?.length);
+  const { review, audit } = workflow.jobs;
+  assert.equal(review.permissions, undefined);
+  const action = review.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/dependency-review-action@'));
+  assert.match(action.uses, /^actions\/dependency-review-action@[0-9a-f]{40}$/);
+  assert.equal(action.with['fail-on-severity'], 'high');
+  assert.equal(action.with['warn-only'], undefined);
+  assert.match(review.if, /pull_request/);
+
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const npm = updates.find((update: Record<string, string>) => update['package-ecosystem'] === 'npm');
+  assert.deepEqual(audit.strategy.matrix.project.map((dir: string) => '/' + dir.replace(/^\.$/, '')).sort(), npm.directories.sort());
+  const run = audit.steps.map((step: { run?: string }) => step.run ?? '').join('\n');
+  assert.match(run, /npm --prefix "\$PROJECT" ci --ignore-scripts/);
+  assert.match(run, /npm --prefix "\$PROJECT" audit signatures/);
+  const vulnerabilities = audit.steps.find((step: { run?: string }) => step.run?.includes('--audit-level=high'));
+  assert.match(vulnerabilities.if, /github.event_name != 'pull_request'/);
+});
+
+test('CycloneDX inventory records licenses, scope, the dependency graph, the macOS H3 helper and a reproducible serial', async () => {
+  const { desktopSbom } = await import('../scripts/release/sbom.ts');
+  const sources = Array.from(read('desktop/scripts/media.sh').matchAll(/^fetch (\S+) ([\da-f]{64}) /gm),
+    ([, file, digest]) => `${digest}  ${file}  https://example.invalid/${file}`).join('\n');
+  const mac = desktopSbom('.', sources, 'darwin-arm64');
+  const linux = desktopSbom('.', sources, 'linux-x64');
+  type Component = { name: string; version: string; purl: string; scope?: string; 'bom-ref': string;
+    licenses?: ({ expression: string } | { license: { name: string } })[]; hashes: { alg: string; content: string }[] };
+  const find = (bom: typeof mac, name: string) => (bom.components as Component[]).find(c => c.name === name);
+
+  // UUIDv5: the same inputs give the same serial, and different platforms differ.
+  assert.match(mac.serialNumber, /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(desktopSbom('.', sources, 'darwin-arm64').serialNumber, mac.serialNumber);
+  assert.notEqual(linux.serialNumber, mac.serialNumber);
+
+  const h3 = find(mac, 'h3');
+  const pin = /const revision = '([\da-f]{40})';\nconst sha256 = '([\da-f]{64})';/.exec(read('desktop/scripts/build-h3.mjs'))!;
+  assert.equal(h3?.version, pin[1]);
+  assert.equal(h3.purl, 'pkg:github/antirez/h3.c@' + pin[1]);
+  assert.deepEqual(h3.hashes, [{ alg: 'SHA-256', content: pin[2] }]);
+  assert.deepEqual(h3.licenses, [{ expression: 'MIT' }]);
+  assert.equal(find(linux, 'h3'), undefined);
+  assert.equal(find(desktopSbom('.', sources, 'win32-x64'), 'h3'), undefined);
+  assert.deepEqual(find(mac, 'ffmpeg')?.licenses, [{ expression: 'LGPL-2.1-or-later' }]);
+
+  for (const name of ['electron', 'electron-updater', 'hono', 'react']) {
+    assert.equal(find(mac, name)?.scope, 'required', name);
+    assert.ok(find(mac, name)?.licenses?.length, name);
+  }
+  for (const name of ['electron-builder', 'vite']) assert.equal(find(mac, name)?.scope, 'excluded', name);
+  // npm marks dev tools that are also optional production peers as devOptional.
+  assert.equal(find(mac, 'typescript')?.scope, 'optional');
+
+  const refs = new Set((mac.components as Component[]).map(c => c['bom-ref']));
+  const app = mac.metadata.component['bom-ref'];
+  const graph = new Map((mac.dependencies as { ref: string; dependsOn: string[] }[]).map(d => [d.ref, d.dependsOn]));
+  for (const [ref, dependsOn] of graph) {
+    assert.ok(ref === app || refs.has(ref), ref);
+    for (const dep of dependsOn) assert.ok(refs.has(dep), `${ref} -> ${dep}`);
+  }
+  const updater = find(mac, 'electron-updater')!['bom-ref'];
+  assert.ok(graph.get(app)?.includes(updater));
+  assert.ok(graph.get(app)?.includes(find(mac, 'ffmpeg')!['bom-ref']));
+  assert.ok(graph.get(app)?.includes(h3['bom-ref']));
+  assert.ok(graph.get(updater)?.some(ref => ref.startsWith('pkg:npm/semver@')));
+});
+
+test('CI runs the supply-chain guards when only CODEOWNERS or a skipped workflow changes', { skip: process.platform === 'win32' }, () => {
+  const { jobs } = parse(read(workflows + 'ci.yml'));
+  const scope = jobs.scope.steps.find((step: { id?: string }) => step.id === 'scope');
+  const detect = scope.run.match(/detect_scope\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(detect);
+  for (const path of ['.github/CODEOWNERS', '.github/workflows/cache-maintenance.yml', '.github/workflows/desktop-candidate.yml',
+    '.github/workflows/agent-models-test.yml']) {
+    const result = execFileSync('bash', ['-eu', '-c', detect + '\ndetect_scope "$1"\necho "$run_core $run_supply_chain"', 'scope', path],
+      { encoding: 'utf8' });
+    assert.equal(result.trim(), 'false true', path);
+  }
+  assert.equal(execFileSync('bash', ['-eu', '-c', detect + '\ndetect_scope "$1"\necho "$run_supply_chain"', 'scope', 'docs/x.md'],
+    { encoding: 'utf8' }).trim(), 'false');
+  assert.match(scope.run, /"run_supply_chain=\$run_supply_chain"/);
+  assert.equal(jobs.scope.outputs.run_supply_chain, '${{ steps.scope.outputs.run_supply_chain }}');
+  const check = jobs.core.steps.find((step: { run?: string }) => step.run?.includes('tests/supply-chain.test.ts'));
+  assert.equal(check?.if, "needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_supply_chain == 'true'");
+  const install = jobs.core.steps.find((step: { id?: string }) => step.id === 'install');
+  assert.match(install.if, /needs.scope.outputs.run_supply_chain == 'true'/);
+});
+
+test('published releases are only edited in ways GitHub Immutable Releases still allows', async () => {
+  // Immutable releases lock assets and the tag; title, notes, prerelease and latest stay editable.
+  const { updateNotes, moveLatest } = await import('../scripts/release/github.ts');
+  const writes: { method: string; body: Record<string, unknown> }[] = [];
+  const release = { id: 7, draft: false, prerelease: false, tag_name: 'v1.2.3', immutable: true, body: 'Notes',
+    assets: [{ id: 1, name: 'SHA256SUMS.txt', size: 1, digest: 'sha256:' + '0'.repeat(64) }] };
+  const request = (path: string, method = 'GET', body?: string) => {
+    if (method !== 'GET') writes.push({ method, body: JSON.parse(body!) });
+    return JSON.stringify(path === 'latest' ? { id: 7 } : release);
+  };
+  updateNotes(release as never, { tag: 'v1.2.3', channel: 'stable', files: [] } as never, request);
+  moveLatest(release as never, request);
+  assert.ok(writes.length > 0);
+  for (const { method, body } of writes) {
+    assert.equal(method, 'PATCH');
+    for (const key of Object.keys(body)) assert.ok(['body', 'make_latest', 'name', 'prerelease'].includes(key), key);
+  }
+  for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml'))) {
+    assert.doesNotMatch(read(workflows + file), /gh release (?:upload|delete-asset|delete)\b/, file);
+  }
+  for (const file of readdirSync('scripts/release').filter(name => name.endsWith('.ts'))) {
+    assert.doesNotMatch(read('scripts/release/' + file), /releases\/assets|uploads\.github\.com|'DELETE'/, file);
+  }
+});
+
+test('GitHub Actions cache hits never seed the trusted R2 release channel', () => {
+  const pkg = parse(read(workflows + 'desktop-candidate.yml')).jobs.package;
+  const step = (name: string) => pkg.steps.find((s: { name?: string }) => s.name === name);
+  // The old media-v1 GHA entries were writable by the Mac mini, so the fallback key rotates too.
+  assert.match(step('Restore native media tools (GHA fallback)').with.key, /^media-v2-/);
+  // Only media built from pinned sources on this runner may be promoted into R2.
+  assert.match(step('Save native media tools to R2').if, /steps\.media_gha\.outputs\.cache-hit != 'true'/);
+});
+
+test('dependency review gates development and unknown scopes as well as runtime', () => {
+  const { review } = parse(read(workflows + 'dependency-review.yml')).jobs;
+  const action = review.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/dependency-review-action@'));
+  // Electron and the packaging toolchain are devDependencies that ship or build the app.
+  assert.deepEqual(String(action.with['fail-on-scopes']).split(/,\s*/).sort(), ['development', 'runtime', 'unknown']);
+});
+
+test('locked tarballs must match signed registry metadata on every platform', async () => {
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { lockedTarballs, checkTarball, verifyLockfiles, REGISTRY } = await import('../scripts/ci/verify-lockfile-signatures.ts');
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const keys = [{ keyid: 'SHA256:test', key: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') }];
+  const integrity = 'sha512-' + Buffer.alloc(64, 1).toString('base64');
+  const tarball = REGISTRY + '@vela/cli-win32-x64/-/cli-win32-x64-1.0.0.tgz';
+  const meta = (overrides: { integrity?: string; sig?: string; tarball?: string } = {}) => {
+    const signed = overrides.integrity ?? integrity;
+    const sig = overrides.sig ?? sign('sha256', Buffer.from('@vela/cli-win32-x64@1.0.0:' + signed), privateKey).toString('base64');
+    return { name: '@vela/cli-win32-x64', version: '1.0.0',
+      dist: { tarball: overrides.tarball ?? tarball, integrity: signed, signatures: [{ keyid: 'SHA256:test', sig }] } };
+  };
+  // A Windows-only optional package is checked even though this runner would not install it.
+  const lock = { packages: {
+    '': { name: 'app' },
+    'node_modules/@vela/cli-win32-x64': { version: '1.0.0', resolved: tarball, integrity, optional: true, os: ['win32'], cpu: ['x64'] },
+    'node_modules/a/node_modules/b': { version: '1.0.0', inBundle: true },
+  } };
+  const [entry] = lockedTarballs(lock, 'lock');
+  assert.equal(lockedTarballs(lock, 'lock').length, 1);
+  checkTarball(entry, meta(), keys);
+  assert.throws(() => checkTarball(entry, meta({ integrity: 'sha512-' + Buffer.alloc(64, 2).toString('base64') }), keys), /integrity differs/);
+  assert.throws(() => checkTarball(entry, meta({ sig: Buffer.alloc(70).toString('base64') }), keys), /signature/);
+  assert.throws(() => checkTarball(entry, meta(), [{ ...keys[0], keyid: 'other' }]), /signature/);
+  assert.throws(() => checkTarball(entry, meta({ tarball: 'https://evil.invalid/x.tgz' }), keys), /Tarball URL/);
+  for (const bad of [
+    { resolved: 'git+https://github.com/x/y.git' }, { resolved: 'file:../x' }, { resolved: 'https://evil.invalid/x.tgz' },
+    { integrity: undefined }, { integrity: 'sha1-abc' },
+  ]) {
+    const entryLock = { packages: { 'node_modules/x': { version: '1.0.0', resolved: REGISTRY + 'x/-/x-1.0.0.tgz', integrity, ...bad } } };
+    assert.throws(() => lockedTarballs(entryLock, 'lock'), /Non-registry|Unverifiable|Weak/);
+  }
+  // The four project lockfiles only use verifiable registry entries.
+  for (const path of ['package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json', 'integrations/dsh/package-lock.json']) {
+    assert.ok(lockedTarballs(JSON.parse(read(path)), path).length > 0, path);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-lock-'));
+  try {
+    writeFileSync(join(dir, 'package-lock.json'), JSON.stringify(lock));
+    const get = async (url: string) => url.endsWith('/-/npm/v1/keys') ? { keys } : meta();
+    assert.equal(await verifyLockfiles([join(dir, 'package-lock.json')], get), 1);
+    await assert.rejects(verifyLockfiles([join(dir, 'package-lock.json')], async url =>
+      url.endsWith('/-/npm/v1/keys') ? { keys } : meta({ integrity: 'sha512-' + Buffer.alloc(64, 3).toString('base64') })), /integrity differs/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const audit = parse(read(workflows + 'dependency-review.yml')).jobs.audit;
+  assert.ok(audit.steps.some((step: { run?: string }) =>
+    step.run === 'node --experimental-strip-types scripts/ci/verify-lockfile-signatures.ts "$PROJECT/package-lock.json"'));
+});
+
+test('SBOM follows peer edges, scopes native packages to the target platform and keeps legacy licenses', async () => {
+  const { desktopSbom } = await import('../scripts/release/sbom.ts');
+  const sources = Array.from(read('desktop/scripts/media.sh').matchAll(/^fetch (\S+) ([\da-f]{64}) /gm),
+    ([, file, digest]) => `${digest}  ${file}  https://example.invalid/${file}`).join('\n');
+  type Component = { name: string; scope: string; 'bom-ref': string; licenses?: unknown[] };
+  const bom = (platform: string) => desktopSbom('.', sources, platform);
+  const find = (b: ReturnType<typeof bom>, name: string) => (b.components as Component[]).find(c => c.name === name)!;
+  const mac = bom('darwin-arm64');
+  const graph = new Map((mac.dependencies as { ref: string; dependsOn: string[] }[]).map(d => [d.ref, d.dependsOn]));
+  for (const [from, to] of [['@openfeature/web-sdk', '@openfeature/core'], ['@lexical/yjs', 'yjs']]) {
+    assert.ok(graph.get(find(mac, from)['bom-ref'])?.includes(find(mac, to)['bom-ref']), `${from} -> ${to}`);
+  }
+  const vela = (b: ReturnType<typeof bom>, target: string) => find(b, '@powerformer/vela-cli-' + target).scope;
+  assert.equal(vela(mac, 'darwin-arm64'), 'required');
+  for (const other of ['darwin-x64', 'linux-x64', 'linux-arm64', 'win32-x64']) assert.equal(vela(mac, other), 'excluded', other);
+  const windows = bom('win32-x64');
+  assert.equal(vela(windows, 'win32-x64'), 'required');
+  assert.equal(vela(windows, 'darwin-arm64'), 'excluded');
+  for (const name of ['busboy', 'streamsearch']) assert.deepEqual(find(mac, name).licenses, [{ expression: 'MIT' }], name);
+});
+
+test('registry reads retry only transient failures with bounded backoff', async () => {
+  const { createFetchJson, verifyLockfiles, REGISTRY } = await import('../scripts/ci/verify-lockfile-signatures.ts');
+  const delays: number[] = [];
+  const sleep = async (ms: number) => { delays.push(ms); };
+  const scripted = (responses: ({ status: number; body?: string; retryAfter?: string } | Error)[]) => {
+    const calls: string[] = [];
+    const request = async (url: string) => {
+      calls.push(url);
+      const next = responses.shift()!;
+      if (next instanceof Error) throw next;
+      return { status: next.status, body: next.body ?? '', retryAfter: next.retryAfter };
+    };
+    return { calls, request };
+  };
+
+  // 429 (honouring Retry-After), 408 and a network error recover.
+  const ok = scripted([{ status: 429, retryAfter: '2' }, { status: 408 }, new Error('socket hang up'), { status: 200, body: '{"ok":true}' }]);
+  assert.deepEqual(await createFetchJson({ request: ok.request, sleep })('u'), { ok: true });
+  assert.equal(ok.calls.length, 4);
+  assert.deepEqual(delays, [2000, 2000, 4000]);
+
+  // Persistent 5xx stops after the attempt limit with a clear message and capped delays.
+  delays.length = 0;
+  const down = scripted(Array.from({ length: 10 }, () => ({ status: 503 })));
+  await assert.rejects(createFetchJson({ request: down.request, sleep, attempts: 5 })('u'),
+    /GET u failed after 5 attempts \(last: HTTP 503\)/);
+  assert.equal(down.calls.length, 5);
+  assert.ok(delays.every(ms => ms <= 16_000));
+
+  // Other client errors fail at once.
+  const missing = scripted([{ status: 404 }, { status: 200, body: '{}' }]);
+  await assert.rejects(createFetchJson({ request: missing.request, sleep })('u'), /GET u failed with HTTP 404/);
+  assert.equal(missing.calls.length, 1);
+
+  // A signature or integrity mismatch is a verdict, not a transient error: one read, no retry.
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-lock-'));
+  try {
+    const integrity = 'sha512-' + Buffer.alloc(64, 1).toString('base64');
+    const tarball = REGISTRY + 'x/-/x-1.0.0.tgz';
+    writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({ packages: { 'node_modules/x': { version: '1.0.0', resolved: tarball, integrity } } }));
+    const reads: string[] = [];
+    await assert.rejects(verifyLockfiles([join(dir, 'package-lock.json')], async url => {
+      reads.push(url);
+      return url.endsWith('/-/npm/v1/keys') ? { keys: [] }
+        : { name: 'x', version: '1.0.0', dist: { tarball, integrity, signatures: [{ keyid: 'k', sig: 'AA==' }] } };
+    }), /signature/);
+    assert.equal(reads.filter(url => !url.endsWith('/keys')).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('npm audit signatures retries registry fetch errors but never invalid signatures', { skip: process.platform === 'win32' }, () => {
+  const { audit } = parse(read(workflows + 'dependency-review.yml')).jobs;
+  const step = audit.steps.find((s: { name?: string }) => s.name === 'Verify registry signatures and provenance');
+  const run = (outputs: string[]) => {
+    // Each fake npm call prints the next scripted output; "ok" succeeds.
+    const fake = `npm() { echo x >> "$SCRIPT.calls"; out=$(sed -n "$(wc -l < "$SCRIPT.calls" | tr -d ' ')p" "$SCRIPT"); echo "$out" >&2; [[ "$out" == ok ]]; }; sleep() { :; }\n`;
+    const dir = mkdtempSync(join(tmpdir(), 'opentv-audit-'));
+    try {
+      writeFileSync(join(dir, 'script'), outputs.join('\n') + '\n');
+      const result = spawnSync('bash', ['-e', '-c', fake + step.run], {
+        encoding: 'utf8', env: { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), PROJECT: 'x', SCRIPT: join(dir, 'script') },
+      });
+      return { status: result.status, calls: read(join(dir, 'script.calls')).trim().split('\n').length };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  assert.deepEqual(run(['npm error code FETCH_ERROR', 'ok']), { status: 0, calls: 2 });
+  assert.deepEqual(run(['npm error code E503', 'npm error code ECONNRESET', 'ok']), { status: 0, calls: 3 });
+  assert.equal(run(Array(5).fill('npm error code E429')).status, 1);
+  assert.ok(run(Array(5).fill('npm error code E429')).calls <= 3);
+  // A verdict about the packages is final.
+  assert.deepEqual(run(['1 package has an invalid registry signature', 'ok']), { status: 1, calls: 1 });
 });

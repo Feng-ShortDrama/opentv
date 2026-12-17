@@ -2,16 +2,45 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkMacUser, detach, mediaEnv, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
+import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
+import { readPersistedDesktopPreferences } from '../src/preferences.ts';
+import { checkMacUser, detach, mediaEnv, profilePaths, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
 
 async function workspace(t) {
   const dir = await tempDirectory('desktop-lifecycle-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+for (const [apiEnv, channel, isolated] of [
+  ['prod', 'stable', undefined],
+  ['prod', 'none', undefined],
+  ['prod', 'test', 'prod'],
+  ['test', 'none', 'test'],
+  ['test', 'test', 'test'],
+]) {
+  test(`installed ${apiEnv} API / ${channel} channel seeds the profile read at startup`, async t => {
+    const home = await workspace(t);
+    const { config, runtime } = profilePaths(home, apiEnv, channel);
+    const root = join(home, '.opentv');
+    const profile = isolated && join(root, 'desktop-candidate', isolated);
+    assert.equal(runtime, join(profile ?? root, 'runtime.json'));
+    assert.equal(config, join(profile ?? home, 'config.json'));
+    const generic = join(home, 'config.json');
+    if (isolated) await writeFile(generic, JSON.stringify({ settings: { locale: 'zh-CN' } }));
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify({ settings: { locale: 'en-US', theme: 'light' } }));
+    const build = apiEnv === 'test' ? { candidate: { home: profile } } : { testChannel: channel === 'test' };
+    const prefs = readPersistedDesktopPreferences({
+      candidateHome: resolveIsolatedDesktopHome(build, home),
+      env: { OPENTV_CONFIG_PATH: generic },
+    });
+    assert.deepEqual(prefs, { locale: 'en-US', theme: 'light' });
+  });
 }
 
 test('temporary installs under a symlink use the sidecar’s canonical paths', async t => {
@@ -374,4 +403,46 @@ test('the Windows fixture distinguishes localized IDOK from a misleading English
   assert.match(fixture, /"Button", "OK", 2/);
   assert.match(fixture, /GetWindowText\(target,[\s\S]*caption/);
   assert.match(fixture, /lParam == target/);
+});
+
+test('packaged RSS uses native units and fails on invalid or absent samples', async () => {
+  const { rssKiB } = await import('./startup.mjs');
+  assert.ok(rssKiB(process.pid) > 0);
+  assert.equal(rssKiB(42, 'darwin', (exe, args) => {
+    assert.equal(exe, 'ps');
+    assert.deepEqual(args, ['-o', 'rss=', '-p', '42']);
+    return '  8192\n';
+  }), 8192);
+  assert.equal(rssKiB(42, 'win32', (exe, args) => {
+    assert.equal(exe, 'pwsh');
+    assert.match(args.at(-1), /Get-Process -Id 42.*WorkingSet64/);
+    return '8388608\r\n';
+  }), 8192);
+  for (const sample of ['', '0', 'NaN', '123 456', '-2']) {
+    assert.throws(() => rssKiB(42, 'darwin', () => sample));
+  }
+  assert.throws(() => rssKiB('42; exit', 'win32', () => '1024'));
+});
+
+test('packaged memory budgets sum only renderers, distinguish canvas and detach on failure', async () => {
+  const { sampleMemory } = await import('./startup.mjs');
+  let detached = 0;
+  const session = {
+    send: async () => ({ processInfo: [{ type: 'browser', id: 1 }, { type: 'renderer', id: 2 }, { type: 'renderer', id: 3 }] }),
+    detach: async () => { detached++; },
+  };
+  const page = { context: () => ({ browser: () => ({ newBrowserCDPSession: () => session }) }) };
+  const app = { page, runtime: { pid: 4 } };
+  const read = id => [0, 999, 200, 312, 251][id] * 1024;
+  await sampleMemory(app, 'reopen-canvas', read);
+  await assert.rejects(sampleMemory(app, 'create-home', read), /sidecarMiB/);
+  await assert.rejects(sampleMemory(app, 'reopen-canvas', id => read(id) + 1), /rendererMiB/);
+  assert.equal(detached, 3);
+});
+
+test('shuffle is opt-in and never consumes the public smoke filter as a seed', async () => {
+  const { installedTests } = await import('../scripts/installed-tests.mjs');
+  const filter = ['packaged.spec.mjs'];
+  assert.equal(installedTests(filter, {}).includes('--shuffle'), false);
+  assert.deepEqual(installedTests(filter, { OPENTV_E2E_SHUFFLE: 'true' }).slice(-2), [...filter, '--shuffle']);
 });

@@ -16,6 +16,7 @@ import {
   type GuideAnnotation,
 } from './freefallClient';
 import { FreefallOverlay } from './FreefallOverlay';
+import { createDelegateQueue, resampleToInt16, startAmphionLiveSession, type AmphionLiveHandle, type DelegateQueue } from './amphionLiveClient';
 import { captureDesktopWindowDataUrl, OpenSkydiveCursorSvg, sendDesktopCursorOverlay } from './OpenSkydiveCursorSvg';
 import { OpenSkydivePermissionCard } from './OpenSkydivePermissionCard';
 import { collectOrbObstacles, computeOrbOffset, type OrbOffset } from './orbPlacement';
@@ -98,33 +99,6 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
     webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
-
-// Linear-interpolation resampling to 16 kHz mono Int16 PCM for cleaner Whisper input.
-function resampleToInt16(chunks: Float32Array[], sourceRate: number): Int16Array {
-  let totalLength = 0;
-  for (const c of chunks) totalLength += c.length;
-  if (totalLength === 0) return new Int16Array(0);
-  const merged = new Float32Array(totalLength);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.length;
-  }
-
-  const ratio = sourceRate / SAMPLE_RATE_TARGET;
-  const outLength = Math.max(1, Math.floor(merged.length / ratio));
-  const out = new Int16Array(outLength);
-  for (let i = 0; i < outLength; i++) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    const s0 = merged[idx] ?? 0;
-    const s1 = merged[Math.min(merged.length - 1, idx + 1)] ?? s0;
-    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-    out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-  }
-  return out;
 }
 
 function encodeWav16k(pcm: Int16Array): ArrayBuffer {
@@ -243,6 +217,8 @@ export function VoiceCompanion() {
     model: string;
     visionModels?: FreefallModelOption[];
     defaultVisionModel?: string;
+    amphionLiveReady?: boolean;
+    amphionLiveWsUrl?: string;
   } | null>(null);
   const [cursor, setCursor] = useState<CursorVisual>({
     visible: false,
@@ -253,6 +229,9 @@ export function VoiceCompanion() {
   });
 
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const amphionRef = useRef<AmphionLiveHandle | null>(null);
+  const delegateQueueRef = useRef<DelegateQueue | null>(null);
+  const userPickedSttRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const micDesiredRef = useRef(false);
@@ -354,6 +333,8 @@ export function VoiceCompanion() {
           .then((data) => {
             if (signal.aborted || !data) return;
             setBackendStatus(data);
+            if (data.amphionLiveReady && !userPickedSttRef.current) setSttEngine('duplex');
+            else if (data.amphionLiveReady === false) setSttEngine((cur) => (cur === 'duplex' ? 'stream' : cur));
             // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
             if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
               const cur = visionModelSpecRef.current;
@@ -1965,6 +1946,9 @@ export function VoiceCompanion() {
     micDesiredRef.current = false;
     clearBrowserTimers();
     cancelSpeculative();
+    amphionRef.current?.stop();
+    amphionRef.current = null;
+    delegateQueueRef.current?.clear();
     if (wsRef.current) {
       try {
         wsRef.current.onclose = null;
@@ -2730,37 +2714,69 @@ export function VoiceCompanion() {
     tryExecuteFinishedClauses,
   ]);
 
-  const startMic = useCallback(async () => {
-    if (sttEngine === 'stream') {
+  const startAmphionDuplex = useCallback(async () => {
+    const wsUrl = backendStatus?.amphionLiveWsUrl || 'ws://127.0.0.1:8769/ws/amphionlive';
+    micDesiredRef.current = true;
+    const queue = createDelegateQueue(async (instruction) => {
+      if (controlModeRef.current === 'dexter') await executeVisionDexterTurn(instruction);
+      else await submitTurn(instruction, true, false);
+    });
+    delegateQueueRef.current = queue;
+    try {
+      amphionRef.current = await startAmphionLiveSession({
+        wsUrl, locale, sceneInstructions: skT.duplexSceneInstructions,
+        onReady: () => { setMicOn(true); setPhase('listening'); setEouStatus(skT.duplexListening); },
+        onLevels: (lv) => setLevels(lv),
+        onReplyText: (txt, isFinal) => { setLiveTranscript(isFinal ? '' : txt); if (isFinal) setEouStatus(txt); },
+        onDelegate: (instruction) => {
+          setEouStatus(skT.duplexActing.replace('{text}', instruction));
+          queue.enqueue(instruction);
+        },
+        onYield: () => {
+          queue.clear();
+          if (isDrivingRef.current) { yieldedRef.current = true; freefallAbortRef.current?.abort(); setEouStatus(skT.duplexYielded); }
+        },
+        onFallback: () => {
+          amphionRef.current = null;
+          setMicOn(false);
+          setPhase('idle');
+          setSttEngine('stream');
+          setEouStatus(skT.duplexFallback);
+        },
+      });
+    } catch {
+      // fail-open: AmphionLive is optional; absent server seamlessly falls back to streaming ASR.
+      amphionRef.current = null;
+      setSttEngine('stream');
+      setEouStatus(skT.duplexFallback);
       await startStreamingAsr();
-    } else if (sttEngine === 'browser' && browserSttAvailable) {
-      await startBrowserStt();
-    } else {
-      await startWhisperStt();
     }
-  }, [browserSttAvailable, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
+  }, [backendStatus?.amphionLiveWsUrl, executeVisionDexterTurn, locale, skT, startStreamingAsr, submitTurn]);
+
+  const startMic = useCallback(async () => {
+    if (sttEngine === 'duplex') await startAmphionDuplex();
+    else if (sttEngine === 'stream') await startStreamingAsr();
+    else if (sttEngine === 'browser' && browserSttAvailable) await startBrowserStt();
+    else await startWhisperStt();
+  }, [browserSttAvailable, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
 
   const toggleSttEngine = useCallback(() => {
-    const order: SttEngine[] = browserSttAvailable ? ['stream', 'local', 'browser'] : ['stream', 'local'];
+    const order: SttEngine[] = [
+      ...(backendStatus?.amphionLiveReady ? (['duplex'] as const) : []),
+      'stream', 'local', ...(browserSttAvailable ? (['browser'] as const) : []),
+    ];
     const next = order[(order.indexOf(sttEngine) + 1) % order.length];
-    const wasOn = micOn;
-    if (wasOn) stopMic();
+    userPickedSttRef.current = true;
+    if (micOn) stopMic();
     setSttEngine(next);
     writeOpenSkydivePrefs({ sttEngine: next });
     setEouStatus(
-      next === 'stream'
-        ? isZh
-          ? '已切至本机流式语音 (Zipformer)'
-          : 'Switched to local streaming ASR (Zipformer)'
-        : next === 'browser'
-          ? isZh
-            ? '已切至浏览器原生语音识别'
-            : 'Switched to browser speech recognition'
-          : isZh
-            ? '已切至本机整句精修 (SenseVoice)'
-            : 'Switched to local utterance ASR (SenseVoice)',
+      next === 'duplex' ? skT.duplexSwitched
+        : next === 'stream' ? (isZh ? '已切至本机流式语音 (Zipformer)' : 'Switched to local streaming ASR (Zipformer)')
+        : next === 'browser' ? (isZh ? '已切至浏览器原生语音识别' : 'Switched to browser speech recognition')
+        : (isZh ? '已切至本机整句精修 (SenseVoice)' : 'Switched to local utterance ASR (SenseVoice)'),
     );
-  }, [browserSttAvailable, isZh, micOn, stopMic, sttEngine]);
+  }, [backendStatus?.amphionLiveReady, browserSttAvailable, isZh, micOn, skT.duplexSwitched, stopMic, sttEngine]);
 
   // Global shortcuts: Option+Space toggles mic, Double-Esc emergency stop.
   useEffect(() => {
@@ -3480,36 +3496,17 @@ export function VoiceCompanion() {
                   {ttsOn ? (isZh ? '语音播报开' : 'Voice On') : (isZh ? '静音' : 'Muted')}
                 </Button>
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="otv-sk-ghost-btn otv-tip-below otv-tip-right"
+                  type="button" variant="ghost" size="xs"
+                  className={`otv-sk-ghost-btn otv-tip-below otv-tip-right ${sttEngine === 'duplex' ? 'is-on' : ''}`}
                   onClick={toggleSttEngine}
                   data-tip={
-                    sttEngine === 'stream'
-                      ? isZh
-                        ? '当前：本机流式识别，边说边出字、响应最快（推荐）。点击切至本地整句'
-                        : 'Local streaming ASR (lowest latency). Click to switch to utterance ASR'
-                      : sttEngine === 'local'
-                        ? isZh
-                          ? '当前：本机整句识别，说完后转写，中英混说与标点更准。点击切至浏览器'
-                          : 'Local utterance ASR (higher accuracy). Click to switch to Browser ASR'
-                        : isZh
-                          ? '当前：浏览器自带识别，不占本机算力但需联网。点击切回流式语音'
-                          : 'Browser Web Speech API (requires internet). Click for local streaming ASR'
+                    sttEngine === 'duplex' ? skT.duplexTip
+                      : sttEngine === 'stream' ? (isZh ? '当前：本机流式识别，边说边出字、响应最快（推荐）。点击切至本地整句' : 'Local streaming ASR (lowest latency). Click to switch to utterance ASR')
+                      : sttEngine === 'local' ? (isZh ? '当前：本机整句识别，说完后转写，中英混说与标点更准。点击切至浏览器' : 'Local utterance ASR (higher accuracy). Click to switch to Browser ASR')
+                      : (isZh ? '当前：浏览器自带识别，不占本机算力但需联网。点击切回流式语音' : 'Browser Web Speech API (requires internet). Click for local streaming ASR')
                   }
                 >
-                  {sttEngine === 'stream'
-                    ? isZh
-                      ? '流式语音'
-                      : 'Stream'
-                    : sttEngine === 'local'
-                      ? isZh
-                        ? '本地语音'
-                        : 'Local'
-                      : isZh
-                        ? '浏览器'
-                        : 'Browser'}
+                  {sttEngine === 'duplex' ? skT.duplexLabel : sttEngine === 'stream' ? (isZh ? '流式语音' : 'Stream') : sttEngine === 'local' ? (isZh ? '本地语音' : 'Local') : (isZh ? '浏览器' : 'Browser')}
                 </Button>
               </div>
 

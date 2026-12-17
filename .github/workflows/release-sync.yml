@@ -89,7 +89,11 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository_id == '1496612577'
+    if: >-
+      github.repository_id == '1496612577' && (inputs.dry_run || github.ref == 'refs/heads/main' ||
+      (github.ref_type == 'tag' && github.ref_name == (github.event.release.tag_name || inputs.tag)))
+    # Real syncs write production R2 and send the Feishu card. Dry runs need no approval.
+    environment: ${{ !(inputs.dry_run || false) && 'desktop-production-release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -110,13 +114,26 @@ jobs:
       # Backfills can target tags that predate the sync scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.dry_run && github.sha || 'main' }}
+          ref: ${{ (inputs.dry_run || github.ref_type == 'tag' && github.event_name != 'release') && github.sha || 'main' }}
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
 
+      - name: Recheck the release tag before sync
+        if: github.ref_type == 'tag' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+          [[ "$(git rev-parse --verify "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module <<'JS'
+          import { requireTagRules } from './scripts/release/tag.ts';
+          requireTagRules(process.env.RELEASE_TAG, process.env.GITHUB_REPOSITORY);
+          JS
       - name: Install locked dependencies for YAML parsing
         run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
@@ -171,6 +188,9 @@ jobs:
         id: card
         env:
           SYNCED: ${{ steps.upload.outputs.synced }}
+          RELEASE_ACTOR: ${{ github.triggering_actor }}
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
         run: node scripts/release/sync.ts card
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -187,7 +207,10 @@ jobs:
         env:
           OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
           SYNCED: ${{ steps.upload.outputs.synced }}
+          RELEASE_ACTOR: ${{ github.triggering_actor }}
           POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
+          FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
           SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}

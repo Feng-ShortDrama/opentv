@@ -48,7 +48,7 @@ test('desktop candidates default to signed and notarized Mac builds with Intel a
   const { inputs } = parse(readFileSync(workflow, 'utf8')).on.workflow_dispatch;
   assert.equal(inputs.sign.default, true);
   assert.equal(inputs.notarize.default, true);
-  assert.equal(inputs.mac_arm64_runner.default, 'blacksmith-6vcpu-macos-15');
+  assert.equal(inputs.mac_arm64_runner.default, 'macos-15');
   assert.deepEqual(inputs.mac_arm64_runner.options, ['opentv-macos-arm64', 'blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']);
   assert.equal(inputs.include_mac_x64.default, false);
   assert.equal(inputs.include_linux.default, false);
@@ -578,7 +578,7 @@ test('manual backfills are silent by default and previews use the requested comm
   assert.equal(inputs.dry_run.default, true);
   assert.equal(workflow.concurrency.queue, 'max');
   const steps = workflow.jobs.sync.steps;
-  assert.match(steps[0].with.ref, /inputs.dry_run && github.sha \|\| 'main'/);
+  assert.match(steps[0].with.ref, /inputs.dry_run .*github.ref_type == 'tag'.* && github.sha \|\| 'main'/);
   assert.match(steps.at(-1).if, /env.DRY_RUN == 'false' && \(github.event_name == 'release' \|\| inputs.notify/);
 });
 
@@ -917,7 +917,7 @@ test('sync has no replacement mode and checks the upload result before cleanup o
 test('repository gates use the immutable repository ID so a rename cannot skip release sync', () => {
   const gate = "github.repository_id == '1496612577'";
   const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
-  assert.equal(workflow.jobs.sync.if, gate);
+  assert.ok(workflow.jobs.sync.if.startsWith(gate + ' &&'));
   const dir = new URL('../.github/workflows/', import.meta.url);
   for (const name of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
     const text = readFileSync(new URL(name, dir), 'utf8');
@@ -1166,4 +1166,17 @@ test('rollback requires exact confirmation, revokes the bad tag and checks GitHu
   assert.equal(rollback.header.template, 'red');
   assert.match(rollback.header.title.content, /0\.2\.0 → 0\.1\.0/);
   assert.ok(JSON.stringify(rollback.body).includes(mirror + '/stable/0.1.0/'));
+});
+
+test('every non-dry-run sync waits for desktop-production-release approval', () => {
+  const { sync } = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8')).jobs;
+  const environment = (inputs: object) => new Function('inputs', 'return ' + sync.environment.slice(3, -2))(inputs);
+  // The release event has no inputs, so it is a real sync.
+  assert.equal(environment({}), 'desktop-production-release');
+  assert.equal(environment({ dry_run: false }), 'desktop-production-release');
+  assert.equal(environment({ dry_run: true }), '');
+  // Draft publication calls this workflow, so the approval also covers desktop-release.yml.
+  const caller = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8')).jobs.sync;
+  assert.equal(caller.uses, './.github/workflows/release-sync.yml');
+  assert.equal(caller.with.dry_run, false);
 });

@@ -1681,9 +1681,7 @@ export function SettingsCenter() {
       <main className="otv-sc-main">
         {keychainLocked && (
           <div className="otv-sc-row otv-sc-keychain-alert" role="alert">
-            <span>{isZh
-              ? '无法读取已保存的凭据。请解锁系统钥匙串，Linux 用户请先启用 GNOME Keyring 或 KWallet，然后重试。'
-              : 'Saved credentials are unavailable. Unlock your system keychain or enable GNOME Keyring or KWallet on Linux, then retry.'}</span>
+            <span>{t.settings.credentialStore[host.platform]}</span>
             <Button variant="secondary" size="sm" type="button"
               onClick={() => void Promise.all([refreshProviders(), refreshAccount(true)])}>
               <span>{isZh ? '重试' : 'Retry'}</span>

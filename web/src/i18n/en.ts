@@ -1,11 +1,20 @@
+import { enAgentToolTitles } from './agent-tool-titles.ts';
+import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
+import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn } from './openskydive.ts';
 
 export const en = {
+  review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask,
   editorSave: enEditorSave,
+  stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
+  agentStatus: {
+    step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
+    unread: (count: number) => `${count} unread`,
+  },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
@@ -13,18 +22,7 @@ export const en = {
     providerReady: 'Model provider ready',
     sendFailed: 'Could not send the message.',
     chooseModel: 'Choose a model',
-    toolTitles: {
-      opentv_write_canvas_file: 'Write or replace a canvas script',
-      opentv_build_3d_sculta: 'Run Sculta locally (may download software)',
-      opentv_render_3d_views: 'Render 3D views (may download and run Sculta)',
-      opentv_stage_update: 'Update the 3D stage (may download and run Sculta)',
-      opentv_run_node: 'Run Canvas Node',
-      opentv_run_workflow: 'Run Canvas Workflow',
-      opentv_extract_entities: 'Extract Story Entities',
-      opentv_delete_node: 'Delete Canvas Node',
-      opentv_disconnect_nodes: 'Disconnect Nodes',
-      opentv_batch_build_workflow: 'Replace Existing Workflow',
-    },
+    toolTitles: enAgentToolTitles,
     openFailed: 'Could not open the top-up page',
     stopped: 'Generation stopped.',
     dshMissingProvider: 'Select a provider and model for the agent and try again.',
@@ -58,6 +56,7 @@ export const en = {
     undoFailed: 'Could not restore the node. Refresh the canvas and try again.',
   },
   app: {
+    mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: 'OpenDesign TV',
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',
@@ -208,9 +207,9 @@ export const en = {
     },
   },
   workspace: {
-    cameraRecorded: 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
-    cameraRecordingFailed: 'Failed to record 3D camera move',
-    cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
+    portraitHint: 'Reference images with realistic faces may be restricted.',
+    editRejectedInput: 'Edit inputs',
+    ...enStageRecording,
     matchFirstFrame: 'Match first frame',
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
     matchSourceVideo: 'Match source',
@@ -348,6 +347,7 @@ export const en = {
     },
   },
   settings: {
+    ...credentialsEn,
     personal: 'Personal',
     general: 'General',
     notifications: 'Notifications',
@@ -413,6 +413,8 @@ export const en = {
   },
   remake: {
     studio: {
+      editedPortraitAuto: 'Automatic filming paused because the current model may reject edited portraits. In model settings, choose a different video model or explicitly select the current one.',
+      editedPortraitFixed: 'This model may reject an edited first frame with realistic faces. Try a preview first or switch video models.',
       title: 'Drama adaptation',
       subtitle: 'Turn a video or story into a short drama.',
       sources: 'Source material',
