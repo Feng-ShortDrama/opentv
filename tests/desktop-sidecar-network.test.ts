@@ -246,8 +246,7 @@ test('desktop extra CA installation restores the standard child variable on ever
   await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { installDesktopExtraCa } from '${module.href}';
-    import { localCertificates, tunnelProxy } from './fixtures/byok-tls.ts';
-import * as tls from 'node:tls';
+    import * as tls from 'node:tls';
     const file = process.env.OPENTV_EXTRA_CA_CERTS;
     installDesktopExtraCa();
     assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
