@@ -5,7 +5,7 @@ import path from 'node:path';
 import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../../shared/api-environment.ts';
-import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup, type StorageRow } from '../../shared/storage.ts';
+import { storageGroups, type StorageCommand, type StorageGroup, type StorageRow } from '../../shared/storage-contract.ts';
 import { archivedLogFiles, sidecarRotations } from './logger.ts';
 import { storageLayout, type initializeStorage, type Paths } from './storageLayout.ts';
 import type { NativeLocale } from './i18n.ts';
@@ -117,7 +117,10 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
     async scan() {
       const writable = isWritable();
       const groups = storageGroups.filter(group => group !== 'updates' || paths.updates);
-      return Promise.all(groups.map(async group => (await inspect(paths, group, writable)).row));
+      const rows = await Promise.all(groups.map(async group => (await inspect(paths, group, writable)).row));
+      const cache = rows.find(row => row.group === 'updates');
+      if (cache && !paths.updates?.canClean()) cache.reclaimable = 0;
+      return rows;
     },
     async folder(group: StorageGroup) {
       return (await inspect(paths, group, false)).folder;
@@ -125,6 +128,7 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
     async clean(group: StorageGroup, confirm: (bytes: number) => Promise<boolean>) {
       if (group === 'projects' || !isWritable()) throw new Error('Read-only storage');
       const { row, files } = await inspect(paths, group, true);
+      if (group === 'updates' && !paths.updates?.canClean()) throw new Error('Update busy');
       if (!row.reclaimable || !await confirm(row.reclaimable)) return;
       const release = group === 'updates' ? paths.updates?.reserve()
         : group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;
@@ -163,6 +167,7 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
 
 interface StorageHost {
   trusted: () => boolean;
+  loadFailed: () => never;
   currentLocale: () => NativeLocale;
   openPath: (dir: string) => Promise<string>;
   showMessageBox: (options: {
@@ -172,7 +177,7 @@ interface StorageHost {
 }
 
 export async function manageStorage(storage: Storage, command: StorageCommand, group: StorageGroup,
-  { trusted, currentLocale, openPath, showMessageBox }: StorageHost) {
+  { trusted, loadFailed, currentLocale, openPath, showMessageBox }: StorageHost) {
   const inventory = createInventory(storage);
   if (command === 'scan') return inventory.scan();
   if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
@@ -183,7 +188,9 @@ export async function manageStorage(storage: Storage, command: StorageCommand, g
   }
   if (command !== 'clean') throw new Error('Invalid storage command');
   await inventory.clean(group, async bytes => {
+    const { formatStorage, storageText } = await import('../../shared/storage.ts').catch(loadFailed);
     if (!trusted()) return false;
+    if (group === 'updates' && !storage.paths.updates?.canClean()) throw new Error('Update busy');
     const locale = currentLocale();
     const t = storageText[locale];
     const action = group === 'models' ? t.remove : t.clean;

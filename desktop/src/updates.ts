@@ -475,10 +475,14 @@ export function createDesktopUpdates({
     }
   }
 
+  function canCleanCache() {
+    return !(pending || cleaning || downloaded || mandatoryTarget || closing);
+  }
+
   // Acquire after the native confirmation. A check requested while files
   // are being revalidated or removed must still run once cleanup finishes.
   function reserveCache() {
-    if (pending || cleaning || downloaded || mandatoryTarget || closing) throw new Error('Update busy');
+    if (!canCleanCache()) throw new Error('Update busy');
     const lock = Promise.withResolvers<void>();
     cleaning = lock.promise;
     return () => {
@@ -533,7 +537,7 @@ export function createDesktopUpdates({
   }
 
   return {
-    check, start, prepareInstall, prepareRelaunch, reserveCache,
+    check, start, prepareInstall, prepareRelaunch, canCleanCache, reserveCache,
     get mandatory() { return Boolean(mandatoryTarget); },
     get manual() { return manual; },
     get staged() {

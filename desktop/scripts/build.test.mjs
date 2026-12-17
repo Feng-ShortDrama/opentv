@@ -27,6 +27,8 @@ test('storage scans and native confirmation copy stay out of the startup import 
       if (!dep.external && dep.kind !== 'dynamic-import') eager.add(dep.path);
     }
   }
+  const copy = metafile.inputs['src/storage.ts'].imports.find(dep => dep.path === '../shared/storage.ts');
+  assert.equal(copy?.kind, 'dynamic-import', 'a scan must not load confirmation strings');
   for (const file of ['src/storage.ts', '../shared/storage.ts', '../shared/update-cache-text.json']) {
     assert.ok(metafile.inputs[file], file + ' should be bundled');
     assert.ok(!eager.has(file), file + ' should load on demand');
@@ -510,6 +512,23 @@ test('NSIS groups drive letters and folder mount points by volume GUID, retainin
   assert.ok(hook.includes('GetDiskFreeSpaceExW(w "${root}"'));
 });
 
+test('NSIS discounts only an in-place replacement and the existing cached setup before grouping volumes', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const body = hook.split('Function checkInstallSpace')[1].split('FunctionEnd')[0];
+  assert.match(body, /ReadRegStr .* InstallLocation[\s\S]*== \$INSTDIR[\s\S]*UninstallString[\s\S]*ReadRegDWORD .* EstimatedSize/);
+  assert.match(body, /IntOp \$5 \$4 \+ \$3[\s\S]*IntOp \$4 \$4 - \$[0-9][\s\S]*\$R2 == \$R0/);
+  assert.match(body, /fileSizeKiB "\$LOCALAPPDATA\\\$\{APP_INSTALLER_STORE_FILE\}"[\s\S]*IntOp \$3 \$3 - \$[0-9][\s\S]*\$R2 == \$R0/);
+});
+
+test('NSIS explains failed restart installs and propagates disk-full to the silent UAC parent', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const fail = hook.split('!macro checkVolume')[1].split('!macroend')[0];
+  assert.match(fail, /\$\{IfNot\} \$\{Silent\}\s+\$\{OrIf\} \$\{isForceRun\}\s+MessageBox .*SpaceRequired.*SpaceAvailable/);
+  assert.doesNotMatch(fail, /\/SD/);
+  assert.match(fail, /\$\{UAC_IsInnerInstance\}\s+!insertmacro UAC_AsUser_Call Function diskFullExit 0/);
+  assert.match(hook, /Function diskFullExit\s+SetErrorLevel 112\s+FunctionEnd/);
+});
+
 test('NSIS compiles the x64 space check for paths with spaces and a separate staging volume', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv nsis-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -521,6 +540,13 @@ test('NSIS compiles the x64 space check for paths with spaces and a separate sta
       !define APP_ID io.opentv.desktop
       !define APP_FILENAME OpenTV
       !define INSTALL_REGISTRY_KEY "Software\\Test"
+      !define APP_EXECUTABLE_FILENAME OpenTV.exe
+      !define UNINSTALL_REGISTRY_KEY "Software\\Uninstall\\Test"
+      !define isForceRun '\${Silent}'
+      !define UAC_IsInnerInstance '\${Silent}'
+      !macro UAC_AsUser_Call type name flags
+        Call \${name}
+      !macroend
       !define APP_64_UNPACKED_SIZE 1200000
       !define APP_INSTALLER_STORE_FILE "@opentvdesktop-updater\\installer.exe"
       !define UAC_IsAdmin '\${Silent}'

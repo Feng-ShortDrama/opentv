@@ -93,6 +93,23 @@ test('update cache follows builder channel names and native cache roots, excludi
   assert.equal(updateCacheRoot(home, 'linux', 'test', {}), undefined);
 });
 
+test('a busy updater still reports cache usage but offers no deletion or confirmation', async t => {
+  const { paths } = await fixture(t);
+  const root = updateCacheRoot(paths.home, 'darwin', 'stable', {})!;
+  await mkdir(root, { recursive: true });
+  await writeFile(path.join(root, 'installer.exe'), 'staged');
+  let busy = true;
+  const inventory = createInventory({ ...paths, updates: {
+    root, canClean: () => !busy, reserve: () => assert.fail('busy cache must stay locked'),
+  } });
+  const row = async () => (await inventory.scan()).find(row => row.group === 'updates')!;
+  assert.equal((await row()).bytes, 6);
+  assert.equal((await row()).reclaimable, 0);
+  await assert.rejects(inventory.clean('updates', async () => assert.fail('unexpected prompt')), /Update busy/);
+  busy = false;
+  assert.equal((await row()).reclaimable, 6);
+});
+
 test('cache cleanup upgrades the old layout and rechecks updater ownership after confirmation', async t => {
   const { paths, inventory: legacy, manifest } = await fixture(t);
   assert.ok(!(await legacy.scan()).some(row => row.group === 'updates'));
@@ -106,7 +123,7 @@ test('cache cleanup upgrades the old layout and rechecks updater ownership after
   for (const file of [...managed, ...other]) await writeFile(path.join(root, file), 'abc');
   let busy = false;
   let released = 0;
-  const inventory = createInventory({ ...paths, updates: { root, reserve() {
+  const inventory = createInventory({ ...paths, updates: { root, canClean: () => !busy, reserve() {
     if (busy) throw new Error('Update busy');
     return () => { released++; };
   } } });

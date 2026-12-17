@@ -84,12 +84,32 @@
       System::Int64Op $7 < ${needed}
       Pop $8
       ${If} $8 != 0
-        MessageBox MB_OK|MB_ICONSTOP "${root}$\r$\n$(^SpaceRequired)${needed} KiB$\r$\n$(^SpaceAvailable)$7 KiB" /SD IDOK
+        # Restart to Install passes /S --force-run and detaches. Show the
+        # reason there too, but don't block an unattended /S installation.
+        ${IfNot} ${Silent}
+        ${OrIf} ${isForceRun}
+          MessageBox MB_OK|MB_ICONSTOP|MB_SETFOREGROUND "${root}$\r$\n$(^SpaceRequired)${needed} KiB$\r$\n$(^SpaceAvailable)$7 KiB"
+        ${EndIf}
+        # Builder's outer process ignores the elevated child's exit code.
+        ${If} ${UAC_IsInnerInstance}
+          !insertmacro UAC_AsUser_Call Function diskFullExit 0
+        ${EndIf}
         SetErrorLevel 112
         Quit
       ${EndIf}
     ${EndIf}
   ${EndIf}
+!macroend
+
+!macro fileSizeKiB file size
+  StrCpy ${size} 0
+  ClearErrors
+  FileOpen $7 "${file}" r
+  ${IfNot} ${Errors}
+    FileSeek $7 0 END ${size}
+    FileClose $7
+  ${EndIf}
+  IntOp ${size} ${size} >>> 10
 !macroend
 
 # The assisted installer appends APP_FILENAME to a selected directory.
@@ -106,6 +126,10 @@
     Call checkInstallSpace
   FunctionEnd
 
+  Function diskFullExit
+    SetErrorLevel 112
+  FunctionEnd
+
   Function checkInstallSpace
     System::Store S
     # Resolve mount points even for a destination that doesn't exist yet.
@@ -114,24 +138,38 @@
     SetShellVarContext current
     # The updater's own directory may be an NTFS mount below LocalAppData.
     !insertmacro resolveVolume "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $2 $R2
+    !insertmacro fileSizeKiB "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $6
     ${If} $installMode == "all"
       SetShellVarContext all
     ${EndIf}
 
-    # Builder 26 stages the embedded archive and a full 7z-out tree in
-    # TEMP, copies the tree to INSTDIR and caches the setup EXE locally.
-    # Round the setup size up and reserve space for metadata on each path.
-    StrCpy $3 0
-    ClearErrors
-    FileOpen $4 "$EXEPATH" r
-    ${IfNot} ${Errors}
-      FileSeek $4 0 END $3
-      FileClose $4
-    ${EndIf}
-    IntOp $3 $3 >>> 10
+    # TEMP always needs the entire archive and extracted tree, even after
+    # a differential download. Only discount the two destinations below.
+    !insertmacro fileSizeKiB "$EXEPATH" $3
     IntOp $3 $3 + 1024
     IntOp $4 ${APP_64_UNPACKED_SIZE} + 16384
     IntOp $5 $4 + $3
+    IntOp $3 $3 - $6
+    ${If} $3 < 1024
+      StrCpy $3 1024
+    ${EndIf}
+
+    # Builder 26 records the old unpacked KiB count. Use it only when
+    # uninstallOldVersion will replace this exact installation in scope.
+    ReadRegStr $6 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $6 == $INSTDIR
+    ${AndIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      ReadRegStr $6 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
+      ${If} $6 != ""
+        ReadRegDWORD $6 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize
+        ${If} $6 > 0
+          ${If} $6 > ${APP_64_UNPACKED_SIZE}
+            StrCpy $6 ${APP_64_UNPACKED_SIZE}
+          ${EndIf}
+          IntOp $4 $4 - $6
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
     ${If} $R2 == $R0
       IntOp $4 $4 + $3
     ${ElseIf} $R2 == $R1

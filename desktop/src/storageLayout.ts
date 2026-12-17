@@ -15,7 +15,7 @@ export function updateCacheRoot(home: string, platform: NodeJS.Platform, channel
 }
 
 export interface Paths {
-  updates?: { root: string; reserve: () => () => void };
+  updates?: { root: string; canClean: () => boolean; reserve: () => () => void };
   home: string;
   profile: string;
   projects: string;

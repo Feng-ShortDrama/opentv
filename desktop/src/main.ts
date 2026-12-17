@@ -1,6 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
-import type { StorageCommand, StorageGroup } from '../../shared/storage.ts';
+import type { StorageCommand, StorageGroup } from '../../shared/storage-contract.ts';
 import { initializeStorage, updateCacheRoot } from './storageLayout.ts';
 import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
@@ -107,7 +107,7 @@ const env = process.env;
 const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
 const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
 const storage = initializeStorage({
-  updates: updateCache ? { root: updateCache, reserve: () => updates.reserveCache() } : undefined,
+  updates: updateCache ? { root: updateCache, canClean: () => updates.canCleanCache(), reserve: () => updates.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
   projects: path.resolve(appRoot, projectsDir),
   cache: path.resolve(appRoot, env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
@@ -489,13 +489,14 @@ function registerIpc(): void {
     async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
     const trusted = recheck(win);
-    const { manageStorage } = await import('./storage.ts').catch(() => {
+    const loadFailed = (): never => {
       diagnostics.logger.log('main', 'error', 'storage_load_failed');
       throw new Error('Storage unavailable');
-    });
+    };
+    const { manageStorage } = await import('./storage.ts').catch(loadFailed);
     if (!trusted()) return;
     return manageStorage(storage, command, group, {
-      trusted, currentLocale, openPath: dir => shell.openPath(dir),
+      trusted, loadFailed, currentLocale, openPath: dir => shell.openPath(dir),
       showMessageBox: options => dialog.showMessageBox(win, options),
     });
   });

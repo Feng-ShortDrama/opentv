@@ -10,13 +10,13 @@ export function StoragePanel() {
   const t = storageText[locale];
   const [rows, setRows] = useState<StorageRow[]>([]);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<'failure' | 'openUpdateFailure' | 'updateFailure'>();
 
   async function manage(command: StorageCommand, group?: StorageGroup) {
     setBusy(true);
     setFailure(undefined);
-    const message = group !== 'updates' ? t.failure
-      : command === 'reveal' ? t.openUpdateFailure : t.updateFailure;
+    const message = group !== 'updates' ? 'failure'
+      : command === 'reveal' ? 'openUpdateFailure' : 'updateFailure';
     try {
       const result = await host.invoke<StorageRow[]>(storage, 'manage', { command, group });
       if (!result.ok) setFailure(message);
@@ -40,7 +40,7 @@ export function StoragePanel() {
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void manage('scan')}>{t.refresh}</Button>
       </div>
       <div className="otv-sc-row">
-        <div className="otv-sc-row-desc" role="status">{failure ?? (busy ? t.scanning : t.hint)}</div>
+        <div className="otv-sc-row-desc" role="status">{failure ? t[failure] : busy ? t.scanning : t.hint}</div>
       </div>
       {rows.map(({ group, available, bytes, reclaimable, partial }) => (
         <div className="otv-sc-row" key={group}>

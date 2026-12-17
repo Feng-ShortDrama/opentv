@@ -6,7 +6,9 @@ import { test } from 'node:test';
 export function testUpdateCache(nsisFixture) {
   test('cache cleanup and update checks exclude each other and preserve the staged installer', async t => {
     const { updates, checks } = await nsisFixture(t);
+    assert.equal(updates.canCleanCache(), true);
     const release = updates.reserveCache();
+    assert.equal(updates.canCleanCache(), false);
     assert.throws(() => updates.reserveCache(), /busy/);
     const waiting = updates.check('startup');
     await new Promise(resolve => setImmediate(resolve));
@@ -14,6 +16,7 @@ export function testUpdateCache(nsisFixture) {
     release();
     await waiting;
     assert.equal(updates.staged.target, '1.2.3');
+    assert.equal(updates.canCleanCache(), false);
     assert.throws(() => updates.reserveCache(), /busy/);
     assert.equal(updates.staged.updater.autoInstallOnAppQuit, true);
   });
@@ -22,6 +25,7 @@ export function testUpdateCache(nsisFixture) {
     const { updates } = await nsisFixture(t);
     const check = updates.check('manual');
     try {
+      assert.equal(updates.canCleanCache(), false);
       assert.throws(() => updates.reserveCache(), /busy/);
     } finally {
       await check;
