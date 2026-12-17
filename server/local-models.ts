@@ -186,6 +186,7 @@ interface ActiveDownload {
 }
 
 const activeDownloads = new Map<string, ActiveDownload>();
+const deletingModels = new Set<string>();
 
 // Auto-select fastest reachable HuggingFace endpoint (overseas direct vs CN hf-mirror).
 async function resolveBestMirror(): Promise<{ endpoint: string; label: string }> {
@@ -350,6 +351,7 @@ export async function startLocalModelDownload(
   if (!spec) {
     return { ok: false, error: '未知模型 ID' };
   }
+  if (deletingModels.has(id)) return { ok: false, error: 'Model deletion in progress' };
   if (!canDownload(spec)) return { ok: false, error: id === BUILTIN_LOCAL_VLM_MODEL_ID ? vlmRequirement : mlxRequirement };
   const existing = activeDownloads.get(id);
   if (existing?.state === 'downloading' && !existing.controller.signal.aborted) {
@@ -428,18 +430,21 @@ export async function deleteLocalModel(id: string): Promise<{ ok: boolean; error
     return { ok: false, error: '拒绝删除允许目录外的路径' };
   }
 
-  cancelLocalModelDownload(id);
-  await activeDownloads.get(id)?.done;
-  activeDownloads.delete(id);
-  if (id === BUILTIN_LOCAL_VLM_MODEL_ID) {
-    stopLocalVlmServer();
+  if (deletingModels.has(id) || (id === BUILTIN_LOCAL_VLM_MODEL_ID && pendingStart)) {
+    return { ok: false, error: 'Model is busy' };
   }
-
+  deletingModels.add(id);
   try {
+    cancelLocalModelDownload(id);
+    await activeDownloads.get(id)?.done;
+    activeDownloads.delete(id);
+    if (id === BUILTIN_LOCAL_VLM_MODEL_ID) stopLocalVlmServer();
     await removeModelFiles(spec);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '删除失败' };
+  } finally {
+    deletingModels.delete(id);
   }
 }
 
@@ -631,6 +636,25 @@ export function startLocalVlmServer(): Promise<VlmStart> {
 
 async function startVlm(): Promise<VlmStart> {
   if (!supportsLocalVlm()) return { ok: false, error: vlmRequirement };
+  if (deletingModels.has(BUILTIN_LOCAL_VLM_MODEL_ID)) return { ok: false, error: 'Model deletion in progress' };
+  let release;
+  try {
+    release = await reserveModelUse();
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Model storage is busy' };
+  }
+  let launched = false;
+  try {
+    return await launchVlm(proc => {
+      launched = true;
+      proc.once('close', () => { void release?.(); });
+    });
+  } finally {
+    if (!launched) await release?.();
+  }
+}
+
+async function launchVlm(onLaunch: (proc: ChildProcess) => void): Promise<VlmStart> {
   const st = await getLocalVlmStatus();
   if (st.running) {
     return { ok: true, running: true };
@@ -652,16 +676,6 @@ async function startVlm(): Promise<VlmStart> {
     }
   }
 
-  const release = await reserveModelUse();
-  try {
-    return await launchVlm(scriptPath, release);
-  } catch (error) {
-    await release?.();
-    throw error;
-  }
-}
-
-async function launchVlm(scriptPath: string, release?: () => Promise<void>) {
   localVlmState.starting = true;
   localVlmState.lastError = undefined;
 
@@ -684,7 +698,7 @@ async function launchVlm(scriptPath: string, release?: () => Promise<void>) {
     },
   );
   localVlmState.proc = proc;
-  proc.once('close', () => { void release?.(); });
+  onLaunch(proc);
 
   let errTail = '';
   proc.stderr?.on('data', (chunk: Buffer) => {

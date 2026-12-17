@@ -97,7 +97,12 @@ export async function verifiedModel(model: ModelLocation) {
         check = { fingerprint, result: matchesArtifact(target, item, new AbortController().signal) };
         checks.set(target, check);
       }
-      if (!await check.result) return false;
+      try {
+        if (!await check.result) return false;
+      } catch (error) {
+        if (checks.get(target) === check) checks.delete(target);
+        throw error;
+      }
     }
     return true;
   } catch (error) {

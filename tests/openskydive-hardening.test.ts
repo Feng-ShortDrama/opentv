@@ -2,14 +2,17 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const home = await mkdtemp(path.join(os.tmpdir(), 'opentv 语音 models-'));
-after(() => rm(home, { recursive: true, force: true }));
+const profile = await mkdtemp(path.join(os.tmpdir(), 'opentv 语音 models-'));
+const home = path.join(profile, '.opentv', 'openskydive');
+after(() => rm(profile, { recursive: true, force: true }));
 
 // Module constants are resolved on import, so isolate the data directory first.
 process.env.OPENTV_OPENSKYDIVE_HOME = home;
@@ -431,4 +434,49 @@ test('concurrent requests share a single VLM startup until it settles', async t 
   assert.equal(first, second);
   await first;
   assert.notEqual(startLocalVlmServer(), first);
+});
+
+test('VLM startup reserves storage before reading weights and releases it on early return', async t => {
+  const { reserveH3 } = await import('../server/storage-maintenance.ts');
+  t.mock.method(os, 'homedir', () => profile);
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'release', () => '24.0');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
+  const release = await reserveH3('clean', profile);
+  try {
+    assert.match((await startLocalVlmServer()).error!, /busy/);
+  } finally {
+    await release();
+  }
+  assert.equal((await startLocalVlmServer()).ok, false);
+  await (await reserveH3('clean', profile))();
+});
+
+test('a resume cannot replace a transfer while its files are being deleted', async () => {
+  const id = 'whisper-base-global';
+  const removal = deleteLocalModel(id);
+  const retry = await startLocalModelDownload(id);
+  assert.equal((await removal).ok, true);
+  assert.equal(retry.ok, false);
+});
+
+test('a transient I/O error does not poison the verification cache', async t => {
+  const { verifiedModel } = await import('../server/local-model-weights.ts');
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const model = { id: 'whisper-base-global', localPath: path.join(home, 'retry') } as const;
+  t.mock.property(pins[model.id], 'files', [{
+    path: 'ggml-base.bin', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(model.localPath, { recursive: true });
+  await writeFile(path.join(model.localPath, 'ggml-base.bin'), 'good');
+  const failure = t.mock.method(fs, 'createReadStream', () => { throw new Error('transient read failure'); });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await verifiedModel(model), false);
+  } finally {
+    failure.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await verifiedModel(model), true);
 });
