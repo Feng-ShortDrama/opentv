@@ -90,9 +90,11 @@ async function reportFailure(host: HostedApi, failure: AuthFailure): Promise<voi
   host.streams.forEach(listener => listener('reset'));
 }
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 const standaloneFetch = (url: string, init?: RequestInit) => fetch(url, init);
 let pendingProxy: Promise<void> | undefined;
-let waitForProxy = typeof document !== 'undefined' && document.documentElement?.dataset?.proxyPending !== undefined;
+let waitForProxy = !mountedBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.proxyPending !== undefined;
 
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
@@ -100,7 +102,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   if (host === undefined) {
     // Pending background reads could otherwise occupy every Chromium HTTP/1
     // connection before the project, its JS chunks or the orb can load.
-    if (waitForProxy && (!init?.method || init.method === 'GET') &&
+    if (!mountedBuild && waitForProxy && (!init?.method || init.method === 'GET') &&
         !localStartupRead(url.slice(standaloneApiPrefix.length).split('?')[0])) {
       pendingProxy ??= standaloneFetch(apiUrl('/health?media=0&waitForProxy=1'), { cache: 'no-store' })
         .then(response => response.body?.cancel())

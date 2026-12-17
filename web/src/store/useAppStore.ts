@@ -1800,7 +1800,8 @@ function createAppStore(
   announcementDismissed: false,
 
   bootstrap: async (until) => {
-    if (bootstrapPromise) return until === 'local' ? localBootstrap : bootstrapPromise;
+    const waitForLocal = !mountedBuild && until === 'local';
+    if (bootstrapPromise) return waitForLocal ? localBootstrap : bootstrapPromise;
 
     const run = (async () => {
       // Merge projects created while local reads and remote account checks are in flight.
@@ -1846,13 +1847,13 @@ function createAppStore(
         }
         return settingsR;
       });
-      localBootstrap = Promise.allSettled([projectsPromise, local]).then(() => undefined);
+      if (!mountedBuild) localBootstrap = Promise.allSettled([projectsPromise, local]).then(() => undefined);
       const accountReady = Promise.all([local, account]).then(([settingsR, [accountR]]) => {
         if (accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest) {
           const { accountStatus, billing } = accountR.value.data;
           set(billingAtStart === billingVersion ? { accountStatus, billing } : { accountStatus });
         }
-        if (host) return;
+        if (mountedBuild || host) return;
         const currentState = get();
         if (accountAtStart === accountRequest && currentState.accountStatus?.loginPending) {
           startLoginPoll(currentState.accountStatus);
@@ -1900,7 +1901,7 @@ function createAppStore(
     });
 
     bootstrapPromise = run;
-    return until === 'local' ? localBootstrap : run;
+    return waitForLocal ? localBootstrap : run;
   },
 
   setTheme: (theme, options) => {
