@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { guardCanvasLeave } from '../src/canvasLeave.ts';
+import { guardCanvasLeave, snapshotDrafts } from '../src/canvasLeave.ts';
 import { createShutdown } from '../src/updates.ts';
 
 function leaveFixture(flush, confirmDiscard) {
@@ -140,18 +140,19 @@ test('a vetoed restart keeps the draft even when the initial discard was approve
 });
 
 test('only the committed main document keeps draft access during a sidecar outage', async () => {
-  const { watchDraftFrame, draftHandler, snapshotDrafts } = await import('../src/canvasDraftIpc.ts');
+  const { watchDraftFrame, draftHandler } = await import('../src/canvasDraftFrame.ts');
+  const { trackDrafts } = await import('../src/canvasDraftIpc.ts');
   let url = 'http://127.0.0.1:4444';
   const frame = { url: url + '/projects/p' };
   const web = Object.assign(new EventEmitter(), { mainFrame: frame });
   const win = { webContents: web, isDestroyed: () => false };
   watchDraftFrame(win, () => url);
   const records = new Map();
-  const run = draftHandler(() => win, async () => request => {
+  const run = draftHandler(() => win, async () => trackDrafts(request => {
     if (request.action === 'put') records.set(request.key[3], request.payload);
     if (request.action === 'remove') records.delete(request.key[3]);
     return {};
-  });
+  }));
   const event = { sender: web, senderFrame: frame };
   const put = { action: 'put', key: ['local', '/films', 'p', 'a', 'writer'], payload: 'edit', writeId: 'one' };
   await assert.rejects(run(event, put), /Untrusted/);

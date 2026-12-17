@@ -1,5 +1,36 @@
 import type { BrowserWindow } from 'electron';
-import { snapshotDrafts } from './canvasDraftIpc.ts';
+import { editors } from './canvasDraftFrame.ts';
+
+export async function confirmDiscard(
+  win: BrowserWindow, dialog: typeof import('electron').dialog,
+  t: Pick<(typeof import('./i18n.ts').nativeStrings)['en-US'], 'saveFailed' | 'leaveWarning' | 'leaveButtons'>,
+) {
+  const result = await dialog.showMessageBox(win, {
+    title: 'OpenDesign TV',
+    type: 'info',
+    message: t.saveFailed,
+    detail: t.leaveWarning,
+    buttons: t.leaveButtons,
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
+}
+
+// If Chromium cannot acknowledge the discard before forced destruction,
+// delete the pre-dialog writes directly in the same profile database.
+export function snapshotDrafts(win: BrowserWindow) {
+  const editor = editors.get(win);
+  const snapshot = Array.from(editor?.removals ?? []);
+  return () => {
+    if (!editor || editors.get(win) !== editor) return;
+    for (const [slot, remove] of snapshot) {
+      if (editor.removals.get(slot) !== remove) continue;
+      remove();
+      editor.removals.delete(slot);
+    }
+  };
+}
 
 // Keep the sidecar alive until the renderer finishes. Only the main process
 // prompts, so a late renderer reply cannot display another dialog or discard edits.

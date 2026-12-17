@@ -998,7 +998,10 @@ describe('desktop update entry points', () => {
       try {
         const module = {};
         runInNewContext(code, {
-          module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout,
+          module, require: id => {
+            startup.onImport?.(id);
+            return mocks[id] ?? require(id);
+          }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
           ...entry === 'permissionGuide' && { setInterval, clearInterval, clearTimeout },
         });
@@ -1756,6 +1759,35 @@ describe('desktop update entry points', () => {
       event.senderFrame.url = url;
       await assertDenied(event);
     }
+  });
+
+  test('draft IPC loads on demand, reports import failure and never reloads during approved quit', async t => {
+    let imports = 0;
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', {
+      onImport(id) {
+        if (id === './canvasDraftIpc.ts' && ++imports === 1) throw new Error('draft chunk unavailable');
+      },
+    });
+    assert.equal(imports, 0);
+    f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
+    const list = () => f.bridge.canvasDrafts({ action: 'list', scope: 'local' });
+    await assert.rejects(list(), /draft chunk unavailable/);
+    assert.deepEqual((await list()).keys, []);
+    const beforeQuit = imports;
+    assert.ok(beforeQuit > 0);
+    f.app.quit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(imports, beforeQuit);
+    assert.ok(f.actions.includes('stop'));
+  });
+
+  test('a draft request cannot migrate to a new document while the handler loads', async t => {
+    const f = await desktopFixture(t, 'linux', false);
+    const navigate = () => f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
+    navigate();
+    const first = f.bridge.canvasDrafts({ action: 'list', scope: 'local' });
+    navigate();
+    await assert.rejects(first, /Canvas editor changed/);
   });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
