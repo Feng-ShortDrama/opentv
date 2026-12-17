@@ -354,3 +354,15 @@ test('release cache readers and writers share keys that exclude entries written 
     assert.match([...values][0], /^v2-\$\{\{ matrix\.runner \}\}-\$\{\{ matrix\.arch \}\}-/, name);
   }
 });
+
+test('every npm project applies the same release-age cooldown and audit threshold', () => {
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const npm = updates.find((update: Record<string, string>) => update['package-ecosystem'] === 'npm');
+  // npm reads only the project's own .npmrc, so `npm --prefix <dir>` ignores the root file.
+  for (const dir of npm.directories) {
+    const path = (dir === '/' ? '' : dir.slice(1) + '/') + '.npmrc';
+    const config = Object.fromEntries(read(path).split('\n').filter(Boolean).map(line => line.split('=')));
+    assert.ok(Number(config['min-release-age']) >= 5, path);
+    assert.equal(config['audit-level'], 'high', path);
+  }
+});
