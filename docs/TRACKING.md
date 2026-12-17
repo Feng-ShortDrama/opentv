@@ -165,7 +165,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `area` | `element` | `ui_tier` | 额外维度字段 | 触发条件 |
 | --- | --- | --- | --- | --- |
 | `desktop_update` | `prompt` | `utility` | `prompt_kind`、更新公参（见 4.6） | 原生对话框打开、静音通知触发 `show`，或应用内「新版本已就绪」卡片进入可见状态 |
-| `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广公告横幅曝光 |
+| `home_banner` | `promo_banner` / `seedance_banner` | `core` | `hook_id: 'home_banner_pricing'`（仅顶部公告） | 顶部 1/10 价模型推广公告横幅曝光，或首页 Seedance 2.6 动态视频宣传横幅曝光 |
 | `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
 | `provider_setup` | `modal` | `core` | `trigger`（`home_launch \| agent_message \| run_node \| run_workflow \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
 | `pricing` | `model_info` / `recharge_blocked` | `core` | `model_slug`、`placement`、档位 `amount_usd` 或 `reason` | 悬停或聚焦连续 500 ms 的模型说明（仅内置目录标识，其他记为 `other`），或无权限、余额不可用提示 |
@@ -205,7 +205,7 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | --- | --- | --- | --- | --- |
 | `desktop_update` | `prompt` | `utility` | `option_value`、`prompt_kind`、更新公参（见 4.6） | 原生更新对话框返回用户选择、用户点击就绪通知，或点击应用内卡片及设置里的重启按钮 |
 | `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
-| `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广横幅点击与关闭 |
+| `home_banner` | `open_pricing` / `dismiss` / `launch_seedance_banner` | `core` / `utility` | `hook_id: 'home_banner_pricing'`（仅顶部公告） | 顶部 1/10 价模型推广横幅点击与关闭；首页 Seedance 2.6 动态横幅直达视频节点 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
 | `skill_marketplace` | `filter_category` | `core` | `category`（`'all'` 或分类组 ID） | 技能广场切换分类筛选 |
 | `skill_marketplace` | `view_detail` | `core` | `skill_id`（自定义本地导入统一脱敏为 `'custom'`）、`category`、`origin`（`'official' \| 'hosted' \| 'custom'`） | 打开技能详情弹窗 |

@@ -52,6 +52,7 @@ export const UI_VIEW_REGISTRY = {
   desktop_update: { prompt: DESKTOP_UPDATE_PROMPT },
   home_banner: {
     promo_banner: { tier: 'core' },
+    seedance_banner: { tier: 'core' },
   },
   home_composer: {
     agent_picker: { tier: 'core' },
@@ -147,6 +148,7 @@ export const UI_CLICK_REGISTRY = {
   home_banner: {
     open_pricing: { tier: 'core', navTarget: 'modal' },
     dismiss: { tier: 'utility', navTarget: 'none' },
+    launch_seedance_banner: { tier: 'core', navTarget: 'canvas' },
   },
   project_tab_bar: {
     back_home: { tier: 'navigation', navTarget: 'home' },
