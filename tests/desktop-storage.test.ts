@@ -426,3 +426,36 @@ test('H3 rotates only oversized logs', async t => {
   await assert.rejects(readFile(file), { code: 'ENOENT' });
   assert.equal((await lstat(file + '.1')).size, 8 * 1024 ** 2);
 });
+
+test('OpenSkydive storage counts the whole tree but cleans only recognized idle model files', async t => {
+  const { paths, inventory } = await fixture(t);
+  const root = path.join(paths.home, '.opentv', 'openskydive');
+  const weights = [
+    'models/whisper-base-global/ggml-base.bin.part',
+    'turn-detector/onnx/model_q8.onnx',
+    'mlx-vlm/qwen2.5-vl-7b-4bit/model-00001-of-00002.safetensors',
+    'dexter/Dexter-1-0.8B/pretrained_model/model.safetensors',
+    'sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.int8.onnx',
+    'streaming-asr/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/encoder-epoch-99-avg-1.onnx',
+  ];
+  const preserved = ['mlx-vlm/.venv/bin/python', 'turn-detector/server.py', 'turn-detector/onnx/custom.onnx',
+    'custom space/model.safetensors', 'turn-detector/.opendive-manifest.json'];
+  for (const relative of [...weights, ...preserved]) {
+    const file = path.join(root, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'data');
+  }
+  const row = (await inventory.scan()).find(row => row.group === 'models');
+  assert.equal(row?.bytes, (weights.length + preserved.length) * 4);
+  assert.equal(row?.reclaimable, weights.length * 4);
+  await inventory.clean('models', async () => false);
+  const release = await reserveH3('use', paths.home);
+  await assert.rejects(inventory.clean('models', approve), /busy/);
+  await release();
+  await inventory.clean('models', async bytes => {
+    assert.equal(bytes, weights.length * 4);
+    return true;
+  });
+  for (const relative of weights) await assert.rejects(readFile(path.join(root, relative)), { code: 'ENOENT' });
+  for (const relative of preserved) assert.equal(await readFile(path.join(root, relative), 'utf8'), 'data');
+});

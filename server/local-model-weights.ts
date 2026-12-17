@@ -1,6 +1,7 @@
 import { lstat, mkdir, rm } from 'node:fs/promises';
 import lockfile from 'proper-lockfile';
 import path from 'node:path';
+import { reserveH3 } from './storage-maintenance.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
 import { downloadH3Artifact, matchesArtifact, regularFile } from './providers/h3-download.ts';
@@ -86,12 +87,19 @@ export async function verifiedModel(model: ModelLocation) {
   }
 }
 
+// Desktop cleanup takes an exclusive lease for the shared models group.
+export async function reserveModelUse() {
+  if (resolveOpenSkydiveHome() === resolveOpenSkydiveHome({})) return reserveH3('use');
+}
+
 export async function downloadModel(model: ModelLocation, endpoint: string, signal: AbortSignal) {
   signal.throwIfAborted();
   await targetPath(model, '.opendive-manifest.json', true);
   const lost = new AbortController();
   const release = await lockfile.lock(model.localPath, { onCompromised: error => lost.abort(error) });
+  let releaseUse;
   try {
+    releaseUse = await reserveModelUse();
     const transfer = AbortSignal.any([signal, lost.signal]);
     const { repo, revision, files } = pins[model.id];
     for (const item of files) {
@@ -103,6 +111,7 @@ export async function downloadModel(model: ModelLocation, endpoint: string, sign
       if (await regularFile(target + '.part')) await rm(target + '.part');
     }
   } finally {
+    await releaseUse?.();
     await release();
   }
 }
