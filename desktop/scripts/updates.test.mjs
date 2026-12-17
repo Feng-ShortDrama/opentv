@@ -1792,6 +1792,7 @@ describe('desktop update entry points', () => {
     const first = f.bridge.canvasDrafts({ action: 'list', scope: 'local' });
     navigate();
     await assert.rejects(first, /Canvas editor changed/);
+    assert.equal(existsSync(path.join(f.app.getPath('userData'), 'canvas-drafts-prod.sqlite')), false);
   });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
