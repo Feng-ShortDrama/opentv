@@ -66,6 +66,8 @@ import {
   type ClientDiagnosticsPayload,
 } from '../diagnostics/clientDiagnostics';
 
+declare const __OPENTV_MOUNTED__: boolean;
+
 export interface AgentTurnInput {
   singleReference?: string;
   stagePrompt?: string;
@@ -837,17 +839,15 @@ export const api = {
     if (opts?.providerId) params.set('providerId', opts.providerId);
     if (opts?.q) params.set('q', opts.q);
     if (opts?.refresh) params.set('refresh', 'true');
-    if (typeof opts?.manual === 'string') params.set('retryProvider', opts.manual);
-    const retry = typeof document !== 'undefined' && document.hidden ? 'background' : opts?.manual ? 'manual' : 'automatic';
-    const data = await request<unknown>(`/models${params.size ? `?${params}` : ''}`, {
-      headers: { 'X-OpenTV-Catalog-Retry': retry },
+    // The mounted product uses the shell's model catalog, without sidecar retry controls.
+    const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+    const manual = mounted ? undefined : opts?.manual;
+    if (typeof manual === 'string') params.set('retryProvider', manual);
+    const data = await request<{ warnings?: ModelCatalogWarning[] }>(`/models${params.size ? `?${params}` : ''}`, mounted ? undefined : {
+      headers: { 'X-OpenTV-Catalog-Retry': globalThis.document?.hidden ? 'background' : manual ? 'manual' : 'automatic' },
     });
     const models = unwrap<ModelDescriptor[]>(data, 'models');
-    const rawWarnings =
-      data && typeof data === 'object' && 'warnings' in data && Array.isArray((data as { warnings?: unknown }).warnings)
-        ? ((data as { warnings: ModelCatalogWarning[] }).warnings)
-        : [];
-    return { models: Array.isArray(models) ? models : [], warnings: rawWarnings };
+    return { models: Array.isArray(models) ? models : [], warnings: Array.isArray(data?.warnings) ? data.warnings : [] };
   },
 
   async listModels(opts?: { modality?: ModelModality; providerId?: string; q?: string; refresh?: boolean }): Promise<ModelDescriptor[]> {

@@ -88,7 +88,7 @@ import {
   generateArkVideo,
   generateCompatibleImage,
   generateCompatibleSpeech,
-  generateCompatibleText,
+  generateByokText,
   listCompatibleModels,
   testCompatibleConnection,
 } from './compatible.ts';
@@ -2794,7 +2794,7 @@ export class ProviderService {
 
     if (provider.kind === 'openai-compatible') {
       if (!provider.baseUrl) throw new Error(`Provider "${provider.id}" is missing baseUrl.`);
-      const res = await generateCompatibleText({
+      const res = await generateByokText({
         redirect: req.authorizeText ? 'error' : undefined,
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,

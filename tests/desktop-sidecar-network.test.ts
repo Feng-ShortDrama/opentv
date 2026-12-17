@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
-import { connect } from 'node:net';
+import { localCertificates, tunnelProxy } from './fixtures/byok-tls.ts';
 import * as tls from 'node:tls';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -246,7 +246,7 @@ test('desktop extra CA installation restores the standard child variable on ever
   await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { installDesktopExtraCa } from '${module.href}';
-    import { connect } from 'node:net';
+    import { localCertificates, tunnelProxy } from './fixtures/byok-tls.ts';
 import * as tls from 'node:tls';
     const file = process.env.OPENTV_EXTRA_CA_CERTS;
     installDesktopExtraCa();
@@ -326,24 +326,6 @@ test('Node sends external fetch through the proxy while loopback and parent heal
   assert.deepEqual(connections, ['proxy-check.invalid:443']);
 });
 
-async function localCertificates(t: TestContext) {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), 'opentv-ca-'));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  const openssl = (...args: string[]) => run('openssl', args, { cwd });
-  await openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=Test root', '-keyout', 'root.key', '-out', 'root.pem');
-  await openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
-    '-keyout', 'server.key', '-out', 'server.csr');
-  await writeFile(path.join(cwd, 'extensions'), 'subjectAltName=IP:127.0.0.1,DNS:api.example.invalid\n');
-  await openssl('x509', '-req', '-in', 'server.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
-    '-CAcreateserial', '-days', '1', '-extfile', 'extensions', '-out', 'server.pem');
-  const root = path.join(cwd, 'root.pem');
-  const system = path.join(cwd, 'system.pem');
-  await openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=Other system CA', '-keyout', 'system.key', '-out', system);
-  return { cwd, root, system };
-}
-
 test('desktop startup adds an extra PEM to the default roots after Electron strips the Node variable', {
   skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca') ||
     typeof tls.setDefaultCACertificates !== 'function',
@@ -399,14 +381,7 @@ test('compatible catalogs respect desktop extra and system CAs both directly and
     res.end(JSON.stringify({ data: [{ id: 'trusted' }] }));
   }));
   const tunnels: string[] = [];
-  const proxy = await listen(t, http.createServer().on('connect', (req, socket) => {
-    tunnels.push(req.url!);
-    const upstream = connect(Number(local.split(':')[1]), '127.0.0.1', () => {
-      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      socket.pipe(upstream).pipe(socket);
-    });
-    socket.on('close', () => upstream.destroy());
-  }));
+  const proxy = await listen(t, tunnelProxy(Number(local.split(':')[1]), tunnels));
   const ca = new URL('../server/desktop-extra-ca.ts', import.meta.url);
   const store = new URL('../server/providers/store.ts', import.meta.url);
   const compatible = new URL('../server/providers/compatible.ts', import.meta.url);

@@ -150,3 +150,31 @@ test('cancelling the last waiter aborts the network request without starting bac
   assert.equal(network?.aborted, true);
   assert.equal((await listCompatibleModels(opts))[0]?.id, 'fresh');
 });
+
+for (const retry of ['automatic', 'background'] as const) {
+  test(`a suppressed ${retry} lookup cannot turn an in-flight preview into the final retry`, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1 });
+    const opts = { providerId: 'preview-' + retry, baseUrl };
+    const response = Promise.withResolvers<Response>();
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      if (++calls === 6) return response.promise;
+      if (calls < 6) throw Error('offline');
+      return Response.json({ data: [{ id: 'available' }] });
+    });
+    for (const delay of [0, 5000, 10000, 20000, 40000]) {
+      t.mock.timers.tick(delay);
+      await listCompatibleModels(opts);
+    }
+    if (retry === 'background') t.mock.timers.tick(80000);
+    const probe = testCompatibleConnection(opts);
+    const lookup = listCompatibleModels({ ...opts, retry });
+    response.resolve(new Response(null, { status: 502 }));
+    assert.equal((await probe).ok, false);
+    assert.deepEqual(await lookup, []);
+    assert.equal(calls, 6);
+    if (retry === 'automatic') t.mock.timers.tick(80000);
+    assert.equal((await listCompatibleModels(opts))[0]?.id, 'available');
+    assert.equal(calls, 7);
+  });
+}

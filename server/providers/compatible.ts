@@ -97,15 +97,16 @@ function catalogKey(opts: CatalogRequest) {
 function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefined {
   const active = pending.get(key);
   const manual = opts.forceRefresh === true && opts.retry === 'manual';
+  // No timer: only a new foreground lookup can spend a retry.
+  const failure = failures.get(key);
+  if (failure && !opts.preview && (!active || active.previewOnly) &&
+    (opts.retry === 'background' || (!manual && Date.now() < failure.retryAt))) {
+    return undefined;
+  }
   if (active) {
     active.previewOnly &&= !!opts.preview;
     active.manual ||= manual;
     return active;
-  }
-  // No timer: only a new foreground lookup can spend a retry.
-  const failure = failures.get(key);
-  if (failure && !opts.preview && (opts.retry === 'background' || (!manual && Date.now() < failure.retryAt))) {
-    return undefined;
   }
   // The shared fetch owns its timeout. Cancelling a waiter cannot abort
   // the request for another caller or count as a provider outage.
@@ -392,7 +393,12 @@ export function applyOpenCodeSession(url: URL, headers: Headers, conversationKey
   return isOpenCodeGo;
 }
 
-export async function generateCompatibleText(opts: CompatibleTextOptions): Promise<AtlasTextResponse> {
+export function generateByokText(opts: CompatibleTextOptions) {
+  return generateCompatibleText(opts, compatibleFetch);
+}
+
+// Official Link shares the wire format, but keeps the native fetch transport.
+export async function generateCompatibleText(opts: CompatibleTextOptions, request: typeof compatibleFetch = fetch): Promise<AtlasTextResponse> {
   const useStream = Boolean(opts.stream || opts.onDelta);
   const url = appendTextPath(new URL(opts.baseUrl), 'chat/completions');
   const headers = new Headers(compatHeaders(opts.apiKey, {
@@ -401,7 +407,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions): Promi
   }));
   const isOpenCodeGo = applyOpenCodeSession(url, headers, opts.conversationKey);
 
-  const response = await compatibleFetch(url, {
+  const response = await request(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({
