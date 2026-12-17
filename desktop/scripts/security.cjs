@@ -50,7 +50,20 @@ async function verify(binary, platform = process.platform) {
   if (platform === 'darwin' || platform === 'win32') await checkIntegrity(binary, platform === 'darwin');
 }
 
-async function harden(binary, platform) {
+// Official x64 Electron ships unsigned while arm64 ships ad-hoc signed. Re-signing an
+// unsigned framework fails on its unsigned nested helpers, so keep it unsigned.
+function isSigned(path, run = execFileSync) {
+  try {
+    run('codesign', ['--display', path], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function harden(binary, platform, run = execFileSync) {
+  const framework = join(binary, 'Contents/Frameworks/Electron Framework.framework');
+  const adHoc = platform === 'darwin' && isSigned(framework, run);
   if (platform === 'darwin') {
     const file = join(binary, 'Contents/Info.plist');
     const plist = await parsePlistFile(file);
@@ -59,10 +72,10 @@ async function harden(binary, platform) {
     await savePlistFile(file, plist);
   }
   await flipFuses(binary, { version: FuseVersion.V1, ...policy });
-  if (platform === 'darwin') {
+  if (adHoc) {
     // The pre-sign smoke launches the Helper on Apple Silicon. Repair the modified
     // framework's ad-hoc signature only. Builder signs the full bundle afterwards.
-    execFileSync('codesign', ['--force', '--sign', '-', join(binary, 'Contents/Frameworks/Electron Framework.framework')]);
+    run('codesign', ['--force', '--sign', '-', framework]);
   }
   await verify(binary, platform);
 }
