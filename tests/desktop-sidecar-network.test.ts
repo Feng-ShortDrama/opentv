@@ -896,3 +896,25 @@ test('a failed OS read retains bypass rules and an explicitly empty list clears 
   await network.refresh();
   assert.deepEqual(bypass, [true, true, false]);
 });
+
+test('unsupported PAC entries on refresh do not imply DIRECT', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let route = 'PROXY working.invalid:8080';
+  const network = prepareNetwork({}, async () => route, { readSystem: noSettings });
+  const ready = Promise.withResolvers<void>();
+  const received: NodeJS.ProcessEnv[] = [];
+  network.connect(snapshot => {
+    received.push(snapshot);
+    ready.resolve();
+  });
+  await ready.promise;
+  route = 'SOCKS5 unsupported.invalid:1080; PROXY broken.invalid:99999';
+  await network.refresh();
+  assert.equal(received.at(-1)?.HTTPS_PROXY, 'http://working.invalid:8080');
+  assert.ok(!received.at(-1)?.NO_PROXY?.split(',').includes(new URL(endpoints.api).hostname));
+  route += '; DIRECT';
+  await network.refresh();
+  assert.equal(received.at(-1)?.HTTPS_PROXY, undefined);
+  assert.ok(received.at(-1)?.NO_PROXY?.split(',').includes(new URL(endpoints.api).hostname));
+});

@@ -24,7 +24,7 @@ async function resolveRoute(url: string, resolveProxy: ResolveProxy, timeoutMs: 
         if (proxy) return proxy;
       }
     }
-    return null;
+    return undefined;
   } catch {
     // fail-open: a failed lookup must preserve the previous or static route.
     return undefined;
