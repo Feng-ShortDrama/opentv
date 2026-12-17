@@ -2628,7 +2628,7 @@ export class OpenDesignMediaError extends Error {
     retryAfterMs?: number,
   ) {
     const limit = status === 429 ? mediaLimitCode(errText) : undefined;
-    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
+    const blocked = status === 403 && /content[_ -]?(policy|filter|moderation)|input[_ -]?policy|sensitive[_ -]?content|safety[_ -]?(check|filter|violation)|moderation_blocked/i.test(errText);
     const code = status === 402 ? 'insufficient_balance' : status === 403 && !blocked ? 'tier_limit_exceeded' : limit;
     const requiredCredits = status === 402 ? /required\s+credits\s*[:=]\s*(\d+)/i.exec(errText)?.[1] : undefined;
     const baseMessage = mediaLimitMessage(code, false);

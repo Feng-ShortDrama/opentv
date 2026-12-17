@@ -1324,3 +1324,60 @@ test('OPEND-7565: a late pending write never rolls back a succeeded video order'
   assert.equal(saved.videoOrders?.[0].status, 'succeeded');
   assert.equal(saved.totalCostUsd, 0.24);
 });
+
+test('OPEND-7565: a workflow keeps running its other shots while some submissions are unconfirmed', { timeout: 90_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 6 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Unconfirmed workflow' });
+  const editor: CanvasNode = {
+    id: 'ed-after-1', type: 'editor', position: { x: 600, y: 0 },
+    data: { label: '成片', nodeType: 'editor', status: 'idle' },
+  };
+  const saved = await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [1, 2, 3, 4, 5, 6].map((i) => createVideoNode(`n${i}`, `镜${i}`, `wf-${i}`)).concat(editor),
+    edges: [{ id: 'e-n1-ed', source: 'n1', target: 'ed-after-1' }],
+  });
+  const unconfirmedPrompts = new Set(['wf-1', 'wf-3', 'wf-4', 'wf-5']);
+  const promptByTask = new Map<string, string>();
+  state.onVideoAccepted = (taskId, prompt) => { promptByTask.set(taskId, prompt); };
+  state.pollHandler = (taskId) => unconfirmedPrompts.has(promptByTask.get(taskId) ?? '')
+    ? { task_id: taskId, status: 'running', phase: 'needs_reconciliation' }
+    : undefined;
+  const hold = Promise.withResolvers<void>();
+  state.holdVideoCompletion = hold.promise;
+
+  const run = studio.executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 4, stopOnError: false, expectedRevision: saved.revision,
+  });
+  await t.waitFor(() => {
+    assert.ok(studio.executor.listJobs(project.id).find((j) => j.nodeId === 'n6' && j.status === 'queued'));
+  }, { timeout: 30_000 });
+  state.holdVideoCompletion = undefined;
+  hold.resolve();
+
+  await assert.rejects(run, (err: unknown) => err instanceof VideoPendingError && err.timedOut === 'needs_reconciliation');
+  const after = await studio.store.getCanvas(project.id, canvas.id);
+  const status = (id: string) => after.nodes.find((n) => n.id === id)?.data.status;
+  assert.equal(status('n2'), 'completed');
+  assert.equal(status('n6'), 'completed', 'the queued shot gets a released slot and completes');
+  assert.notEqual(status('ed-after-1'), 'completed', 'downstream of an unconfirmed shot is skipped');
+  for (const prompt of ['wf-1', 'wf-2', 'wf-3', 'wf-4', 'wf-5', 'wf-6']) {
+    assert.equal(state.videoAttempts.filter((a) => a.prompt === prompt).length, 1, `${prompt} is ordered exactly once`);
+  }
+  const orders = (await studio.store.getProject(project.id)).videoOrders ?? [];
+  assert.equal(orders.filter((o) => o.waitTimedOut === 'needs_reconciliation' && o.status === 'pending').length, 4);
+});
+
+test('OPEND-7565: an adaptation run stops its queue before the unconfirmed shot releases the slot', { timeout: 60_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 4 });
+  const { project, canvas } = await studio.store.createProject({
+    name: 'Unconfirmed adaptation', tags: ['adaptation'],
+  });
+  const saved = await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [createVideoNode('a1', '镜1', 'ad-1'), createVideoNode('a2', '镜2', 'ad-2'), createVideoNode('a3', '镜3', 'ad-3')],
+  });
+  state.pollHandler = (taskId) => ({ task_id: taskId, status: 'running', phase: 'needs_reconciliation' });
+  await assert.rejects(studio.executor.runWorkflow(project.id, canvas.id, {
+    all: true, concurrency: 1, stopOnError: false, expectedRevision: saved.revision,
+  }));
+  assert.deepEqual(state.videoAttempts.map((a) => a.prompt), ['ad-1'], 'no queued shot is submitted after the stop');
+});

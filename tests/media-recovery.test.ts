@@ -128,7 +128,7 @@ test('slow video generation keeps polling the same live order at a lower rate wi
   }
 });
 
-test('OPEND-7565: needs_reconciliation never extends the wait and stops it after a short confirmation', () => {
+test('OPEND-7565: recoverable orders stop waiting on needs_reconciliation after a short confirmation', () => {
   const minute = 60_000;
   const timeout = 10 * minute;
   assert.equal(isUnconfirmedVideoTask({ status: 'running', phase: 'needs_reconciliation' }), true);

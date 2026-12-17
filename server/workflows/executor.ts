@@ -13,7 +13,7 @@ import { captureEnding, filmSequence, noteEnding, priorState, productionSequence
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
-import { MissingProviderCredentialsError, VideoPendingError } from '../providers/errors.ts';
+import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
@@ -4099,6 +4099,7 @@ export class WorkflowExecutor {
     const unavailable = new Set<string>();
     const recoveredVideos = new Set<string>();
     const failures: string[] = [];
+    let unconfirmedVideo: VideoPendingError | undefined; // Reported after the other shots settle.
     const incoming = new Map<string, string[]>();
     for (const edge of scheduled.edges) {
       const sources = incoming.get(edge.target) ?? [];
@@ -4386,7 +4387,7 @@ export class WorkflowExecutor {
                   const workspaceFatal =
                     (err instanceof OpenDesignMediaError || err instanceof LinkError) &&
                     (err.status === 401 || err.status === 402);
-                  if (stopOnError || workspaceFatal || err instanceof CanvasRevisionConflictError) {
+                  if (stopOnError || workspaceFatal || err instanceof CanvasRevisionConflictError || pendingVideoStopsQueue(err, isAdaptation)) {
                     if (!stopQueuedController.signal.aborted) stopQueuedController.abort(siblingStopReason);
                   }
                 },
@@ -4480,7 +4481,7 @@ export class WorkflowExecutor {
               stopOnError ||
               workspaceFatal ||
               adaptationPauseError ||
-              reason instanceof VideoPendingError ||
+              pendingVideoStopsQueue(reason, isAdaptation) ||
               reason instanceof CanvasRevisionConflictError
             ) {
               if (!stopQueuedController.signal.aborted) stopQueuedController.abort(siblingStopReason);
@@ -4490,8 +4491,8 @@ export class WorkflowExecutor {
               }
             } else {
               unavailable.add(node.id);
-              const message = reason instanceof Error ? reason.message : String(reason);
-              failures.push(`${node.data.label} · ${message}`);
+              if (reason instanceof VideoPendingError) unconfirmedVideo ??= reason;
+              else failures.push(`${node.data.label} · ${reason instanceof Error ? reason.message : String(reason)}`);
             }
           } finally {
             onQueueEntered?.();
@@ -4580,9 +4581,7 @@ export class WorkflowExecutor {
         // A sibling can finish after a rejection. Advance only from the last
         // committed write in this level, never from a fresh canvas read.
         if (rejected && revision.current) options.onRejected?.(revision.current, lastRejectedCanvas);
-        if (hasPendingThrow) {
-          throw pendingThrow;
-        }
+        if (hasPendingThrow) throw pendingThrow;
         signal.throwIfAborted();
       }
 
@@ -4635,6 +4634,7 @@ export class WorkflowExecutor {
         }
       }
       signal.throwIfAborted();
+      if (unconfirmedVideo && !failures.length) throw unconfirmedVideo;
       const error = failures.length
         ? `${failures.length} 个节点失败，跳过 ${unavailable.size - failures.length} 个依赖节点。请重试 ${failures[0]}`
         : undefined;

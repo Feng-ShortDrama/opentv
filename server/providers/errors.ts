@@ -35,3 +35,10 @@ export class VideoPendingError extends Error {
     this.timedOut = timedOut;
   }
 }
+
+// A pending video order pauses the workflow queue. The exception is an unconfirmed
+// submission outside adaptation: the order is kept for recovery, its downstream
+// nodes are skipped, and the released slot goes to the other shots.
+export function pendingVideoStopsQueue(error: unknown, isAdaptation: boolean | undefined): boolean {
+  return error instanceof VideoPendingError && (Boolean(isAdaptation) || error.timedOut !== 'needs_reconciliation');
+}

@@ -8,6 +8,7 @@ import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import {
   extractRequiredCredits,
   formatUserError,
+  isContentSafetyError,
 } from '../web/src/utils/errorDisplay.ts';
 
 describe('createOpenDesignTaskFailureError', () => {
@@ -275,4 +276,23 @@ describe('OPEND-7565: content moderation rejections show a clear message', () =>
         'Your prompt or reference image triggered content safety checks. Adjust it and try again.');
     });
   }
+});
+
+describe('OPEND-7565: one content safety check for canvas, adaptation and server', () => {
+  it('recognizes moderation and input-image privacy codes, and nothing else', () => {
+    for (const text of ['content_policy_violation', 'input_policy', 'InputImageSensitiveContentDetected.PrivacyInformation', 'moderation_blocked']) {
+      assert.equal(isContentSafetyError(text), true, text);
+    }
+    for (const text of ['tier_limit_exceeded', 'server_busy', 'fetch failed']) {
+      assert.equal(isContentSafetyError(text), false, text);
+    }
+  });
+  it('treats a 403 input-image rejection as moderation, not a plan limit', () => {
+    for (const code of ['input_policy', 'InputImageSensitiveContentDetected.PrivacyInformation']) {
+      const err = new OpenDesignMediaError('video', 403, JSON.stringify({ error: { code } }));
+      assert.equal(err.billing, undefined, code);
+      assert.equal(err.limitCode, undefined, code);
+      assert.equal(err.message, '内容未通过审核，请调整后再试。', code);
+    }
+  });
 });

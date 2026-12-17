@@ -30,6 +30,8 @@ import { remakeApi, remakeErrorMessage } from '../../api/remake';
 import { ElapsedTime, sourceClock } from './ElapsedTime';
 import { currentObservation, directVideoNotice, reviewNotice, revisionFromIssue, seekFilm, supportsRevision } from './film-review';
 import { useAppStore } from '../../store/useAppStore';
+import { isContentSafetyError } from '../../utils/errorDisplay';
+import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
 
 interface AdaptProductionStageProps {
@@ -47,8 +49,10 @@ interface AdaptProductionStageProps {
 
 const issueKind = { picture: '画面', motion: '动作', sound: '声音', story: '剧情' };
 
+const isNodeContentSafety = (text: string) => isContentSafetyError(text) || /safety|风控|违规/i.test(text);
+
 function needsRevision(node?: CanvasNode) {
-  return node?.data.status === 'error' && /content_policy|safety|moderation|nsfw|风控|违规/i.test(node.data.errorMessage || '');
+  return node?.data.status === 'error' && isNodeContentSafety(node.data.errorMessage || '');
 }
 
 function humanizeNodeError(raw?: string): string {
@@ -65,22 +69,16 @@ function humanizeNodeError(raw?: string): string {
   if (lower.includes('video download failed after generation')) {
     return '视频已生成，下载未完成。请打开「无限画布」→「任务队列」→「取回原视频」。重新生成可能再次扣费。';
   }
-  if (lower.includes('membership entitlement is temporarily unavailable')) {
-    return '会员权益服务暂时不可用，未能提交图片。请稍后重试失败项。';
-  }
+  if (lower.includes('membership entitlement is temporarily unavailable')) return '会员权益服务暂时不可用，未能提交图片。请稍后重试失败项。';
   if (raw.includes('模型与声音设置')) return raw;
-  if (lower.includes('unknown or unavailable model')) {
-    return '当前模型已不可用。请打开「模型与声音设置」更换模型，再继续生成。';
-  }
+  if (lower.includes('unknown or unavailable model')) return '当前模型已不可用。请打开「模型与声音设置」更换模型，再继续生成。';
   if (/tier_model_not_entitled|tier_limit_exceeded|plan does not include|套餐不含/.test(lower)) {
     return '当前套餐不含该模型。已完成的素材会保留，请在「模型与声音设置」更换模型后继续。';
   }
   if (lower.includes('server_busy')) return '生成服务正忙。请稍后再试，已完成的素材会保留。';
-  if (lower.includes('provider_error')) {
-    return '模型服务未返回素材。可以稍后重试，或在「模型与声音设置」更换模型。';
-  }
+  if (lower.includes('provider_error')) return '模型服务未返回素材。可以稍后重试，或在「模型与声音设置」更换模型。';
   if (raw.includes('上游节点未完成')) return '正在等待前面的素材完成。';
-  if (/content_policy|safety|moderation|nsfw|风控|违规/i.test(lower)) {
+  if (isNodeContentSafety(lower)) {
     return '这一镜未通过平台内容审核。请先调整场面或台词，再拍摄。';
   }
   if (/502|503|504|timeout|aborted|network|fetch failed|econnreset/i.test(lower)) {
@@ -264,7 +262,8 @@ export function AdaptProductionStage({
         return;
       }
       if (result.status !== 'saved') {
-        if (mountedRef.current) pushToast('原订单尚未完成，请稍后再查。本次没有重新下单。', 'info');
+        const unconfirmed = result.waitTimedOut === 'needs_reconciliation' ? videoOrders[useAppStore.getState().locale].reconciling : undefined;
+        if (mountedRef.current) pushToast(unconfirmed ?? '原订单尚未完成，请稍后再查。本次没有重新下单。', 'info');
         return;
       }
       if (mountedRef.current) pushToast('已取回原视频，可继续拍摄。', 'success');
