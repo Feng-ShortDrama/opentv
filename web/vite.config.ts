@@ -95,6 +95,9 @@ export default defineConfig({
             normalized.endsWith('/shared/canvas-graph.ts') ||
             normalized.endsWith('/shared/canvas-ports.ts') ||
             normalized.endsWith('/web/src/store/canvasSaves.ts') ||
+            // Keep discard confirmation available if the sidecar goes offline.
+            normalized.endsWith('/web/src/store/discardCanvas.ts') ||
+            normalized.endsWith('/web/src/store/writeCanvas.ts') ||
             normalized.endsWith('/web/src/store/reconcileCanvas.ts')
           ) {
             return 'canvas-core';

@@ -26,6 +26,7 @@ import { startMemorySampler } from './memory-sampler.ts';
 import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
 import type { createUpdateTracking } from './updateTracking.ts';
 import type { UpdateBanner } from './updateBanner.ts';
+import { draftHandler } from './canvasDraftIpc.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
@@ -329,8 +330,8 @@ const recovery = desktopRecovery({
 });
 shutdown = createShutdown(
   async () => {
-    // Shutdown has been approved. Stopping the sidecar can reject startup
-    // before Electron emits quit, while the final telemetry flush is pending.
+    // Only after the final update check can the pending discard commit.
+    await afterCanvasSave?.beforeStop();
     health?.cancelLaunch();
     await stopThenRelaunch(() => recovery.stop(), () => relaunchAfterStop,
       () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop'));
@@ -500,6 +501,8 @@ function registerIpc(): void {
       .catch(() => false);
   });
 
+  ipcMain.handle('opentv:canvas-drafts', draftHandler(() => mainWindow,
+    async () => (await import('./canvasDrafts.ts')).desktopDrafts(profile, API_ENV)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
     const trusted = recheck(win);
     if (command === 'scan') return inventory.scan();
@@ -780,7 +783,6 @@ function openMainWindow(preferences = readDesktopPreferences(), initial = false)
 
 async function createMainWindow(preferences: typeof startupPreferences, initial: boolean): Promise<void> {
   const preloadPath = path.join(srcDir, 'preload.cjs');
-
   const savedTheme = preferences.theme;
   if (savedTheme === 'system' || savedTheme === undefined) {
     // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
@@ -819,8 +821,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
     }
   });
 
-  // On macOS closing a window can abort navigation before 'closed' without
-  // quitting the app. A cancelled save prompt must leave startup untouched.
+  // A cancelled close must leave startup untouched, including on macOS.
   afterCanvasSave = guardCanvasLeave(win, () => startupFailed || shutdown.active, () => confirmDiscard(win), {
     canFlush: recovery.canFlush,
     onCloseApproved() {
