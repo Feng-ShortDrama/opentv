@@ -122,6 +122,52 @@ test('official npx.cmd bypasses cmd.exe and only the Electron fallback re-enable
   assert.deepEqual(buildExternalAgentEnv(base, undefined, bundled.spawnOptions?.env), { PATH: 'keep' });
 });
 
+test('packaged Windows app runs npm shims with console node.exe so native CLIs stay hidden', async t => {
+  const { root } = await fixture(t);
+  const npm = path.join(root, 'npm');
+  const script = path.join(npm, 'node_modules/@openai/codex/bin/codex.js');
+  await mkdir(path.dirname(script), { recursive: true });
+  await writeFile(script, '');
+  // npm's generated cmd-shim, as installed by `npm i -g @openai/codex` on Windows.
+  const cmd = path.join(npm, 'codex.cmd');
+  await writeFile(cmd, [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', ')',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+  ].join('\r\n'));
+  const nodeDir = path.join(root, 'nodejs');
+  const node = path.join(nodeDir, 'node.exe');
+  const empty = path.join(root, 'empty');
+  await mkdir(nodeDir, { recursive: true });
+  await mkdir(empty, { recursive: true });
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', OPENTV_DESKTOP_APP: '1', PATH: '' };
+  t.mock.property(process, 'env', env);
+  const args = ['--version'];
+  // Restore before fixture cleanup and the POSIX check below.
+  const platform = t.mock.property(process, 'platform', 'win32');
+  let fallback;
+  try {
+    // No node.exe on PATH: keep the Electron fallback so detection still works.
+    env.PATH = ['relative', empty].join(path.delimiter);
+    fallback = await agentInvocation(cmd, args);
+    assert.deepEqual(fallback, {
+      bin: process.execPath, args: [script, ...args], spawnOptions: { env: { ELECTRON_RUN_AS_NODE: '1' } },
+    });
+
+    // The shim itself would run `node` from PATH. Electron-only variables must not reach it.
+    await writeFile(node, '');
+    env.PATH = ['relative', empty, nodeDir].join(path.delimiter);
+    const consoleNode = await agentInvocation(cmd, args);
+    assert.deepEqual(consoleNode, { bin: node, args: [script, ...args] });
+    assert.equal(buildExternalAgentEnv(process.env, undefined, consoleNode.spawnOptions?.env).ELECTRON_RUN_AS_NODE, undefined);
+  } finally {
+    platform.mock.restore();
+  }
+
+  // macOS and Linux keep running the shim target with the current runtime.
+  if (process.platform !== 'win32') assert.deepEqual(await agentInvocation(cmd, args), fallback);
+});
+
 test('tool lookup orders Node versions numerically and includes user package managers', async t => {
   const { root } = await fixture(t);
   for (const version of ['v9.1.0', 'v22.9.2', 'v22.12.0']) {

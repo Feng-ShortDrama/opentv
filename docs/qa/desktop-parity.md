@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | C01 | 查 `test:updates`、`test:tools`、`test:offline` 和 `test-offline.mjs --agents` 的结果及跳过项 | CI 模拟 Squirrel 就绪、菜单、退出与双应用名路径 | CI 模拟 NSIS 校验、通知去重、退出及安装标识。确认 Windows 专项确实在 Windows 执行 |
 | C02 | 在打包日志查 [sidecar](../../desktop/scripts/smoke-sidecar.cjs) 和 [pi](../../desktop/scripts/smoke-pi.cjs) 冒烟 | Helper 在空 PATH 加载服务、MCP 和 pi，使用随包 FFmpeg/ffprobe 解码样片、合成黑帧并把 VP8 WebM 转为 1280×706、24 fps 的 H.264 MP4 | 打包的 EXE 以 Node 模式通过相同检查，MP4 全片可解码 |
-| C03 | 核对签名步骤和产物，**预期不同** | 正式包通过 Developer ID、Helper 权限、公证及装订验证。DMG、ZIP、ZIP blockmap 和 `latest-mac.yml` 齐全 | 签名任务运行 [Verify-Installer.ps1](../../scripts/windows-signing/Verify-Installer.ps1)，静默安装后验所有 EXE/DLL。自有应用、工具、安装器和卸载器统一 Certum 证书与时间戳，第三方签名及哈希保留。setup.exe、blockmap 和 `latest.yml` 齐全 |
+| C03 | 核对签名步骤和产物，**预期不同** | 正式包通过 Developer ID、Helper 权限、公证及装订验证。DMG、ZIP、ZIP blockmap 和 `latest-mac.yml` 齐全 | 签名任务运行 [Verify-Installer.ps1](../../scripts/windows-signing/Verify-Installer.ps1)，静默安装后验所有 EXE/DLL。自有应用、工具、安装器和卸载器统一 Certum 证书，带 `signing.json` 所列服务的时间戳，第三方签名及哈希保留。setup.exe、blockmap 和 `latest.yml` 齐全 |
 | C04 | 核对更新载荷，**预期不同** | [签名 ZIP 冒烟](../../desktop/scripts/smoke-mac-update.mjs) 将同一载荷分别放到新旧应用名下，验签并在首次启动前通过对应 Helper 调用 `opentv_list_projects` | [更新测试](../../desktop/scripts/updates.test.mjs) 用模拟源验证安装器 SHA-512 和退出安装条件。真实安装由 C03 验证 |
 | C05 | [Playwright 桌面套件](../../desktop/e2e/README.md)，按平台核对 JUnit、HTML 和失败 trace | 额外验证应用菜单设置入口、关闭末窗后保留进程、派发 activate 后重建窗口 | 额外验证末窗关闭后退出。两端共测语言及重启、原生对话框参数、单实例、导入、保存保护、账号断网重试、MCP、媒体和 sidecar 清理 |
 | C06 | [安装脚本](../../desktop/e2e/install.mjs)，首装、覆盖、卸载后查项目和设置 | 挂载 DMG、拷贝到中文空格路径、推出后启动、退出后替换 | 中文空格安装及临时目录、运行中和退出后覆盖、检查快捷方式和卸载项、执行卸载器，查 nsis.jsonl |

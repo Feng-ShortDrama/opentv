@@ -12,6 +12,21 @@ export function isUiUrl(raw: string, uiUrl: string | null | undefined) {
   }
 }
 
+export function mainFrameGuard(current: () => BrowserWindow | null, origin: () => string | null) {
+  const fromMain = ({ sender, senderFrame: frame }: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => {
+    const win = current();
+    return win && !win.isDestroyed() && sender === win.webContents && frame &&
+      frame === win.webContents.mainFrame && isUiUrl(frame.url, origin()) ? win : undefined;
+  };
+  // Capture the original frame before asynchronous work or native confirmation dialogs.
+  const recheck = (win: BrowserWindow) => {
+    const sender = win.webContents;
+    const senderFrame = sender.mainFrame;
+    return () => fromMain({ sender, senderFrame }) === win;
+  };
+  return { fromMain, recheck };
+}
+
 export function allowPopupTarget(raw: string, origin: string) {
   if (!isAllowedWebExternalUrl(raw)) return false;
   const url = new URL(raw);

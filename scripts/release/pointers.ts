@@ -15,7 +15,7 @@ type Options = {
   percentage?: Rollout;
   fromVersion?: string;
   minVersion?: string;
-  preflight?: (manifest: Manifest) => void;
+  preflight?: (manifest: Manifest, promoting: boolean, sameVersion: boolean) => void;
   origin?: string;
 };
 
@@ -152,7 +152,7 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
   // A prior attempt may have committed latest.json and then failed mid-copy.
   // Replaying a full promotion must repair every alias before moving GitHub.
   const promote = !partial(percentage);
-  options.preflight?.(manifest);
+  options.preflight?.(manifest, promoting, version === current.version);
   writeFileSync(join(dir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
   if (store) writePointers(manifest, objects, dir, store, etag, !feedsOnly ? 'rollback' : promote ? 'publish' : 'feeds');
   return { manifest, objects, previous };

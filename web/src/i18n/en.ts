@@ -1,4 +1,12 @@
+import { credentialsEn } from './credentials.ts';
+import { enEditorSave } from './editor-save.ts';
+import { enExportTask } from './export-task.ts';
+import { openskydiveEn } from './openskydive.ts';
+
 export const en = {
+  exportTask: enExportTask,
+  editorSave: enEditorSave,
+  editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
@@ -51,10 +59,12 @@ export const en = {
     undoFailed: 'Could not restore the node. Refresh the canvas and try again.',
   },
   app: {
+    mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: 'OpenDesign TV',
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',
     adaptDrama: 'Drama Adapt',
+    interactiveFilm: 'Interactive Film',
     backToCreate: 'Back to Create',
     projects: 'Projects',
     assets: 'Assets',
@@ -71,7 +81,6 @@ export const en = {
     apiBalanceLabel: 'API Balance',
     cloudBalance: 'Available cloud balance',
     usageDetails: 'Usage details',
-    creditsCost: 'Credits & Cost',
     memberCenter: 'Membership',
     settings: 'Settings',
     feedback: 'Feedback',
@@ -101,6 +110,8 @@ export const en = {
     copied: 'Copied',
     close: 'Close',
     cancel: 'Cancel',
+    noStaleNodes: 'No nodes need to be regenerated',
+    runOtherBranches: (count: number) => `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`,
     confirm: 'Confirm',
     save: 'Save',
     delete: 'Delete',
@@ -132,6 +143,10 @@ export const en = {
     composerPlaceholder: 'Describe an idea, or pick a starter below…',
     composerLaunch: 'Start Creating',
     examples: 'Examples',
+    appendExample: 'Append to end',
+    replaceExample: 'Replace text',
+    undoAppend: 'Undo append',
+    undoReplacement: 'Undo replacement',
     scrollLeft: 'Scroll left',
     scrollRight: 'Scroll right',
     recentTasks: 'Recent tasks',
@@ -195,6 +210,8 @@ export const en = {
     },
   },
   workspace: {
+    portraitHint: 'Reference images with realistic faces may be restricted.',
+    editRejectedInput: 'Edit inputs',
     cameraRecorded: 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
     cameraRecordingFailed: 'Failed to record 3D camera move',
     cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
@@ -235,6 +252,7 @@ export const en = {
     openMembership: 'Upgrade',
     budgetBadge: '1/10 Cost',
     exportSettings: 'Export video',
+    addNodeBeforeExport: 'Add a node to the canvas first',
     shareBundle: 'Share bundle',
     saveTemplate: 'Save Template',
     undo: 'Undo',
@@ -334,6 +352,7 @@ export const en = {
     },
   },
   settings: {
+    ...credentialsEn,
     personal: 'Personal',
     general: 'General',
     notifications: 'Notifications',
@@ -399,6 +418,8 @@ export const en = {
   },
   remake: {
     studio: {
+      editedPortraitAuto: 'Automatic filming paused because the current model may reject edited portraits. In model settings, choose a different video model or explicitly select the current one.',
+      editedPortraitFixed: 'This model may reject an edited first frame with realistic faces. Try a preview first or switch video models.',
       title: 'Drama adaptation',
       subtitle: 'Turn a video or story into a short drama.',
       sources: 'Source material',
@@ -406,8 +427,12 @@ export const en = {
       urlHint: 'Paste a video link or share text from Douyin, Bilibili, YouTube or Xiaohongshu',
       invalidUrl: 'No valid link found. Include http:// or https:// in the address.',
       clearUrl: 'Clear link',
+      clearDraft: 'Clear draft', clearDraftHint: 'This cannot be undone. Drafts for other sources will be kept.',
       storyTitle: 'Story title', optionalTitle: 'Title (optional)', storyBody: 'Story text',
       storyHint: 'Paste a short story, script or plot outline',
+      previewExample: 'Preview example',
+      replaceStoryHint: 'This replaces both the title and the story.',
+      useExample: 'Use this example',
       example: 'Example', minLength: 'At least {min} characters', remaining: '{count} entered · Add {remaining} more',
       count: '{count} / {max} characters', over: 'Remove {count} characters to stay within {max}',
       loadingSamples: 'Loading samples…', noSamples: 'No samples available', sampleError: 'Could not load samples',
@@ -773,4 +798,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
+  openskydive: openskydiveEn,
 } as const;

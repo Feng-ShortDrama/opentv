@@ -1,4 +1,5 @@
 import './recovery.test.mjs';
+import './permissionGuide.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -24,6 +25,7 @@ import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidec
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
+import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
 import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
@@ -208,6 +210,25 @@ test('a rejected sidecar stop disarms the real NSIS exit hook before quitting', 
   await shutdown.restartAndInstall(updater);
   assert.deepEqual(calls, ['error', 'quit']);
   assert.equal(updater.autoInstallOnAppQuit, false);
+});
+
+test('a plain relaunch disarms an NSIS download that is still verifying when shutdown starts', async t => {
+  const fixture = await nsisFixture(t);
+  const [verifying, verified, stopping] = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+  fixture.updater.verifyUpdateCodeSignature = async () => { verifying.resolve(); await verified.promise; return null; };
+  const check = fixture.updates.check('startup');
+  await verifying.promise;
+  assert.equal(fixture.updates.staged, undefined);
+  const shutdown = createShutdown(async () => { await stopping.promise; }, () => fixture.quit?.(0), assert.fail, {
+    staged: () => fixture.updates.staged, report() {}, flush: async () => {},
+  }, prepareInstallUnlessRelaunching(() => true, () => fixture.updates));
+  const quitting = shutdown.quit();
+  verified.resolve();
+  await check;
+  stopping.resolve();
+  await quitting;
+  assert.equal(fixture.updater.autoInstallOnAppQuit, false);
+  assert.ok(!fixture.calls.some(call => Array.isArray(call)), 'no installer launched');
 });
 
 test('normal quit records only the pinned installer, including late errors from the quit hook', async t => {
@@ -800,6 +821,7 @@ describe('desktop update entry points', () => {
             ? path.join(home, 'Library', 'Logs', profileName) : path.join(profile, 'logs'));
           return startup.lock ?? true;
         },
+        relaunch() { actions.push('relaunch'); }, exit() { actions.push('exit'); },
         quit() {
           let cancelled = false;
           this.emit('before-quit', { preventDefault() { cancelled = true; } });
@@ -921,7 +943,7 @@ describe('desktop update entry points', () => {
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
-        desktopEnvironment: testApi ? { candidate: { home, velaHome: home } } : undefined,
+        desktopEnvironment: testApi ? { candidate: { home, velaHome: home, saveSelection: next => actions.push('select ' + next) } } : undefined,
       },
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: () => ({
@@ -966,7 +988,7 @@ describe('desktop update entry points', () => {
       exit(code) { assert.equal(code, 0); throw exited; },
     });
     const rethrows = [];
-    for (const entry of ['preload', 'observability', 'main']) {
+    for (const entry of ['preload', 'observability', 'permissionGuide', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
@@ -978,6 +1000,7 @@ describe('desktop update entry points', () => {
         runInNewContext(code, {
           module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
+          ...entry === 'permissionGuide' && { setInterval, clearInterval, clearTimeout },
         });
         mocks['./' + entry + '.ts'] = module.exports;
       } catch (error) {
@@ -1011,7 +1034,7 @@ describe('desktop update entry points', () => {
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },
       get menu() { return menu; }, get menuCount() { return menuCount; },
       get toast() { return toast; }, get activate() { return activate; },
-      native: electron.autoUpdater, get checks() { return checks; },
+      native: electron.autoUpdater, get checks() { return checks; }, guideModule: mocks['./permissionGuide.ts'],
     };
   }
 
@@ -1194,6 +1217,82 @@ describe('desktop update entry points', () => {
     assert.ok(f.window.isDestroyed());
     assert.deepEqual(f.dialogs, []);
     assert.deepEqual(f.actions, []);
+  });
+
+  test('permission guide restart saves the canvas once, then relaunches only after the sidecar stops', async t => {
+    const [saving, stopping] = [Promise.withResolvers(), Promise.withResolvers()];
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { stopping, responses: [0] });
+    f.window.webContents.executeJavaScript = async () => false;
+    assert.equal(await f.bridge.relaunchApp(), false); // A failed save the user chose to keep schedules no relaunch.
+    f.window.webContents.executeJavaScript = () => (f.actions.push('save'), saving.promise);
+    const restart = f.bridge.relaunchApp();
+    assert.equal(await f.bridge.relaunchApp(), false);
+    assert.deepEqual([f.dialogs.length, f.actions], [1, ['save']]);
+    saving.resolve(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['save', 'hide', 'stop']);
+    stopping.resolve();
+    assert.equal(await restart, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+  });
+
+  test('a failed sidecar stop still completes a permission relaunch and logs it', async t => {
+    const stopping = Promise.withResolvers();
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { stopping });
+    stopping.reject(new Error('still running'));
+    assert.equal(await f.bridge.relaunchApp(), true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+    assert.match(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /relaunch_after_failed_sidecar_stop/);
+  });
+
+  test('an API environment switch relaunches only after the sidecar stops', async t => {
+    for (const failed of [false, true]) {
+      const stopping = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { channel: 'none', testApi: true, stopping, responses: [1] });
+      if (failed) stopping.reject(new Error('still running'));
+      else stopping.resolve();
+      await f.handlers.get('opentv:switch-api-environment')(f.event, 'prod');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.actions, failed ? ['save', 'hide', 'stop', 'quit'] : ['save', 'hide', 'stop', 'select prod', 'relaunch', 'quit']);
+    }
+  });
+
+  // Opens the real guide module through main so its window is the trusted guide sender.
+  async function openGuide(f) {
+    await f.handlers.get('opentv:close-permission-guide')(f.event, false);
+    const guide = Object.assign(new EventEmitter(), {
+      webContents: { executeJavaScript: async () => true },
+      setAlwaysOnTop() {}, setVisibleOnAllWorkspaces() {}, async loadURL() {}, showInactive() {},
+      isDestroyed() { return this.destroyed === true; },
+      close() { this.destroyed = true; f.actions.push('close guide'); this.emit('closed'); },
+    });
+    await f.guideModule.openPermissionGuideWindow({
+      pane: 'screen', preloadPath: '/tmp/preload.cjs', openSettings: async () => {}, pollIntervalMs: 60_000,
+      electronApi: { BrowserWindow: function () { return guide; }, screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+        systemPreferences: { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'not-determined' } },
+    });
+    return { sender: guide.webContents, senderFrame: { url: 'data:text/html' } };
+  }
+
+  test('a restart from the guide window closes it, saves the canvas and relaunches after the sidecar stops', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent');
+    const guideEvent = await openGuide(f);
+    f.window.webContents.executeJavaScript = async () => (f.actions.push('save'), true);
+    await f.handlers.get('opentv:relaunch-app')(guideEvent);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['close guide', 'save', 'hide', 'stop', 'relaunch', 'quit']);
+  });
+
+  test('a guide restart after the editor window closed skips the canvas save and still stops the sidecar first', async t => {
+    const f = await desktopFixture(t, 'darwin', false, 'silent');
+    const guideEvent = await openGuide(f);
+    f.window.webContents.executeJavaScript = async () => (f.actions.push('save'), true);
+    f.window.destroy();
+    await f.handlers.get('opentv:relaunch-app')(guideEvent);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['close guide', 'stop', 'relaunch', 'quit']);
   });
 
   test('kills during an approved close or quit do not trigger recovery', async t => {
@@ -1856,6 +1955,44 @@ describe('desktop update entry points', () => {
     assert.deepEqual(states, [null]);
     return { ...f, reports, states };
   }
+
+  test('a permission relaunch keeps a downloaded update pending instead of installing it on this quit', async t => {
+    for (const platform of ['darwin', 'win32']) {
+      const f = await readyFixture(t, platform, 'silent');
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      const { checks } = f;
+      f.native.checkForUpdates = () => f.actions.push('squirrel-staged');
+      const quit = f.app.quit;
+      f.app.quit = function () { f.actions.push('armed:' + f.updater.autoInstallOnAppQuit); return quit.call(this); };
+      assert.equal(await f.bridge.relaunchApp(), true);
+      await tick();
+      assert.deepEqual(f.actions.slice(-5), ['hide', 'stop', 'relaunch', 'armed:false', 'quit'], platform);
+      assert.ok(!f.actions.includes('squirrel-staged') && !f.actions.includes('restart'), platform);
+      assert.equal(f.checks, checks, platform);
+      assert.equal(f.updates.staged?.target, '0.1.1', platform);
+      assert.ok(!f.reports.some(event => event.type === 'install_started'), platform);
+    }
+  });
+
+  test('a normal quit still hands a downloaded update to Squirrel or NSIS', async t => {
+    for (const platform of ['darwin', 'win32']) {
+      const f = await readyFixture(t, platform, 'silent');
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      f.native.checkForUpdates = function () { f.actions.push('squirrel-staged'); this.emit('update-downloaded'); };
+      const quit = f.app.quit;
+      f.app.quit = function () { f.actions.push('armed:' + f.updater.autoInstallOnAppQuit); return quit.call(this); };
+      f.app.quit();
+      await tick();
+      await tick();
+      const staged = platform === 'darwin' ? ['squirrel-staged'] : [];
+      assert.deepEqual(f.actions.slice(-(staged.length + 4)), ['hide', ...staged, 'stop', 'armed:true', 'quit'], platform);
+      assert.ok(f.reports.some(event => event.type === 'install_started' && event.mode === 'quit'), platform);
+    }
+  });
 
   test('the in-app ready notice appears without notification permission and survives Later in Settings', async t => {
     for (const [platform, notification] of [['darwin', 'unsupported'], ['win32', 'failed'], ['darwin', 'show'], ['win32', 'silent']]) {
@@ -2578,141 +2715,4 @@ test('update readiness distinguishes running jobs, malformed replies and an unre
   for (const expected of ['idle', 'busy', 'unavailable', 'unavailable', 'unavailable']) {
     assert.equal(await updateReadiness('http://localhost'), expected);
   }
-});
-
-test('macOS permission guide registers TCC, auto-returns on active permission grant, and supports Back to App', async t => {
-  const url = new URL('../src/permissionGuide.ts', import.meta.url);
-  const require = createRequire(url);
-  const { code } = transformSync(await readFile(url, 'utf8'), {
-    loader: 'ts', format: 'cjs', platform: 'node',
-  });
-  let accessibility = false;
-  let screenCapture = false;
-  const axPromptCalls = [];
-  const openedPanes = [];
-  const guideWindows = [];
-  class MockGuideWindow extends EventEmitter {
-    constructor() {
-      super();
-      this.destroyed = false;
-      this.scripts = [];
-      this.webContents = {
-        executeJavaScript: async script => { this.scripts.push(script); return true; },
-      };
-      guideWindows.push(this);
-    }
-    setAlwaysOnTop() {}
-    setVisibleOnAllWorkspaces() {}
-    async loadURL(u) { this.url = u; }
-    showInactive() { this.shown = true; }
-    moveTop() {}
-    isDestroyed() { return this.destroyed; }
-    close() {
-      if (this.destroyed) return;
-      this.destroyed = true;
-      this.emit('closed');
-    }
-  }
-  const electronApi = {
-    BrowserWindow: MockGuideWindow,
-    nativeImage: { createFromPath: () => ({ isEmpty: () => true }), createEmpty: () => ({ isEmpty: () => true }) },
-    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
-    shell: { openExternal: async () => {} },
-    systemPreferences: {
-      isTrustedAccessibilityClient(prompt) {
-        if (prompt) axPromptCalls.push(true);
-        return accessibility;
-      },
-      getMediaAccessStatus: kind => (kind === 'screen' && screenCapture ? 'granted' : 'not-determined'),
-    },
-  };
-  const electronMock = { ...electronApi, app: { relaunch() {}, exit() {} }, desktopCapturer: { getSources: async () => [] } };
-  const mod = { exports: {} };
-  runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    require: id => (id === 'electron' ? electronMock : require(id)),
-    process: { platform: 'darwin', execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenDesign TV' },
-    setTimeout, clearTimeout, setInterval, clearInterval,
-  });
-  const { openPermissionGuideWindow, closePermissionGuideWindow, handlePermissionIpc } = mod.exports;
-  t.after(() => closePermissionGuideWindow());
-
-  let returned = 0;
-  await openPermissionGuideWindow({
-    pane: 'accessibility',
-    preloadPath: '/tmp/preload.cjs',
-    electronApi,
-    locale: 'zh-CN',
-    openSettings: async pane => { openedPanes.push(pane); },
-    pollIntervalMs: 15,
-    autoCloseDelayMs: 25,
-    onBothGranted: () => { returned++; },
-  });
-  assert.deepEqual(axPromptCalls, [true]);
-  assert.deepEqual(openedPanes, ['accessibility']);
-  assert.equal(guideWindows.length, 1);
-  assert.equal(guideWindows[0].isDestroyed(), false);
-
-  // Flipping Accessibility alone should close the guide and bring the main app back.
-  accessibility = true;
-  await new Promise(resolve => setTimeout(resolve, 90));
-  assert.equal(guideWindows[0].isDestroyed(), true);
-  assert.equal(returned, 1);
-  assert.ok(guideWindows[0].scripts.some(s => s.includes('"returning":true')));
-
-  // Opening Screen Recording while Accessibility is already granted must not auto-close,
-  // even if the user peeks back at the already-granted Accessibility tab.
-  await openPermissionGuideWindow({
-    pane: 'screen',
-    preloadPath: '/tmp/preload.cjs',
-    electronApi,
-    locale: 'en-US',
-    openSettings: async pane => { openedPanes.push(pane); },
-    pollIntervalMs: 15,
-    autoCloseDelayMs: 25,
-    onBothGranted: () => { returned++; },
-  });
-  assert.equal(axPromptCalls.length, 1);
-  await openPermissionGuideWindow({
-    pane: 'accessibility',
-    preloadPath: '/tmp/preload.cjs',
-    electronApi,
-    locale: 'en-US',
-    openSettings: async pane => { openedPanes.push(pane); },
-    pollIntervalMs: 15,
-    autoCloseDelayMs: 25,
-    onBothGranted: () => { returned++; },
-  });
-  await new Promise(resolve => setTimeout(resolve, 70));
-  assert.equal(guideWindows[1].isDestroyed(), false);
-  assert.equal(returned, 1);
-
-  // Back to App passes returnToApp=true and focuses the main window; close (×) passes false.
-  const focused = [];
-  const mainWin = { isDestroyed: () => false };
-  const host = {
-    mainWindow: () => mainWin,
-    fromMain: () => false,
-    preloadPath: '/tmp/preload.cjs',
-    iconPath: () => undefined,
-    focusMain: win => focused.push(win),
-  };
-  const guideEvent = { sender: guideWindows[1].webContents, senderFrame: null };
-  handlePermissionIpc(host, 'close-permission-guide', guideEvent, [true]);
-  assert.equal(guideWindows[1].isDestroyed(), true);
-  assert.deepEqual(focused, [mainWin]);
-
-  await openPermissionGuideWindow({
-    pane: 'screen',
-    preloadPath: '/tmp/preload.cjs',
-    electronApi,
-    openSettings: async () => {},
-    pollIntervalMs: 50,
-    autoCloseDelayMs: 50,
-  });
-  const guideEvent2 = { sender: guideWindows[2].webContents, senderFrame: null };
-  handlePermissionIpc(host, 'close-permission-guide', guideEvent2, [false]);
-  assert.equal(guideWindows[2].isDestroyed(), true);
-  assert.equal(focused.length, 1);
 });

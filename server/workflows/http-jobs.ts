@@ -234,7 +234,7 @@ export class HttpJobs {
   }
 
   async run(
-    c: Context, { dispose, ...spec }: Submission & { dispose?: () => Promise<void> }, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
+    c: Context, { dispose, exportOptions, ...spec }: Submission & { exportOptions?: object; dispose?: () => Promise<void> }, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
     prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId?: string }>,
   ) {
     if (!this.hasCapacityFor(spec.kind)) {
@@ -271,11 +271,11 @@ export class HttpJobs {
       projectId: spec.projectId ?? randomUUID(), canvasId: '', cancellable: false, ...spec,
       id, startedAt: new Date().toISOString(), status: 'queued', progress: 0,
     }, controller);
-    setImmediate(() => void this.execute(queued, controller, work).finally(() => dispose?.().catch(() => {})));
+    setImmediate(() => void this.execute(queued, controller, work, exportOptions).finally(() => dispose?.().catch(() => {})));
     return c.json({ jobId: id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
   }
 
-  private async execute(queued: WorkflowJob, controller: AbortController, work: (operation: Operation) => Promise<unknown>) {
+  private async execute(queued: WorkflowJob, controller: AbortController, work: (operation: Operation) => Promise<unknown>, exportOptions?: object) {
     const { id } = queued;
     const progress: Operation['progress'] = (percent, message, cancellable = queued.cancellable) => {
       this.executor.reportProgress(id, percent, message, cancellable);
@@ -302,7 +302,7 @@ export class HttpJobs {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const failure = operationFailure(error);
-      if (failure) this.save(queued, failure, true);
+      if (failure || exportOptions) this.save(queued, { ...failure, ...(exportOptions && { exportOptions }) }, true);
       this.executor.finishJob({
         ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
         message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),

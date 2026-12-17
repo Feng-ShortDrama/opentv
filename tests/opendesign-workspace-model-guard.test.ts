@@ -1,3 +1,4 @@
+import { answerAppConfirmation } from './helpers/app-confirmation.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -2912,15 +2913,8 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
   await page.waitForSelector('.react-flow__node[data-id="legacy"]');
   await page.locator('.otv-rail-btn[title="节点列表"], .otv-rail-btn[title="Nodes"]').click();
-  const messages: string[] = [];
-  page.on('dialog', async dialog => {
-    messages.push(dialog.message());
-    if (messages.length === 2) await dialog.accept();
-    else await dialog.dismiss();
-  });
   await page.locator('.otv-list-row-actions button:first-child').click();
-  await t.waitFor(() => assert.ok(messages.length > 0 || state.videoSubmissions.length > 0), { timeout: 10000 });
-  assert.match(messages[0] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
+  assert.match(await answerAppConfirmation(page, 'cancel'), /Old clip.*8s.*1080p.*4s.*480p/i);
   assert.equal(state.videoSubmissions.length, 0);
   assert.equal((await reopen()).durationSec, 8);
   await page.$eval('.react-flow__node[data-id="legacy"]', element => (element as HTMLElement).click());
@@ -2931,8 +2925,9 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   const settings = await page.$eval('[data-testid="dock-params-btn"]', el => el.textContent ?? '');
   assert.match(settings, /16:9.*1080P.*8s/);
   await page.$eval('.otv-bar-run-btn', button => (button as HTMLElement).click());
+  const message = await answerAppConfirmation(page, 'confirm');
   await page.waitForSelector('.otv-video-stage img');
-  assert.match(messages[1] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
+  assert.match(message, /Old clip.*8s.*1080p.*4s.*480p/i);
   assert.equal(state.videoSubmissions.length, 1);
   assert.equal((await reopen()).takeHistory?.[0].resolution, '480p');
 

@@ -72,6 +72,28 @@
   background: transparent;
 }
 
+/* Replace harsh default blue focus outlines inside OpenSkydive HUD with subtle neutral hairlines */
+.otv-vc-root :is(button, input, select):focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.otv-vc-root :is(.otv-sk-pill, .otv-sk-popover, .otv-sk-mini-orb) :is(button, select):focus-visible,
+.otv-vc-root .otv-sk-mini-orb:focus-visible {
+  outline: 1px solid var(--otv-sk-hud-border-strong);
+  outline-offset: 1px;
+}
+
+.otv-vc-root .otv-sk-pill .otv-sk-pill-main:focus,
+.otv-vc-root .otv-sk-pill .otv-sk-pill-main:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.otv-vc-root .otv-sk-pill:has(.otv-sk-pill-main:focus-visible) {
+  border-color: var(--otv-sk-hud-border-strong);
+}
+
 /* Compact collapsed floating orb */
 .otv-sk-mini-orb {
   -webkit-app-region: no-drag;
@@ -557,6 +579,12 @@
   font-size: var(--od-text-xs);
 }
 
+.otv-vc-input:focus,
+.otv-vc-input:focus-visible {
+  outline: none;
+  border-color: var(--otv-sk-hud-border-strong);
+}
+
 .otv-vc-icon-btn {
   flex-shrink: 0;
 }
@@ -724,7 +752,67 @@
 }
 .otv-ff-ans-p { color: var(--otv-sk-hud-muted); }
 
-/* Floating Dexter pointer cursor */
+/* Compact auto-hiding permission card inside the floating popover */
+.otv-sk-perm-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  padding: var(--od-space-8) var(--od-space-10);
+  border-radius: var(--od-radius-md);
+  background: var(--otv-surface-2);
+  border: 1px solid var(--otv-sk-hud-accent-border);
+}
+
+.otv-sk-perm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  color: var(--otv-sk-hud-text);
+}
+
+.otv-sk-perm-sub {
+  font-size: var(--od-text-xs);
+  font-weight: 400;
+  color: var(--otv-sk-hud-muted);
+}
+
+.otv-sk-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-8);
+  padding-top: var(--od-space-4);
+  border-top: 1px solid var(--otv-sk-hud-border);
+}
+
+.otv-sk-perm-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  color: var(--otv-sk-hud-text);
+  min-width: 0;
+}
+
+.otv-sk-perm-dot {
+  width: var(--od-space-6);
+  height: var(--od-space-6);
+  border-radius: var(--od-radius-full);
+  background: var(--otv-warning);
+  flex-shrink: 0;
+}
+
+.otv-sk-perm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  flex-shrink: 0;
+}
+
+/* Floating 2.5D OpenDesign TV brand pointer cursor (web fallback when OS overlay is unavailable) */
 .otv-vc-cursor {
   position: fixed;
   top: 0;
@@ -732,26 +820,30 @@
   z-index: var(--otv-sk-z-cursor);
   pointer-events: none;
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--od-space-6);
-  transition: transform 150ms ease-out;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
-.otv-vc-cursor-dot {
-  width: var(--od-space-10);
-  height: var(--od-space-10);
-  border-radius: var(--od-radius-full);
-  background: var(--otv-sk-hud-accent);
-  box-shadow: var(--otv-sk-hud-shadow-active);
+.otv-vc-cursor-svg {
+  width: var(--od-space-32);
+  height: auto;
+  margin-left: calc(var(--od-space-4) * -1);
+  margin-top: calc(var(--od-space-4) * -1);
+  flex-shrink: 0;
 }
 
 .otv-vc-cursor-bubble {
-  padding: var(--od-space-2) var(--od-space-8);
+  margin-top: var(--od-space-18);
+  padding: var(--od-space-4) var(--od-space-10);
   border-radius: var(--od-radius-full);
   background: var(--otv-sk-hud-panel-bg);
   border: 1px solid var(--otv-sk-hud-accent-border);
+  box-shadow: var(--otv-sk-hud-shadow);
   color: var(--otv-sk-hud-text);
   font-size: var(--od-text-xs);
+  font-weight: 500;
   white-space: nowrap;
 }
 

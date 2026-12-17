@@ -94,17 +94,18 @@ export function brandEdits(root: string) {
   if (!existsSync(join(root, include)) || read(include) !== contents) edits.set(include, contents);
 
   const latest = `${internal.updateFeedOrigin}/${internal.updateFeedPrefix}/stable/latest/${artifactPrefix}-`;
-  for (const file of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md']) {
+  const cli = 'skills/opentv-cli/SKILL.md';
+  for (const file of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md', cli]) {
     const source = read(file);
-    const section = source.match(/<a id="quick-start"><\/a>[\s\S]*?(?=\n<a id=|$)/)?.[0];
+    const section = file === cli ? source : source.match(/<a id="quick-start"><\/a>[\s\S]*?(?=\n<a id=|$)/)?.[0];
     if (!section) throw new Error(`Missing Quick Start in ${file}`);
     const suffixes = new Set(['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64-setup.exe']);
-    const updated = section.replace(/\]\(https?:\/\/[^\s)]+-(mac-(?:arm64|x64)\.dmg|win-x64-setup\.exe)\)/g,
+    const updated = section.replace(/https?:\/\/[^\s)]+-(mac-(?:arm64|x64)\.dmg|win-x64-setup\.exe)(?=[\s)]|$)/g,
       (_, suffix: string) => {
         if (!suffixes.delete(suffix)) throw new Error(`Duplicate ${suffix} link in ${file}`);
-        return `](${latest}${suffix})`;
+        return latest + suffix;
       });
-    if (suffixes.size) throw new Error(`Missing Quick Start downloads in ${file}`);
+    if (suffixes.size) throw new Error(`Missing installer downloads in ${file}`);
     if (section !== updated) edits.set(file, source.replace(section, () => updated));
   }
   return edits;

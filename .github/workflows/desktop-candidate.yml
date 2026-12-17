@@ -460,11 +460,30 @@ jobs:
           if ((Get-AuthenticodeSignature -FilePath release/*-setup.exe).Status -ne 'NotSigned') {
             throw 'Unexpected signature on unsigned NSIS candidate.'
           }
+      # The cached ZIP is checked against signing.json before use. Restore and
+      # save both run before any Certum credential reaches the job.
+      - name: Restore pinned ssign archive
+        id: ssign_cache
+        if: matrix.certum
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          key: ssign-windows-${{ hashFiles('scripts/windows-signing/signing.json') }}
       - name: Prepare pinned ssign and Windows SDK SignTool
         id: tools
         if: matrix.certum
         shell: pwsh
+        env:
+          SSIGN_ARCHIVE: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          # Optional same-SHA-256 copy of the release ZIP, tried before the crates.io source build.
+          SSIGN_MIRROR_URL: ${{ vars.SSIGN_MIRROR_URL }}
         run: ./scripts/windows-signing/Setup-Tools.ps1
+      - name: Save pinned ssign archive
+        if: matrix.certum && steps.ssign_cache.outputs.cache-hit != 'true' && steps.tools.outputs.cache == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opentv-ssign-cache/ssign-windows-x86_64.zip
+          key: ${{ steps.ssign_cache.outputs.cache-primary-key }}
       - name: Sign Windows app, uninstaller and NSIS installer
         if: matrix.certum
         working-directory: desktop

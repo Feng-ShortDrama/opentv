@@ -111,6 +111,67 @@ test('an explicit endpoint override is still honoured', async t => {
   assert.deepEqual(external, [{ url: endpoint, authorization: 'Bearer fixture-key' }]);
 });
 
+test('/turn and /recover reuse signed-in OpenDesign account and BYOK providers without AMR env vars', async () => {
+  const calls: Array<{ providerId?: string; model?: string; requireExactProvider?: boolean }> = [];
+  const fakeProviders = {
+    listProviders: async () => [
+      { id: 'opendesign-account', kind: 'opendesign-account', enabled: true, hasApiKey: false, name: 'OpenDesign' },
+      { id: 'byok-custom', kind: 'openai-compatible', enabled: true, hasApiKey: true, defaultTextModel: 'gpt-4o-mini', name: 'BYOK' },
+    ],
+    getAccountStatus: async () => ({ signedIn: true }),
+    listModels: async () => [
+      { id: 'opendesign:deepseek-v4.1-flash', providerId: 'opendesign-account', name: 'DeepSeek V4.1 Flash' },
+    ],
+    generateText: async (req: { providerId?: string; model?: string; requireExactProvider?: boolean; messages: unknown[] }) => {
+      calls.push({ providerId: req.providerId, model: req.model, requireExactProvider: req.requireExactProvider });
+      const sys = JSON.stringify(req.messages[0] ?? '');
+      if (sys.includes('错误自愈')) {
+        return { content: JSON.stringify({ canAutoHeal: true, reply: '已交由 Agent 自愈', actions: [] }) };
+      }
+      return {
+        content: JSON.stringify({
+          reply: '好的，正在打开 Chrome',
+          actions: [{ type: 'system.open', target: 'Google Chrome', label: '打开 Chrome' }],
+        }),
+      };
+    },
+  };
+  const routes = voiceCompanionRoutes(fakeProviders as never);
+  const turnRes = await routes.request('/turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      transcript: '帮我打开我的 chrome 浏览器',
+      modelSpec: 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp',
+      context: {},
+      history: [],
+    }),
+  });
+  const turnBody = (await turnRes.json()) as { source: string; reply: string; actions: Array<{ type: string; target?: string }> };
+  assert.equal(turnBody.source, 'llm');
+  assert.equal(turnBody.reply, '好的，正在打开 Chrome');
+  assert.equal(turnBody.actions[0]?.type, 'system.open');
+  assert.deepEqual(calls[0], {
+    providerId: 'opendesign-account',
+    model: 'opendesign:deepseek-v4-flash-vision-exp',
+    requireExactProvider: true,
+  });
+
+  const recoverRes = await routes.request('/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ goal: 'open chrome', errorMessage: 'unexpected runtime error', context: {} }),
+  });
+  const recoverBody = (await recoverRes.json()) as { canAutoHeal: boolean; reply: string };
+  assert.equal(recoverBody.canAutoHeal, true);
+  assert.equal(recoverBody.reply, '已交由 Agent 自愈');
+  assert.deepEqual(calls[1], {
+    providerId: 'opendesign-account',
+    model: 'opendesign:deepseek-v4.1-flash',
+    requireExactProvider: true,
+  });
+});
+
 function alive(pid: number) {
   try {
     process.kill(pid, 0);

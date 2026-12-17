@@ -19,11 +19,23 @@ export interface NativePermissionSnapshot {
   appPath: string | null;
 }
 
+export interface NativeCursorOverlayPayload {
+  action: 'move' | 'click' | 'guide' | 'hide';
+  space?: 'viewport' | 'screen';
+  x?: number;
+  y?: number;
+  label?: string;
+  mode?: 'drive' | 'guide' | 'dry-run';
+  rect?: { x: number; y: number; width: number; height: number };
+  autoHideMs?: number;
+}
+
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
   storage?: StorageAction;
   selectFolder?: SelectFolder;
+  saveMedia?: (source: string, title: string) => Promise<string | null | false>;
   getAppInfo?: () => Promise<unknown>;
   openLogsDir?: () => Promise<void>;
   exportDiagnostics?: (client?: unknown) => Promise<void>;
@@ -43,7 +55,10 @@ interface Preload {
   getNativePermissions?: () => Promise<NativePermissionSnapshot>;
   openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<NativePermissionSnapshot>;
   closePermissionGuide?: () => Promise<void>;
-  relaunchApp?: () => Promise<void>;
+  // Resolves false when the user cancels the restart.
+  relaunchApp?: () => Promise<boolean | void>;
+  captureWindow?: () => Promise<string | null>;
+  updateCursorOverlay?: (payload: NativeCursorOverlayPayload) => Promise<void>;
 }
 
 interface HostWindow {
@@ -53,6 +68,7 @@ interface HostWindow {
 }
 
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.
+export const mediaSave = 'opentv.mediaSave@1';
 export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
 export const nativeLocale = 'opentv.locale@1';
@@ -122,6 +138,14 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   const { getAppInfo, setLocale, setTheme, openExternal, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
+  const saveMedia = desktop?.saveMedia;
+  if (saveMedia) providers.push({
+    id: mediaSave,
+    methods: {
+      save: async ({ source, title }) => typeof source === 'string' && typeof title === 'string'
+        ? hostOk(await saveMedia(source, title)) : invalid,
+    },
+  });
   const switchEnvironment = desktop?.switchApiEnvironment;
   if (switchEnvironment) {
     providers.push({
@@ -226,7 +250,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     };
   }
   if (Object.keys(controls).length) providers.push({ id: windowControls, methods: controls });
-  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp } = desktop ?? {};
+  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp, captureWindow, updateCursorOverlay } = desktop ?? {};
   if (typeof getNativePermissions === 'function') {
     const permMethods: Record<string, Handler> = {
       getStatus: async () => hostOk(await getNativePermissions()),
@@ -245,8 +269,14 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       };
     }
     if (typeof relaunchApp === 'function') {
-      permMethods.relaunch = async () => {
-        await relaunchApp();
+      permMethods.relaunch = async () => hostOk(await relaunchApp() === true);
+    }
+    if (typeof captureWindow === 'function') {
+      permMethods.captureWindow = async () => hostOk(await captureWindow());
+    }
+    if (typeof updateCursorOverlay === 'function') {
+      permMethods.cursorOverlay = async (params) => {
+        await updateCursorOverlay(params as unknown as NativeCursorOverlayPayload);
         return hostOk(null);
       };
     }
@@ -333,4 +363,23 @@ export function bindShellHost(sdk: ShellSdk) {
     invoke: (...args) => bridge.invoke(...args),
     subscribe: (...args) => bridge.subscribe(...args),
   });
+}
+
+// Remember the page before asking: an approved relaunch can exit before the reply arrives.
+// A cancelled restart must not leave the marker for an unrelated later launch.
+let relaunching = 0;
+export async function relaunchAndReturn(host: Pick<ProductHost, 'invoke'>, storage: () => Pick<Storage, 'setItem' | 'removeItem'>, target: string) {
+  const remember = (value?: string) => {
+    try {
+      if (value) storage().setItem('otv_relaunch_return', value);
+      else storage().removeItem('otv_relaunch_return');
+    } catch {
+      // fail-open: storage can be unavailable; the relaunch itself still works.
+    }
+  };
+  remember(target);
+  relaunching++;
+  const result = await host.invoke<boolean>(nativePermissions, 'relaunch').finally(() => relaunching--);
+  // A repeated click is refused while the first request is still saving the canvas.
+  if ((!result.ok || result.data !== true) && !relaunching) remember();
 }

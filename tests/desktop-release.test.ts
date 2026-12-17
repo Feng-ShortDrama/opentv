@@ -92,8 +92,8 @@ test('automatic publication requires a main candidate with signed Windows and tw
     steps: workflow.jobs.package.steps.filter((step: { name?: string }) => pattern.test(step.name ?? '') || /^(Attest desktop|Upload candidates)/.test(step.name ?? ''))
       .map(({ name }: { name: string }) => ({ name, conclusion: 'success' })),
   });
-  const mac = job(/^Sign and notarize/);
-  const win = job(/^Verify NSIS/);
+  const mac = job(/^Sign and notarize|^Smoke test the packaged macOS UI$/);
+  const win = job(/^Verify NSIS|^Smoke test the installed Windows UI$/);
   const jobs = [mac, mac, win];
   const main = 'refs/heads/main';
   checkPublication(run, jobs, main, false);
@@ -104,6 +104,16 @@ test('automatic publication requires a main candidate with signed Windows and tw
   const unsigned = { ...win, steps: win.steps.filter(({ name }: { name: string }) => !name.startsWith('Attest')) };
   assert.throws(() => checkPublication(run, [mac, mac, unsigned], main, false), /attestations/);
   checkPublication(run, [mac, mac, unsigned], main, false, true);
+  for (const platform of [mac, win]) {
+    const noSmoke = { ...platform, steps: platform.steps.filter(({ name }: { name: string }) => !name.startsWith('Smoke test')) };
+    const incomplete = platform === mac ? [mac, noSmoke, win] : [mac, mac, noSmoke];
+    assert.throws(() => checkPublication(run, incomplete, main, false), /UI smoke/);
+    for (const conclusion of ['skipped', 'failure', 'cancelled']) {
+      const failed = { ...platform, steps: platform.steps.map((step: { name: string }) =>
+        step.name.startsWith('Smoke test') ? { ...step, conclusion } : step) };
+      assert.throws(() => checkPublication(run, platform === mac ? [mac, failed, win] : [mac, mac, failed], main, false, true), /UI smoke/);
+    }
+  }
   win.steps[0].conclusion = 'skipped';
   assert.throws(() => checkPublication(run, jobs, main, false), /Windows/);
 });
@@ -133,6 +143,228 @@ esac
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /both notarized Macs and verified Windows signing/);
   }
+});
+
+test('publication checks main CI and the latest two-platform upgrade for the exact candidate before downloading', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const candidate = {
+    id: 123, path: '.github/workflows/desktop-candidate.yml', event: 'workflow_dispatch', head_branch: 'main',
+    head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success', head_repository: { full_name: repo },
+    updated_at: '2026-12-16T09:00:00Z', run_attempt: 1,
+  };
+  const ci = { ...candidate, id: 124, path: '.github/workflows/ci.yml', event: 'push' };
+  const upgrade = { ...candidate, id: 125, path: '.github/workflows/desktop-install-check.yml',
+    display_title: 'Desktop install check · 123' };
+  const job = (name: string, ...names: string[]) => ({
+    name, conclusion: 'success', started_at: date, steps: names.map(name => ({ name, conclusion: 'success' })),
+  });
+  const attest = ['Attest desktop build provenance', 'Attest desktop SBOM', 'Upload candidates and update metadata'];
+  const mac = job('mac', 'Sign and notarize macOS app and DMG', 'Smoke test the packaged macOS UI', ...attest);
+  const win = job('win', 'Verify NSIS installer and every installed Windows executable and DLL',
+    'Smoke test the installed Windows UI', ...attest);
+  const driver = 'Verify upgrade driver for hardened Electron';
+  const step = 'Check installation or real upgrade';
+  const checks = job('OpenTV checks');
+  const sha = candidate.head_sha;
+  const installers = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64-setup.exe'].map((name, index) =>
+    ({ name, id: index + 1, digest: 'sha256:' + String(index).repeat(64), created_at: '2026-12-15T09:00:00Z' }));
+  const key = createHash('sha256').update(JSON.stringify(installers.map(a => [a.name, a.id, a.digest]))).digest('hex');
+  const windows = job('Verify windows-2025 from release 456 ' + key, driver, step);
+  const apple = job('Verify macos-15 from release 456 ' + key, driver, step);
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh
+if [ "$1" = run ] && [ "$2" = download ]; then exit 0; fi
+case "$2" in
+  */runs/123) echo '${JSON.stringify(candidate)}' ;;
+  */runs/123/jobs*) echo '${JSON.stringify({ jobs: [mac, mac, win] })}' ;;
+  */ci.yml/runs*event=push*head_sha=${sha}*) echo "$CI_RUNS" ;;
+  */runs/124/jobs*) echo "$CI_JOBS" ;;
+  */desktop-install-check.yml/runs*head_sha=*) echo '{"workflow_runs":[]}' ;;
+  */desktop-install-check.yml/runs*branch=main*"&page=2") echo "$INSTALL_PAGE_2" ;;
+  */desktop-install-check.yml/runs*event=workflow_dispatch*branch=main*) echo "$INSTALL_RUNS" ;;
+  */runs/125/jobs*) echo "$INSTALL_JOBS" ;;
+  */releases/latest) echo "$LATEST_RELEASE" ;;
+  */contents/desktop/package.json*) echo "$PACKAGE_JSON" ;;
+  *) exit 42 ;;
+esac
+`, { mode: 0o755 });
+  const verify = (changes: Record<string, string> = {}, success = false) => {
+    const result = spawnSync(process.execPath, [join(process.cwd(), 'scripts/release/prepare-draft.ts')], {
+      cwd: dir, encoding: 'utf8', env: {
+        PATH: dir, RUNNER_TEMP: dir, PACKAGE_JSON: '{"content":"e30="}', CANDIDATE_RUN_ID: '123', GITHUB_REPOSITORY: repo, GITHUB_REF: 'refs/heads/main',
+        RELEASE_TAG: 'v0.1.0', PRERELEASE: 'false', PUBLISH_AND_SYNC: 'false', DRY_RUN: 'false',
+        CI_RUNS: JSON.stringify({ workflow_runs: [ci] }), CI_JOBS: JSON.stringify({ jobs: [checks] }),
+        LATEST_RELEASE: JSON.stringify({ id: 456, assets: installers }),
+        INSTALL_RUNS: JSON.stringify({ workflow_runs: [upgrade] }), INSTALL_JOBS: JSON.stringify({ jobs: [windows, apple] }),
+        ...changes,
+      },
+    });
+    if (success) assert.equal(result.status, 0, result.stderr);
+    else assert.notEqual(result.status, 0);
+    return result.stderr;
+  };
+  // The intentionally wrong package version marks the first call after all gates.
+  assert.match(verify({ CI_JOBS: '{"jobs":[]}' }), /OpenTV checks/);
+  assert.match(verify({ CI_JOBS: JSON.stringify({ jobs: [{ ...checks, conclusion: 'skipped' }] }) }), /OpenTV checks/);
+  for (const change of [{ head_sha: 'b'.repeat(40) }, { head_branch: 'other' }, { event: 'pull_request' },
+    { conclusion: 'failure' }, { status: 'in_progress' }, { head_repository: { full_name: 'other/fork' } }]) {
+    assert.match(verify({ CI_RUNS: JSON.stringify({ workflow_runs: [{ ...ci, ...change }, ci] }) }), /OpenTV checks/);
+  }
+  const e2e = join(dir, 'desktop', 'e2e');
+  mkdirSync(e2e, { recursive: true });
+  assert.match(verify({ INSTALL_RUNS: '{"workflow_runs":[]}' }), /#485.*Node Inspector/);
+  writeFileSync(join(e2e, 'upgrade-driver.mjs'), 'export function stageUpdate() {}');
+  writeFileSync(join(e2e, 'launch.mjs'), 'chromium.connectOverCDP(endpoint)');
+  const entry = join(e2e, 'upgrade.mjs');
+  const launch = "import { stageUpdate } from './upgrade-driver.mjs'; await launchPackaged({ args: feed.args });";
+  writeFileSync(entry, launch + 'await _electron.launch(options);');
+  assert.match(verify(), /#485.*Node Inspector/);
+  writeFileSync(entry, launch);
+  for (const steps of [[{ name: step, conclusion: 'success' }],
+    [{ name: driver, conclusion: 'skipped' }, { name: step, conclusion: 'success' }]]) {
+    assert.match(verify({ INSTALL_JOBS: JSON.stringify({ jobs: [{ ...windows, steps }, apple] }) }), /#485.*Node Inspector/);
+  }
+  const publicOnly = { ...upgrade, display_title: 'Desktop install check · public' };
+  const laterMain = { ...upgrade, head_sha: 'b'.repeat(40) };
+  assert.match(verify({ INSTALL_RUNS: JSON.stringify({ workflow_runs: [laterMain] }) }), /Desktop version/);
+  assert.match(verify({
+    INSTALL_RUNS: JSON.stringify({ total_count: 101, workflow_runs: Array(100).fill(publicOnly) }),
+    INSTALL_PAGE_2: JSON.stringify({ total_count: 101, workflow_runs: [laterMain] }),
+  }), /Desktop version/);
+  for (const runs of [[], [publicOnly], [{ ...upgrade, display_title: 'Desktop install check · 1234' }],
+    [{ ...laterMain, head_branch: 'other' }], [{ ...laterMain, head_repository: { full_name: 'other/fork' } }],
+    [{ ...laterMain, event: 'push' }], [{ ...laterMain, path: ci.path }], [{ ...laterMain, status: 'in_progress' }],
+    [{ ...laterMain, conclusion: 'failure' }, upgrade]]) {
+    assert.match(verify({ INSTALL_RUNS: JSON.stringify({ workflow_runs: runs }) }), /upgrade/);
+  }
+  assert.match(verify({ LATEST_RELEASE: JSON.stringify({ id: 457, assets: installers }) }), /upgrade/);
+  for (const change of [{ id: 9 }, { digest: 'sha256:' + 'a'.repeat(64) }, { name: 'other-mac-arm64.dmg' }]) {
+    const assets = [{ ...installers[0], ...change }, ...installers.slice(1)];
+    assert.match(verify({ LATEST_RELEASE: JSON.stringify({ id: 456, assets }) }), /upgrade/);
+  }
+  const replaced = [{ ...installers[0], created_at: '2026-12-17T09:00:00Z' }, ...installers.slice(1)];
+  assert.match(verify({ LATEST_RELEASE: JSON.stringify({ id: 456, assets: replaced }) }), /upgrade/);
+  assert.match(verify({ LATEST_RELEASE: '{}' }), /stable release/);
+  const intel = job('Verify macos-15-intel from release 456 ' + key, driver, step);
+  assert.match(verify({ INSTALL_JOBS: JSON.stringify({ jobs: [windows, apple, intel] }) }), /Desktop version/);
+  for (const jobs of [[windows], [apple, apple], [windows, intel], [windows, apple, { ...intel, steps: [] }],
+    [windows, { ...apple, name: 'Verify macos-15 from release 455' }],
+    [windows, { ...apple, conclusion: 'skipped' }],
+    [windows, { ...apple, steps: [{ name: step, conclusion: 'skipped' }] }],
+    [windows, { ...apple, started_at: '2026-12-16T08:00:00Z' }]]) {
+    assert.match(verify({ INSTALL_JOBS: JSON.stringify({ jobs }) }), /upgrade/);
+  }
+  assert.match(verify({ INSTALL_RUNS: JSON.stringify({ workflow_runs: [publicOnly, upgrade] }) }), /Desktop version/);
+  assert.match(verify({ PRERELEASE: 'true', PUBLISH_AND_SYNC: 'true', INSTALL_RUNS: '' }), /Desktop version/);
+  assert.match(verify({ DRY_RUN: 'true', CI_RUNS: '', INSTALL_RUNS: '' }), /Desktop version/);
+  // Publish the draft later, after another release has become Latest.
+  const { source } = fixture(t, false, '0.1.4');
+  renameSync(source, join(dir, 'candidates'));
+  verify({ RELEASE_TAG: 'v0.1.4', PACKAGE_JSON: JSON.stringify({
+    content: Buffer.from('{"version":"0.1.4"}').toString('base64'),
+  }), GITHUB_RUN_ID: '999', GITHUB_OUTPUT: join(dir, 'output') }, true);
+  const body = readFileSync(join(dir, 'notes.md'), 'utf8');
+  assert.match(body, /<!-- opentv-upgrade candidate=123 attempt=1 baseline=456 /);
+  const manifest = {
+    tag: 'v0.1.4', channel: 'stable', version: '0.1.4',
+    files: [{ name: sums, sha256: await sha256(join(dir, 'assets', sums)) }],
+  };
+  const { checkPromotion, pendingPromotion } = await import('../scripts/release/prepare-draft.ts');
+  const evidence = createHash('sha256').update(body.trim()).digest('hex');
+  assert.ok(readFileSync(join(dir, 'output'), 'utf8').includes('evidence=' + evidence));
+  const draft = { ...candidate, id: 999, path: '.github/workflows/desktop-release.yml', status: 'in_progress' };
+  const proof = { name: 'upgrade-' + evidence + '-1', expired: false };
+  let latest = 456;
+  let jobs = [windows, apple];
+  const release = {
+    id: 777, tag_name: manifest.tag, draft: false, prerelease: false, body,
+    assets: manifest.files.map(file => ({ name: file.name, digest: 'sha256:' + file.sha256 })),
+  };
+  const api = (path: string) => {
+    if (path === 'actions/runs/123') return JSON.stringify(candidate);
+    if (path === 'actions/runs/999') return JSON.stringify(draft);
+    if (path === 'actions/runs/999/artifacts?per_page=100') return JSON.stringify({ artifacts: [proof] });
+    if (path === 'git/ref/tags/v0.1.4') return JSON.stringify({ object: { sha } });
+    if (path.startsWith('actions/workflows/desktop-install-check.yml/')) return JSON.stringify({ workflow_runs: [laterMain] });
+    if (path === 'actions/runs/125/jobs?per_page=100') return JSON.stringify({ jobs });
+    if (path === 'releases/latest') return JSON.stringify({ id: latest, tag_name: 'v0.1.3', assets: installers });
+    throw new Error(path);
+  };
+  const promote = (notes: string | null = body) => checkPromotion(manifest, release.id, repo,
+    path => path === 'releases/777' ? JSON.stringify({ ...release, body: notes }) : api(path));
+  promote();
+  // A staged release can be edited on GitHub before full promotion.
+  const [asset] = release.assets;
+  release.assets = [{ ...asset, digest: 'sha256:' + 'd'.repeat(64) }];
+  assert.throws(() => promote(), /assets/);
+  release.assets = [];
+  assert.throws(() => promote(), /assets/);
+  release.assets = [asset];
+  // Editing both the release assets and the hidden comment cannot change the Actions record.
+  const original = manifest.files[0].sha256;
+  manifest.files[0].sha256 = 'c'.repeat(64);
+  release.assets = [{ ...asset, digest: 'sha256:' + manifest.files[0].sha256 }];
+  assert.throws(() => promote(body.replace(original, manifest.files[0].sha256)), /evidence/);
+  release.assets = [asset];
+  manifest.files[0].sha256 = original;
+  proof.expired = true;
+  assert.throws(() => promote(), /evidence/);
+  proof.expired = false;
+  draft.head_branch = 'other';
+  assert.throws(() => promote(), /evidence/);
+  draft.head_branch = 'main';
+  assert.equal(pendingPromotion(manifest, release.id, repo, api), true);
+  latest = release.id;
+  assert.equal(pendingPromotion(manifest, release.id, repo, api), false);
+  latest = 457;
+  // A failed rollback has already revoked the newer release in latest.json.
+  const newer = () => JSON.stringify({ id: 458, tag_name: 'v0.1.5' });
+  const rollback = { ...manifest, revokedVersions: ['0.1.5'] };
+  assert.equal(pendingPromotion(rollback, release.id, repo, newer), false);
+  assert.equal(pendingPromotion(rollback, release.id, repo, api), true);
+  assert.equal(pendingPromotion(manifest, release.id, repo, newer), true);
+  // Backfilling a historical release checks its build without attempting a downgrade from Latest.
+  checkPromotion(manifest, release.id, repo, path => path === 'releases/777' ? JSON.stringify(release) : api(path), false);
+  assert.throws(() => promote(), /upgrade.*release 457/);
+  jobs = jobs.map(job => ({ ...job, name: job.name.replace('456', '457') }));
+  promote();
+  for (const notes of [null, body + body, body.replace('attempt=1', 'attempt=2'), body.replace(sha, 'b'.repeat(40)),
+    body.replace(manifest.files[0].sha256, '0'.repeat(64))]) assert.throws(() => promote(notes), /evidence/);
+  for (const change of [{ version: '0.1.3' }, { channel: 'test' }]) {
+    checkPromotion({ ...manifest, ...change }, release.id, repo, api);
+  }
+});
+
+test('install evidence distinguishes the requested candidate from public installer checks', () => {
+  const workflow = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
+  assert.equal(workflow['run-name'], "Desktop install check · ${{ inputs.candidate_run || 'public' }}");
+  const verify = workflow.jobs.verify;
+  assert.equal(verify.needs, 'baseline');
+  assert.equal(verify.name, 'Verify ${{ matrix.os }} from release ${{ needs.baseline.outputs.id }} ${{ needs.baseline.outputs.key }}');
+  assert.equal(workflow.jobs.baseline.outputs.id, '${{ steps.latest.outputs.id }}');
+  const latest = workflow.jobs.baseline.steps.find(({ id }: { id: string }) => id === 'latest');
+  assert.match(latest.run, /releases\/latest" > release\.json/);
+  assert.match(latest.run, /jq -r '\.id' release\.json/);
+  assert.match(latest.run, /node scripts\/release\/installer-key\.ts/);
+  assert.equal(workflow.jobs.baseline.outputs.key, '${{ steps.latest.outputs.key }}');
+  const select = verify.steps.find(({ run }: { run?: string }) => run?.includes('candidateCommit'));
+  assert.equal(select.env.BASELINE_KEY, '${{ needs.baseline.outputs.key }}');
+  assert.ok(select.run.includes('node scripts/release/installer-key.ts') && select.run.includes('$BASELINE_KEY'));
+  assert.equal(select.env.BASELINE_ID, '${{ needs.baseline.outputs.id }}');
+  assert.match(select.run, /releases\/\$BASELINE_ID" > release\.json/);
+  assert.match(select.run, /gh run download "\$CANDIDATE_RUN"/);
+  assert.equal(verify['runs-on'], '${{ matrix.os }}');
+  const runners: string[] = verify.strategy.matrix.include.map(({ os }: { os: string }) => os);
+  assert.ok(runners.some(os => os.startsWith('windows-')));
+  assert.ok(runners.some(os => os.startsWith('macos-') && !os.endsWith('-intel')));
+  assert.equal(new Set(runners).size, runners.length);
+  assert.equal(verify.env.CANDIDATE_RUN, '${{ inputs.candidate_run }}');
+  const driver = verify.steps.find(({ name }: { name: string }) => name === 'Verify upgrade driver for hardened Electron');
+  assert.equal(driver?.if, "inputs.candidate_run != ''");
+  assert.match(driver.run, /node scripts\/release\/check-upgrade-driver\.ts/);
+  assert.ok(verify.steps.indexOf(driver) < verify.steps.indexOf(select));
+  const step = verify.steps.find(({ name }: { name: string }) => name === 'Check installation or real upgrade');
+  assert.match(step.run, /if \[\[ -z "\$CANDIDATE_RUN" \]\][\s\S]*else[\s\S]*node desktop\/e2e\/upgrade\.mjs/);
 });
 
 test('new drafts reject both tag spellings before uploading any asset', () => {
@@ -325,8 +557,16 @@ test('workflow only creates new tags and waits for full promotion to set Latest'
   assert.equal(inputs.dry_run.default, true);
   const steps = workflow.jobs.release.steps;
   const draft = steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
+  const record = steps.find((step: { name?: string }) => step.name === 'Record stable upgrade evidence');
+  assert.equal(record?.if, 'inputs.dry_run == false && inputs.prerelease == false');
+  assert.ok(steps.indexOf(record) < steps.indexOf(draft));
+  assert.equal(record.with.name, 'upgrade-${{ steps.prepare.outputs.evidence }}-${{ github.run_attempt }}');
+  assert.equal(record.with['if-no-files-found'], 'error');
   assert.equal(draft.if, 'inputs.dry_run == false');
   assert.match(draft.run, /--latest=false/);
+  assert.match(draft.run, /\|\| "\$PRERELEASE" == false .*--notes-file/);
+  const syncFile = new URL('../.github/workflows/release-sync.yml', import.meta.url);
+  assert.equal(parse(readFileSync(syncFile, 'utf8')).permissions.actions, 'read');
   assert.match(draft.run, /draft=\(--draft\)/);
   assert.match(draft.run, /if \[\[ "\$PUBLISH_AND_SYNC" == true \]\]; then draft=\(\)/);
   assert.match(draft.run, /"\$\{draft\[@\]\}" --target "\$CANDIDATE_SHA"/);

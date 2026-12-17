@@ -17,6 +17,7 @@ import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LoginNotice } from '../components/chrome/LoginNotice';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { useUpdateReady } from '../components/updates/updateReady';
 const LazyUpdateReadyNotice = lazy(() => import('../components/updates/UpdateReadyNotice'));
@@ -31,7 +32,11 @@ import { markCanvasPendingTemplateLayout } from '../components/canvas/useTemplat
 import { ACCOUNT_CHANGE_KEY, confirmCanvasLeave, useAppStore, type HomeTab } from '../store/useAppStore';
 import { useRuntimeConfig } from '../store/useRuntimeConfig';
 import { useI18n } from '../store/useI18n';
+import { templateMediaMessage } from '../i18n/template-media';
+import { registerTemplateMediaMessage } from '../utils/errorDisplay';
 import { isHostChromeMode } from '../utils/hostChrome';
+
+registerTemplateMediaMessage(templateMediaMessage);
 
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
@@ -58,6 +63,7 @@ export function RootLayout() {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const locale = useAppStore((s) => s.locale);
   const modal = useAppStore((s) => s.modal);
+  const confirmation = useAppStore(s => s.confirmation);
   const toasts = useAppStore((s) => s.toasts);
   const canLogin = useAppStore(s => s.canLogin);
   const t = useI18n();
@@ -286,6 +292,7 @@ export function RootLayout() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (target?.closest('[role="alertdialog"]')) return;
       const isEditable = Boolean(
         target &&
           (target.tagName === 'INPUT' ||
@@ -506,6 +513,14 @@ export function RootLayout() {
       </ProjectActionsProvider>
 
       <LazyModalHost />
+      {confirmation && (
+        <ConfirmDialog
+          open disablePointerDismissal title={t.app.confirm} description={<span className="otv-confirm-message">{confirmation.message}</span>}
+          confirmLabel={t.app.confirm} cancelLabel={t.app.cancel} closeLabel={t.app.close}
+          confirmVariant="primary" testId="app-confirmation" finalFocusRef={{ current: confirmation.trigger }}
+          onConfirm={() => confirmation.finish(true)} onCancel={() => confirmation.finish(false)}
+        />
+      )}
       {!mountedBuild && !hosted && <LoginNotice />}
       {!hosted && updateReady && !updateReady.dismissed && (
         <Suspense fallback={null}>

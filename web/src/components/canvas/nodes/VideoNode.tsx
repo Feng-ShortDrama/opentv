@@ -14,8 +14,12 @@ import { normalizeVideoMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { GenerationModeIcon } from '../GenerationModeIcon';
-import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
-import { videoOrders } from '@/i18n/video-orders';
+import {
+  buildModeSwitchAutoModelToast,
+  findCurrentModelForNode,
+  resolveNodeModeSwitchPatch,
+} from '@/components/canvas/nodeModeSelection';
+import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
@@ -104,6 +108,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
+  const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
 
   const order = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
@@ -187,6 +192,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const applyQuickMode = (
     mode: 'image-to-video' | 'first-last-frame' | 'reference-to-video',
   ) => {
+    const previousModel = findCurrentModelForNode('video', nodeData, models);
     const patch = resolveNodeModeSwitchPatch({
       nodeType: 'video',
       nodeData,
@@ -197,6 +203,19 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       defaultModels,
     });
     updateNode(id, patch);
+    const autoSwitchToast = buildModeSwitchAutoModelToast({
+      nodeType: 'video',
+      modeId: patch.mode ?? mode,
+      previousModelId: nodeData.model,
+      previousModel,
+      nextModelId: patch.model,
+      nextProviderId: patch.providerId,
+      models,
+      isZh,
+    });
+    if (autoSwitchToast) {
+      pushToast(autoSwitchToast, 'info');
+    }
     selectNode(id);
   };
 
@@ -234,7 +253,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     >
       {order && nodeData.status !== 'running' && (
         <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-          <div>{order.status === 'pending' ? copy.timedOut : copy.ready}</div>
+          <div>{order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
           <div className="otv-muted">{order.taskId}</div>
           <Button type="button" size="sm" variant="secondary" disabled={checking}
             data-testid="check-video-task"
