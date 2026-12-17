@@ -1,3 +1,4 @@
+import { installDesktopExtraCa } from './desktop-extra-ca.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry } from './child-processes.ts';
 import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
@@ -3971,6 +3972,7 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
+  installDesktopExtraCa();
   monitorDesktopFaults();
   const starting = startServer();
   const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'

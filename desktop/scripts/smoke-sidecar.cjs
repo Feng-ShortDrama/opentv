@@ -161,6 +161,17 @@ function smokeMac(app) {
   // Also run the full sidecar and MCP smoke through the pre-upgrade command.
   const helper = 'OpenTV Helper';
   const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
+  // Exercise the real fuse and Darwin launch record both before and after
+  // signing. A lookalike command-line argument must not become a trust root.
+  const addon = join(root, 'Resources', 'app-server', 'launch-ca.node');
+  execFileSync(binary, ['-e', `
+    const assert = require('node:assert/strict');
+    assert.equal(process.env.NODE_EXTRA_CA_CERTS, undefined);
+    assert.equal(require(process.argv[1]), '/test CA/roots.pem');
+  `, addon, 'NODE_EXTRA_CA_CERTS=/argv.pem'], {
+    env: { ELECTRON_RUN_AS_NODE: '1', NODE_EXTRA_CA_CERTS: '/test CA/roots.pem' },
+    timeout: 10000,
+  });
   smoke(binary, join(root, 'Resources'));
 }
 

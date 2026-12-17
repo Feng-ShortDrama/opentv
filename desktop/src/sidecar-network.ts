@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readableExtraCa } from './extra-ca.ts';
 import { endpoints } from '../../shared/api-environment.ts';
 import { mergeProxyAwareEnv, proxyUrl, resolveSystemProxyEnv } from './proxy-env.ts';
 
@@ -36,6 +37,7 @@ export async function sidecarNetworkEnv(
   readSystem = resolveSystemProxyEnv,
   timeoutMs = 2000,
 ): Promise<NodeJS.ProcessEnv> {
+  const extraCa = readableExtraCa(env);
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
     const [fixed, httpRoute, httpsRoute] = await Promise.all([
@@ -52,6 +54,15 @@ export async function sidecarNetworkEnv(
     if (httpsRoute === null) delete system.HTTP_PROXY;
   }
   const merged = mergeProxyAwareEnv(process.platform, system, env);
+  for (const key of Object.keys(merged)) {
+    if (/^(NODE|OPENTV)_EXTRA_CA_CERTS$/i.test(key)) delete merged[key];
+  }
+  const file = await extraCa;
+  if (file) {
+    merged.NODE_EXTRA_CA_CERTS = file;
+    // The hardened Electron helper strips the standard key before server JS.
+    merged.OPENTV_EXTRA_CA_CERTS = file;
+  }
   merged.NODE_USE_ENV_PROXY ??= '1';
   merged.NODE_USE_SYSTEM_CA = env.OPENTV_NO_SYSTEM_CA === '1' ? '0' : env.NODE_USE_SYSTEM_CA ?? '1';
   return merged;

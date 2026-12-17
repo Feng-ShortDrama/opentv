@@ -37,9 +37,19 @@ Explicit `HTTP_PROXY` and `HTTPS_PROXY` values take priority. `NO_PROXY`
 combines OS exceptions with shell exclusions and always bypasses loopback.
 Set `OPENTV_NO_SYSTEM_PROXY=1` to skip automatic discovery and keep the
 shell settings. The sidecar trusts the system certificate store by default.
-Set `OPENTV_NO_SYSTEM_CA=1` to disable that trust or `NODE_EXTRA_CA_CERTS`
-to supply a PEM bundle. Vela and agent subprocesses inherit these variables.
-Support for them depends on each tool's runtime.
+Set `OPENTV_NO_SYSTEM_CA=1` to disable system trust. To add private roots,
+launch the app with `NODE_EXTRA_CA_CERTS` pointing to a readable PEM file on
+macOS or Linux. On packaged Windows use `OPENTV_EXTRA_CA_CERTS` because
+Electron clears the Node variable before startup and Windows has no separate
+launch snapshot. This alternate name works on all platforms. Use an absolute
+path and fully quit and restart the app after a change.
+
+The Node options fuse stays off. The desktop passes only the validated file
+path to the local service, which adds the PEM certificates to its current
+roots. Disabling system trust leaves the extra PEM active. Vela, local
+agents and model tools inherit the standard Node variable. Their runtimes
+decide whether to use it. HTTP MCP runs in the service. Standalone stdio MCP
+uses its host's environment and does not save the path in host settings.
 
 ## API environment
 
