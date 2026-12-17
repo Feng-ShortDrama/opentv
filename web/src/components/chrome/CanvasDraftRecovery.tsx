@@ -46,7 +46,12 @@ export function CanvasDraftRecovery() {
         const saved = await api.getCanvas(key[2], key[3], lookup.signal).catch(() => undefined);
         if (lookup.signal.aborted) return;
         if (saved && draftAlreadySaved(draft.canvas, saved)) {
-          await discardOrphan(key);
+          try {
+            await discardOrphan(key);
+          } catch {
+            // fail-open: leave a busy or undeletable slot for a later scan.
+            // Other drafts may still contain unsaved edits.
+          }
           continue;
         }
         setOffer({ key, draft });

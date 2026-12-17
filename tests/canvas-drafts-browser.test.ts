@@ -366,8 +366,10 @@ for (const action of ['restore', 'discard']) {
   });
 }
 
-for (const location of ['home', 'canvas']) {
-  test('recovery retires only the already saved draft on ' + location, async t => {
+for (const location of ['home', 'canvas', 'contended']) {
+  const contended = location === 'contended';
+  test(contended ? 'recovery continues when another tab locks the saved draft' :
+    'recovery retires only the already saved draft on ' + location, async t => {
     const fixture = await fixtureForDraft(t);
     if (!fixture) return;
     const { open, route, selector, project, canvas, store } = fixture;
@@ -391,8 +393,25 @@ for (const location of ['home', 'canvas']) {
       await new Promise<void>(resolve => { tx.oncomplete = () => resolve(); });
       db.close();
     }, project.rootDir, saved);
-    await first.close();
-    const page = await open(location === 'home' ? '/' : route);
+    // Take the writer lock after the scan's snapshot, before discardOrphan
+    // can acquire it. The real ifAvailable request must see a busy lock.
+    if (contended) await first.evaluateOnNewDocument(() => {
+      const query = navigator.locks.query.bind(navigator.locks);
+      navigator.locks.query = async () => {
+        navigator.locks.query = query;
+        const snapshot = await query();
+        await new Promise<void>(resolve => {
+          void navigator.locks.request('opentv-canvas:lost-ack', () => {
+            resolve();
+            return new Promise<void>(() => {});
+          });
+        });
+        return snapshot;
+      };
+    });
+    if (contended) await first.reload({ waitUntil: 'domcontentloaded' });
+    else await first.close();
+    const page = contended ? first : await open(location === 'home' ? '/' : route);
     await page.waitForSelector(location === 'home' ? '[data-testid="canvas-draft-open"]' : '[data-testid="canvas-draft-restore"]');
     assert.match(await page.$eval('.otv-confirm-body strong', el => el.textContent), /Unsent scene/);
     const writers = await page.evaluate(async () => {
@@ -404,7 +423,7 @@ for (const location of ['home', 'canvas']) {
       db.close();
       return new Promise<string[]>(resolve => { keys.onsuccess = () => resolve((keys.result as string[][]).map(key => key[4])); });
     });
-    assert.deepEqual(writers, ['unsaved']);
+    assert.deepEqual(writers, contended ? ['lost-ack', 'unsaved'] : ['unsaved']);
     assert.deepEqual(await store.getCanvas(project.id, canvas.id), saved);
   });
 }
