@@ -7,10 +7,10 @@ import { z } from 'zod';
 import { lazyRemake } from '../server/remake/lazy.ts';
 import { createServer } from './fixtures/server.ts';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, canAccessProject?: (request: Request, id: string) => boolean) {
   const root = await mkdtemp(join(tmpdir(), 'http-contract-'));
   const server = await createServer({
-    projectsDir: join(root, 'local projects'), configPath: join(root, 'config.json'),
+    canAccessProject, projectsDir: join(root, 'local projects'), configPath: join(root, 'config.json'),
     templatesPath: join(root, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
   });
   t.after(async () => {
@@ -43,6 +43,18 @@ const canvas = z.object({
   nodes: z.array(z.object({ id: text })), edges: z.array(z.object({ id: text })),
 });
 
+test('hosted project reads follow the access decision for each request', async t => {
+  const { app, store } = await fixture(t, (request, id) => request.headers.get('x-test-project') === id);
+  const { project: saved } = await store.createProject({ name: 'Private project' });
+  const path = '/api/opentv/projects/' + saved.id;
+  const permitted = await app.request(path, { headers: { 'x-test-project': saved.id } });
+  assert.equal(permitted.status, 200);
+  const data = z.object({ project, activeCanvas: canvas }).parse(await permitted.json());
+  assert.equal(data.project.id, saved.id);
+  assert.equal(data.activeCanvas.projectId, saved.id);
+  assert.equal((await app.request(path)).status, 404);
+});
+
 for (const prefix of ['/api', '/api/opentv']) {
   test(prefix + ' client request and response contracts', async t => {
     const { app } = await fixture(t);
@@ -55,6 +67,14 @@ for (const prefix of ['/api', '/api/opentv']) {
       return schema.parse(await res.json());
     }
 
+    if (prefix === '/api') {
+      await json('/remake/sessions', z.object({ sessions: z.tuple([]) }));
+      // Reject invalid requests locally, before wallet access or a model download.
+      await json('/billing/recharge', z.object({ error: z.literal('invalid_selection') }), 400, 'POST', {});
+      await json('/voice-companion/local-models/download', z.object({
+        ok: z.literal(false), error: z.literal('missing model id'),
+      }), 400, 'POST', {});
+    }
     await json('/health?media=0', z.object({ ok: z.literal(true), version: text, projectsDir: text }));
     await json('/settings', z.object({ settings: z.object({
       defaultModels: z.object({ text, image: text, video: text, audio: text }),

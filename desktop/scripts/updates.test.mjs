@@ -932,7 +932,10 @@ describe('desktop update entry points', () => {
       },
       ipcMain: Object.assign(new EventEmitter(), { handle: (channel, handler) => handlers.set(channel, handler) }),
       ipcRenderer,
-      contextBridge: { exposeInMainWorld(name, value) { if (name === '__OPENTV_DESKTOP__') bridge = value; } },
+      contextBridge: { exposeInMainWorld(name, value) {
+        if (name === '__OPENTV_DESKTOP__') bridge = value;
+        if (startup.dom) startup.dom[name] = value;
+      } },
     };
     ipcRenderer.send = (channel, ...args) => { electron.ipcMain.emit(channel, event, ...args); };
     const result = Promise.withResolvers();
@@ -1009,7 +1012,8 @@ describe('desktop update entry points', () => {
           }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
-        mocks['./' + entry + '.ts'] = module.exports;
+        // Expose a spyable copy of the lazy guide's read-only ESM exports.
+        mocks['./' + entry + '.ts'] = entry === 'permissionGuide' ? { ...module.exports } : module.exports;
       } catch (error) {
         if (error !== exited) throw error;
         await new Promise(resolve => setImmediate(resolve));
@@ -1036,6 +1040,7 @@ describe('desktop update entry points', () => {
     return {
       launches, splashes, get starts() { return starts; },
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
+      permissionGuide: mocks['./permissionGuide.ts'],
       home, electron, pages, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
       app: electron.app, window, navigations, healthEvents, errors, marker: path.join(profile, 'desktop-session.json'),
       setSystemLocale(locale) { electron.app.getLocale = () => locale; },

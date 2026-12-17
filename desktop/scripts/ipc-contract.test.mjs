@@ -63,6 +63,10 @@ export function registerIpcContracts(desktopFixture) {
         'system', { dom, testApi, response: 0 });
       const { bridge, electron, handlers, window } = f;
       const { ipcRenderer } = electron;
+      assert.equal(bridge.isDesktop, true);
+      assert.equal(bridge.platform, 'linux');
+      assert.equal(bridge.insetLeft, 0);
+      assert.equal(dom.opentvDesktop.selectFolder, bridge.selectFolder);
       const invoke = t.mock.method(ipcRenderer, 'invoke');
       const cases = [...calls];
       if (testApi) cases.unshift(['switchApiEnvironment', 'switch-api-environment', ['prod']]);
@@ -108,9 +112,16 @@ export function registerIpcContracts(desktopFixture) {
       }
       assert.deepEqual(service, ['opentv:service-offline', 'opentv:service-recovered']);
       assert.deepEqual(electron.ipcMain.eventNames(), ['opentv:start-app-drag']);
+      const dispatch = t.mock.method(f.permissionGuide, 'handlePermissionIpc');
+      electron.ipcMain.emit('opentv:start-app-drag', { ...f.event, senderFrame: { ...f.event.senderFrame } });
       const send = t.mock.method(ipcRenderer, 'send');
       assert.equal(bridge.startAppDrag(), undefined);
       assert.deepEqual(send.mock.calls.map(call => structuredClone(call.arguments)), [['opentv:start-app-drag']]);
+
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(dispatch.mock.callCount(), 1);
+      assert.equal(dispatch.mock.calls[0].arguments[1], 'start-app-drag');
+      assert.equal(dispatch.mock.calls[0].arguments[2], f.event);
 
       const rows = await bridge.storage('scan');
       z.array(z.object({

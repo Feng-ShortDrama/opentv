@@ -31,7 +31,7 @@ async function offlineStudio(page, theme) {
     '/projects/film/canvases/scene': { canvas },
     '/projects/film/agent/sessions': { sessions: [] },
     '/jobs': { jobs: [] },
-    '/github-stars': { count: 12345 },
+    '/github-stars': { repository: 'nexu-io/opendesign-tv', stars: 12345, fetchedAt: date },
     '/providers': { providers: [] },
     '/models': { models: [], warnings: [] },
     '/templates': { templates: [] },
@@ -39,6 +39,7 @@ async function offlineStudio(page, theme) {
     '/agents': { agents: [] },
     '/mcp/config': { newHosts: [] },
   };
+  await page.emulateMedia({ colorScheme: theme });
   await page.clock.setFixedTime(new Date('2026-01-02T12:00:00Z'));
   await page.route('**/*', route => {
     const request = route.request();
@@ -73,6 +74,23 @@ for (const [name, path, selector, theme] of [
     await page.goto(origin + path);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.locator(selector)).toBeVisible();
+    if (name === 'home') {
+      await expect(page.getByTestId('github-stars-link')).toHaveText('12.3K');
+      await expect(page.locator('.otv-featured-cover img').first()).toBeVisible();
+    }
+    if (name === 'home' || name === 'projects') {
+      // Wait for the project returned by /api/projects, then decode artwork in
+      // the screenshot area. Offscreen lazy images may never start loading.
+      const card = name === 'home' ? page.locator('.otv-recent-project') : page.getByTestId('project-card-film');
+      await expect(card).toContainText(project.name);
+      await expect(card.locator('img')).toBeVisible();
+      await page.locator('img:visible').evaluateAll(async images => {
+        await Promise.all(images.filter(image => {
+          const { bottom, top, left, right } = image.getBoundingClientRect();
+          return bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
+        }).map(image => image.decode()));
+      });
+    }
     if (name === 'canvas') {
       // The rail renders before either lazy workspace pane has loaded.
       await expect(page.locator('.otv-empty-canvas-box')).toBeVisible();
@@ -80,7 +98,7 @@ for (const [name, path, selector, theme] of [
     }
     if (name === 'about') {
       // The version mask must keep the same bounds across release channels.
-      await page.addStyleTag({ content: '.otv-sc-about-hero .otv-sc-pill { width: 144px; }' });
+      await page.addStyleTag({ content: '.otv-sc-about-hero .otv-sc-pill { width: 144px; overflow: hidden; }' });
     }
     await page.evaluate(() => document.fonts.ready);
     await expect(page).toHaveScreenshot(name + '-' + theme + '.png', {
