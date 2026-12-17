@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -451,4 +451,25 @@ test('CycloneDX inventory records licenses, scope, the dependency graph, the mac
   assert.ok(graph.get(app)?.includes(find(mac, 'ffmpeg')!['bom-ref']));
   assert.ok(graph.get(app)?.includes(h3['bom-ref']));
   assert.ok(graph.get(updater)?.some(ref => ref.startsWith('pkg:npm/semver@')));
+});
+
+test('CI runs the supply-chain guards when only CODEOWNERS or a skipped workflow changes', { skip: process.platform === 'win32' }, () => {
+  const { jobs } = parse(read(workflows + 'ci.yml'));
+  const scope = jobs.scope.steps.find((step: { id?: string }) => step.id === 'scope');
+  const detect = scope.run.match(/detect_scope\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(detect);
+  for (const path of ['.github/CODEOWNERS', '.github/workflows/cache-maintenance.yml', '.github/workflows/desktop-candidate.yml',
+    '.github/workflows/agent-models-test.yml']) {
+    const result = execFileSync('bash', ['-eu', '-c', detect + '\ndetect_scope "$1"\necho "$run_core $run_supply_chain"', 'scope', path],
+      { encoding: 'utf8' });
+    assert.equal(result.trim(), 'false true', path);
+  }
+  assert.equal(execFileSync('bash', ['-eu', '-c', detect + '\ndetect_scope "$1"\necho "$run_supply_chain"', 'scope', 'docs/x.md'],
+    { encoding: 'utf8' }).trim(), 'false');
+  assert.match(scope.run, /"run_supply_chain=\$run_supply_chain"/);
+  assert.equal(jobs.scope.outputs.run_supply_chain, '${{ steps.scope.outputs.run_supply_chain }}');
+  const check = jobs.core.steps.find((step: { run?: string }) => step.run?.includes('tests/supply-chain.test.ts'));
+  assert.equal(check?.if, "needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_supply_chain == 'true'");
+  const install = jobs.core.steps.find((step: { id?: string }) => step.id === 'install');
+  assert.match(install.if, /needs.scope.outputs.run_supply_chain == 'true'/);
 });
