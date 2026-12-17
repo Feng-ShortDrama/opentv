@@ -40,18 +40,34 @@ export async function sidecarNetworkEnv(
   const extraCa = readableExtraCa(env);
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
+    const deadline = Date.now() + timeoutMs;
     const [fixed, httpRoute, httpsRoute] = await Promise.all([
       readSystem(),
       resolveProxy && resolveRoute(endpoints.api.replace(/^https:/, 'http:'), resolveProxy, timeoutMs),
       resolveProxy && resolveRoute(endpoints.api, resolveProxy, timeoutMs),
     ]);
     system = { ...fixed };
-    // DIRECT wins over stale manual settings. Only a timeout or error falls
-    // back to the OS settings. Undici also uses HTTP_PROXY for HTTPS when
-    // HTTPS_PROXY is absent, so don't export an HTTP-only route over DIRECT.
-    if (httpRoute !== undefined) system.HTTP_PROXY = httpRoute ?? undefined;
-    if (httpsRoute !== undefined) system.HTTPS_PROXY = httpsRoute ?? undefined;
-    if (httpsRoute === null) delete system.HTTP_PROXY;
+    if (httpRoute) system.HTTP_PROXY = httpRoute;
+    if (httpsRoute) system.HTTPS_PROXY = httpsRoute;
+
+    // DIRECT describes the API, not the entire sidecar. Limit a split
+    // decision to its port, including Undici's HTTP_PROXY fallback for TLS.
+    const explicitHttp = env.http_proxy || env.HTTP_PROXY;
+    const explicitHttps = env.https_proxy || env.HTTPS_PROXY || (!system.HTTPS_PROXY && explicitHttp);
+    const httpDirect = httpRoute === null && !explicitHttp;
+    const httpsDirect = httpsRoute === null && !explicitHttps;
+    if (httpDirect || httpsDirect) {
+      const host = new URL(endpoints.api).hostname;
+      const bypass = httpDirect && httpsDirect ? host : host + (httpsDirect ? ':443' : ':80');
+      system.NO_PROXY = [fixed.NO_PROXY, bypass].join(',');
+
+      // With PAC alone there may be no fixed proxy to retain. Sample a BYOK
+      // HTTPS route within the original deadline, without making a request.
+      const remaining = deadline - Date.now();
+      if (httpsDirect && resolveProxy && !system.HTTPS_PROXY && !system.HTTP_PROXY && remaining > 0) {
+        system.HTTPS_PROXY = await resolveRoute('https://api.openai.com', resolveProxy, remaining) ?? undefined;
+      }
+    }
   }
   const merged = mergeProxyAwareEnv(process.platform, system, env);
   for (const key of Object.keys(merged)) {
