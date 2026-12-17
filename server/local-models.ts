@@ -11,7 +11,7 @@ import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.
 import { buildExternalAgentEnv } from './agents/environment.ts';
 import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
-import { downloadModel, expectedBytes, modelProgress, removeModelFiles, reserveModelUse, verifiedModel, type ModelLocation } from './local-model-weights.ts';
+import { downloadModel, expectedBytes, modelProgress, modelTransport, removeModelFiles, reserveModelUse, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
 const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
@@ -190,7 +190,7 @@ const activeDownloads = new Map<string, ActiveDownload>();
 const deletingModels = new Set<string>();
 
 // Auto-select fastest reachable HuggingFace endpoint (overseas direct vs CN hf-mirror).
-async function resolveBestMirror(): Promise<{ endpoint: string; label: string }> {
+async function resolveBestMirror(request: typeof fetch): Promise<{ endpoint: string; label: string }> {
   if (process.env.HF_ENDPOINT?.trim()) {
     const custom = process.env.HF_ENDPOINT.trim().replace(/\/+$/, '');
     const url = new URL(custom);
@@ -208,7 +208,7 @@ async function resolveBestMirror(): Promise<{ endpoint: string; label: string }>
   ): Promise<{ endpoint: string; label: string; ms: number } | null> => {
     const t0 = performance.now();
     try {
-      const res = await fetch(`${endpoint}/api/models/ggerganov/whisper.cpp`, {
+      const res = await request(`${endpoint}/api/models/ggerganov/whisper.cpp`, {
         method: 'HEAD',
         signal: AbortSignal.timeout(1400),
       });
@@ -375,9 +375,11 @@ export async function startLocalModelDownload(
   };
   activeDownloads.set(id, record);
 
+  let transport: Awaited<ReturnType<typeof modelTransport>> | undefined;
   try {
     await existing?.done;
-    const [mirror, { bytes: initialBytes }] = await Promise.all([resolveBestMirror(), modelProgress(spec)]);
+    transport = await modelTransport(buildExternalAgentEnv());
+    const [mirror, { bytes: initialBytes }] = await Promise.all([resolveBestMirror(transport.fetch), modelProgress(spec)]);
 
     // Abort cleanly if the user paused or deleted this model while mirror probing was in flight.
     if (activeDownloads.get(id) !== record || record.state !== 'downloading') {
@@ -392,7 +394,7 @@ export async function startLocalModelDownload(
     const owner = currentRegistrySignal();
     const signal = owner ? AbortSignal.any([owner, record.controller.signal]) : record.controller.signal;
     signal.addEventListener('abort', () => { record.state = 'paused'; }, { once: true });
-    record.done = downloadModel(spec, mirror.endpoint, signal).then(() => {
+    record.done = downloadModel(spec, mirror.endpoint, signal, transport.fetch).finally(transport.close).then(() => {
       if (activeDownloads.get(id) === record) activeDownloads.delete(id);
     }, err => {
       if (signal.aborted) record.state = 'paused';
@@ -407,6 +409,8 @@ export async function startLocalModelDownload(
       activeDownloads.delete(id);
     }
     return { ok: false, error: err instanceof Error ? err.message : '启动下载失败' };
+  } finally {
+    if (!record.done) await transport?.close?.();
   }
 }
 
@@ -522,6 +526,9 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
   localVlmState.provisioningPromise = (async () => {
     try {
       mkdirSync(VLM_INSTALL_PENDING, { recursive: true });
+      if (existsSync(BUILTIN_LOCAL_VLM_VENV_PY) && !await selectMlxPython([BUILTIN_LOCAL_VLM_VENV_PY])) {
+        return { ok: false, error: 'MLX requires arm64 CPython 3.11–3.14. Move mlx-vlm/.venv aside and retry.' };
+      }
       const uvCandidates = [
         path.join(os.homedir(), '.local', 'bin', 'uv'),
         '/opt/homebrew/bin/uv',

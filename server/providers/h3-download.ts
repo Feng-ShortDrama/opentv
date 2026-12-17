@@ -23,15 +23,20 @@ const mirrorHosts = new Set([
 
 export class H3NetworkError extends Error {}
 
-async function request(url: URL, offset: number, signal: AbortSignal, configuredOrigin?: string) {
+interface MirrorSource {
+  origin: string;
+  fetch: typeof fetch;
+}
+
+async function request(url: URL, offset: number, signal: AbortSignal, source?: MirrorSource) {
   const mirror = url.hostname === 'hf-mirror.com';
   for (let redirects = 0; redirects <= 5; redirects++) {
-    const configured = url.origin === configuredOrigin;
+    const configured = url.origin === source?.origin;
     if (url.protocol !== 'https:' || url.username || url.password ||
         (!configured && (url.port || !(hosts.has(url.hostname) || (mirror && mirrorHosts.has(url.hostname)))))) {
       throw new H3NetworkError('Untrusted H3 download origin');
     }
-    const response = await fetch(url, {
+    const response = await (source?.fetch ?? fetch)(url, {
       signal, redirect: 'manual',
       headers: { 'Accept-Encoding': 'identity', ...(offset ? { Range: `bytes=${offset}-` } : {}) },
     }).catch((cause) => {
@@ -76,7 +81,7 @@ export async function matchesHash(file: string, sha256: string, signal: AbortSig
 export async function downloadH3Artifact(
   file: string, artifact: H3Artifact, signal: AbortSignal,
   progress: (bytes: number) => void, verifySignature?: (file: string, signal: AbortSignal) => Promise<void>,
-  configuredOrigin?: string,
+  source?: MirrorSource,
 ) {
   signal.throwIfAborted();
   if (await matchesArtifact(file, artifact, signal)) {
@@ -96,7 +101,7 @@ export async function downloadH3Artifact(
     const timer = setTimeout(() => timeout.abort(new H3NetworkError('H3 download stalled')), 60_000);
     const transfer = AbortSignal.any([signal, timeout.signal]);
     try {
-      const response = await request(new URL(artifact.url), offset, transfer, configuredOrigin);
+      const response = await request(new URL(artifact.url), offset, transfer, source);
       try {
         if (response.status === 200) offset = 0;
         else if (response.status !== 206 || !offset ||

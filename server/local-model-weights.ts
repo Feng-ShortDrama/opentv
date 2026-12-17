@@ -1,6 +1,7 @@
 import { lstat, mkdir, rm } from 'node:fs/promises';
 import lockfile from 'proper-lockfile';
 import path from 'node:path';
+import os from 'node:os';
 import { reserveH3 } from './storage-maintenance.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
@@ -20,7 +21,9 @@ export function expectedBytes(model: ModelLocation) {
 async function targetPath(model: ModelLocation, relative: string, create: boolean) {
   const home = resolveOpenSkydiveHome();
   const standard = model.localPath === path.join(home, pins[model.id].folder);
-  const anchor = standard ? home : path.dirname(model.localPath);
+  // Check both managed path components. Explicit custom roots can live on linked volumes.
+  const root = home === resolveOpenSkydiveHome({}) ? os.homedir() : home;
+  const anchor = standard ? root : path.dirname(model.localPath);
   const target = path.join(model.localPath, relative);
   if (create) await mkdir(anchor, { recursive: true });
   let dir = anchor;
@@ -119,7 +122,28 @@ export async function reserveModelUse() {
   if (resolveOpenSkydiveHome() === resolveOpenSkydiveHome({})) return reserveH3('use');
 }
 
-export async function downloadModel(model: ModelLocation, endpoint: string, signal: AbortSignal) {
+// The desktop sidecar already configures Node's proxy handling. Scope the
+// standalone fallback to model requests so MCP and loopback traffic stay unchanged.
+export async function modelTransport(env: NodeJS.ProcessEnv): Promise<{ fetch: typeof fetch; close?: () => Promise<void> }> {
+  if (env.NODE_USE_ENV_PROXY === '1' || !(env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY)) {
+    return { fetch };
+  }
+  const { EnvHttpProxyAgent, fetch: proxyRequest } = await import('undici');
+  const dispatcher = new EnvHttpProxyAgent({
+    httpsProxy: env.https_proxy || env.HTTPS_PROXY,
+    httpProxy: env.http_proxy || env.HTTP_PROXY,
+    noProxy: env.no_proxy ?? env.NO_PROXY,
+  });
+  return {
+    // Node's bundled fetch may use an older dispatcher API. Use the matching
+    // implementation for these URL-only requests with plain headers.
+    fetch: ((input: string | URL, init: import('undici').RequestInit) =>
+      proxyRequest(input, { ...init, dispatcher })) as typeof fetch,
+    close: () => dispatcher.destroy(),
+  };
+}
+
+export async function downloadModel(model: ModelLocation, endpoint: string, signal: AbortSignal, request = fetch) {
   signal.throwIfAborted();
   await targetPath(model, '.opendive-manifest.json', true);
   const lost = new AbortController();
@@ -133,7 +157,7 @@ export async function downloadModel(model: ModelLocation, endpoint: string, sign
       transfer.throwIfAborted();
       const target = await targetPath(model, item.path, true);
       const url = `${endpoint}/${repo}/resolve/${revision}/${item.path}`;
-      await downloadH3Artifact(target, { ...item, url }, transfer, () => {}, undefined, new URL(endpoint).origin);
+      await downloadH3Artifact(target, { ...item, url }, transfer, () => {}, undefined, { origin: new URL(endpoint).origin, fetch: request });
       // A valid final file can coexist with an obsolete interrupted retry.
       if (await regularFile(target + '.part')) await rm(target + '.part');
     }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -15,7 +16,9 @@ const home = path.join(profile, '.opentv', 'openskydive');
 after(() => rm(profile, { recursive: true, force: true }));
 
 // Module constants are resolved on import, so isolate the data directory first.
-process.env.OPENTV_OPENSKYDIVE_HOME = home;
+const testEnv = process.env;
+testEnv.OPENTV_OPENSKYDIVE_HOME = home;
+for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'HF_ENDPOINT']) delete testEnv[key];
 delete process.env.OPENTV_VOICE_AMR_ENDPOINT;
 delete process.env.OPENDESIGN_AMR_API_KEY;
 
@@ -551,6 +554,8 @@ esac
   const calls = await readFile(log, 'utf8');
   assert.match(calls, /venv --python cpython->=3.11,<3.15-macos-aarch64-none /);
   assert.equal(calls.match(/^pip install .*--require-hashes/gm)?.length, 2);
+  await writeFile(path.join(venv, 'bin/python'), '#!/bin/sh\nexit 1\n');
+  assert.match((await startLocalVlmServer()).error!, /move .*mlx-vlm.*\.venv.*retry/i);
 });
 
 test('shutdown cancels a reserved VLM start before a process can launch', {
@@ -576,4 +581,47 @@ test('shutdown cancels a reserved VLM start before a process can launch', {
   await stopLocalModelProcesses();
   assert.equal((await pending).ok, false);
   await assert.rejects(readFile(launched), { code: 'ENOENT' });
+});
+
+test('the managed OpenSkydive root cannot redirect model deletion or downloads', async t => {
+  const { downloadModel, removeModelFiles } = await import('../server/local-model-weights.ts');
+  const user = path.join(profile, 'junction');
+  const managed = path.join(user, '.opentv/openskydive');
+  const external = path.join(profile, 'external');
+  t.mock.method(os, 'homedir', () => user);
+  t.mock.property(process, 'env', { ...testEnv, OPENTV_OPENSKYDIVE_HOME: '' });
+  const subdir = 'models/whisper-base-global';
+  await mkdir(path.dirname(managed), { recursive: true });
+  await mkdir(path.join(external, subdir), { recursive: true });
+  await symlink(external, managed, 'junction');
+  const file = path.join(external, subdir, 'ggml-base.bin');
+  await writeFile(file, 'keep');
+  const model = { id: 'whisper-base-global', localPath: path.join(managed, subdir) } as const;
+  await assert.rejects(removeModelFiles(model), /Unsafe/);
+  await assert.rejects(downloadModel(model, 'https://huggingface.co', new AbortController().signal), /Unsafe/);
+  assert.equal(await readFile(file, 'utf8'), 'keep');
+});
+
+test('standalone model transfers honor HTTPS_PROXY without changing other HTTP clients', async t => {
+  const proxy = createServer();
+  const tunnels: string[] = [];
+  proxy.on('connect', (req, socket) => {
+    tunnels.push(req.url!);
+    socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+  });
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const port = (proxy.address() as { port: number }).port;
+  const mirror = 'https://127.0.0.1:18437';
+  t.mock.property(process, 'env', { ...testEnv, HF_ENDPOINT: mirror, HTTPS_PROXY: 'http://127.0.0.1:' + port,
+    https_proxy: 'http://127.0.0.1:' + port, NO_PROXY: '', no_proxy: '', NODE_USE_ENV_PROXY: '' });
+  globalThis.fetch = (input, init) => String(input).startsWith(mirror + '/') ? realFetch(input, init) : mockFetch(input, init);
+  t.after(async () => {
+    await stopLocalModelProcesses();
+    globalThis.fetch = mockFetch;
+    proxy.close();
+  });
+  const id = 'whisper-base-global';
+  assert.equal((await startLocalModelDownload(id)).ok, true);
+  await waitFor(async () => (await listLocalModels()).models.find(m => m.id === id)?.downloadError, 'proxy rejection');
+  assert.deepEqual(tunnels, ['127.0.0.1:18437']);
 });
