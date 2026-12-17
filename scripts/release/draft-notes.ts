@@ -1,6 +1,6 @@
 // Draft release notes from the pull requests merged since the previous release.
 //
-//   node scripts/release/draft-notes.ts v0.1.4 [--to <ref>] [--from <tag>] [--repo owner/name] [--out file]
+//   node scripts/release/draft-notes.ts v0.1.4 [--prerelease] [--to <ref>] [--from <tag>] [--repo owner/name] [--out file]
 //
 // The draft lists raw pull request titles for a maintainer to rewrite. It
 // starts with a marker that blocks direct publication until someone edits it.
@@ -22,6 +22,12 @@ export type Api = (path: string, jq: string) => string;
 function clean(title: string) {
   // Titles end up inside Markdown and HTML comments. Drop anything that could close them.
   return title.replace(/<!--|-->/g, ' ').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// Escape inline Markdown so an unedited title can never form a bold lead that
+// the Feishu card would extract as a highlight.
+function literal(text: string) {
+  return text.replace(/[\\`*_[\]~]/g, '\\$&');
 }
 
 /** Pull requests in commit order, from squash subjects "Title (#12)" or "Merge pull request #12" commits. */
@@ -61,8 +67,8 @@ function headline(title: string) {
  * The newest earlier publication a user could be upgrading from. Stable notes
  * cover everything since the previous stable release, not since a test build.
  */
-export function previousTag(tag: string, releases: Published[]) {
-  const stable = channelOf({ tag_name: tag, prerelease: false }) === 'stable';
+export function previousTag(tag: string, releases: Published[], prerelease = false) {
+  const stable = channelOf({ tag_name: tag, prerelease }) === 'stable';
   return releases
     .filter(r => !r.draft && releaseTag.test(r.tag_name) && compareVersions(r.tag_name, tag) < 0 &&
       (!stable || channelOf(r) === 'stable'))
@@ -71,9 +77,9 @@ export function previousTag(tag: string, releases: Published[]) {
 
 const lines = (text: string) => text.split('\n').filter(Boolean).map(line => JSON.parse(line));
 
-export function collectChanges(tag: string, to: string, api: Api, from?: string) {
+export function collectChanges(tag: string, to: string, api: Api, from?: string, prerelease = false) {
   versionOf(tag);
-  const base = from ?? previousTag(tag, lines(api('releases?per_page=100', '.[] | {tag_name, prerelease, draft}')));
+  const base = from ?? previousTag(tag, lines(api('releases?per_page=100', '.[] | {tag_name, prerelease, draft}')), prerelease);
   if (!base) throw new Error(`No earlier release before ${tag}`);
   const messages: string[] = lines(api(`compare/${base}...${to}?per_page=100`, '.commits[].commit.message | tojson'));
   return { from: base, changes: mergedChanges(messages) };
@@ -81,7 +87,7 @@ export function collectChanges(tag: string, to: string, api: Api, from?: string)
 
 export function draftNotes(tag: string, changes: Change[], range: { from: string; to: string }) {
   const list = (kind: string, title = headline) => changes.filter(c => kindOf(c.title) === kind)
-    .map(c => `- ${title(c.title)} (#${c.number})`);
+    .map(c => `- ${literal(title(c.title))} (#${c.number})`);
   const section = (heading: string, items: string[]) => [heading, '', ...(items.length ? items : ['- '])];
   const internal = list('internal', title => title);
   return [
@@ -139,7 +145,7 @@ export function releaseNotes(
   checkNotes(notes, options);
   if (notes !== undefined || options.publish) return notes;
   try {
-    const { from, changes } = collectChanges(options.tag, options.sha, io.api);
+    const { from, changes } = collectChanges(options.tag, options.sha, io.api, undefined, options.prerelease);
     return draftNotes(options.tag, changes, { from, to: options.sha.slice(0, 12) });
   } catch (error) {
     // The draft stays reviewable without generated notes.
@@ -155,10 +161,10 @@ export function githubApi(repo: string): Api {
 if (import.meta.main) {
   const { positionals: [tag], values } = parseArgs({
     allowPositionals: true,
-    options: { from: { type: 'string' }, to: { type: 'string', default: 'main' }, repo: { type: 'string', default: 'nexu-io/opentv' }, out: { type: 'string' } },
+    options: { prerelease: { type: 'boolean', default: false }, from: { type: 'string' }, to: { type: 'string', default: 'main' }, repo: { type: 'string', default: 'nexu-io/opentv' }, out: { type: 'string' } },
   });
-  if (!tag) throw new Error('Usage: draft-notes.ts <tag> [--to ref] [--from tag] [--repo owner/name] [--out file]');
-  const { from, changes } = collectChanges(tag, values.to!, githubApi(values.repo!), values.from);
+  if (!tag) throw new Error('Usage: draft-notes.ts <tag> [--prerelease] [--to ref] [--from tag] [--repo owner/name] [--out file]');
+  const { from, changes } = collectChanges(tag, values.to!, githubApi(values.repo!), values.from, values.prerelease);
   const draft = draftNotes(tag, changes, { from, to: values.to! });
   if (values.out) writeFileSync(values.out, draft);
   else process.stdout.write(draft);

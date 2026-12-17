@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Rollout } from './channel.ts';
 import type { buildCard } from './feishu-release-card.ts';
 
@@ -13,7 +14,22 @@ export type ReleaseFacts = {
   /** ISO timestamp of the approval, e.g. GitHub's published_at. */
   at?: string;
   rollback?: boolean;
+  /** False when the run left the channel pointers unchanged, e.g. a historical backfill. */
+  pointersChanged?: boolean;
 };
+
+const pointerChange = 'pointers-changed-at';
+
+/** Record when the channel pointers changed so preview and delivery report the same time. */
+export function recordPointerChange(dir: string, now = new Date()) {
+  writeFileSync(join(dir, pointerChange), now.toISOString() + '\n');
+}
+
+export function pointerChangeTime(dir: string) {
+  const path = join(dir, pointerChange);
+  const at = existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
+  return Number.isFinite(Date.parse(at)) ? at : undefined;
+}
 
 function fill(template: string, values: Record<string, string | number>) {
   return template.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key]));
@@ -42,13 +58,13 @@ function scope(rollout?: Rollout) {
   return rollout === undefined || rollout === 100 ? copy.fullRollout : fill(copy.stagedRollout, { percent: rollout });
 }
 
-export function releaseFacts({ rollout, actor, at, rollback }: ReleaseFacts) {
+export function releaseFacts({ rollout, actor, at, rollback, pointersChanged = true }: ReleaseFacts) {
   const name = actor && login.test(actor) ? actor : undefined;
   const time = beijingTime(at);
   const approval = name
     ? [fill(copy.approver, { actor: name }), time].filter(Boolean).join(' · ')
     : time && fill(copy.approvalTime, { time });
-  return [rollback ? undefined : scope(rollout), approval].filter(Boolean).join('\n');
+  return [rollback || !pointersChanged ? undefined : scope(rollout), approval].filter(Boolean).join('\n');
 }
 
 type Card = ReturnType<typeof buildCard>;

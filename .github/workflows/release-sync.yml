@@ -172,6 +172,8 @@ jobs:
         env:
           SYNCED: ${{ steps.upload.outputs.synced }}
           RELEASE_ACTOR: ${{ github.triggering_actor }}
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
         run: node scripts/release/sync.ts card
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,6 +192,8 @@ jobs:
           SYNCED: ${{ steps.upload.outputs.synced }}
           POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
           RELEASE_ACTOR: ${{ github.triggering_actor }}
+          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
+          LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

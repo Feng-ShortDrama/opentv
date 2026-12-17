@@ -64,6 +64,9 @@ test('the previous tag is the newest earlier publication in the same or a more s
   assert.equal(previousTag('0.1.4-test.1', releases), 'v0.1.3-test.3');
   assert.equal(previousTag('v0.1.3-test.2', releases), 'v0.1.3-test.1');
   assert.equal(previousTag('v0.1.0', releases), undefined);
+  // A test-channel release without a version suffix still compares against the newest test build.
+  assert.equal(previousTag('v0.1.4', releases, true), 'v0.1.3-test.3');
+  assert.equal(previousTag('v0.1.4', releases, false), 'v0.1.2');
 });
 
 test('the generated draft is bilingual, keeps internal changes out of sight and never feeds the Feishu card', () => {
@@ -110,6 +113,19 @@ test('changes are collected from the compare API between the previous release an
   assert.throws(() => collectChanges('v0.1.0', 'main', () => ''), /No earlier release/);
 });
 
+test('generated titles cannot become Feishu highlights even when published unedited', () => {
+  const titles = [
+    'feat: **Preview** now works (#123)', 'fix: **Crash** on launch (#124)', '`code` lead and _emphasis_ (#125)',
+    '[Link](https://example.org) title (#126)',
+  ];
+  const draft = draftNotes('v0.1.4', mergedChanges(titles), { from: 'v0.1.2', to: 'abc' });
+  assert.match(draft, /^- \\\*\\\*Preview\\\*\\\* now works \(#123\)$/m);
+  const manifest = inspectRelease(JSON.parse(readFileSync(new URL('./fixtures/release-v0.1.1.json', import.meta.url), 'utf8')));
+  const [first] = buildCard(manifest, true, draft).card.body.elements;
+  assert.ok('content' in first);
+  assert.equal(first.content, '**本次更新**\n[查看完整说明](https://github.com/nexu-io/opentv/releases/tag/v0.1.1)');
+});
+
 test('stable publication requires edited release notes', () => {
   const notes = '## What\'s new\n\n- **Faster exports.**';
   assert.throws(() => checkNotes(undefined, { publish: true, prerelease: false }), /notes_path/);
@@ -138,6 +154,12 @@ test('draft releases fall back to generated notes and only attach a non-empty fi
     : messages.map(m => JSON.stringify(m)).join('\n');
   const options = { publish: false, prerelease: false, tag: 'v0.1.4', sha };
   const draft = releaseNotes(options, io(api));
+  // Test-channel drafts compare against the newest test build, even for unsuffixed versions.
+  const channelApi: Api = path => path.startsWith('releases')
+    ? [{ tag_name: 'v0.1.2', prerelease: false, draft: false }, { tag_name: 'v0.1.3-test.3', prerelease: true, draft: false }]
+      .map(r => JSON.stringify(r)).join('\n')
+    : (assert.match(path, /^compare\/v0\.1\.3-test\.3\.\.\./), '');
+  assert.match(releaseNotes({ ...options, prerelease: true }, io(channelApi)) ?? '', /between v0\.1\.3-test\.3 and/);
   assert.equal(draft, draftNotes('v0.1.4', mergedChanges(messages), { from: 'v0.1.2', to: sha.slice(0, 12) }));
   // A checked-in file always wins and is never replaced by a generated draft.
   assert.equal(releaseNotes({ ...options, notesPath: 'docs/release-notes/v0.1.4.md' }, io(api, '# Notes\n')), '# Notes\n');
