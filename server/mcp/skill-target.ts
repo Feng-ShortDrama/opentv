@@ -1,16 +1,18 @@
 import { realpathSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { z } from 'zod';
 import { decode, readBytes } from '../agent-models/engine/io.ts';
 
-export interface ManagedSkillMarker {
-  files?: Record<string, string>;
-  installHome?: string;
-  managedBy?: string;
-  origin?: string;
-  repoRoot?: string;
-  appVersion?: string;
-}
+const skillMarker = z.object({
+  files: z.record(z.string(), z.string()).optional(),
+  installHome: z.string().optional(),
+  managedBy: z.string().optional(),
+  origin: z.string().optional(),
+  repoRoot: z.string().optional(),
+  appVersion: z.string().optional(),
+});
+export type ManagedSkillMarker = z.infer<typeof skillMarker>;
 
 // Hosts may intentionally share their skills root through a symlink or junction.
 // Keep each configured path in state, resolving aliases only for comparison.
@@ -28,8 +30,7 @@ export function skillDirectoryKey(dir: string) {
 export async function readSkillMarker(dir: string): Promise<ManagedSkillMarker | null> {
   try {
     const bytes = await readBytes(path.join(dir, 'opentv-install.json'));
-    const marker = bytes && JSON.parse(decode(bytes));
-    return marker && typeof marker === 'object' && !Array.isArray(marker) ? marker : null;
+    return bytes && skillMarker.parse(JSON.parse(decode(bytes)));
   } catch {
     console.warn('[opentv-mcp] Invalid or unreadable skill installation marker, preserving its directory.');
     return null;

@@ -244,3 +244,21 @@ test('a later shared host restores missing skills without rewriting its healthy 
   assert.equal(await readFile(other, 'utf8'), 'bundled');
   assert.deepEqual(await readFile(marker), original);
 });
+
+test('a malformed marker field cannot abort setup or authorize overwriting an existing skill', async t => {
+  const { options, agents, other } = await fixture(t);
+  const dir = path.join(agents, 'opentv-director');
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'SKILL.md'), 'mine');
+  await writeFile(path.join(dir, 'opentv-install.json'), JSON.stringify({
+    managedBy: '@opentv/installer', installHome: options.home, repoRoot: { path: options.repoRoot },
+  }));
+  const result = await bootstrapDetectedMcpHosts(options);
+  assert.deepEqual(result.connectedHosts, ['codex']);
+  assert.deepEqual(result.skippedSkills, ['opentv-director']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+  assert.equal((await inspectMcpHostStatuses(options)).hosts.codex.status, 'connected');
+  await syncInstalledMcpHosts({ ...options, appVersion: '0.1.4' });
+  await uninstallMcpHost({ ...options, host: 'codex' });
+  assert.equal(await readFile(path.join(dir, 'SKILL.md'), 'utf8'), 'mine');
+});
