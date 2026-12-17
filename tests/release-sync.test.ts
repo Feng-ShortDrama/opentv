@@ -148,7 +148,7 @@ const snapshot = readFileSync(new URL('./fixtures/release-v0.1.1.json', import.m
 const published: Parameters<typeof inspectRelease>[0] & { body: string } = JSON.parse(snapshot);
 const releaseBody = published.body;
 const stableManifest = inspectRelease(published);
-const releaseUrl = 'https://github.com/nexu-io/opendesign-tv/releases/tag/v0.1.1';
+const releaseUrl = 'https://github.com/nexu-io/opentv/releases/tag/v0.1.1';
 
 function highlights(body: string | null) {
   const [first] = buildCard(stableManifest, true, body).card.body.elements;
@@ -342,13 +342,13 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(text.includes('仅接收测试渠道更新'), prerelease);
       assert.doesNotMatch(text, /UTC|curl|install\.sh|安装提示|xattr|chmod|历史版本/);
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-        : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
+        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
       assert.deepEqual(buttons.map(b => b.text.content), ['macOS Apple 芯片', 'macOS Intel', 'Windows 安装版', 'Linux AppImage']);
       const footer = card.body.elements.at(-1);
       assert.ok(footer && 'text_size' in footer && footer.text_size === 'notation');
       assert.doesNotMatch(footer.content, /<\/?font/);
       assert.match(footer.content, /^内网镜像下载 .* · \[GitHub 发布页\]/);
-      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opendesign-tv/releases/tag/${tag})`));
+      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opentv/releases/tag/${tag})`));
       buttons.forEach((button, i) => {
         assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
         assert.equal(button.type, i ? 'default' : 'primary_filled');

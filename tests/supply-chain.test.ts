@@ -119,6 +119,7 @@ test('only trusted release packaging has OIDC and attests the verified files bef
 test('release verification pins both the signing workflow and source ref for all three checks', () => {
   const guide = read('docs/releasing-desktop.md');
   assert.ok(!guide.includes('--deny-self-hosted-runners'));
+  assert.match(guide, /^repo=nexu-io\/opentv$/m);
   const commands = guide.split('\n').filter(line => line.startsWith('gh attestation verify '));
   assert.equal(commands.length, 3);
   for (const command of commands) {
