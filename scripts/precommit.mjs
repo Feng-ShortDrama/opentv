@@ -2,8 +2,8 @@
 // Fast local checks on the staged change. Opt in with `git config core.hooksPath .githooks`,
 // or run `node scripts/precommit.mjs` by hand. CI remains the source of truth.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const started = Date.now();
 const failures = [];
@@ -43,13 +43,16 @@ for (const file of staged.filter(name => name.endsWith('.json') && !/(^|\/)tscon
   }
 }
 
-const harness = join(root, 'node_modules/.bin', process.platform === 'win32' ? 'od-harness.cmd' : 'od-harness');
-if (existsSync(harness) && existsSync(join(root, '.harness/config.json'))) {
+const harnessPackage = join(root, 'node_modules/@opendesignai/harness/package.json');
+if (existsSync(harnessPackage) && existsSync(join(root, '.harness/config.json'))) {
+  const { bin } = JSON.parse(readFileSync(harnessPackage, 'utf8'));
+  const cli = join(dirname(harnessPackage), typeof bin === 'string' ? bin : bin['od-harness']);
+  const harness = (...args) => run(process.execPath, [cli, ...args]);
   // Lints changed JS/TS and applies the size and suppression ratchets against the merge base.
-  const verify = run(harness, ['verify', '--quick'], { shell: process.platform === 'win32' });
+  const verify = harness('verify', '--quick');
   if (verify.status !== 0) failures.push(`od-harness verify --quick failed:\n${verify.stdout}${verify.stderr}`.trim());
   if (staged.some(name => /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/.test(name))) {
-    const docs = run(harness, ['agents', 'docs'], { shell: process.platform === 'win32' });
+    const docs = harness('agents', 'docs');
     if (docs.status !== 0) failures.push(`od-harness agents docs failed:\n${docs.stdout}${docs.stderr}`.trim());
   }
 } else {

@@ -47,10 +47,12 @@ test('relative links in agent guidance and REVIEW.md resolve', () => {
 });
 
 test('agent instruction references resolve with the harness checker', () => {
-  const bin = join(root, 'node_modules/.bin/od-harness');
-  assert.ok(existsSync(bin), 'install dependencies before running this test');
+  const pkg = join(root, 'node_modules/@opendesignai/harness/package.json');
+  assert.ok(existsSync(pkg), 'install dependencies before running this test');
+  const { bin } = JSON.parse(readFileSync(pkg, 'utf8'));
+  const cli = join(pkg, '..', typeof bin === 'string' ? bin : bin['od-harness']);
   for (const command of ['docs', 'size']) {
-    const result = spawnSync(bin, ['agents', command], { cwd: root, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [cli, 'agents', command], { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, 0, `od-harness agents ${command}:\n${result.stdout}${result.stderr}`);
   }
 });
