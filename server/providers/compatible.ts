@@ -124,6 +124,10 @@ function readCatalog(opts: CatalogRequest): Promise<CatalogResponse> {
     pending.delete(key);
     if (success) failures.delete(key);
     else if (!flight.previewOnly) {
+      // A later successful probe clears backoff without supplying a cached list.
+      for (const cached of compatibleModelsCache.keys()) {
+        if (cached.startsWith(key + ':')) compatibleModelsCache.delete(cached);
+      }
       const count = flight.manual ? 1 : (failure?.count ?? 0) + 1;
       failures.set(key, { count, retryAt: Date.now() + (retryDelays[count - 1] ?? Infinity) });
     }

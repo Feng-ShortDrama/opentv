@@ -1503,7 +1503,7 @@ export class ProviderService {
       return result;
     })();
 
-    if (!opts.refresh) this.modelCatalogInFlight.set(flightKey, promise);
+    if (!opts.refresh && !opts.signal) this.modelCatalogInFlight.set(flightKey, promise);
     try {
       return await promise;
     } finally {
@@ -1597,7 +1597,7 @@ export class ProviderService {
             customModels: p.customModels,
             retry: opts.retry === 'manual' && opts.retryProvider && opts.retryProvider !== p.id ? 'automatic' : opts.retry,
             forceRefresh: opts.refresh,
-            signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
+            signal: opts.signal,
           });
           return annotateProviderModels(p, models);
         }

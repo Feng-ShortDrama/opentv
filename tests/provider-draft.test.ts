@@ -367,3 +367,22 @@ test('same-query catalog caching respects retry deadlines for network and HTTP f
   assert.equal((await lookup())[0]?.id, 'available');
   assert.equal(calls, 3);
 });
+
+test('a cancelled waiter cannot cache an empty catalog ahead of the shared fetch', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, 'fetch', async () => {
+    started.resolve();
+    return (await result.promise).clone();
+  });
+  const opts = { providerId: 'relay' };
+  const controller = new AbortController();
+  const request = api.providers.listModels({ ...opts, signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(request, { name: 'AbortError' });
+  result.resolve(Response.json({ data: [{ id: 'available' }] }));
+  assert.equal((await api.providers.listModels(opts))[0]?.id, 'available');
+});

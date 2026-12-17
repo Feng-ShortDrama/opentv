@@ -121,3 +121,16 @@ test('a save supersedes an initial in-flight lookup even if the endpoint is unch
   assert.equal((await second)[0]?.id, 'saved');
   assert.equal(calls, 2);
 });
+
+test('a successful probe cannot revive a catalog invalidated by a failed refresh', async t => {
+  const opts = { providerId: 'probe-recovery', baseUrl };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 2) throw Error('offline');
+    return Response.json({ data: [{ id: calls === 1 ? 'removed' : 'new' }] });
+  });
+  assert.equal((await listCompatibleModels(opts))[0].id, 'removed');
+  await listCompatibleModels({ ...opts, forceRefresh: true });
+  assert.equal((await testCompatibleConnection(opts)).ok, true);
+  assert.equal((await listCompatibleModels(opts))[0].id, 'new');
+});
