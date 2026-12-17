@@ -2670,7 +2670,7 @@ exec sleep 30`);
       await page.click('.otv-empty-card:nth-child(2)');
       await page.waitForSelector('[data-testid="dock-run-btn"]', { visible: true });
       // The dock validates empty prompts before calling the store's runNode.
-      await page.click('[data-testid="dock-run-btn"]');
+      await page.locator('[data-testid="dock-run-btn"]').click();
       await page.type('.otv-dock-prompt-input', 'private-gate-prompt');
       await page.click('[data-testid="dock-run-btn"]');
       await page.waitForSelector('[data-testid="provider-setup-modal"] [role="dialog"][aria-modal="true"]');
