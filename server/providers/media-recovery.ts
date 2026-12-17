@@ -1,3 +1,4 @@
+import { amrFetch } from './link.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { currentGeneration } from '../generation-tracking.ts';
 
@@ -59,7 +60,7 @@ export async function submitImageWithRecovery(
     signal?.throwIfAborted();
     await check();
     const deadline = AbortSignal.timeout(90_000);
-    const response = await fetch(url, {
+    const response = await amrFetch(url, {
       method: 'POST', headers, body,
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
@@ -89,7 +90,7 @@ export async function downloadVideoContent(
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let status: number | undefined;
     try {
-      const res = await fetch(url, { headers, signal: combined });
+      const res = await amrFetch(url, { headers, signal: combined });
       status = res.status;
       if (!res.ok) {
         if (onHttpError) await onHttpError(res);

@@ -14,6 +14,7 @@ export interface PersistedUiPreferences {
 
 export type UiPreferenceKey = keyof PersistedUiPreferences;
 export type UiPreferenceSource = 'explicit' | 'migrated';
+export type UiPreferenceWriteSource = UiPreferenceSource | 'initial-locale' | 'legacy-locale';
 export type UiPreferenceSources = Partial<Record<UiPreferenceKey, UiPreferenceSource>>;
 
 export interface BootstrappedUiPreferences {

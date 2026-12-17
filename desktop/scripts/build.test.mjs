@@ -1,3 +1,4 @@
+import { stageMacLocalizations } from './mac-localizations.mjs';
 import { BRAND, CURRENT_MAC_HELPER, LEGACY_MAC_HELPERS } from '../../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -173,6 +174,38 @@ test('desktop keeps the supported locales and excludes site metadata from the we
   assert.deepEqual(linux.electronLanguages, win.electronLanguages);
   const web = extraResources.find(entry => entry.to === 'app-server/web/dist');
   assert.ok(web.filter.includes('!og-image*.png'));
+});
+
+test('macOS ships both privacy descriptions in every declared localization', async t => {
+  await stageMacLocalizations();
+  const { copyFiles } = require('app-builder-lib/out/fileMatcher.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-localizations-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const builder = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await builder.validateConfig();
+  const mac = new MacPackager(builder);
+  const resources = mac.getResourcesDir(dir);
+  const options = mac.createGetFileMatchersOptions(dir, Arch.arm64, builder.config.mac);
+  const matchers = mac.getExtraFileMatchers(true, dir, options);
+  assert.ok(matchers.some(m => m.to === path.join(resources, 'app-server', 'web', 'dist')));
+  await copyFiles(matchers.filter(m => m.to === resources));
+  const { extendInfo } = builder.config.mac;
+  const keys = ['NSMicrophoneUsageDescription', 'NSScreenCaptureUsageDescription'];
+  const scripts = { en: /[a-z]/, zh_CN: /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u, ko: /\p{Script=Hangul}/u };
+  for (const locale of extendInfo.CFBundleLocalizations) {
+    const file = path.join(resources, locale + '.lproj', 'InfoPlist.strings');
+    const entries = (await readFile(file, 'utf8')).trim().split(/\r?\n/).map(line => {
+      const match = /^"(\w+)" = "([^"\\]+)";$/.exec(line);
+      assert.ok(match, file);
+      return match.slice(1);
+    });
+    assert.deepEqual(entries.map(([key]) => key).sort(), keys, file);
+    for (const [key, value] of entries) {
+      assert.match(value, scripts[locale], file);
+      assert.ok(value.startsWith(BRAND.displayName), file);
+      if (locale === 'en') assert.equal(value, extendInfo[key]);
+    }
+  }
 });
 
 test('Electron keeps en.lproj and drops en_GB.lproj from both macOS resource directories', async t => {
@@ -749,4 +782,26 @@ test('H3 packaging checks the native architecture and macOS 15 target on fresh b
   assert.ok(calls.includes('/usr/bin/make'));
   assert.ok(!calls.includes('/usr/bin/curl'));
   assert.ok(!calls.includes('./h3'));
+});
+
+test('packaged storage initializes the layout without loading the inventory scanner', async t => {
+  const { pathToFileURL } = await import('node:url');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv storage-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const outdir = path.join(home, 'dist');
+  await build({
+    entryPoints: ['storage.ts', 'storageLayout.ts'].map(file => path.resolve(import.meta.dirname, '../src', file)),
+    platform: 'node', format: 'esm', bundle: true, splitting: true, outdir, outExtension: { '.js': '.mjs' },
+  });
+  const scanner = (await readdir(outdir)).find(name => name.startsWith('storage-inspect-'));
+  assert.ok(scanner, 'storage inspection must be a separate chunk');
+  await rm(path.join(outdir, scanner));
+  const { createInventory } = await import(pathToFileURL(path.join(outdir, 'storage.mjs')).href);
+  const { initializeStorage } = await import(pathToFileURL(path.join(outdir, 'storageLayout.mjs')).href);
+  const inventory = createInventory(initializeStorage({ home, temp: home, profile: home, projects: home, logs: home, cache: home, runtime: home }));
+  assert.ok(existsSync(path.join(home, 'layout.json')));
+  assert.equal(await inventory.folder('projects'), home);
+  await assert.rejects(inventory.scan(), /Cannot load storage inspection/);
+  await assert.rejects(inventory.folder('models'), /Cannot load storage inspection/);
+  await assert.rejects(inventory.clean('models', () => assert.fail('must not confirm')), /Cannot load storage inspection/);
 });

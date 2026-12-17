@@ -426,3 +426,98 @@ test('H3 rotates only oversized logs', async t => {
   await assert.rejects(readFile(file), { code: 'ENOENT' });
   assert.equal((await lstat(file + '.1')).size, 8 * 1024 ** 2);
 });
+
+test('OpenSkydive storage counts and cleans only recognized idle model files', async t => {
+  const { paths, inventory } = await fixture(t);
+  const root = path.join(paths.home, '.opentv', 'openskydive');
+  const weights = [
+    'models/whisper-base-global/ggml-base.bin.part',
+    'turn-detector/onnx/model_q8.onnx',
+    'mlx-vlm/qwen2.5-vl-7b-4bit/model-00001-of-00002.safetensors',
+    'dexter/Dexter-1-0.8B/pretrained_model/model.safetensors',
+    'sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.int8.onnx',
+    'streaming-asr/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/encoder-epoch-99-avg-1.onnx',
+  ];
+  const preserved = ['mlx-vlm/.venv/bin/python', 'turn-detector/server.py', 'turn-detector/onnx/custom.onnx',
+    'custom space/model.safetensors', 'turn-detector/.opendive-manifest.json'];
+  for (const relative of [...weights, ...preserved]) {
+    const file = path.join(root, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'data');
+  }
+  const row = (await inventory.scan()).find(row => row.group === 'models');
+  assert.equal(row?.bytes, weights.length * 4);
+  assert.equal(row?.partial, false);
+  assert.equal(row?.reclaimable, weights.length * 4);
+  await inventory.clean('models', async () => false);
+  const release = await reserveH3('use', paths.home);
+  await assert.rejects(inventory.clean('models', approve), /busy/);
+  await release();
+  await inventory.clean('models', async bytes => {
+    assert.equal(bytes, weights.length * 4);
+    return true;
+  });
+  for (const relative of weights) await assert.rejects(readFile(path.join(root, relative)), { code: 'ENOENT' });
+  for (const relative of preserved) assert.equal(await readFile(path.join(root, relative), 'utf8'), 'data');
+});
+
+test('the inventory and native confirmation name both model families in every language', async () => {
+  const { storageText } = await import('../shared/storage.ts');
+  for (const language of Object.values(storageText)) {
+    assert.match(language.models, /MiniMax H3/);
+    assert.match(language.models, /OpenSkydive/);
+    assert.match(language.modelWarning, /OpenSkydive/);
+    assert.match(language.modelWarning, /H3/);
+  }
+});
+
+test('active OpenSkydive models block model cleanup but leave archived logs clearable', async t => {
+  const { reserveModelUse } = await import('../server/local-model-weights.ts');
+  const { paths, inventory } = await fixture(t);
+  const archive = path.join(paths.logs, 'sidecar.1.log');
+  await writeFile(archive, 'old log');
+  const model = path.join(paths.home, '.opentv/openskydive/models/whisper-base-global/ggml-base.bin');
+  await mkdir(path.dirname(model), { recursive: true });
+  await writeFile(model, 'weights');
+  t.mock.method(os, 'homedir', () => paths.home);
+  const release = await reserveModelUse();
+  assert.ok(release);
+  t.after(release);
+  await assert.rejects(inventory.clean('models', approve), /busy/);
+  await inventory.clean('logs', approve);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
+  assert.equal(await readFile(model, 'utf8'), 'weights');
+  await writeFile(archive, 'another log');
+  const h3 = await reserveH3('use', paths.home);
+  t.after(h3);
+  await assert.rejects(inventory.clean('logs', approve), /busy/);
+});
+
+test('OpenSkydive inventory reports an incomplete scan and keeps readable siblings after EACCES', async t => {
+  const { paths, inventory } = await fixture(t);
+  const dir = path.join(paths.home, '.opentv/openskydive/turn-detector');
+  await mkdir(dir, { recursive: true });
+  const denied = path.join(dir, 'added_tokens.json');
+  await writeFile(denied, 'private');
+  await writeFile(path.join(dir, 'tokenizer.json'), 'safe');
+  const stat = fs.promises.lstat;
+  const mock = t.mock.method(fs.promises, 'lstat', async (file: fs.PathLike, options?: fs.StatOptions) => {
+    if (file === denied) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return stat(file, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const row = (await inventory.scan()).find(row => row.group === 'models');
+  assert.equal(row?.partial, true);
+  assert.equal(row?.bytes, 4);
+  assert.equal(row?.reclaimable, 4);
+  await inventory.clean('models', approve);
+  assert.equal(await readFile(denied, 'utf8'), 'private');
+});
+
+test('storage labels distinguish unknown usage from an empty folder', async () => {
+  const { formatStorage } = await import('../shared/storage.ts');
+  assert.equal(formatStorage(0, 'en-US', true), '—');
+  assert.equal(formatStorage(1024, 'en-US', true), '≥ 1 KiB');
+  assert.equal(formatStorage(0, 'en-US'), '0 B');
+});

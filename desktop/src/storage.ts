@@ -3,7 +3,6 @@ import { lstatSync, unlinkSync } from 'node:fs';
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { directorySafe, managedNames, managedTemplateCache, reserveH3 } from '../../server/storage-maintenance.ts';
-import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { API_ENV } from '../../shared/api-environment.ts';
 import { storageGroups, type StorageCommand, type StorageGroup, type StorageRow } from '../../shared/storage-contract.ts';
 import { archivedLogFiles, sidecarRotations } from './logger.ts';
@@ -36,6 +35,9 @@ interface Entry {
 
 async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
   const roots = storageLayout(paths).roots[group];
+  const models = group === 'models' ? await import('./storage-inspect.ts').catch(cause => {
+    throw new Error('Cannot load storage inspection for models', { cause });
+  }) : undefined;
   // Match automatic retention. A custom cache may belong to other tools.
   if (group === 'templates' && paths.cache !== managedTemplateCache(paths.home, API_ENV)) writable = false;
   const row: StorageRow = { group, bytes: 0, reclaimable: 0, partial: false, available: false };
@@ -51,20 +53,36 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
         row.partial = true;
         continue;
       }
+      const sky = index === 1 ? models?.openSkydive : undefined;
       const before = row.bytes;
       const stack = [root];
       let marker: Entry | undefined;
       const candidates: Entry[] = [];
       while (stack.length) {
         const dir = stack.pop()!;
-        if (!(await lstat(dir)).isDirectory()) throw new Error('Storage changed');
-        const entries = await readdir(dir, { withFileTypes: true });
+        let entries;
+        try {
+          if (!(await lstat(dir)).isDirectory()) throw new Error('Storage changed');
+          entries = await readdir(dir, { withFileTypes: true });
+        } catch (error) {
+          if (!sky) throw error;
+          row.partial = true;
+          continue;
+        }
         if (group !== 'projects' && entries.some(entry => entry.name === 'project.json')) {
           row.partial = true;
           continue;
         }
         for (const entry of entries) {
           const file = path.join(dir, entry.name);
+          if (sky) {
+            const name = path.relative(root, file).split(path.sep).join('/');
+            if (!sky.files.has(name) && !sky.directories.has(name)) continue;
+            if (!(entry.isDirectory() ? sky.directories.has(name) : entry.isFile() && sky.files.has(name))) {
+              row.partial = true;
+              continue;
+            }
+          }
           if (entry.isDirectory()) {
             stack.push(file);
             continue;
@@ -73,26 +91,22 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
             if (entry.isSymbolicLink()) row.partial = true;
             continue;
           }
-          const stat = await lstat(file);
-          if (!stat.isFile()) continue;
+          const stat = await lstat(file).catch(error => {
+            if (!sky) throw error;
+            row.partial = true;
+          });
+          if (!stat?.isFile()) continue;
           row.bytes += stat.size;
           if (!writable || group === 'projects' || stat.nlink !== 1) continue;
           const relative = path.relative(root, file).split(path.sep).join('/');
           const { ino, dev, size, mtimeMs } = stat;
           const item = { file, ino, dev, size, mtimeMs };
-          if (group === 'models' && relative === '.fl2va-complete') marker = item;
-          else if (managed(group, relative, index)) candidates.push(item);
+          if (group === 'models' && !sky && relative === '.fl2va-complete') marker = item;
+          else if (sky || managed(group, relative, index)) candidates.push(item);
         }
       }
-      if (group === 'models' && candidates.length) {
-        const install = path.join(paths.home, '.opentv', 'local-h3');
-        const receipt = lstatSync(receiptPath(install), { throwIfNoEntry: false });
-        // New installs carry a fingerprint receipt. Never fall back to an old
-        // completion marker if that receipt is stale or points to another disk.
-        const complete = receipt
-          ? receipt.isFile() && receipt.nlink === 1 && !row.partial && verifiedWeights(install, root)
-          : Boolean(marker);
-        if (!complete) candidates.length = 0;
+      if (models && !sky && candidates.length && !models.completeH3(paths.home, root, row.partial, Boolean(marker))) {
+        candidates.length = 0;
       }
       if (candidates.length) {
         if (marker) candidates.push(marker); // Leave the marker for retries after partial failure.
@@ -101,7 +115,7 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
           row.reclaimable += entry.size;
         }
       }
-      if (!folder || before === 0) folder = root;
+      if ((!sky || row.bytes > before) && (!folder || before === 0)) folder = root;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') row.partial = true;
     }
@@ -131,7 +145,7 @@ export function createInventory({ paths, writable: isWritable }: Storage) {
       if (group === 'updates' && !paths.updates?.canClean()) throw new Error('Update busy');
       if (!row.reclaimable || !await confirm(row.reclaimable)) return;
       const release = group === 'updates' ? paths.updates?.reserve()
-        : group === 'logs' || group === 'models' ? await reserveH3('clean', paths.home) : undefined;
+        : group === 'logs' || group === 'models' ? await reserveH3(group === 'logs' ? 'logs' : 'clean', paths.home) : undefined;
       try {
         if (!isWritable()) throw new Error('Read-only storage');
         // Check the same files again after the native prompt. Never recursively

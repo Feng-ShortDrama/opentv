@@ -79,7 +79,7 @@ async function tail(file: string, limit: number) {
 const serverFiles = ['health', 'settings', 'providers-redacted', 'agents', 'account-redacted', 'jobs', 'recent-events', 'client'];
 
 export async function createDesktopArchive(options: {
-  logs: string; crashDumps: string; includeMemory: boolean; incidentId: string; channel: string;
+  shipIt?: string; logs: string; crashDumps: string; includeMemory: boolean; incidentId: string; channel: string;
   version: string; gpu?: ReturnType<typeof gpuSnapshot>; marker?: object; sidecar?: Buffer;
 }) {
   // ZIP support is only needed after the user chooses an export destination.
@@ -101,6 +101,16 @@ export async function createDesktopArchive(options: {
       zip.file('logs/' + name, redactDesktopText(data.toString('utf8')));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') errors.push(name + '_unreadable');
+    }
+  }
+  if (options.shipIt) {
+    try {
+      const data = await tail(options.shipIt, 64 * 1024);
+      const { shipItSignals } = await import('./macInstall.ts');
+      const signals = shipItSignals(data.toString('utf8'));
+      if (signals.length) zip.file('logs/ShipIt_stderr.log', signals.slice(-256).join('\n'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') errors.push('shipit_unreadable');
     }
   }
   const crashes = dumps(options.crashDumps, errors);

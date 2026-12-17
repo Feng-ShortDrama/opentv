@@ -396,15 +396,27 @@ for (const [button, caption] of [['Later', 'Later'], ['OK', '确定']]) {
     const fixture = fileURLToPath(new URL('./upgrade-dialog.test.ps1', import.meta.url));
     const message = 'OpenDesign TV dialog test';
     const child = spawn('pwsh', ['-NoProfile', '-STA', '-File', fixture, message, caption], {
-      timeout: 45_000, stdio: ['ignore', 'pipe', 'inherit'],
+      stdio: ['ignore', 'pipe', 'inherit'],
     });
     t.after(() => { if (child.exitCode === null) child.kill(); });
     const exit = once(child, 'exit');
-    const lines = createInterface({ input: child.stdout });
-    const { value: executable } = await lines[Symbol.asyncIterator]().next();
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    async function within(promise, ms) {
+      const timer = setTimeout(() => child.kill(), ms);
+      try {
+        return await promise;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    // Cold pwsh, WinForms and Add-Type compilation precede the native dialog.
+    // Give setup the same budget as the separate pwsh driver in chooseDialog.
+    const ready = await within(lines.next(), 180_000);
+    assert.equal(ready.value, 'fixture-ready', 'Windows dialog fixture failed to initialize');
+    const { value: executable } = await within(lines.next(), 45_000);
     assert.ok(executable, 'No owned dialog was displayed');
     await chooseDialog(child.pid, executable, message, button);
-    assert.deepEqual(await exit, [0, null]);
+    assert.deepEqual(await within(exit, 45_000), [0, null]);
   });
 }
 
@@ -500,4 +512,14 @@ test('shuffle is opt-in and never consumes the public smoke filter as a seed', a
   const filter = ['packaged.spec.mjs'];
   assert.equal(installedTests(filter, {}).includes('--shuffle'), false);
   assert.deepEqual(installedTests(filter, { OPENTV_E2E_SHUFFLE: 'true' }).slice(-2), [...filter, '--shuffle']);
+});
+
+test('Mac lifecycle installs use unique directories in the disposable user Applications folder', async t => {
+  const { installationDirectory } = await import('./lifecycle.mjs');
+  const home = await workspace(t);
+  const first = await installationDirectory('darwin', home);
+  const second = await installationDirectory('darwin', home);
+  assert.notEqual(first, second);
+  assert.ok(first.startsWith(join(home, 'Applications', 'otv-')));
+  assert.ok(second.startsWith(join(home, 'Applications', 'otv-')));
 });

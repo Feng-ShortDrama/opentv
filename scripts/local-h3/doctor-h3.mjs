@@ -14,6 +14,7 @@
  *   node scripts/local-h3/doctor-h3.mjs [--json] [--port 8188] [--install-dir ~/.opentv/local-h3]
  */
 
+import { describeDisplay } from './display.mjs';
 import { modelDirectory, verifiedWeights } from './weights.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
@@ -26,6 +27,7 @@ const displayName = process.env.OPENTV_DOCTOR_DISPLAY_NAME ||
 
 const DEFAULT_PORT = 8188;
 const PROBE_TIMEOUT_MS = 1500;
+const environment = process.env;
 
 function parseArgs(argv) {
   let json = false;
@@ -54,7 +56,12 @@ function round1(value) {
 
 function safeExec(cmd, args, timeoutMs = 2000) {
   try {
+    const env = { ...environment, LC_ALL: 'C' };
+    for (const key of Object.keys(env)) {
+      if (/^(ELECTRON_|OPENTV_)/i.test(key)) delete env[key];
+    }
     return execFileSync(cmd, args, {
+      env, windowsHide: true,
       encoding: 'utf8',
       timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -65,7 +72,7 @@ function safeExec(cmd, args, timeoutMs = 2000) {
 }
 
 function findBinaryOnPath(names) {
-  const pathEnv = process.env.PATH || '';
+  const pathEnv = environment.PATH || '';
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
   for (const name of names) {
     for (const dir of dirs) {
@@ -290,10 +297,9 @@ function detectFreeVideoInstallPath(installDir, platform) {
   if (platform === 'darwin') {
     candidates.push('/Applications/FreeVideo.app', path.join(os.homedir(), 'Applications', 'FreeVideo.app'));
   } else if (platform === 'win32') {
-    const appData = process.env.LOCALAPPDATA;
-    if (appData) {
-      candidates.push(path.join(appData, 'FreeVideo', 'FreeVideo.exe'));
-      candidates.push(path.join(appData, 'Programs', 'FreeVideo', 'FreeVideo.exe'));
+    if (environment.LOCALAPPDATA) {
+      candidates.push(path.join(environment.LOCALAPPDATA, 'FreeVideo', 'FreeVideo.exe'));
+      candidates.push(path.join(environment.LOCALAPPDATA, 'Programs', 'FreeVideo', 'FreeVideo.exe'));
     }
   }
   return candidates.find((p) => existsSync(p));
@@ -757,6 +763,7 @@ async function main() {
   const services = await probeServices(port, installDir, hardware);
   const evalResult = evaluateRecommendation(hardware, services);
   const commands = buildCommands();
+  describeDisplay(hardware, evalResult, safeExec);
 
   const report = {
     checkedAt: new Date().toISOString(),

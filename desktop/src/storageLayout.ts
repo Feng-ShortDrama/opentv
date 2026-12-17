@@ -34,7 +34,7 @@ export function storageLayout(paths: Paths) {
     roots: {
       updates: paths.updates ? [paths.updates.root] : [],
       projects: [paths.projects],
-      models: [path.join(data, 'local-h3', 'models', 'MiniMax-H3')],
+      models: [path.join(data, 'local-h3', 'models', 'MiniMax-H3'), path.join(data, 'openskydive')],
       templates: [path.join(paths.cache, 'template-bundles')],
       vision: [path.join(paths.temp, 'opentv-vision-face-cluster-v1')],
       logs: [paths.logs, path.join(data, 'logs')],

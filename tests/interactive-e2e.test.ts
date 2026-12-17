@@ -110,7 +110,14 @@ describe('Interactive Film-Game Full-Stack Browser E2E Acceptance', () => {
     assert.equal(new URL(page.url()).pathname, '/interactive');
 
     // 2. Create 12-node flagship sample from Hub and verify workspace URL preserves ?story=
-    await page.click('[data-testid="interactive-create-featured"]');
+    // Creation renders all 12 clips and posters before the Hub can navigate.
+    // Keep the UI deadline separate from the real FFmpeg request.
+    const [created] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'POST' &&
+        /^\/api\/projects\/[^/]+\/interactive$/.test(new URL(response.url()).pathname), { timeout: 60_000 }),
+      page.click('[data-testid="interactive-create-featured"]'),
+    ]);
+    assert.equal(created.status(), 201);
     await page.waitForSelector('[data-testid="interactive-studio"]');
     await page.waitForSelector('[data-testid="story-graph"]');
 

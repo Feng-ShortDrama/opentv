@@ -1,4 +1,5 @@
 import type { CursorOverlayPayload } from './cursorOverlay.ts';
+import type { UpdateStatus } from '../../shared/update-status.ts';
 import type { StorageAction } from '../../shared/storage.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 import type { UpdateBannerSource, UpdateReadyState } from './updateBanner.ts';
@@ -31,6 +32,8 @@ export interface OpenTVDesktopBridge {
   readonly platform: DesktopPlatform;
   readonly insetLeft: number;
   canvasDrafts: import('../../shared/canvas-drafts.ts').DesktopDrafts;
+  readonly startupLocale?: string;
+  readonly resumeLocale: boolean;
   storage: StorageAction;
   saveMedia: (source: string, title: string) => Promise<string | null | false>;
   selectFolder: () => Promise<string | null>;
@@ -39,6 +42,7 @@ export interface OpenTVDesktopBridge {
   exportDiagnostics: (client?: unknown) => Promise<void>;
   openLogsDir: () => Promise<void>;
   rendererError: (reason: unknown, fault: unknown) => Promise<void>;
+  subscribeUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void;
   subscribeUpdateChecking: (callback: (checking: boolean) => void) => () => void;
   subscribeUpdateReady: (callback: (state: UpdateReadyState | null) => void) => () => void;
   updateReadyAction: (action: 'shown' | 'later' | 'restart', version: string, source?: UpdateBannerSource) => Promise<void>;
@@ -83,6 +87,13 @@ ipcRenderer.on('opentv:service-recovered', () => {
 });
 
 // Replay the current state if Settings opens after a menu check has started.
+let status: UpdateStatus = null;
+const statusListeners = new Set<(value: UpdateStatus) => void>();
+ipcRenderer.on('opentv:update-status', (_event, value: UpdateStatus) => {
+  status = value;
+  for (const listener of statusListeners) listener(value);
+});
+
 let checking = false;
 const updateListeners = new Set<(checking: boolean) => void>();
 ipcRenderer.on('opentv:update-checking', (_event, value: boolean) => {
@@ -104,6 +115,8 @@ const bridge: OpenTVDesktopBridge = {
   platform,
   insetLeft: platform === 'darwin' ? 76 : 0,
   canvasDrafts: request => ipcRenderer.invoke('opentv:canvas-drafts', request),
+  resumeLocale: process.argv.includes('--opentv-resume-locale'),
+  startupLocale: process.argv.find(arg => arg.startsWith('--opentv-startup-locale='))?.split('=')[1],
   storage: (command, group) => ipcRenderer.invoke('opentv:storage', command, group),
   saveMedia: (source, title) => ipcRenderer.invoke('opentv:save-media', source, title),
   selectFolder: () => ipcRenderer.invoke('opentv:select-folder'),
@@ -112,6 +125,11 @@ const bridge: OpenTVDesktopBridge = {
   openLogsDir: () => ipcRenderer.invoke('opentv:open-logs-dir'),
   rendererError: (reason, fault) => ipcRenderer.invoke('opentv:renderer-error', reason, fault),
   checkForUpdates: () => ipcRenderer.invoke('opentv:check-for-updates'),
+  subscribeUpdateStatus(callback) {
+    statusListeners.add(callback);
+    callback(status);
+    return () => { statusListeners.delete(callback); };
+  },
   subscribeUpdateChecking(callback) {
     updateListeners.add(callback);
     callback(checking);

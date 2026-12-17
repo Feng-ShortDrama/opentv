@@ -57,7 +57,12 @@ export function stopChild(child: ChildProcess): Promise<void> {
   return stopped;
 }
 
+export function currentRegistrySignal() {
+  return owners.getStore()?.shutdown.signal;
+}
+
 export class ChildProcessRegistry {
+  readonly shutdown = new AbortController();
   private children = new Set<ChildProcess>();
   private closed = false;
 
@@ -73,6 +78,7 @@ export class ChildProcessRegistry {
 
   async close() {
     this.closed = true;
+    this.shutdown.abort();
     await Promise.all([...this.children].map(stopChild));
   }
 }

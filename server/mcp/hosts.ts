@@ -1,4 +1,5 @@
 import { BRAND, MAC_APP_NAME } from '../../shared/brand.ts';
+import { automaticSkillTarget, inspectSkillTarget, readSkillMarker, skillDirectoryKey, type ManagedSkillMarker } from './skill-target.ts';
 import { SwitchError } from '../agent-models/error.ts';
 import { isLegacyMacHelper, macHelperNames } from '../../shared/mac-helpers.ts';
 import { decode, hash, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
@@ -566,22 +567,24 @@ export async function listBundledSkills(repoRoot = OPENTV_REPO_ROOT): Promise<st
   return entries.filter((skillName) => existsSync(path.join(sourceSkillsRoot, skillName, 'SKILL.md')));
 }
 
-interface ManagedSkillMarker {
-  files?: Record<string, string>;
-  installHome?: string;
-  managedBy?: string;
-  origin?: string;
-  repoRoot?: string;
-  appVersion?: string;
-}
-
 interface PlannedSkillCopy {
   skillName: string;
   srcDir: string;
   targetDir: string;
 }
 
+async function needsAutomaticSkillCopy(
+  dir: string, options: { home: string; repoRoot: string; appVersion: string }, skipped: Set<string>,
+) {
+  const marker = await automaticSkillTarget(dir, OPENTV_INSTALLER_OWNER, options.home, skipped);
+  if (marker === 'skip') return false;
+  return marker === 'missing' || !existsSync(path.join(dir, 'SKILL.md')) ||
+    normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
+    marker.appVersion !== options.appVersion;
+}
+
 async function planManagedSkillCopies(options: {
+  appVersion: string;
   repoRoot: string;
   skillsDirectory: string;
   force: boolean;
@@ -603,7 +606,9 @@ async function planManagedSkillCopies(options: {
         400,
       );
     }
-    if (existsSync(targetDir)) {
+    if (options.skipped) {
+      if (!await needsAutomaticSkillCopy(targetDir, options, options.skipped)) continue;
+    } else if (existsSync(targetDir)) {
       const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
       if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.origin === 'hosted' && !options.force) continue;
       // A rolled-back first installation may leave empty directories.
@@ -612,10 +617,6 @@ async function planManagedSkillCopies(options: {
         continue;
       }
       if ((marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.installHome !== options.home) && !options.force) {
-        if (options.skipped) {
-          options.skipped.add(skillName);
-          continue;
-        }
         throw new McpSetupError(
           'MCP_OWNERSHIP_CONFLICT',
           `Existing skill "${skillName}" at ${targetDir} is not owned by ${BRAND.displayName} installer. Pass --force to overwrite.`,
@@ -685,6 +686,7 @@ export async function installBundledSkillsToDirectory(options: {
   const skillsDirectory = path.resolve(options.skillsDirectory ?? defaultHostSkillsDir(host, env));
   return queueSetup(() => withInstallLock({ home, env }, async () => {
     const plan = await planManagedSkillCopies({
+      appVersion: OPENTV_INSTALLER_APP_VERSION,
       repoRoot,
       skillsDirectory,
       home,
@@ -712,7 +714,7 @@ export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupM
 
 async function setupMcpHostUnlocked(
   options: SetupMcpHostOptions,
-  internalOpts: { auto?: boolean; repair?: boolean; skipConflicts?: Set<string> } = {},
+  internalOpts: { auto?: boolean; repair?: boolean; sharedSkills?: boolean; skipConflicts?: Set<string> } = {},
 ): Promise<SetupMcpHostResult> {
   const env = options.env ?? process.env;
   const host = normalizeMcpHost(options.host);
@@ -782,8 +784,8 @@ async function setupMcpHostUnlocked(
   const skillsDirectory = options.installSkills
     ? path.resolve(options.skillsDirectory ?? defaultHostSkillsDir(host, env))
     : saved?.skillsDirectory;
-  const plan = options.installSkills && skillsDirectory
-    ? await planManagedSkillCopies({ repoRoot, skillsDirectory, force, skipped: internalOpts.skipConflicts, home })
+  const plan = options.installSkills && skillsDirectory && !internalOpts.sharedSkills
+    ? await planManagedSkillCopies({ appVersion, repoRoot, skillsDirectory, force, skipped: internalOpts.skipConflicts, home })
     : [];
   const changes: Change[] = [];
   const now = new Date().toISOString();
@@ -962,11 +964,17 @@ async function inspectManagedSkillsInDir(options: {
   let upToDate = options.availableSkills.length > 0;
   for (const skillName of options.availableSkills) {
     const targetDir = path.join(options.skillsDirectory, skillName);
-    if (!existsSync(path.join(targetDir, 'SKILL.md'))) {
-      upToDate = false;
+    const marker = await inspectSkillTarget(targetDir);
+    if (marker === 'conflict') {
+      // Linked user skills are visible to the host, but never automatic write targets.
+      if (existsSync(path.join(targetDir, 'SKILL.md'))) installedSkills.push(skillName);
       continue;
     }
-    const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
+    if (marker === 'unavailable') { upToDate = false; continue; }
+    if (marker === 'missing' || !existsSync(path.join(targetDir, 'SKILL.md'))) {
+      if (marker === 'missing' || marker?.managedBy === OPENTV_INSTALLER_OWNER) upToDate = false;
+      continue;
+    }
     if (marker?.managedBy === OPENTV_INSTALLER_OWNER) {
       installedSkills.push(skillName);
       if (marker.origin === 'hosted') continue;
@@ -1287,7 +1295,7 @@ async function uninstallMcpHostUnlocked(
         const otherSkillsDir = path.resolve(
           otherSaved?.skillsDirectory ?? defaultHostSkillsDir(otherHost, env),
         );
-        if (normalizeForMatch(otherSkillsDir) === normalizeForMatch(targetSkillsDir)) {
+        if (skillDirectoryKey(otherSkillsDir) === skillDirectoryKey(targetSkillsDir)) {
           otherDiskHostUsesSameSkillsDir = true;
         }
       }
@@ -1300,7 +1308,7 @@ async function uninstallMcpHostUnlocked(
         remainingHosts.some(
           (rec) =>
             rec.skillsDirectory &&
-            normalizeForMatch(path.resolve(rec.skillsDirectory)) === normalizeForMatch(targetSkillsDir),
+            skillDirectoryKey(rec.skillsDirectory) === skillDirectoryKey(targetSkillsDir),
         )),
   );
 
@@ -1310,9 +1318,7 @@ async function uninstallMcpHostUnlocked(
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const skillDir = path.join(targetSkillsDir, entry.name);
-      const marker = await readJsonTolerant<ManagedSkillMarker>(
-        path.join(skillDir, 'opentv-install.json'),
-      );
+      const marker = await readSkillMarker(skillDir);
       if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.installHome === home) {
         for (const file of await skillFiles(skillDir)) {
           const relative = path.relative(skillDir, file);
@@ -1576,7 +1582,7 @@ async function syncInstalledMcpHostsUnlocked(options: {
   for (const [host, record] of hostEntries) {
     if (!record.skillsDirectory) continue;
     const resolvedDir = path.resolve(record.skillsDirectory);
-    const dirKey = normalizeForMatch(resolvedDir);
+    const dirKey = skillDirectoryKey(resolvedDir);
     if (syncedSkillDirs.has(dirKey)) continue;
     await syncSkillsNonDestructive({
       repoRoot,
@@ -1857,22 +1863,7 @@ async function syncSkillsNonDestructive(options: {
     const srcDir = path.resolve(options.repoRoot, 'skills', skillName);
     const targetDir = path.resolve(options.skillsDirectory, skillName);
     if (targetDir === srcDir) continue;
-    if (!existsSync(targetDir)) {
-      toCopy.push({ skillName, srcDir, targetDir });
-      continue;
-    }
-    const marker = await readJsonTolerant<ManagedSkillMarker>(path.join(targetDir, 'opentv-install.json'));
-    // Hosted installations follow marketplace revisions independently of app updates.
-    // Older marketplace markers already have origin, but lack repoRoot and appVersion.
-    if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.origin === 'hosted' || marker.installHome !== options.home) {
-      options.skippedSkills.add(skillName);
-      continue;
-    }
-    const needsRefresh =
-      !existsSync(path.join(targetDir, 'SKILL.md')) ||
-      normalizeForMatch(marker.repoRoot ?? '') !== normalizeForMatch(options.repoRoot) ||
-      marker.appVersion !== options.appVersion;
-    if (needsRefresh) {
+    if (await needsAutomaticSkillCopy(targetDir, options, options.skippedSkills)) {
       toCopy.push({ skillName, srcDir, targetDir });
     }
   }
@@ -2018,6 +2009,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
   const failedHosts: SupportedMcpHost[] = [];
   const updatedSkills = new Set<string>();
   const skippedSkills = new Set<string>();
+  const installedDirs = new Set<string>();
   for (const host of detectedHosts) {
     if (Object.hasOwn(hostsMap, host)) {
       alreadyConnectedHosts.push(host);
@@ -2050,10 +2042,12 @@ async function bootstrapDetectedMcpHostsUnlocked(
       : undefined;
 
     try {
+      const sharedSkills = Boolean(skillsDirectory && installedDirs.has(skillDirectoryKey(skillsDirectory)));
       const result = await setupMcpHostUnlocked({
         host, transport: hostTransport, endpoint: hostEndpoint, repoRoot, home, projectsDir, configFile,
         skillsDirectory, installSkills, dryRun, nodeBinary: options.nodeBinary, appVersion, platform, execPath, env,
-      }, { auto: !existing.present, skipConflicts: skippedSkills });
+      }, { auto: !existing.present, sharedSkills, skipConflicts: skippedSkills });
+      if (skillsDirectory) installedDirs.add(skillDirectoryKey(skillsDirectory));
       connectedHosts.push(host);
       if (!dryRun) for (const name of result.installedSkills) updatedSkills.add(name);
     } catch {

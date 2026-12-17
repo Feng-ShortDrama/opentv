@@ -1,5 +1,6 @@
 import { OPENTV_GITHUB_REPOSITORY } from '../../utils/githubRepository';
 import { BRAND } from '@shared/brand';
+import { UpdateStatusLine } from '../updates/UpdateStatusLine';
 import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
@@ -1615,13 +1616,12 @@ export function SettingsCenter() {
                   : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
               {version && <span className="otv-sc-pill">v{version}</span>}
+              {canCheckUpdates && <UpdateStatusLine />}
               {updateReady && (
                 <div className="otv-sc-row" data-testid="settings-update-ready" role="status">
                   <span className="otv-sc-row-label">{readyText.status(updateReady.version)}</span>
                   <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
+                    type="button" variant="primary" size="sm"
                     data-testid="settings-update-restart"
                     disabled={restartingUpdate}
                     aria-busy={restartingUpdate}
