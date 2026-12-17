@@ -46,11 +46,11 @@ test('a root and desktop npm bump propagates to all seven companion manifests wi
   assert.throws(() => versionEdits(dir), /package.json and its lockfile/);
 });
 
-test('both release guides document the Blacksmith default for manual candidates', () => {
+test('both release guides document the GitHub-hosted default for manual candidates', () => {
   const runner = parse(read('.github/workflows/desktop-candidate.yml')).on.workflow_dispatch.inputs.mac_arm64_runner;
-  assert.ok(read('desktop/README.md').includes("Apple silicon builds default to Blacksmith's `" + runner.default + "`"));
+  assert.ok(read('desktop/README.md').includes("Apple silicon builds default to GitHub-hosted `" + runner.default + "`"));
   assert.ok(read('docs/releasing-desktop.md').includes('`mac_arm64_runner` 默认使用 `' + runner.default + '`'));
-  assert.equal(runner.default, 'blacksmith-6vcpu-macos-15');
+  assert.equal(runner.default, 'macos-15');
   assert.ok(runner.options.includes(runner.default));
 });
 

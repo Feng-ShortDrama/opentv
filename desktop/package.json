@@ -39,5 +39,8 @@
     "playwright": "1.66.0",
     "resedit": "1.7.2"
   },
-  "homepage": "https://github.com/nexu-io/opentv"
+  "homepage": "https://github.com/nexu-io/opentv",
+  "overrides": {
+    "undici": "8.14.1"
+  }
 }

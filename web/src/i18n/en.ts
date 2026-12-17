@@ -4,6 +4,7 @@ import { enExportTask } from './export-task.ts';
 import { openskydiveEn } from './openskydive.ts';
 
 export const en = {
+  review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask,
   editorSave: enEditorSave,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },

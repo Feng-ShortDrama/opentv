@@ -18,6 +18,7 @@ import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LoginNotice } from '../components/chrome/LoginNotice';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { CanvasDraftRecovery } from '../components/chrome/CanvasDraftRecovery';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { useUpdateReady } from '../components/updates/updateReady';
 const LazyUpdateReadyNotice = lazy(() => import('../components/updates/UpdateReadyNotice'));
@@ -521,6 +522,7 @@ export function RootLayout() {
           onConfirm={() => confirmation.finish(true)} onCancel={() => confirmation.finish(false)}
         />
       )}
+      {!mountedBuild && !hosted && <CanvasDraftRecovery />}
       {!mountedBuild && !hosted && <LoginNotice />}
       {!hosted && updateReady && !updateReady.dismissed && (
         <Suspense fallback={null}>

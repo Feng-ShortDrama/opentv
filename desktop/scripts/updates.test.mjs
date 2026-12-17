@@ -20,7 +20,7 @@ import { transformSync } from 'esbuild';
 import { createClient } from 'electron-updater/out/providerFactory.js';
 import { parse } from 'yaml';
 import JSZip from 'jszip';
-import { guardCanvasLeave } from '../src/canvasLeave.ts';
+import './canvas-leave.test.mjs';
 import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, notificationErrorCategory } from '../src/updates.ts';
@@ -998,7 +998,10 @@ describe('desktop update entry points', () => {
       try {
         const module = {};
         runInNewContext(code, {
-          module, require: id => mocks[id] ?? require(id), process: runtime, URL, setTimeout,
+          module, require: id => {
+            startup.onImport?.(id);
+            return mocks[id] ?? require(id);
+          }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
           ...entry === 'permissionGuide' && { setInterval, clearInterval, clearTimeout },
         });
@@ -1740,17 +1743,56 @@ describe('desktop update entry points', () => {
     const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(handlers.has('opentv:open-path'), false);
     assert.equal(bridge.openPath, undefined);
-    for (const [channel, handler] of handlers) {
-      assert.equal(handler({ ...event, sender: {} }), undefined, channel);
-      assert.equal(handler({ ...event, senderFrame: { ...event.senderFrame } }), undefined, channel);
-      assert.equal(handler({ ...event, senderFrame: null }), undefined, channel);
+    async function assertDenied(caller) {
+      for (const [channel, handler] of handlers) {
+        // Draft clients require an explicit failure to retry local writes.
+        if (channel === 'opentv:canvas-drafts') await assert.rejects(handler(caller), /Untrusted canvas draft caller/);
+        else assert.equal(handler(caller), undefined, channel);
+      }
     }
+    await assertDenied({ ...event, sender: {} });
+    await assertDenied({ ...event, senderFrame: { ...event.senderFrame } });
+    await assertDenied({ ...event, senderFrame: null });
     const credentialed = new URL(event.senderFrame.url);
     credentialed.username = 'untrusted';
     for (const url of [credentialed.href, 'https://recovery.invalid/export', 'http://localhost:9999', 'https://other.example', 'about:blank', 'file:///etc/passwd', 'app://localhost']) {
       event.senderFrame.url = url;
-      for (const [channel, handler] of handlers) assert.equal(handler(event), undefined, channel);
+      await assertDenied(event);
     }
+  });
+
+  test('draft IPC loads on demand, reports import failure and never reloads during approved quit', async t => {
+    let imports = 0;
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, 'system', {
+      onImport(id) {
+        if (id === './canvasDraftIpc.ts' && ++imports === 1) throw new Error('draft chunk unavailable');
+      },
+    });
+    assert.equal(imports, 0);
+    f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
+    const list = () => f.bridge.canvasDrafts({ action: 'list', scope: 'local' });
+    await assert.rejects(list(), /draft chunk unavailable/);
+    assert.deepEqual((await list()).keys, []);
+    const beforeQuit = imports;
+    assert.ok(beforeQuit > 0);
+    f.app.quit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(imports, beforeQuit);
+    assert.ok(f.actions.includes('stop'));
+    // This fixture mocks quit. Deliver the final event before profile cleanup
+    // so Windows can unlink the real SQLite file.
+    f.app.emit('quit');
+    await assert.rejects(list(), { code: 'ERR_INVALID_STATE' });
+  });
+
+  test('a draft request cannot migrate to a new document while the handler loads', async t => {
+    const f = await desktopFixture(t, 'linux', false);
+    const navigate = () => f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
+    navigate();
+    const first = f.bridge.canvasDrafts({ action: 'list', scope: 'local' });
+    navigate();
+    await assert.rejects(first, /Canvas editor changed/);
+    assert.equal(existsSync(path.join(f.app.getPath('userData'), 'canvas-drafts-prod.sqlite')), false);
   });
 
   test('Settings shares localized checks with the Mac and Linux menus and is the sole Windows entry', async t => {
@@ -2409,83 +2451,6 @@ test('start reuses an already-running sidecar instead of spawning a duplicate', 
   assert.equal(manager.child, child);
   assert.deepEqual(await manager.ensureStarted(), expected);
   assert.equal(manager.child, child);
-});
-
-function leaveFixture(flush, confirmDiscard) {
-  const win = new EventEmitter();
-  const web = new EventEmitter();
-  let destroyed = false;
-  let closed = 0;
-  let shutdown = false;
-  const veto = () => {
-    let overridden = false;
-    web.emit('will-prevent-unload', { preventDefault() { overridden = true; } });
-    return overridden;
-  };
-  Object.assign(win, {
-    webContents: Object.assign(web, { executeJavaScript: flush }),
-    isDestroyed: () => destroyed,
-    destroy: () => { destroyed = true; },
-    close: () => {
-      let cancelled = false;
-      win.emit('close', { preventDefault() { cancelled = true; } });
-      if (!cancelled && veto()) closed++;
-    },
-  });
-  const leave = guardCanvasLeave(win, () => shutdown, confirmDiscard);
-  return { win, web, veto, leave, closed: () => closed, shutdown() { shutdown = true; } };
-}
-
-test('native close serializes checks, respects Stay, and overrides the renderer only after discard', async () => {
-  let prompts = 0;
-  const f = leaveFixture(async () => false, async () => ++prompts === 2);
-  f.win.close();
-  f.win.close();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(prompts, 1);
-  assert.equal(f.veto(), false);
-  assert.equal(f.closed(), 0);
-  f.win.close();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.closed(), 1);
-  assert.ok(f.veto(), 'approval persists through asynchronous close events');
-});
-
-test('renderer timeout releases the guard and a confirmed fallback can destroy a stuck window', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let prompts = 0;
-  const f = leaveFixture(() => new Promise(() => {}), async () => ++prompts === 2);
-  for (let i = 1; i <= 2; i++) {
-    f.win.close();
-    t.mock.timers.tick(7500);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(prompts, i);
-    assert.equal(f.win.isDestroyed(), i === 2);
-  }
-});
-
-test('quit and update start shutdown only after approval, reload approval expires on load', async () => {
-  for (const install of [false, true]) {
-    const calls = [];
-    const shutdown = createShutdown(async () => { calls.push('stop'); }, () => calls.push('quit'), assert.fail);
-    let allow = false;
-    const f = leaveFixture(async () => { throw new Error('renderer unavailable'); }, async () => allow);
-    const proceed = () => install
-      ? shutdown.restartAndInstall({ on() {}, quitAndInstall() { calls.push('install'); } })
-      : shutdown.beforeQuit({ preventDefault() {} });
-    await f.leave('quit', proceed);
-    assert.deepEqual(calls, []);
-    allow = true;
-    await f.leave('quit', proceed);
-    assert.deepEqual(calls, ['stop', install ? 'install' : 'quit']);
-    assert.ok(f.veto());
-  }
-  const f = leaveFixture(async () => true, assert.fail);
-  await f.leave('reload', () => assert.ok(f.veto()));
-  f.web.emit('did-finish-load');
-  assert.equal(f.veto(), false);
-  f.shutdown();
-  assert.equal(f.veto(), true);
 });
 
 test('only development sidecars mirror stdout and stderr, and restarts retain the previous launch', async t => {
