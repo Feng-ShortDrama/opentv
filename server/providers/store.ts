@@ -978,7 +978,7 @@ export class ProviderService {
     return { values, sources };
   }
 
-  private async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
+  async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
     const cfg = await this.readConfigFile();
     const legacyRaw =
       cfg.settings && typeof cfg.settings === 'object' && !Array.isArray(cfg.settings)

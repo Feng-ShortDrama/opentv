@@ -797,7 +797,7 @@ function resolveHomeDir(): string {
   return envHome?.trim() || os.homedir();
 }
 
-function sharedOpenDesignCredentialsDir(): string {
+export function sharedOpenDesignCredentialsDir(): string {
   const home = resolveHomeDir();
   if (process.platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'OpenDesign', 'account', 'credentials');
@@ -833,7 +833,7 @@ function isolatedVelaHome() {
   if (!desktopEnvironment && process.env.OPENTV_DESKTOP_APP === '1') return process.env.AMR_HOME;
 }
 
-function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
+export function buildVelaEnv(amrHome = isolatedVelaHome()): NodeJS.ProcessEnv {
   // Keep loopback fixtures on the same upstream as the source provider.
   const { profileName, apiUrl, linkUrl } = resolveAmrProfile();
   const pin = desktopEnvironment || profileName !== 'prod';
@@ -880,7 +880,7 @@ async function readVelaConfigAt(dir: string): Promise<VelaProfile | null> {
   }
 }
 
-const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
+export const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
   desktopAccountDir(),
   desktopSecrets,
 ) : undefined;
