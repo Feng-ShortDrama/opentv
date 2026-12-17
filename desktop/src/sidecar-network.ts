@@ -126,12 +126,15 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
   const read = fixed ? () => fixed : resolveSystemProxyEnv;
   let latest: NodeJS.ProcessEnv | undefined;
   let generation = 0;
+  let applied = 0;
   let publish: ((value: NodeJS.ProcessEnv) => void) | undefined;
   async function probe(initial: boolean) {
     if (!enabled) return;
     const current = ++generation;
     const result = await proxyEnvironment(env, enabled, initial ? read : resolveSystemProxyEnv, 2000, !initial);
-    if (result && current === generation) {
+    // A newer failed probe must not invalidate an earlier working answer.
+    if (result && current > applied) {
+      applied = current;
       latest = result;
       publish?.(result);
     }

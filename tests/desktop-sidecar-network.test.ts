@@ -572,3 +572,30 @@ test('a failed split PAC comparison retains the last working provider route', {
   await network.refresh();
   assert.deepEqual(received, ['http://provider.invalid:8080']);
 });
+
+test('overlapping PAC lookups keep the newest successful result', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let route = async () => 'PROXY first.invalid:8080';
+  const network = prepareNetwork({}, () => route());
+  const first = Promise.withResolvers<void>();
+  const received: Array<string | undefined> = [];
+  network.connect(value => {
+    received.push(value.HTTPS_PROXY);
+    first.resolve();
+  });
+  await first.promise;
+  for (const newerSucceeds of [false, true]) {
+    const pending = Promise.withResolvers<string>();
+    route = () => pending.promise;
+    const earlier = network.refresh();
+    route = async () => {
+      if (!newerSucceeds) throw new Error('temporary failure');
+      return 'PROXY newest.invalid:8080';
+    };
+    await network.refresh();
+    pending.resolve('PROXY earlier.invalid:8080');
+    await earlier;
+  }
+  assert.deepEqual(received, ['http://first.invalid:8080', 'http://earlier.invalid:8080', 'http://newest.invalid:8080']);
+});
