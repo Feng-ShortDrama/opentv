@@ -888,7 +888,7 @@ const desktopAccount = desktopSecrets ? new DesktopAccount<VelaProfile>(
 async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
   if (!desktopAccount) return resolveLegacyCredentials();
   const profile = await desktopAccount.read(async privateFile => {
-    if (privateFile) {
+    if (privateFile || desktopEnvironment?.testChannel) {
       const dir = desktopEnvironment?.candidate?.velaHome;
       return dir ? readVelaConfigAt(dir) : null;
     }
@@ -898,9 +898,10 @@ async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: 
   return { profile };
 }
 
-async function resolveLegacyCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
-  // A production API build on the test feed has no private legacy Vela session.
-  if (desktopEnvironment?.testChannel) return { profile: null };
+async function resolveLegacyCredentials(): Promise<{
+  amrHome?: string;
+  profile: VelaProfile | null;
+}> {
   const isolated = isolatedVelaHome();
   if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated) };
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');

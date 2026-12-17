@@ -430,12 +430,12 @@ test('testChannel prod builds isolate config and desktop-account home away from 
   );
 });
 
-for (const scenario of ['AMR_HOME', 'default CLI', 'shared Open Design', 'stable import', 'private account']) {
+for (const scenario of ['AMR_HOME', 'default CLI', 'shared Open Design', 'stable import', 'stable Open Design', 'private account']) {
   test('desktop first launch account selection: ' + scenario, { timeout: 30000 }, async t => {
     const { attachSecretBridge } = await import('../desktop/src/secret-bridge.ts');
     const { dir } = await fixture(t);
-    const testChannel = scenario !== 'stable import';
-    const shared = scenario === 'shared Open Design'
+    const testChannel = !scenario.startsWith('stable ');
+    const shared = scenario.endsWith('Open Design')
       ? path.join(dir, ...(process.platform === 'darwin' ? ['Library', 'Application Support'] : []), 'OpenDesign', 'account', 'credentials')
       : path.join(dir, scenario === 'AMR_HOME' ? 'custom' : '.amr');
     await preparePrivateDirectory(shared);
