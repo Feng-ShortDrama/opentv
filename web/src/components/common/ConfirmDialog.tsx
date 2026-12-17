@@ -11,6 +11,7 @@ import './confirm-dialog.css';
 export interface ConfirmDialogProps {
   open: boolean;
   title: string;
+  titleIcon?: ReactNode;
   description: ReactNode;
   details?: ReactNode;
   error?: string | null;
@@ -30,6 +31,7 @@ export interface ConfirmDialogProps {
 export function ConfirmDialog({
   open,
   title,
+  titleIcon,
   description,
   details,
   error,
@@ -137,11 +139,7 @@ export function ConfirmDialog({
           >
             <div className="otv-modal-header">
               <div className="otv-confirm-header-title">
-                <RiAlertLine
-                  size={16}
-                  className="otv-confirm-icon-danger"
-                  aria-hidden="true"
-                />
+                {titleIcon ?? <RiAlertLine size={16} className="otv-confirm-icon-danger" aria-hidden="true" />}
                 <Dialog.Title className="otv-modal-title">{title}</Dialog.Title>
               </div>
               <IconButton
