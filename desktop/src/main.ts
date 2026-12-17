@@ -6,7 +6,7 @@ import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { isUiUrl, secureWindow } from './window-security.ts';
-import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, desktopCapturer, Notification, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, shell, systemPreferences, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
@@ -29,6 +29,14 @@ import { startDiagnostics } from './observability.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
+import {
+  closePermissionGuideWindow,
+  isPermissionGuideSender,
+  openPermissionGuideWindow,
+  readNativeMacPermissions,
+  startAppBundleDrag,
+  type PermissionPane,
+} from './permissionGuide.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const srcDir = path.dirname(__filename);
@@ -540,6 +548,55 @@ function registerIpc(): void {
     nativeLocale = next;
     // Electron's system locale may already have changed since the last menu was built.
     if (strings() !== menuStrings) installMenu();
+  });
+
+  // Native macOS permission status, real .app icon drag-and-drop, and floating System Settings drag guide.
+  // Allow either the verified app main frame or our own native floating permission guide window.
+  function handleOrGuide<Args extends unknown[]>(channel: string, run: (...args: Args) => unknown) {
+    ipcMain.handle(channel, (event, ...args: Args) => {
+      if (isPermissionGuideSender(event.sender)) {
+        return run(...args);
+      }
+      const win = mainWindow;
+      const frame = event.senderFrame;
+      if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
+          !frame || frame !== win.webContents.mainFrame) return;
+      if (!isUiUrl(frame.url, sidecarAppUrl)) return;
+      return run(...args);
+    });
+  }
+
+  handle('opentv:get-native-permissions', () => readNativeMacPermissions(systemPreferences));
+  handleOrGuide('opentv:open-permission-guide', async (pane: PermissionPane = 'accessibility', locale?: string) => {
+    return openPermissionGuideWindow({
+      pane: pane === 'screen' ? 'screen' : 'accessibility',
+      locale,
+      preloadPath: path.join(srcDir, 'preload.cjs'),
+      electronApi: { BrowserWindow, nativeImage, screen, shell, systemPreferences },
+      iconPath: resolveDesktopIconPath(),
+      onBothGranted: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          focusMainWindow(mainWindow);
+        }
+      },
+    });
+  });
+  handleOrGuide('opentv:close-permission-guide', () => {
+    closePermissionGuideWindow();
+  });
+  ipcMain.on?.('opentv:start-app-drag', (event) => {
+    const win = mainWindow;
+    const isMain = Boolean(
+      win && !win.isDestroyed() && sidecarAppUrl && event.sender === win.webContents &&
+      event.senderFrame && event.senderFrame === win.webContents.mainFrame && isUiUrl(event.senderFrame.url, sidecarAppUrl),
+    );
+    if (!isMain && !isPermissionGuideSender(event.sender)) return;
+    startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
+  });
+  handleOrGuide('opentv:relaunch-app', () => {
+    closePermissionGuideWindow();
+    app.relaunch();
+    app.exit(0);
   });
 
   handle(
@@ -1071,6 +1128,38 @@ void app.whenReady().then(async () => {
   health?.electronReady();
   if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
+
+  // Wire native macOS/Electron permission handlers for OpenSkydive voice & screen capture.
+  session?.defaultSession?.setPermissionRequestHandler?.((_wc, permission, callback) => {
+    if (permission === 'media' || permission === 'display-capture') {
+      if (platform === 'darwin' && permission === 'media') {
+        void systemPreferences
+          .askForMediaAccess('microphone')
+          .then((granted) => callback(granted))
+          .catch(() => callback(false));
+        return;
+      }
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+
+  session?.defaultSession?.setDisplayMediaRequestHandler?.(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
+      const selfWin = sources.find((s) => /OpenDesign TV|OpenTV/i.test(s.name));
+      const chosen = selfWin || sources[0];
+      if (chosen) {
+        callback({ video: chosen });
+        return;
+      }
+    } catch {
+      // Fall through to empty denial if screen recording permission was declined.
+    }
+    callback({});
+  });
+
   updates = createUpdates();
   diagnostics.ready();
   registerIpc();

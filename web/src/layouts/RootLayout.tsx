@@ -17,6 +17,7 @@ import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
+import { VoiceCompanion } from '../components/voice/VoiceCompanion';
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
@@ -496,6 +497,7 @@ export function RootLayout() {
       </ProjectActionsProvider>
 
       <LazyModalHost />
+      {!hosted && <VoiceCompanion />}
 
       {toasts.length > 0 && (
         <div

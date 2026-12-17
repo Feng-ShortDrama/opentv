@@ -1630,6 +1630,18 @@ const CanvasInner: React.FC = () => {
     spawnDroppedFiles,
   ]);
 
+  // Listen for Voice Companion viewport controls (zoom / fitView).
+  useEffect(() => {
+    const onVoiceCanvas = (ev: Event) => {
+      const op = (ev as CustomEvent<{ op?: string }>).detail?.op;
+      if (op === 'zoomIn') void reactFlow.zoomIn({ duration: 220 });
+      else if (op === 'zoomOut') void reactFlow.zoomOut({ duration: 220 });
+      else if (op === 'fitView') void reactFlow.fitView({ padding: 0.18, duration: 260 });
+    };
+    window.addEventListener('opentv:voice-canvas', onVoiceCanvas);
+    return () => window.removeEventListener('opentv:voice-canvas', onVoiceCanvas);
+  }, [reactFlow]);
+
   // Unified non-passive Mac/Windows wheel, trackpad two-finger pan & pinch zoom engine
   useEffect(() => {
     const el = stageRef.current;

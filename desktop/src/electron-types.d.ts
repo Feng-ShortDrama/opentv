@@ -189,4 +189,24 @@ declare module 'electron' {
     buildFromTemplate(template: Array<Record<string, unknown>>): unknown;
     setApplicationMenu(menu: unknown): void;
   };
+
+  export const session: {
+    defaultSession: {
+      setPermissionRequestHandler(
+        handler: (webContents: unknown, permission: string, callback: (granted: boolean) => void) => void,
+      ): void;
+      setDisplayMediaRequestHandler(
+        handler: (request: unknown, callback: (streams: { video?: unknown; audio?: unknown }) => void) => void,
+      ): void;
+    };
+  };
+
+  export const desktopCapturer: {
+    getSources(options: { types: Array<'window' | 'screen'> }): Promise<Array<{ id: string; name: string }>>;
+  };
+
+  export const systemPreferences: {
+    askForMediaAccess(mediaType: 'microphone' | 'camera'): Promise<boolean>;
+    getMediaAccessStatus(mediaType: 'microphone' | 'camera' | 'screen'): string;
+  };
 }
