@@ -181,10 +181,8 @@ export function OpenSkydiveSettingsSection() {
     [providers],
   );
 
-  const localVlmEntry = useMemo(
-    () => localModels.find((m) => m.id === 'qwen2.5-vl-7b'),
-    [localModels],
-  );
+  const localVlmEntry = localModels.find((m) => m.id === 'qwen2.5-vl-7b');
+  const mlxHardware = <span className="otv-sc-pill">Apple Silicon · ≥ 16 GiB</span>;
 
   const handleSelectVisionModel = (spec: string) => {
     writeOpenSkydivePrefs({ visionModelSpec: spec });
@@ -525,6 +523,7 @@ export function OpenSkydiveSettingsSection() {
             <div className="otv-sc-row-info">
               <div className="otv-sk-set-inline">
                 <span className="otv-sc-row-label">{isZh ? '内置纯离线本地视觉（免 Ollama）' : 'Built-in Offline Local Vision'}</span>
+                {localVlmEntry?.canDownload === false && mlxHardware}
                 {localVlmEntry?.running ? (
                   <span className="otv-sc-pill otv-sc-pill--success">{isZh ? '本机运行中 · 免费' : 'Running locally'}</span>
                 ) : localVlmEntry?.starting || vlmStarting ? (
@@ -581,7 +580,7 @@ export function OpenSkydiveSettingsSection() {
                       variant="primary"
                       size="sm"
                       icon={<RiPlayLine size={13} />}
-                      disabled={vlmStarting || Boolean(localVlmEntry.starting)}
+                      disabled={localVlmEntry.canStart === false || vlmStarting || Boolean(localVlmEntry.starting)}
                       onClick={() => void handleStartLocalVlm()}
                     >
                       {vlmStarting || localVlmEntry.starting ? (isZh ? '启动中...' : 'Starting...') : (isZh ? '启动本地视觉' : 'Start Local VLM')}
@@ -594,7 +593,7 @@ export function OpenSkydiveSettingsSection() {
                   variant="primary"
                   size="sm"
                   icon={<RiDownload2Line size={13} />}
-                  disabled={busyId === 'qwen2.5-vl-7b' || localVlmEntry?.downloadState === 'downloading'}
+                  disabled={!localVlmEntry?.canDownload || busyId === 'qwen2.5-vl-7b' || localVlmEntry.downloadState === 'downloading'}
                   onClick={() => void handleDownloadModel('qwen2.5-vl-7b')}
                 >
                   {localVlmEntry?.downloadState === 'downloading'

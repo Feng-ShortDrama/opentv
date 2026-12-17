@@ -50,9 +50,11 @@ async function openCompanion(t: TestContext) {
   return { page, errors };
 }
 
-test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', {
+const browserOptions = {
   skip: !process.env.CHROME_PATH, timeout: 60_000,
-}, async t => {
+};
+
+test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', browserOptions, async t => {
   const { page, errors } = await openCompanion(t);
   const doubleEscape = () => page.evaluate(() => {
     const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
@@ -109,9 +111,7 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   assert.deepEqual(errors, []);
 });
 
-test('double Escape still stops the Agent after the first press cancels a mic-off drive', {
-  skip: !process.env.CHROME_PATH, timeout: 60_000,
-}, async t => {
+test('double Escape still stops the Agent after the first press cancels a mic-off drive', browserOptions, async t => {
   const { page, errors } = await openCompanion(t);
   await page.evaluate(() => {
     navigator.mediaDevices.getDisplayMedia = async () => {
@@ -159,5 +159,28 @@ test('double Escape still stops the Agent after the first press cancels a mic-of
   assert.deepEqual(await escapeAt(2449), [['project', 'session']]);
   assert.deepEqual(await escapeAt(2500), [['project', 'session']]);
   assert.deepEqual(await escapeAt(2550), [['project', 'session']]);
+  assert.deepEqual(errors, []);
+});
+
+test('settings disable unsupported MLX actions and keep other downloads available', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
+      ? Promise.resolve(Response.json({ totalInstalledMb: 0, models: [
+          { id: 'qwen2.5-vl-7b', name: 'Qwen2.5-VL-7B-Instruct', format: 'MLX 4-bit', expectedMb: 5392, canDownload: false },
+          { id: 'dexter-0.8b', name: 'Dexter-1-0.8B', format: 'MLX fp16', expectedMb: 4250, canDownload: false },
+          { id: 'sensevoice', name: 'SenseVoiceSmall', format: 'ONNX int8', expectedMb: 230, canDownload: true },
+        ] }))
+      : fetch(input, init);
+    window.render(true);
+  });
+  await page.waitForSelector('.otv-sk-set-model-row');
+  const buttons = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.otv-sc-row')).filter(row =>
+      /Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall/.test(row.textContent ?? ''));
+    return rows.map(row => row.querySelector('button')?.disabled);
+  });
+  assert.deepEqual(buttons, [true, true, true, false]);
   assert.deepEqual(errors, []);
 });
