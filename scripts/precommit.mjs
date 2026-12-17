@@ -23,8 +23,12 @@ function gitOutput(...args) {
 
 const root = gitOutput('rev-parse', '--show-toplevel').trim();
 process.chdir(root);
-const staged = gitOutput('diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z').split('\0').filter(Boolean);
-if (!staged.length) {
+const list = (...args) => gitOutput('diff', '--cached', '--name-only', '--no-renames', '-z', ...args).split('\0').filter(Boolean);
+// Every touched path, including deletions and both sides of a rename, decides which checks run.
+const changed = list();
+// Only paths that still have a staged blob can be read.
+const staged = list('--diff-filter=ACMT');
+if (!changed.length) {
   console.log('Nothing staged. Pre-commit quick check skipped.');
   process.exit(0);
 }
@@ -51,7 +55,7 @@ if (existsSync(harnessPackage) && existsSync(join(root, '.harness/config.json'))
   // Lints changed JS/TS and applies the size and suppression ratchets against the merge base.
   const verify = harness('verify', '--quick');
   if (verify.status !== 0) failures.push(`od-harness verify --quick failed:\n${verify.stdout}${verify.stderr}`.trim());
-  if (staged.some(name => /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/.test(name))) {
+  if (changed.some(name => /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/.test(name))) {
     const docs = harness('agents', 'docs');
     if (docs.status !== 0) failures.push(`od-harness agents docs failed:\n${docs.stdout}${docs.stderr}`.trim());
   }
@@ -77,4 +81,4 @@ if (failures.length) {
   console.error(`Pre-commit quick check failed in ${seconds}s. Fix the findings, or bypass once with git commit --no-verify.`);
   process.exit(1);
 }
-console.log(`Pre-commit quick check passed in ${seconds}s (${staged.length} staged files).`);
+console.log(`Pre-commit quick check passed in ${seconds}s (${changed.length} staged paths).`);

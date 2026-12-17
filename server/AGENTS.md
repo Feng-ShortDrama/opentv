@@ -25,10 +25,15 @@ Root [AGENTS.md](../AGENTS.md) still applies.
 The server writes into directories other agents read. A test that uses the real
 home leaves data in the developer's own tools.
 
-- `SkillStore.getInstallTargets()` installs into `~/.agents/skills` and
-  `$CLAUDE_CONFIG_DIR/skills` (default `~/.claude/skills`). Tests must pass
-  `env` with a temporary `HOME` and `USERPROFILE`, or an explicit target
-  directory, as `tests/skill-marketplace.test.ts` does.
+- `SkillStore` writes in two places. Isolate both, as
+  `tests/skill-marketplace.test.ts` does:
+  - Install targets are `~/.agents/skills` and `$CLAUDE_CONFIG_DIR/skills`
+    (default `~/.claude/skills`). Pass `env` with a temporary `HOME` and
+    `USERPROFILE` and set `CLAUDE_CONFIG_DIR` inside it, because an inherited
+    `CLAUDE_CONFIG_DIR` wins over `HOME`. An explicit target directory also works.
+  - Its cache, custom skills and state live under `homeDir`. That defaults to
+    `OPENTV_HOME` or `os.homedir()/.opentv` and ignores the injected `HOME`, so
+    pass a temporary `homeDir` (or `OPENTV_HOME`).
 - `npm run setup` and [mcp/hosts.ts](mcp/hosts.ts) edit the configs of Codex,
   Claude Code, Claude Desktop, Cursor, OpenCode and other MCP hosts. Exercise
   them only against a temporary home.
