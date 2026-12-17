@@ -112,6 +112,22 @@
   IntOp ${size} ${size} >>> 10
 !macroend
 
+# Ask for READ_CONTROL only where the caller has less space than the
+# volume. Files owned by another administrator won't free that quota.
+!macro detectQuota root
+  StrCpy $R3 0
+  ${If} ${root} != ""
+    System::Call 'kernel32::GetDiskFreeSpaceExW(w "${root}", *l .r7, p 0, *l .r8) i.r9'
+    ${If} $9 != 0
+      System::Int64Op $7 < $8
+      Pop $9
+      ${If} $9 != 0
+        StrCpy $R3 0x20000
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 # Credit only allocated bytes in regular files, both in the old tree and cache.
 !macro allocatedFileKiB file size
   StrCpy ${size} 0
@@ -122,7 +138,7 @@
     # Query FILE_STANDARD_INFO with a metadata-only, shared handle.
     # NumberOfLinks follows two LARGE_INTEGER fields. Don't count files
     # whose other names could survive the upgrade, or ambiguous results.
-    System::Call 'kernel32::CreateFileW(w r9, i 0, i 7, p 0, i 3, i 0x00200000, p 0) p.r7'
+    System::Call 'kernel32::CreateFileW(w r9, i R3, i 7, p 0, i 3, i 0x00200000, p 0) p.r7'
     ${If} $7 != -1
       System::Alloc 24
       Pop $8
@@ -130,6 +146,10 @@
         System::Call 'kernel32::GetFileInformationByHandleEx(p r7, i 1, p r8, i 24) i.R8'
         ${If} $R8 != 0
           System::Call '*$8(l,l,i .R8)'
+          ${If} $R8 == 1
+          ${AndIf} $R3 != 0
+            Call checkQuotaOwner
+          ${EndIf}
           ${If} $R8 == 1
             System::Call 'kernel32::GetCompressedFileSizeW(w r9, p 0) i.R8'
             ${If} $R8 != -1
@@ -160,6 +180,39 @@
 
   Function diskFullExit
     SetErrorLevel 112
+  FunctionEnd
+
+  # $7 is the open file. Return 1 in $R8 only for a matching owner SID.
+  Function checkQuotaOwner
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    StrCpy $R8 0
+    # TOKEN_USER including SECURITY_MAX_SID_SIZE fits in 128 bytes.
+    # -4 is the Windows 10+ current-process token pseudo-handle.
+    System::Alloc 128
+    Pop $0
+    ${If} $0 != 0
+      System::Call 'advapi32::GetTokenInformation(p -4, i 1, p r0, i 128, *i .r4) i.r1'
+      ${If} $1 != 0
+        System::Call '*$0(p .r1)'
+        System::Call 'advapi32::GetSecurityInfo(p r7, i 1, i 1, *p .r2, p 0, p 0, p 0, *p .r3) i.r4'
+        ${If} $4 == 0
+          ${If} $2 != 0
+            System::Call 'advapi32::EqualSid(p r1, p r2) i.R8'
+          ${EndIf}
+          System::Call 'kernel32::LocalFree(p r3)'
+        ${EndIf}
+      ${EndIf}
+      System::Free $0
+    ${EndIf}
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
   FunctionEnd
 
   # A repair can retain its registry entry after losing most of the files.
@@ -209,6 +262,7 @@
     SetShellVarContext current
     # The updater's own directory may be an NTFS mount below LocalAppData.
     !insertmacro resolveVolume "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $2 $R2
+    !insertmacro detectQuota $2
     !insertmacro allocatedFileKiB "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $6
     ${If} $installMode == "all"
       SetShellVarContext all
@@ -239,6 +293,7 @@
           ${EndIf}
           StrCpy $R4 0
           StrCpy $R5 $INSTDIR
+          !insertmacro detectQuota $0
           Call measureInstalledFiles
           ${If} $R4 < $6
             StrCpy $6 $R4
