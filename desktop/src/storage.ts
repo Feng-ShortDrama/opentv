@@ -38,10 +38,15 @@ interface Entry {
 // installation belongs to the desktop. Never follow user-configured roots.
 async function openSkydiveFiles() {
   const { default: models } = await import('../../shared/local-models.json', { with: { type: 'json' } });
-  return new Set(Object.values(models).flatMap(model => model.files.flatMap(file => {
+  const files = new Set(Object.values(models).flatMap(model => model.files.flatMap(file => {
     const name = model.folder + '/' + file.path;
     return [name, name + '.part'];
   })));
+  const directories = new Set<string>();
+  for (const file of files) {
+    for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) directories.add(dir);
+  }
+  return { files, directories };
 }
 
 async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
@@ -76,6 +81,11 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
         }
         for (const entry of entries) {
           const file = path.join(dir, entry.name);
+          if (sky) {
+            const name = path.relative(root, file).split(path.sep).join('/');
+            if (entry.isSymbolicLink() && (sky.files.has(name) || sky.directories.has(name))) row.partial = true;
+            if (!(entry.isDirectory() ? sky.directories : sky.files).has(name)) continue;
+          }
           if (entry.isDirectory()) {
             stack.push(file);
             continue;
@@ -91,10 +101,8 @@ async function inspect(paths: Paths, group: StorageGroup, writable: boolean) {
           const relative = path.relative(root, file).split(path.sep).join('/');
           const { ino, dev, size, mtimeMs } = stat;
           const item = { file, ino, dev, size, mtimeMs };
-          if (sky) {
-            if (sky.has(relative)) candidates.push(item);
-          } else if (group === 'models' && relative === '.fl2va-complete') marker = item;
-          else if (managed(group, relative, index)) candidates.push(item);
+          if (group === 'models' && !sky && relative === '.fl2va-complete') marker = item;
+          else if (sky || managed(group, relative, index)) candidates.push(item);
         }
       }
       if (group === 'models' && !sky && candidates.length) {

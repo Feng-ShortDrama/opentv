@@ -427,7 +427,7 @@ test('H3 rotates only oversized logs', async t => {
   assert.equal((await lstat(file + '.1')).size, 8 * 1024 ** 2);
 });
 
-test('OpenSkydive storage counts the whole tree but cleans only recognized idle model files', async t => {
+test('OpenSkydive storage counts and cleans only recognized idle model files', async t => {
   const { paths, inventory } = await fixture(t);
   const root = path.join(paths.home, '.opentv', 'openskydive');
   const weights = [
@@ -446,7 +446,8 @@ test('OpenSkydive storage counts the whole tree but cleans only recognized idle 
     await writeFile(file, 'data');
   }
   const row = (await inventory.scan()).find(row => row.group === 'models');
-  assert.equal(row?.bytes, (weights.length + preserved.length) * 4);
+  assert.equal(row?.bytes, weights.length * 4);
+  assert.equal(row?.partial, false);
   assert.equal(row?.reclaimable, weights.length * 4);
   await inventory.clean('models', async () => false);
   const release = await reserveH3('use', paths.home);

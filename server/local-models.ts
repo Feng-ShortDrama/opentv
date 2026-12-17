@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.ts';
 import { buildExternalAgentEnv } from './agents/environment.ts';
-import { currentRegistrySignal, spawnManaged, stopChild } from './child-processes.ts';
+import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
 import { downloadModel, expectedBytes, modelProgress, removeModelFiles, reserveModelUse, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
@@ -638,12 +638,23 @@ export async function getLocalVlmStatus(): Promise<{
 
 type VlmStart = { ok: boolean; running?: boolean; starting?: boolean; error?: string };
 let pendingStart: Promise<VlmStart> | undefined;
+let startController: AbortController | undefined;
 
 export function startLocalVlmServer(): Promise<VlmStart> {
-  return pendingStart ??= startVlm().finally(() => { pendingStart = undefined; });
+  if (pendingStart) return pendingStart;
+  startController = new AbortController();
+  const { signal } = startController;
+  pendingStart = withJobSignal(signal, () => startVlm(signal)).catch(error => {
+    if (signal.aborted) return { ok: false, error: 'VLM startup cancelled' };
+    throw error;
+  }).finally(() => {
+    pendingStart = undefined;
+    startController = undefined;
+  });
+  return pendingStart;
 }
 
-async function startVlm(): Promise<VlmStart> {
+async function startVlm(signal: AbortSignal): Promise<VlmStart> {
   if (!supportsLocalVlm()) return { ok: false, error: vlmRequirement };
   if (deletingModels.has(BUILTIN_LOCAL_VLM_MODEL_ID)) return { ok: false, error: 'Model deletion in progress' };
   let release;
@@ -654,7 +665,8 @@ async function startVlm(): Promise<VlmStart> {
   }
   let launched = false;
   try {
-    return await launchVlm(proc => {
+    signal.throwIfAborted();
+    return await launchVlm(signal, proc => {
       launched = true;
       proc.once('close', () => { void release?.(); });
     });
@@ -663,8 +675,9 @@ async function startVlm(): Promise<VlmStart> {
   }
 }
 
-async function launchVlm(onLaunch: (proc: ChildProcess) => void): Promise<VlmStart> {
+async function launchVlm(signal: AbortSignal, onLaunch: (proc: ChildProcess) => void): Promise<VlmStart> {
   const st = await getLocalVlmStatus();
+  signal.throwIfAborted();
   if (st.running) {
     return { ok: true, running: true };
   }
@@ -685,6 +698,7 @@ async function launchVlm(onLaunch: (proc: ChildProcess) => void): Promise<VlmSta
     }
   }
 
+  signal.throwIfAborted();
   localVlmState.starting = true;
   localVlmState.lastError = undefined;
 
@@ -746,6 +760,7 @@ async function launchVlm(onLaunch: (proc: ChildProcess) => void): Promise<VlmSta
 }
 
 export function stopLocalVlmServer(): { ok: boolean } {
+  startController?.abort();
   if (localVlmState.proc) {
     void stopChild(localVlmState.proc);
     localVlmState.proc = null;
@@ -757,12 +772,13 @@ export function stopLocalVlmServer(): { ok: boolean } {
 // Server shutdown: stop the local VLM server and any downloader together with
 // their process groups, independent of which request started them.
 export async function stopLocalModelProcesses(): Promise<void> {
+  startController?.abort();
   const downloads = [...activeDownloads.values()];
   for (const download of downloads) download.controller.abort();
   const stopped = localVlmState.proc && stopChild(localVlmState.proc);
   localVlmState.proc = null;
   localVlmState.starting = false;
-  await Promise.all([stopped, ...downloads.map(download => download.done)]);
+  await Promise.all([pendingStart, stopped, ...downloads.map(download => download.done)]);
 }
 
 // Wait up to waitMs for the built-in local VLM to finish booting (auto-starts if weights are installed).

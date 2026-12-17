@@ -552,3 +552,28 @@ esac
   assert.match(calls, /venv --python cpython->=3.11,<3.15-macos-aarch64-none /);
   assert.equal(calls.match(/^pip install .*--require-hashes/gm)?.length, 2);
 });
+
+test('shutdown cancels a reserved VLM start before a process can launch', {
+  skip: process.platform === 'win32' && 'POSIX fake server',
+}, async t => {
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
+  t.mock.method(os, 'release', () => '24.0');
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { BUILTIN_LOCAL_VLM_DIR } = await import('../server/local-models.ts');
+  t.mock.property(pins['qwen2.5-vl-7b'], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
+  await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'good');
+  await rm(path.join(home, 'mlx-vlm/.install-pending'), { recursive: true, force: true });
+  const python = path.join(home, 'mlx-vlm/.venv/bin/python');
+  const launched = path.join(home, 'launched');
+  await mkdir(path.dirname(python), { recursive: true });
+  await writeFile(python, `#!/bin/sh\necho launched > '${launched}'\n`, { mode: 0o700 });
+  const pending = startLocalVlmServer();
+  await stopLocalModelProcesses();
+  assert.equal((await pending).ok, false);
+  await assert.rejects(readFile(launched), { code: 'ENOENT' });
+});
