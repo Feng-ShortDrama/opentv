@@ -366,3 +366,28 @@ test('every npm project applies the same release-age cooldown and audit threshol
     assert.equal(config['audit-level'], 'high', path);
   }
 });
+
+test('dependency review blocks high-severity additions and audits registry signatures for every npm project', () => {
+  const workflow = parse(read(workflows + 'dependency-review.yml'));
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  for (const path of ['**/package.json', '**/package-lock.json', '**/.npmrc', '.github/workflows/**']) {
+    assert.ok(workflow.on.pull_request.paths.includes(path), path);
+  }
+  assert.ok(workflow.on.schedule?.length);
+  const { review, audit } = workflow.jobs;
+  assert.equal(review.permissions, undefined);
+  const action = review.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/dependency-review-action@'));
+  assert.match(action.uses, /^actions\/dependency-review-action@[0-9a-f]{40}$/);
+  assert.equal(action.with['fail-on-severity'], 'high');
+  assert.equal(action.with['warn-only'], undefined);
+  assert.match(review.if, /pull_request/);
+
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const npm = updates.find((update: Record<string, string>) => update['package-ecosystem'] === 'npm');
+  assert.deepEqual(audit.strategy.matrix.project.map((dir: string) => '/' + dir.replace(/^\.$/, '')).sort(), npm.directories.sort());
+  const run = audit.steps.map((step: { run?: string }) => step.run ?? '').join('\n');
+  assert.match(run, /npm --prefix "\$PROJECT" ci --ignore-scripts/);
+  assert.match(run, /npm --prefix "\$PROJECT" audit signatures/);
+  const vulnerabilities = audit.steps.find((step: { run?: string }) => step.run?.includes('--audit-level=high'));
+  assert.match(vulnerabilities.if, /github.event_name != 'pull_request'/);
+});
