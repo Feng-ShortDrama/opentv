@@ -3,6 +3,7 @@ import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
 import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
+import { CommunityChat } from '../common/CommunityChat';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
@@ -1505,37 +1506,33 @@ export function SettingsCenter() {
             </div>
 
             <div className="otv-sc-card">
-              <a
-                href="https://github.com/nexu-io/opendesign-tv#readme"
-                target="_blank"
-                rel="noreferrer"
-                className="otv-sc-row"
-                style={{ textDecoration: 'none', color: 'inherit' }}
-              >
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? 'OpenDesign TV 使用指南与案例' : 'OpenDesign TV Guide & Examples'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.'}
+              {[
+                {
+                  href: 'https://github.com/nexu-io/opendesign-tv#readme',
+                  label: isZh ? 'OpenDesign TV 使用指南与案例' : 'OpenDesign TV Guide & Examples',
+                  description: isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.',
+                },
+                {
+                  href: 'https://github.com/nexu-io/opendesign-tv/issues',
+                  label: isZh ? '提交 Issue / 反馈建议' : 'Report an issue',
+                  description: isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.',
+                },
+              ].map(({ href, label, description }) => (
+                <a key={href} href={href} target="_blank" rel="noreferrer"
+                  className="otv-sc-row"
+                  style={{ textDecoration: 'none', color: 'inherit' }}
+                >
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{label}</div>
+                    <div className="otv-sc-row-desc">{description}</div>
                   </div>
-                </div>
-                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
-              </a>
-
-              <a
-                href="https://github.com/nexu-io/opendesign-tv/issues"
-                target="_blank"
-                rel="noreferrer"
-                className="otv-sc-row"
-                style={{ textDecoration: 'none', color: 'inherit' }}
-              >
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '提交 Issue / 反馈建议' : 'Report an issue'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.'}
-                  </div>
-                </div>
-                <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
-              </a>
+                  <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
+                </a>
+              ))}
+              <div className="otv-sc-row">
+                <span className="otv-sc-row-label">{t.app.community}</span>
+                <CommunityChat />
+              </div>
 
               {host.surface === 'desktop' && host.available(diagnostics) && (
                 <div className="otv-sc-row">
