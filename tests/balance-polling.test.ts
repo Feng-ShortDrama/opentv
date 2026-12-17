@@ -132,3 +132,67 @@ test('subsequent activation skips missed checks without restarting the checkout 
   await p.tick(300_000);
   assert.deepEqual(p.calls, [0, 0, 5_000, 25_000, 30_000, 60_000]);
 });
+
+test('direct checkout polling invokes onCheckoutTimeout once at 60s cap and stops early on clearCheckout', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let nextTimerId = 1;
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
+  const win = Object.assign(new EventTarget(), {
+    setTimeout: (fn: () => void, delay: number) => {
+      const id = nextTimerId++;
+      timers.set(id, setTimeout(() => { timers.delete(id); fn(); }, delay));
+      return id;
+    },
+    clearTimeout: (id?: number) => {
+      if (id === undefined) return;
+      const handle = timers.get(id);
+      if (handle !== undefined) {
+        clearTimeout(handle);
+        timers.delete(id);
+      }
+    },
+  });
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+  const calls: number[] = [];
+  let timeouts = 0;
+  let pendingOrder = true;
+  const polling = createBalancePolling({
+    window: win,
+    document: doc,
+    hasPendingOrder: () => pendingOrder,
+    onCheckoutTimeout: () => { timeouts += 1; },
+    async refresh() {
+      calls.push(Date.now());
+      // Even an unrelated balance bump must not end direct checkout polling while pendingOrder is true.
+      return calls.length * 100;
+    },
+  });
+  t.after(polling.dispose);
+  const tick = async (ms = 0) => {
+    await Promise.resolve();
+    t.mock.timers.tick(ms);
+    await Promise.resolve();
+  };
+
+  await tick();
+  polling.markCheckout();
+  win.dispatchEvent(new Event('focus'));
+  // Fixed offsets from return: 0, +5s, +15s, +30s, +60s (60s cap, not cumulative 110s).
+  for (const ms of [5_000, 10_000, 15_000, 30_000]) await tick(ms);
+  assert.deepEqual(calls, [0, 0, 5_000, 15_000, 30_000, 60_000]);
+  assert.equal(timeouts, 1);
+
+  // Subsequent 5m ordinary poll does not re-fire timeout.
+  await tick(300_000);
+  assert.equal(timeouts, 1);
+
+  // Clearing checkout early prevents timeout and stops the 5/15/30/60s cadence.
+  polling.markCheckout();
+  win.dispatchEvent(new Event('focus'));
+  await tick(5_000);
+  pendingOrder = false;
+  polling.clearCheckout();
+  await tick(60_000);
+  assert.equal(timeouts, 1);
+  assert.deepEqual(calls, [0, 0, 5_000, 15_000, 30_000, 60_000, 360_000, 360_000, 365_000]);
+});

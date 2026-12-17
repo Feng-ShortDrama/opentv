@@ -5,30 +5,45 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { buildFallbackPricingConfig } from '../shared/prism-pricing.ts';
+import { resetPricingCmsCache } from '../server/pricing-cms.ts';
 import { createServer } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
-// Verify the default Pricing build opens one AMR intent through the real sidecar.
-test('Pricing sends one AMR intent through the real sidecar and refreshes the wallet on return', async t => {
-  const executablePath = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+function resolveChrome() {
+  return [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(file => file && existsSync(file));
+}
+
+// Verify the default Pricing build opens direct Stripe Checkout through the real sidecar and refreshes on return.
+test('Pricing opens direct Stripe Checkout through the real sidecar, polls status on return, and supports offer refresh & cancel', async t => {
+  const executablePath = resolveChrome();
   const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
   if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
     return t.skip('Requires Chrome and npm run build');
   }
+  resetPricingCmsCache();
   const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-'));
   const fixture = manageOpenDesignFixture(t, home);
   fixture.setEnvironment({
     HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
     PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
   });
   const profile = { controlKey: 'mock-key', user: { id: 'owner', name: 'Test User' } };
   await writeFile(path.join(home, 'config.json'), JSON.stringify({ profiles: { prod: profile } }));
   const workspace = { workspaceId: 'A', activeWorkspaceId: 'A', workspaceName: 'Studio A', lifecycleState: 'active', permissions: { canManageBilling: true },
     workspaceMemberId: 'owner', role: 'owner', workspaceType: 'personal', isDefault: true };
-  const targets: string[] = [];
-  let failIntent = false;
+  const directRequests: Array<{ body: Record<string, unknown>; expectedUserId: string | null; scopeHeader: string | null }> = [];
+  const cancelRequests: string[] = [];
+  const pollRequests: string[] = [];
+  let orderSeq = 0;
+  let failDirect = false;
+  let offerChangedOnce = false;
+  let cancelStatus: 'cancelled' | 'already_completed' = 'cancelled';
+  let pollState: { paymentStatus: string; entitlementStatus: string } = { paymentStatus: 'awaiting_payment', entitlementStatus: 'pending' };
+  let firstRechargeMaxUsd: number | undefined = 3000;
   let balanceUsd = '0';
+  const opUuid = (n: number) => `11111111-2222-4333-8444-${String(n).padStart(12, '0')}`;
   const nativeFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (input: string | Request, init?: RequestInit) => {
     const req = new Request(input, init);
@@ -38,12 +53,44 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     if (url.pathname === '/api/v1/workspaces') return Response.json({ items: [workspace] });
     if (url.pathname.endsWith('/current')) return Response.json(workspace);
     if (url.pathname.endsWith('/billing/snapshot')) return Response.json({
-      ...workspace, firstRechargeMaxUsd: 3000, wallet: { balanceUsd: '90' }, apiWallet: { enabled: true, balanceUsd }, plan: { tier: 'free' }, permissions: { canRecharge: true },
+      ...workspace,
+      ...(firstRechargeMaxUsd !== undefined ? { firstRechargeMaxUsd } : {}),
+      wallet: { balanceUsd: '90' }, apiWallet: { enabled: true, balanceUsd }, plan: { tier: 'free' }, permissions: { canRecharge: true },
     });
-    if (url.pathname.endsWith('/auth/intents')) {
-      targets.push((await req.json()).target);
-      if (failIntent) return new Response(null, { status: 503 });
-      return Response.json({ intentId: 'test-intent' });
+    const cancelMatch = /^\/api\/v1\/workspaces\/[^/]+\/billing\/desktop-recharges\/([^/]+)\/cancel$/.exec(url.pathname);
+    if (cancelMatch) {
+      cancelRequests.push(cancelMatch[1]!);
+      return Response.json({ status: cancelStatus });
+    }
+    const statusMatch = /^\/api\/v1\/workspaces\/[^/]+\/billing\/desktop-recharges\/([^/]+)$/.exec(url.pathname);
+    if (statusMatch && req.method === 'GET') {
+      pollRequests.push(statusMatch[1]!);
+      return Response.json({
+        operation: {
+          operationId: statusMatch[1]!,
+          paymentStatus: pollState.paymentStatus,
+          entitlementStatus: pollState.entitlementStatus,
+        },
+      });
+    }
+    if (url.pathname.endsWith('/billing/desktop-recharges') && req.method === 'POST') {
+      const body = (await req.json()) as Record<string, unknown>;
+      directRequests.push({
+        body,
+        expectedUserId: req.headers.get('x-expected-app-user-id'),
+        scopeHeader: req.headers.get('x-opentv-account-scope'),
+      });
+      if (offerChangedOnce) {
+        offerChangedOnce = false;
+        firstRechargeMaxUsd = undefined;
+        return Response.json({ error: 'offer_changed', actualBonusCents: 0 }, { status: 409 });
+      }
+      if (failDirect) return new Response(null, { status: 503 });
+      orderSeq += 1;
+      return Response.json({
+        operation: { operationId: opUuid(orderSeq) },
+        checkoutUrl: `https://checkout.stripe.com/c/pay/cs_test_${orderSeq}`,
+      });
     }
     return new Response(null, { status: 404 });
   });
@@ -86,6 +133,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     } });
   });
   await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.tv-wallet strong');
   await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
   assert.ok(await page.$('[data-testid="nav-pricing"][aria-current="page"]'));
   assert.equal(await page.$('[data-testid="nav-usage"]'), null);
@@ -106,8 +154,6 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     const label = bonus.getBoundingClientRect();
     return label.left >= price.right && label.top >= price.top && label.bottom <= price.bottom;
   })), 'Keep each bonus to the right of its price');
-  // Exercise the real tooltip before scrolling to the form or switching locale.
-  // The shared popover intentionally closes on any scroll or resize.
   const expiry = '.otv-icon-tooltip:popover-open';
   await page.evaluate(() => document.fonts.ready);
   await page.locator('.tv-expiry').hover();
@@ -156,25 +202,68 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   assert.equal(videoPrices[0], '$0.6912 / 条');
   assert.match(await page.$eval('.tv-rates .tv-info', el => el.getAttribute('data-icon-tooltip') ?? ''), /720p · 5秒 · 有参考视频/);
   holdConfig = false;
+
+  // Double-click creates only one direct Stripe Checkout order.
   await page.evaluate(() => {
     const button = document.querySelector<HTMLButtonElement>('.tv-packs .tv-pay')!;
     button.click();
     button.click();
   });
-  await page.waitForFunction(() => document.documentElement.dataset.opened);
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.opened),
-    'https://open-design.ai/cloud/login?intentId=test-intent');
-  assert.deepEqual(targets, ['/api-keys?workspaceId=A&billing=recharge&rechargeAmount=20']);
-  balanceUsd = '30';
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_test_1');
+  assert.equal(directRequests.length, 1);
+  assert.equal(directRequests[0].expectedUserId, 'owner');
+  assert.equal(directRequests[0].scopeHeader, null);
+  assert.equal(directRequests[0].body.amountUsd, '20');
+  assert.equal(directRequests[0].body.expectedBonusCents, 1000);
+  assert.equal(directRequests[0].body.locale, 'zh-CN');
+  assert.equal(directRequests[0].body.source, 'opentv');
+  assert.equal(directRequests[0].body.entry, 'desktop_pricing');
+
+  // Switching to $40 synchronously cancels the previous $20 order first.
+  await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+  await page.click('.tv-packs article:nth-child(2) .tv-pay');
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_test_2');
+  assert.deepEqual(cancelRequests, [opUuid(1)]);
+  assert.equal(directRequests.length, 2);
+  assert.equal(directRequests[1].body.amountUsd, '40');
+
+  // Returning to foreground polls GET /api/billing/recharge/:opId, updates balance, and shows credited toast.
+  balanceUsd = '60';
+  pollState = { paymentStatus: 'paid', entitlementStatus: 'applied' };
   const otherTab = await browser.newPage();
   await otherTab.bringToFront();
   await page.bringToFront();
-  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$30'));
+  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$60'));
+  assert.ok(pollRequests.includes(opUuid(2)));
+  await page.waitForSelector('.otv-toast[data-variant="success"]');
+
+  // Switching to $100 when previous order just completed returns already_paid -> refreshes balance without opening Stripe.
+  await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+  pollState = { paymentStatus: 'awaiting_payment', entitlementStatus: 'pending' };
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_test_3');
+  await page.evaluate(() => { delete document.documentElement.dataset.opened; });
+  cancelStatus = 'already_completed';
+  balanceUsd = '90';
+  const countBeforeAlreadyPaid = directRequests.length;
+  await page.click('.tv-packs article:nth-child(3) .tv-pay');
+  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$90'));
+  assert.equal(directRequests.length, countBeforeAlreadyPaid);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.opened), undefined);
+  cancelStatus = 'cancelled';
+
+  // 409 offer_changed refreshes cards (removes first top-up bonus) and shows inline updated-offer alert.
+  offerChangedOnce = true;
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForSelector('.tv-packs article:first-child .tv-checkout-error');
+  assert.match(await page.$eval('.tv-packs article:first-child .tv-checkout-error', el => el.textContent ?? ''), /优惠已更新/);
+  await page.waitForFunction(() => document.querySelector('.tv-packs .tv-bonus') === null);
+  firstRechargeMaxUsd = 3000;
+
   workspace.activeWorkspaceId = 'B';
   await page.click('.tv-title .tv-refresh');
   await page.waitForSelector('.tv-packs .tv-pay:disabled');
   assert.match(await page.$eval('.tv-warning', el => el.textContent), /工作区已变更/);
-  assert.equal(targets.length, 1);
 
   workspace.activeWorkspaceId = 'A';
   const web = await browser.newPage();
@@ -204,13 +293,12 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     web.waitForResponse(response => response.url().includes('/account/status?refresh=true')),
     web.click(refreshBalance),
   ]);
-  // The account overview stays on Cloud even when the API wallet refreshes.
   const sidebarBalance = '[data-testid="sidebar-user-btn"] [data-testid="account-usage"]';
   await web.waitForFunction(selector => document.querySelector(selector)?.textContent === 'Cloud Balance $90.00', {}, sidebarBalance);
   await web.click('[data-testid="sidebar-user-btn"]');
-  await web.waitForFunction(() => document.querySelector('.otv-user-balances [data-testid="account-api-balance"]')?.textContent === '$30.00');
+  await web.waitForFunction(() => document.querySelector('.otv-user-balances [data-testid="account-api-balance"]')?.textContent === '$90.00');
   assert.deepEqual(await web.$$eval('.otv-user-balances > *', rows => rows.map(row => row.textContent)),
-    ['Cloud Balance', '$90.0000', 'API Balance', '$30.00']);
+    ['Cloud Balance', '$90.0000', 'API Balance', '$90.00']);
   await web.keyboard.press('Escape');
   await web.waitForSelector('.otv-user-popover', { hidden: true });
   for (const section of ['home', 'remake', 'projects', 'assets', 'mcp', 'plugins', 'featured', 'skills', 'academy', 'challenge', 'pricing']) {
@@ -247,25 +335,23 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   }
   const inline = '.tv-packs article:first-child .tv-checkout-error';
   const textOf = (selector: string) => web.$eval(selector, el => el.textContent);
+  const directBeforePopup = directRequests.length;
   assert.equal(await clickWithPopup(true), 'about:blank_blank');
   await web.waitForSelector(inline);
   assert.match(await textOf(inline), /Allow pop-ups/);
   assert.equal(await web.$('.otv-toast'), null);
   await web.click(inline + ' button');
   await web.waitForSelector(inline, { hidden: true });
-  assert.equal(targets.length, 1);
-  failIntent = true;
+  assert.equal(directRequests.length, directBeforePopup);
+  failDirect = true;
   assert.equal(await clickWithPopup(false), 'about:blank_blank');
   await web.waitForFunction(() => document.documentElement.dataset.popup === 'closed');
-  assert.equal(targets.length, 2);
   await web.waitForSelector(inline);
   assert.match(await textOf(inline), /Top-up is temporarily unavailable/);
   assert.equal(await web.$('.otv-toast'), null);
-  failIntent = false;
+  failDirect = false;
   assert.equal(await clickWithPopup(false), 'about:blank_blank');
-  await web.waitForFunction(() => document.documentElement.dataset.popup ===
-    'https://open-design.ai/cloud/login?intentId=test-intent');
-  assert.equal(targets.length, 3);
+  await web.waitForFunction(() => /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_\d+$/.test(document.documentElement.dataset.popup ?? ''));
 
   assert.equal(await web.$('.tv-checkout-error, .otv-toast'), null);
   for (const [code, message] of [[401, /session has expired/], [403, /workspace owner/], [409, /Workspace changed/]] as const) {
@@ -310,7 +396,6 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   await web.locator('[data-testid="global-account-menu"] [data-testid="open-pricing-btn"]').click();
   await web.waitForSelector(pay);
   assert.equal(new URL(web.url()).pathname, '/pricing');
-  assert.equal(targets.length, 3);
 
   await web.goto(url + canvasPath + '?hostChrome=1');
   await web.waitForSelector('[data-testid="canvas-sub-bar"]', { visible: true });
@@ -319,31 +404,34 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   assert.equal(new URL(web.url()).pathname, canvasPath);
 
   await page.bringToFront();
-  await page.reload();
+  await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector(pay);
   const packs = [20, 40, 100, 200, 400];
   assert.deepEqual(await page.$$eval('.tv-packs article h2', headings => headings.map(h => h.textContent)),
     packs.map(amount => '$' + amount));
-  const submissions: unknown[] = [];
+  const submissions: Array<Record<string, unknown>> = [];
   page.on('request', req => {
-    if (new URL(req.url()).pathname === '/api/billing/recharge') submissions.push(JSON.parse(req.postData()!));
+    if (new URL(req.url()).pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      submissions.push(JSON.parse(req.postData()!));
+    }
   });
   async function checkSelection(selector: string, amount: number) {
     assert.equal(await page.$eval(selector, el => el.textContent?.trim()), 'Top up $' + amount.toLocaleString('en-US'));
-    const before = targets.length;
     await page.evaluate(() => { delete document.documentElement.dataset.opened; });
     await page.click(selector);
-    await page.waitForFunction(() => document.documentElement.dataset.opened ===
-      'https://open-design.ai/cloud/login?intentId=test-intent');
-    assert.deepEqual(submissions.splice(0), [{ workspaceId: 'A', amountUsd: amount }]);
-    assert.deepEqual(targets.slice(before), ['/api-keys?workspaceId=A&billing=recharge&rechargeAmount=' + amount]);
+    await page.waitForFunction(() => /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_\d+$/.test(document.documentElement.dataset.opened ?? ''));
+    const submitted = submissions.splice(0);
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].workspaceId, 'A');
+    assert.equal(submitted[0].amountUsd, amount);
+    assert.equal(typeof submitted[0].clientOperationId, 'string');
   }
   async function enterAmount(value: string) {
     await page.$eval('#tv-amount', input => (input as HTMLInputElement).select());
     if (value) await page.type('#tv-amount', value);
     else await page.keyboard.press('Backspace');
   }
-  const beforeInvalid = targets.length;
+  const beforeInvalid = directRequests.length;
   for (const value of ['', '9', '-10', '10.5', '1e3', '1000x', '90071992547410']) {
     await enterAmount(value);
     assert.equal(await page.$eval('#tv-amount', input => input.getAttribute('aria-invalid')), 'true', value);
@@ -364,13 +452,267 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   assert.equal(await salesBackground(), normal);
   assert.ok(await page.$('.tv-custom .tv-pay:not(:disabled)'));
   assert.deepEqual(submissions, []);
-  assert.equal(targets.length, beforeInvalid);
+  assert.equal(directRequests.length, beforeInvalid);
   for (const amount of [10, 123, 999, 1000, 3000]) {
     await enterAmount(String(amount));
     await checkSelection('.tv-custom .tv-pay', amount);
   }
-  // Keep the custom amount populated to catch a preset accidentally submitting it.
   for (const [index, amount] of packs.entries()) {
     await checkSelection(`.tv-packs article:nth-child(${index + 1}) .tv-pay`, amount);
   }
+});
+
+test('Pricing stashes pending amount while signed out and resumes in native or web mode, and honors console checkoutMode', async t => {
+  const executablePath = resolveChrome();
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
+  resetPricingCmsCache();
+  const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-resume-'));
+  const fixture = manageOpenDesignFixture(t, home);
+  fixture.setEnvironment({
+    HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
+    PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
+    OPENTV_PRISM_ENV: 'off',
+  });
+  const handle = await createServer({
+    port: 0, host: '127.0.0.1', projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'tv.json'),
+    templatesPath: path.join(home, 'templates.json'), webDistDir, enableWatcher: false, writeRuntimeState: false,
+  });
+  fixture.trackStudio(handle);
+  const { url } = await handle.listen(0, '127.0.0.1');
+  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+
+  // 1. Native desktop mode: signed-out click stashes $40 -> login finishes -> auto-resumes direct Stripe checkout.
+  const desktopPage = await browser.newPage();
+  desktopPage.setDefaultTimeout(8000);
+  await desktopPage.setRequestInterception(true);
+  let desktopSignedIn = false;
+  const desktopRecharges: Array<Record<string, unknown>> = [];
+  desktopPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      return void respond({
+        account: desktopSignedIn
+          ? { signedIn: true, workspaceId: 'A', accountScope: 'scope-1' }
+          : { signedIn: false, connectorInstalled: true },
+      });
+    }
+    if (target.pathname === '/api/account/login') {
+      desktopSignedIn = true;
+      return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-1' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({
+        workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true,
+        firstTopUp: true, firstRechargeMaxUsd: 3000,
+      });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      desktopRecharges.push(JSON.parse(req.postData()!));
+      return void respond({
+        mode: 'direct',
+        operationId: '11111111-2222-4333-8444-555555555599',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_resumed_native',
+      });
+    }
+    void req.continue();
+  });
+  await desktopPage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+  });
+  await desktopPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await desktopPage.waitForSelector('.tv-packs article:nth-child(2) .tv-pay:not(:disabled)');
+  await desktopPage.click('.tv-packs article:nth-child(2) .tv-pay');
+  await desktopPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_resumed_native');
+  assert.equal(desktopRecharges.length, 1);
+  assert.equal(desktopRecharges[0].amountUsd, 40);
+  assert.equal(desktopRecharges[0].expectedBonusCents, 2000);
+
+  // 2. Pure web mode: signed-out custom $75 click -> login finishes -> shows one-click resume banner -> click opens Stripe;
+  //    also verify console checkoutMode renders "Open top-up window" and opens AMR intent.
+  const webPage = await browser.newPage();
+  webPage.setDefaultTimeout(8000);
+  await webPage.setRequestInterception(true);
+  let webSignedIn = false;
+  let webMode: 'direct' | 'console' = 'direct';
+  const webRecharges: Array<Record<string, unknown>> = [];
+  webPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') {
+      return void respond({ ...buildFallbackPricingConfig('off', 'en'), checkoutMode: webMode });
+    }
+    if (target.pathname === '/api/account/status') {
+      return void respond({
+        account: webSignedIn
+          ? { signedIn: true, workspaceId: 'A', accountScope: 'scope-web' }
+          : { signedIn: false, connectorInstalled: true },
+      });
+    }
+    if (target.pathname === '/api/account/login') {
+      webSignedIn = true;
+      return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-web' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({
+        workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true,
+        firstTopUp: true, firstRechargeMaxUsd: 3000,
+      });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      webRecharges.push(JSON.parse(req.postData()!));
+      if (webMode === 'console') {
+        return void respond({ mode: 'intent', intentId: 'console-fallback-id' });
+      }
+      return void respond({
+        mode: 'direct',
+        operationId: '11111111-2222-4333-8444-555555555598',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_resumed_web',
+      });
+    }
+    void req.continue();
+  });
+  await webPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await webPage.waitForSelector('.tv-custom .tv-pay:not(:disabled)');
+  await webPage.$eval('#tv-amount', input => (input as HTMLInputElement).select());
+  await webPage.type('#tv-amount', '75');
+  await webPage.click('.tv-custom .tv-pay');
+  await webPage.waitForSelector('[data-testid="pricing-resume-banner"]');
+  assert.equal(await webPage.$eval('#tv-amount', input => (input as HTMLInputElement).value), '75');
+  assert.match(await webPage.$eval('[data-testid="pricing-resume-banner"]', el => el.textContent ?? ''), /Continue to pay \$75/);
+  assert.equal(webRecharges.length, 0);
+  await webPage.evaluate(() => {
+    const log = document.documentElement.dataset;
+    window.open = (href) => ({
+      document: document.implementation.createHTMLDocument(),
+      location: { href, replace(link: string) { log.popup = link; } },
+      close() { log.popup = 'closed'; },
+    } as unknown as Window);
+  });
+  await webPage.click('[data-testid="pricing-resume-banner"] button');
+  await webPage.waitForFunction(() => document.documentElement.dataset.popup === 'https://checkout.stripe.com/c/pay/cs_resumed_web');
+  assert.equal(webRecharges.length, 1);
+  assert.equal(webRecharges[0].amountUsd, 75);
+  assert.equal(webRecharges[0].expectedBonusCents, 3750);
+  assert.equal(await webPage.$('[data-testid="pricing-resume-banner"]'), null);
+
+  // Switch Prism checkoutMode to console -> button copy switches to "Open top-up window" and opens AMR intent URL.
+  webMode = 'console';
+  await webPage.reload({ waitUntil: 'domcontentloaded' });
+  await webPage.waitForSelector('.tv-wallet strong');
+  await webPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+  await webPage.waitForFunction(() => document.querySelector('.tv-packs .tv-pay')?.textContent?.trim() === 'Open top-up window');
+  assert.equal(await webPage.$eval('.tv-packs .tv-pay', el => el.textContent?.trim()), 'Open top-up window');
+  assert.equal(await webPage.$eval('.tv-custom .tv-pay', el => el.textContent?.trim()), 'Open top-up window');
+  await webPage.evaluate(() => {
+    const log = document.documentElement.dataset;
+    delete log.popup;
+    window.open = (href) => ({
+      document: document.implementation.createHTMLDocument(),
+      location: { href, replace(link: string) { log.popup = link; } },
+      close() { log.popup = 'closed'; },
+    } as unknown as Window);
+  });
+  await webPage.click('.tv-packs .tv-pay');
+  await webPage.waitForFunction(() => document.documentElement.dataset.popup === 'https://open-design.ai/cloud/login?intentId=console-fallback-id');
+
+  // 3. Direct checkout return polling: expired stops without toast; 60s cap with awaiting_payment shows delayed-credit toast.
+  const pollPage = await browser.newPage();
+  pollPage.setDefaultTimeout(8000);
+  await pollPage.setRequestInterception(true);
+  let pollPaymentStatus: 'awaiting_payment' | 'expired' = 'expired';
+  let statusPollCount = 0;
+  pollPage.on('request', req => {
+    const target = new URL(req.url());
+    const respond = (data: unknown) => req.respond({ contentType: 'application/json', body: JSON.stringify(data) });
+    if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+    if (target.pathname === '/api/pricing/go') return void respond([]);
+    if (target.pathname === '/api/models') return void respond({ models: [] });
+    if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+    if (target.pathname === '/api/account/status') {
+      return void respond({ account: { signedIn: true, workspaceId: 'A', accountScope: 'scope-poll' } });
+    }
+    if (target.pathname === '/api/billing/balance') {
+      return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 0, canRecharge: true });
+    }
+    if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+      return void respond({
+        mode: 'direct',
+        operationId: '11111111-2222-4333-8444-555555555577',
+        checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_poll_test',
+      });
+    }
+    if (target.pathname === '/api/billing/recharge/11111111-2222-4333-8444-555555555577' && req.method() === 'GET') {
+      statusPollCount += 1;
+      return void respond({
+        operationId: '11111111-2222-4333-8444-555555555577',
+        paymentStatus: pollPaymentStatus,
+        entitlementStatus: 'pending',
+      });
+    }
+    void req.continue();
+  });
+  await pollPage.evaluateOnNewDocument(() => {
+    Object.assign(window, { __OPENTV_DESKTOP__: {
+      platform: 'darwin',
+      openExternal: async (link: string) => {
+        document.documentElement.dataset.opened = link;
+        return { ok: true };
+      },
+    } });
+    // Compress 5s/15s/30s/60s checkout polling delays so the 60s cap finishes within ~100ms in test.
+    const realDateNow = Date.now.bind(Date);
+    let virtualOffset = 0;
+    Date.now = () => realDateNow() + virtualOffset;
+    const realSetTimeout = window.setTimeout.bind(window);
+    window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      const ms = typeof delay === 'number' ? delay : 0;
+      if (ms >= 4_000 && ms <= 60_000) {
+        return realSetTimeout(() => {
+          virtualOffset += ms;
+          if (typeof fn === 'function') fn(...args);
+        }, 15);
+      }
+      return realSetTimeout(fn, delay, ...args);
+    }) as typeof window.setTimeout;
+  });
+  await pollPage.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+  await pollPage.waitForSelector('.tv-wallet strong');
+  await pollPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+
+  // Expired order stops polling on first check with no toast.
+  await pollPage.click('.tv-packs .tv-pay');
+  await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
+  await pollPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await pollPage.waitForFunction(() => true);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(statusPollCount, 1);
+  assert.equal(await pollPage.$('.otv-toast'), null);
+
+  // Unconfirmed awaiting_payment order polls through the 5/15/30/60s checkpoints and shows delayed-credit toast.
+  pollPaymentStatus = 'awaiting_payment';
+  statusPollCount = 0;
+  await pollPage.evaluate(() => { delete document.documentElement.dataset.opened; });
+  await pollPage.click('.tv-packs .tv-pay');
+  await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
+  await pollPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await pollPage.waitForSelector('.otv-toast[data-variant="info"]');
+  assert.match(await pollPage.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? ''), /Payment is being confirmed/);
+  assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
 });

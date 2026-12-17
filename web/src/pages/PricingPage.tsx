@@ -8,7 +8,8 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import { type CheckoutIssue, amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
+import { type CheckoutIssue, type PendingRecharge, amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
+import { external, getHost } from '../host';
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates } from '../components/billing/rates';
 import { repeatTiers as defaultRepeatTiers } from '../components/billing/bonus';
@@ -45,9 +46,13 @@ function ModelInfo({ slug, name, hint, preset }: {
 }
 
 export default function PricingPage() {
-  const { t: baseCopy, locale, busy, pending, checkout, signIn, wallet, workspaceId, signedIn, refresh, refreshing, stale, issue } = useBilling();
+  const {
+    t: baseCopy, locale, busy, pending, checkout, signIn, wallet, workspaceId, signedIn,
+    pendingRecharge, clearPendingRecharge, refresh, refreshing, stale, issue,
+  } = useBilling();
   const cmsConfig = usePricingCms(locale);
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
+  const consoleMode = !preview && cmsConfig.checkoutMode === 'console';
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
   const activeRepeatTiers = cmsConfig.repeatTiers.length > 0 ? cmsConfig.repeatTiers : defaultRepeatTiers;
   const firstInfo = t.firstInfo.replace('{percent}', String(cmsConfig.firstTopUpBonusPercent));
@@ -65,6 +70,8 @@ export default function PricingPage() {
   const accountNotice = useRef<HTMLDivElement>(null);
   const errorNotice = useRef<HTMLDivElement>(null);
   const submitted = useRef(false);
+  const resumedRef = useRef<PendingRecharge | null>(null);
+  const prefilledRef = useRef<PendingRecharge | null>(null);
   useEffect(() => {
     setFailure(undefined);
   }, [signedIn, workspaceId]);
@@ -79,17 +86,17 @@ export default function PricingPage() {
   useEffect(() => {
     if (!failure) return;
     errorNotice.current?.scrollIntoView({ block: 'nearest' });
-    if (failure.reason === 'workspaceRetry') return;
+    if (failure.reason === 'workspaceRetry' || failure.reason === 'offerChanged') return;
     const timer = window.setTimeout(() => setFailure(undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [failure]);
 
-  async function startCheckout(source: number | 'custom', bonus?: number) {
+  async function startCheckout(source: number | 'custom', bonus?: number, overrideAmount?: number) {
     setFailure(undefined);
     submitted.current = true;
     const reason = source === 'custom'
-      ? await checkout(amount, 'custom', bonus)
-      : await checkout(source, 'preset', bonus);
+      ? await checkout(overrideAmount ?? amount, 'custom', bonus)
+      : await checkout(overrideAmount ?? source, 'preset', bonus);
     if (reason) setFailure({ source, reason });
   }
 
@@ -109,9 +116,47 @@ export default function PricingPage() {
   });
   const showOffers = preview || first || repeat;
   const max = first ? wallet?.firstRechargeMaxUsd : undefined;
+  const nativeExternal = getHost().available(external);
+  const pendingValid = Boolean(
+    pendingRecharge &&
+    signedIn &&
+    wallet?.canRecharge &&
+    !stale &&
+    !warning &&
+    !busy &&
+    Date.now() < pendingRecharge.expiresAt &&
+    pendingRecharge.amount >= minCustomUsd &&
+    (max == null || pendingRecharge.amount <= max),
+  );
+  useEffect(() => {
+    if (!pendingRecharge || !signedIn || !wallet?.canRecharge || stale || warning || busy) return;
+    if (Date.now() >= pendingRecharge.expiresAt) {
+      clearPendingRecharge();
+      return;
+    }
+    const exceedsMax = max != null && pendingRecharge.amount > max;
+    if (pendingRecharge.amount < minCustomUsd || exceedsMax) {
+      if (pendingRecharge.kind === 'custom') setCustom(String(pendingRecharge.amount));
+      clearPendingRecharge();
+      return;
+    }
+    if (nativeExternal) {
+      if (resumedRef.current === pendingRecharge) return;
+      resumedRef.current = pendingRecharge;
+      clearPendingRecharge();
+      if (pendingRecharge.kind === 'custom') setCustom(String(pendingRecharge.amount));
+      const bonus = bonusFor(pendingRecharge.amount);
+      void startCheckout(pendingRecharge.kind === 'custom' ? 'custom' : pendingRecharge.amount, bonus, pendingRecharge.amount);
+      return;
+    }
+    if (pendingRecharge.kind === 'custom' && prefilledRef.current !== pendingRecharge) {
+      prefilledRef.current = pendingRecharge;
+      setCustom(String(pendingRecharge.amount));
+    }
+  }, [pendingRecharge, signedIn, wallet, stale, warning, busy, max, minCustomUsd, nativeExternal]);
   const aboveLimit = max != null && amount > max;
   const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
-  const topUpLabel = (value: number) => t.topUpAmount.replace('{amount}', usd(value));
+  const topUpLabel = (value: number) => consoleMode ? t.openRecharge : t.topUpAmount.replace('{amount}', usd(value));
   const opening = signedIn ? t.opening : t.openingLogin;
   const customBonus = valid ? bonusFor(amount) : undefined;
   const context = pricingContext(signedIn, stale ? undefined : wallet);
@@ -227,7 +272,36 @@ export default function PricingPage() {
           if (reason) setFailure({ source: 'login', reason });
         }}>{pending === 'login' ? t.openingLogin : t.loginAgain}</Button>}
     </div>}
-    <p>{preview ? t.scope : t.checkoutInfo}
+    {!nativeExternal && pendingValid && pendingRecharge && (
+      <div className="tv-resume-banner" role="status" data-testid="pricing-resume-banner">
+        <span>{t.resumePrompt.replace('{amount}', usd(pendingRecharge.amount))}</span>
+        <div className="tv-resume-actions">
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={disabled}
+            onClick={() => {
+              const resumed = pendingRecharge;
+              clearPendingRecharge();
+              if (Date.now() >= resumed.expiresAt) return;
+              const bonus = bonusFor(resumed.amount);
+              void startCheckout(resumed.kind === 'custom' ? 'custom' : resumed.amount, bonus, resumed.amount);
+            }}
+          >
+            {t.resumeAction.replace('{amount}', usd(pendingRecharge.amount))}
+          </Button>
+          <IconButton
+            type="button"
+            variant="plain"
+            icon={<RiCloseLine size={14} />}
+            aria-label={t.dismiss}
+            onClick={clearPendingRecharge}
+          />
+        </div>
+      </div>
+    )}
+    <p>{preview ? t.scope : consoleMode ? t.checkoutInfo : t.directCheckoutInfo}
       {first && (' ' + firstInfo)}
       {repeat && (' ' + t.repeatInfo)}
     </p>
@@ -295,7 +369,7 @@ export default function PricingPage() {
         </span>)}
       </output>}
       <Button type="submit" variant="primary" size="lg" className="tv-pay" aria-busy={pending === 'custom'} disabled={!valid || disabled}>
-        {pending === 'custom' ? opening : valid ? topUpLabel(amount) : t.pay}</Button>
+        {pending === 'custom' ? opening : consoleMode ? t.openRecharge : valid ? topUpLabel(amount) : t.pay}</Button>
       {feedback('custom')}
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>

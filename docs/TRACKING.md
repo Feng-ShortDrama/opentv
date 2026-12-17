@@ -212,7 +212,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 - 用 `page_view(page=pricing)` 统计到达，按会话关联入口。用 `pricing.top_up` 统计充值意向，每次有效操作生成一个 `entry_id`。未登录时 `next_step=login`，沿用该 ID 关联登录点击与结果。登录请求和浏览器授权等待期间忽略重复点击，失败后重试生成新 ID。已登录时记录 `amr` 或 `blocked`。禁用态的错误提示按 `recharge_blocked` 曝光统计。
 - 充值上下文包括 `signed_in`、`recharge_kind`（first / repeat / unknown）和 `balance_band`（empty / under_10 / 10_to_99 / 100_plus / unknown）。首充资格优先，未返回首充标志且命中有效复充活动时记为 `repeat`，缺少资格信息时记为 `unknown`。余额不传精确值。金额按 `amount_kind` 区分 preset / custom，`amount_usd` 是所选本金，`estimated_bonus_cents` 是预估赠金（美分）。自定义金额达到 $1,000 时只记 `amount_band=1000_plus`。
 - `custom_amount` 在用户编辑后失焦或提交时仅记一次。无效输入仅记校验分类（below_minimum / above_limit / invalid），不传输入内容。联系销售的 `large_amount` 按当前配置阈值计算。
-- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。明确返回 409 `workspace_changed` 时记为 `aborted/scope_changed`，503 等请求失败记为 `failed/request`。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR 是否加载、是否进入 Stripe 或付款到账。新增事件不含工作区标识、原始错误、登录凭证或目标链接。
+- 用 `entry_id` 关联 `external_navigation_result(target=amr_recharge)`。按 `request_sent` 区分是否发起请求，按 `stage` 定位准备、弹窗、请求、响应、工作区变更或打开外链阶段。明确返回 409 `workspace_changed` 时记为 `aborted/scope_changed`，返回 409 `offer_changed` 或换金额核销发现旧单已付（`already_paid`）时记为 `aborted/response`，503 等请求失败记为 `failed/request`。结果为 `failed`、`aborted` 或 `dispatched`。最后一项仅代表客户端已发起跳转，无法判断 AMR/Stripe 是否加载或付款到账。新增事件不含工作区标识、订单编号、原始错误、登录凭证或目标链接。
 
 ### 4.5 服务端与 MCP 终态事件私参
 
