@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
 import { localCertificates, tunnelProxy } from './fixtures/byok-tls.ts';
+import { registerHooks } from 'node:module';
 import * as tls from 'node:tls';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -13,7 +14,7 @@ import test, { type TestContext } from 'node:test';
 import { buildExternalAgentEnv } from '../server/agents/environment.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { mergeProxyAwareEnv, parseMacosScutilProxyOutput, parseWindowsInternetSettingsProxyOutput } from '../desktop/src/proxy-env.ts';
-import { checkServerHealth, prepareNetwork, sidecarNetworkEnv } from '../desktop/src/sidecar-network.ts';
+import { prepareNetwork, sidecarNetworkEnv } from '../desktop/src/sidecar-proxy.ts';
 import { DesktopSidecarManager } from '../desktop/src/sidecar.ts';
 
 const run = promisify(execFile);
@@ -51,7 +52,10 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     http.createServer((req, res) => res.end(JSON.stringify({
       ok: true, pid: process.pid, OPENTV_EXTRA_CA_CERTS, NODE_USE_ENV_PROXY, NODE_USE_SYSTEM_CA, HTTPS_PROXY, NO_PROXY, flags: process.execArgv,
     }))).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
-    process.on('message', msg => { if (msg === 'opentv:shutdown') process.exit(0); });
+    process.on('message', msg => {
+      if (msg === 'opentv:shutdown') process.exit(0);
+      if (msg === 'opentv:rss') process.send({ type: 'opentv:rss', rss: 321 });
+    });
   `);
   const extraCa = path.join(root, 'company roots.pem');
   await writeFile(extraCa, tls.rootCertificates[0]);
@@ -61,8 +65,26 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     resolveProxy: async () => 'PROXY 127.0.0.1:7890; DIRECT',
   });
   t.after(() => manager.stop());
+  let probes = 0;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.endsWith('/sidecar-network.ts') && ++probes <= 2) {
+        return { shortCircuit: true, url: 'data:text/javascript,throw new Error("health module unavailable")' };
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
   const { apiOrigin } = await manager.start();
+  assert.equal(probes, 0, 'IPC startup does not load HTTP probes');
+  const warning = t.mock.method(console, 'warn', () => {});
+  assert.equal(await manager.healthy(), true, 'a missing module must not restart a connected child');
+  assert.equal(await manager.readRss(), undefined, 'a missing probe skips the memory sample');
+  assert.equal(probes, 2);
+  assert.equal(warning.mock.callCount(), 2);
+  warning.mock.restore();
   assert.equal(await manager.healthy(), true);
+  assert.equal(await manager.readRss(), 321);
   const env = await (await fetch(apiOrigin)).json();
   assert.deepEqual(env.flags, [], 'packaged launch expects the entry immediately after the executable');
   assert.equal(env.OPENTV_EXTRA_CA_CERTS, extraCa);
@@ -75,7 +97,22 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   }
 });
 
+test('external development startup loads the health probe and waits for a successful response', async t => {
+  let requests = 0;
+  const address = await listen(t, http.createServer((req, res) => {
+    assert.equal(req.url, '/api/health?media=0');
+    res.writeHead(++requests === 1 ? 503 : 200).end();
+  }));
+  const apiOrigin = 'http://' + address;
+  const appUrl = 'http://localhost:5173';
+  isolateNetwork(t, { OPENTV_DESKTOP_DEV_URL: appUrl, OPENTV_DESKTOP_API_URL: apiOrigin });
+  const manager = new DesktopSidecarManager({ appRoot: '.', projectsDir: '.' });
+  assert.deepEqual(await manager.start(), { apiOrigin, appUrl, managed: false });
+  assert.equal(requests, 2);
+});
+
 test('managed probes reject a bad identity, malformed body or failed response on the preferred port', async t => {
+  const { checkServerHealth } = await import('../desktop/src/sidecar-network.ts');
   let body = 'other process';
   let status = 200;
   const address = await listen(t, http.createServer((_req, res) => res.writeHead(status).end(body)));

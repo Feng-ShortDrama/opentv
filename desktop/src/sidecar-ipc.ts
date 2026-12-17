@@ -32,25 +32,3 @@ export function waitForSidecar(child: ChildProcess, origin: string, timeoutMs = 
     else signal?.addEventListener('abort', aborted, { once: true });
   });
 }
-
-export function readSidecarRss(child: ChildProcess | null): Promise<number | undefined> {
-  if (!child?.connected) return Promise.resolve(undefined);
-  return new Promise(resolve => {
-    const finish = (rss?: number) => {
-      clearTimeout(timer);
-      child.off('message', message);
-      resolve(rss);
-    };
-    const message = (value: unknown) => {
-      if (value && typeof value === 'object' && 'type' in value && value.type === 'opentv:rss' &&
-          'rss' in value && typeof value.rss === 'number' && Number.isSafeInteger(value.rss) && value.rss > 0) {
-        finish(value.rss);
-      }
-    };
-    const timer = setTimeout(finish, 1500);
-    child.on('message', message);
-    try {
-      child.send('opentv:rss', error => { if (error) finish(); });
-    } catch { finish(); }
-  });
-}
