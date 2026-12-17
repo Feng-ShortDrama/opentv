@@ -32,6 +32,8 @@ test('main smoke checks the first app call and evaluates the whole split entry',
   assert.equal(broken.status, 1, broken.stderr);
   assert.match(broken.stderr, /Error: Dynamic require of "process" is not supported/);
   await writeFile(chunk, main);
+  assert.equal(run().status, 1, 'main leaked the CA setting to future renderers');
+  await writeFile(chunk, 'delete process.env.OPENTV_EXTRA_CA_CERTS;' + main);
   const healthy = run();
   assert.equal(healthy.status, 0, healthy.stderr);
   await writeFile(entry, bootstrap);

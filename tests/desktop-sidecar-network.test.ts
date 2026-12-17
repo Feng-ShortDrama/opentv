@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
-import { rootCertificates } from 'node:tls';
+import * as tls from 'node:tls';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -44,7 +44,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
     process.on('message', () => process.exit(0));
   `);
   const extraCa = path.join(root, 'company roots.pem');
-  await writeFile(extraCa, rootCertificates[0]);
+  await writeFile(extraCa, tls.rootCertificates[0]);
   const original = process.env;
   process.env = { ...cleanEnv, NO_PROXY: 'internal.test' };
   t.after(() => { process.env = original; });
@@ -164,15 +164,17 @@ test('desktop extra CA installation restores the standard child variable on ever
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-extra-ca-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'company roots.pem');
-  await writeFile(file, rootCertificates[0]);
+  await writeFile(file, tls.rootCertificates[0]);
   const module = new URL('../server/desktop-extra-ca.ts', import.meta.url);
   await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { installDesktopExtraCa } from '${module.href}';
+    import * as tls from 'node:tls';
     const file = process.env.OPENTV_EXTRA_CA_CERTS;
     installDesktopExtraCa();
     assert.equal(process.env.OPENTV_EXTRA_CA_CERTS, undefined);
-    assert.equal(process.env.NODE_EXTRA_CA_CERTS, file);
+    assert.equal(process.env.NODE_EXTRA_CA_CERTS,
+      typeof tls.setDefaultCACertificates === 'function' ? file : undefined);
   `], { env: { ...cleanEnv, OPENTV_DESKTOP_APP: '1', OPENTV_EXTRA_CA_CERTS: file }, timeout: 10000 });
 });
 
@@ -218,7 +220,8 @@ test('Node sends external fetch through the proxy while loopback and parent heal
 });
 
 test('desktop startup adds an extra PEM to the default roots after Electron strips the Node variable', {
-  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca'),
+  skip: process.platform !== 'linux' || !process.allowedNodeEnvironmentFlags.has('--use-system-ca') ||
+    typeof tls.setDefaultCACertificates !== 'function',
 }, async t => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'opentv-ca-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
