@@ -1,5 +1,5 @@
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
-import { loginFields, type PendingLoginState, VelaLoginProgress } from './vela-login.ts';
+import { loginFields, type PendingLoginState, type Reauthorization, reauthSatisfied, verifyKeptRuntime, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
@@ -169,7 +169,6 @@ let cachedStatus: {
   status: AccountStatus;
   token?: string;
   tokenHash?: string;
-  runtimeHash?: string;
   apiUrl: string;
   selectionKey: string;
 } | null = null;
@@ -304,6 +303,8 @@ let lastLoginError: LoginError | undefined;
 // Only paired catalog 401s from the same account can disprove the local fallback.
 // Keep this evidence in memory, scoped to the credentials that were rejected.
 let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
+// Survives failed logins and cache resets until the credentials change or the user signs out.
+let reauth: Reauthorization | undefined;
 
 let loadCatalog = createLinkCatalog();
 
@@ -915,7 +916,7 @@ async function resolveLegacyCredentials(): Promise<{
 }
 
 function isRejectedProfile(tokenHash: string | undefined, runtimeKey: unknown) {
-  return rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
+  return Boolean(reauth) || rejectedCatalog?.confirmed && rejectedCatalog.tokenHash === tokenHash &&
     rejectedCatalog.runtimeHash === hashToken(nonEmptyString(runtimeKey));
 }
 
@@ -1170,7 +1171,6 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions, exp
 export async function getAccountStatus(
   forceRefresh = false,
   options?: GetAccountStatusOptions,
-  reauthorize = false,
 ): Promise<AccountStatus> {
   const bound = workflowAccount.getStore();
   if (bound && !forceRefresh) return (await bound()).status;
@@ -1214,6 +1214,7 @@ export async function getAccountStatus(
     userId = nonEmptyString(profile?.user?.id);
     displayName = nonEmptyString(profile?.user?.name);
     token = signedIn ? controlKey : undefined;
+    runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
   } else {
     connectorInstalled = true;
@@ -1226,6 +1227,7 @@ export async function getAccountStatus(
     const whoami = await runVelaWhoami(bin, amrHome, profile);
     identityFailed = Boolean(whoami.failed);
     identityVerified = whoami.ok;
+    if (reauth && whoami.failed && reauth.tokenHash === hashToken(controlKey)) reauth.controlRejected = true;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     const profileEmail = nonEmptyString(profile?.user?.email);
     if ((whoami.userId && profile?.user?.id && whoami.userId !== profile.user.id) ||
@@ -1244,11 +1246,8 @@ export async function getAccountStatus(
   const rejection = rejectedCatalog;
   const sameCredentials = rejection && rejection.tokenHash === nextTokenHash && rejection.runtimeHash === runtimeHash;
   const catalogRejected = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
-  // A generation can reject the runtime key even when whoami still succeeds.
-  // Polls must not complete an explicit sign-in with the unchanged credentials.
-  const previous = pendingLogin?.previous;
-  const reauthRequired = catalogRejected || (reauthorize && signedIn) ||
-    (previous && previous.tokenHash === nextTokenHash && previous.runtimeHash === runtimeHash);
+  const reauthPending = reauth;
+  const reauthRequired = catalogRejected || Boolean(reauthPending && !reauthSatisfied(reauthPending, nextTokenHash, runtimeHash, identityVerified));
   if (reauthRequired) signedIn = false;
 
   const { workspaceId: preferredWorkspaceId, unresolved: unresolvedSelection } = signedIn
@@ -1307,6 +1306,7 @@ export async function getAccountStatus(
     throw new MissingProviderCredentialsError('OpenDesign account changed during refresh.');
   }
   appliedStatusRequest = request;
+  if (reauthPending && reauthPending === reauth && !reauthRequired) reauth = undefined;
   if (rejection && rejection === rejectedCatalog) {
     if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
@@ -1335,7 +1335,6 @@ export async function getAccountStatus(
     status,
     token,
     tokenHash: nextTokenHash,
-    runtimeHash,
     apiUrl,
     selectionKey,
   };
@@ -1426,17 +1425,20 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
-  const reauthorize = hookId === 'session_expired_401';
-  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope, reauthorize);
+  if (hookId === 'session_expired_401' && !reauth) {
+    const { profile } = await resolveActiveCredentials();
+    const tokenHash = hashToken(nonEmptyString(profile?.controlKey));
+    if (tokenHash && !profile?.pendingLogin && !reauth && !pendingLogin) {
+      reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
+    }
+  }
+  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
     finishOnce('cancelled', 'cancelled');
     return current;
   }
   if (pendingLogin) return { ...current, ...loginFields(pendingLogin) };
-  const previous = reauthorize && cachedStatus?.tokenHash
-    ? { tokenHash: cachedStatus.tokenHash, runtimeHash: cachedStatus.runtimeHash }
-    : undefined;
   lastLoginError = undefined;
   const bin = await resolveVelaBinary();
   const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
@@ -1478,7 +1480,6 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const cleanup = Promise.withResolvers<void>();
   const state: PendingLoginState = {
     id: randomUUID(),
-    previous,
     progress,
     cleanup: cleanup.promise,
     stop(reason) {
@@ -1561,9 +1562,11 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     }
     if (pendingLogin !== state) return;
     if (code !== 0) return state.stop(progress.exitError(code, signal));
+    const { profile: kept } = reauth ? await resolveActiveCredentials().catch(() => ({ profile: null })) : { profile: null };
+    if (reauth && kept) await verifyKeptRuntime(reauth, kept, hashToken(nonEmptyString(kept.runtimeKey)), resolveAmrProfile().linkUrl);
     const after = await getAccountStatus(true, options?.accountScope).catch(() => null);
     if (pendingLogin !== state) return;
-    if (!after?.signedIn) return state.stop('credential_persist_error');
+    if (!after?.signedIn) return state.stop(reauth ? 'invalid_state' : 'credential_persist_error');  // Kept rejected credentials.
     release();
     emitEvent({ type: 'account:updated' });
     finishOnce('success');
@@ -1592,7 +1595,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   await cancelPendingLogin();
-  lastLoginError = undefined;
+  lastLoginError = reauth = undefined;
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
     // A locked or corrupt record must not prevent a local sign-out.
