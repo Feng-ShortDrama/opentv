@@ -27,14 +27,13 @@ function Switch({ items, label, value, change }: {
   </Tabs>;
 }
 
-function Plans({ view }: { view: View }) {
-  const { data, campaign, grants, text: t, date, workspaceName, now } = view;
+function Plans({ view, period }: { view: View; period: Interval }) {
+  const { data, campaign, grants, text: t, date, now } = view;
   useLayoutEffect(() => {
     useViewingMembership.setState(true);
     return () => useViewingMembership.setState(false);
   }, []);
   const [expanded, setExpanded] = useState(false);
-  const [period, setPeriod] = useState<Interval>('year');
   if (!data?.config) return null;
   const { config, current } = data;
   const currentName = config.plans.find(p => p.tier === current?.tier)?.name ?? current?.tier.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
@@ -83,16 +82,11 @@ function Plans({ view }: { view: View }) {
       </div>
       <div className="tm-deadline">{t.ends}<time dateTime={campaign.endsBefore}>{clock}</time></div>
     </section>}
-    <div className="tm-heading">
-      <div><h1>{t.plans}</h1>
-        {current && <p>{[workspaceName, currentName, current.periodEnd && t.until + ' ' + date(current.periodEnd),
-          current.availableUsd != null && t.remaining + ' ' + dollars(current.availableUsd)].filter(Boolean).join(' · ')}</p>}
-      </div>
-      <Switch label={t.period} value={period} items={[['month', t.monthly], ['year', t.yearly]]}
-        change={next => setPeriod(next === 'month' ? 'month' : 'year')} />
-    </div>
     {grants.length > 0 && <details className="tm-active" open>
-      <summary>{t.available}</summary>
+      <summary>{t.available}{current && current.tier !== 'free' && ' · ' + [
+        currentName, current.periodEnd && t.until + ' ' + date(current.periodEnd),
+        current.availableUsd != null && t.remaining + ' ' + dollars(current.availableUsd),
+      ].filter(Boolean).join(' · ')}</summary>
       {grants.map(g => <div key={JSON.stringify(g)}>
         <strong>{config.models.find(m => m.id === g.model)?.name ?? g.model}</strong> {benefitLabel(g, view)}
       </div>)}
@@ -165,7 +159,6 @@ function Plans({ view }: { view: View }) {
     </div>
     {!!config.outputExamples?.length && plans.some(p => p.offer?.mediaUsd) && <section className="tm-output">
       <h2>{t.capacity}</h2>
-      <p>{t.capacityNote}</p>
       <div className="tm-output-scroll"><table>
         <thead><tr><th>{t.budget}</th>{plans.map(plan => <th key={plan.tier}>
           {plan.name} <b>{plan.offer?.mediaUsd ? dollars(plan.offer.mediaUsd) : '—'}</b>
@@ -193,13 +186,20 @@ function Plans({ view }: { view: View }) {
 export function MembershipView({ children, busy }: { children: ReactNode; busy: boolean }) {
   const view = useMembership();
   const { data, campaign, text: t } = view;
+  const [period, setPeriod] = useState<Interval>('year');
   const [tab, setTab] = useState<string>();
   if (!data?.config) return children;
   const selected = busy ? 'wallet' : tab ?? (campaign ? 'plans' : 'wallet');
   return <>
-    <div className="tm-switch">
-      <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={setTab} />
+    <div className="tm-toolbar">
+      <div className="tm-switch">
+        <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={setTab} />
+      </div>
+      {selected === 'plans' && <div className="tm-period">
+        <Switch label={t.period} value={period} items={[['month', t.monthly], ['year', t.yearly]]}
+          change={next => setPeriod(next === 'month' ? 'month' : 'year')} />
+      </div>}
     </div>
-    {selected === 'plans' ? <Plans view={view} /> : children}
+    {selected === 'plans' ? <Plans view={view} period={period} /> : children}
   </>;
 }

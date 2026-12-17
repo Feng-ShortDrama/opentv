@@ -94,7 +94,8 @@ test('Membership compares the same caps with monthly and annual durations, indep
   assert.equal(await page.$('.otv-announcement-copy'), null);
   assert.deepEqual(await page.$$eval('.tm-grid article > a', els => els.map(e => e.textContent?.trim())), ['订阅', '订阅', '订阅']);
   assert.equal((await page.$$('.tm-benefit')).length, 3);
-  assert.equal(await page.$('.tm-features, .tm-rate small'), null);
+  assert.equal(await page.$('.tm-heading, .tm-features, .tm-rate small, .tm-output p'), null);
+  assert.doesNotMatch(await page.$eval('.tv-membership', el => el.textContent ?? ''), /Studio A|各行不可相加/);
   const rates = () => page.$$eval('.tm-rate b', els => els.map(el => el.textContent));
   assert.deepEqual(await rates(), ['$0.1507/秒', '$0.1004/秒', '$0.0861/秒']);
   assert.equal(await page.$eval('.tm-best b', el => el.textContent), '$0.0861/秒');
@@ -117,7 +118,7 @@ test('Membership compares the same caps with monthly and annual durations, indep
   await checkBanner();
   assert.equal((await page.$$('.tm-grid a')).length, 3);
   await page.evaluate(() => document.fonts.ready);
-  await page.locator('.tm-heading [role="tab"]:first-of-type').click();
+  await page.locator('.tm-period [role="tab"]:first-of-type').click();
   await page.waitForFunction(() => document.querySelector('.tm-benefit b')?.textContent?.includes('7 天'));
   assert.deepEqual(await labels(), ['480p·5s7 天 无限用', '720p·10s7 天 无限用', '1080p·20s14 天 无限用']);
   assert.deepEqual(await rates(), ['$0.2009/秒', '$0.1607/秒', '$0.1291/秒']);
@@ -137,6 +138,6 @@ test('Membership compares the same caps with monthly and annual durations, indep
   await checkBanner();
   assert.match(await page.$eval('.tm-copy p:last-child', el => el.textContent ?? ''), /无限用.*1080p/);
   assert.equal(await page.$$eval('.tm-active div', els => els.length), 2);
-  assert.match(await page.$eval('.tm-heading', el => el.textContent ?? ''), /Ultra 400/);
+  assert.match(await page.$eval('.tm-active summary', el => el.textContent ?? ''), /Ultra 400/);
   assert.equal(await page.$('.tm-grid a'), null);
 });

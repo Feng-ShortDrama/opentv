@@ -141,7 +141,7 @@
 .tv-model-name { font-weight: 600; }
 
 /* Workspace membership is presented separately from the API wallet. */
-.tm-banner, .tm-heading, .tm-benefit, .tm-grid article > p, .tm-active div {
+.tm-banner, .tm-toolbar, .tm-benefit, .tm-grid article > p, .tm-active div {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--od-space-8);
 }
 .tm-banner {
@@ -160,9 +160,8 @@
 .tm-deadline { display: grid; justify-items: end; gap: var(--od-space-2); color: var(--otv-banner-text-muted); font-size: var(--od-text-sm); }
 .tm-deadline time { color: var(--otv-banner-text); font-size: var(--od-text-step-18); font-weight: 600; white-space: nowrap; }
 .tm-banner time, .tv-membership { font-variant-numeric: tabular-nums; }
-.tm-switch { width: fit-content; margin-bottom: var(--od-space-16); }
+.tm-toolbar { margin-bottom: var(--od-space-16); }
 .tv-membership h1, .tv-membership h2 { margin: 0; font-size: var(--od-text-step-18); font-weight: 650; }
-.tm-heading p, .tv-membership > p { margin: var(--od-space-4) 0; color: var(--otv-text-2); }
 .tm-active {
   padding: var(--od-space-12) var(--od-space-16); border-radius: var(--od-radius-xl);
   margin-block: var(--od-space-12); background: var(--od-card); border: 1px solid var(--od-border-subtle);
@@ -212,8 +211,8 @@
 .tm-rate > div { display: flex; align-items: center; flex-wrap: wrap; gap: var(--od-space-4); color: var(--otv-text-2); font-size: var(--od-text-md); }
 .tm-rate > div:nth-child(2) { justify-content: space-between; }
 .tm-rate b { color: var(--otv-text-1); font-size: var(--od-text-step-22); }
-.tm-output p, .tm-output small { font-size: var(--od-text-md); color: var(--otv-text-2); }
-.tm-output p { margin: var(--od-space-4) 0 var(--od-space-14); }
+.tm-output small { font-size: var(--od-text-md); color: var(--otv-text-2); }
+.tm-output h2 { margin-bottom: var(--od-space-14); }
 .tm-output-scroll { overflow-x: auto; border-radius: var(--od-radius-lg); border: 1px solid var(--od-border-subtle); }
 .tm-output table { border-collapse: collapse; width: 100%; min-width: 620px; background: var(--od-card); }
 .tm-output :is(th, td) { padding: var(--od-space-12) var(--od-space-16); text-align: right; border-bottom: 1px solid var(--od-border-subtle); }
