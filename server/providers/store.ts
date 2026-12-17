@@ -818,6 +818,8 @@ export class ProviderService {
     return config;
   }
 
+  drainWrites() { return this.writeQueue; }
+
   private async writeConfigFile(
     mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
@@ -835,10 +837,7 @@ export class ProviderService {
       this.clearModelCatalogCache();
       return next;
     }));
-    this.writeQueue = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    this.writeQueue = run.then(() => undefined, () => undefined);
     return run;
   }
 

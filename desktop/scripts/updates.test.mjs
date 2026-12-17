@@ -5,6 +5,7 @@ import { nativeWindowTests, nativeWindowMocks } from './native-window.test.mjs';
 import { testLaunchTracking } from './launch-tracking.mjs';
 import { testUpdateDialogs } from './update-dialogs.mjs';
 import './sidecar-brand.test.mjs';
+import './sidecar-stop.test.mjs';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { installTests } from './update-install.test.mjs';
 import './permissionGuide.test.mjs';
@@ -129,7 +130,6 @@ async function nsisFixture(t, signatureError = null) {
   };
 }
 testUpdateCache(nsisFixture);
-
 test('NSIS checks the stable artifact and its SHA-512 before arming silent install on quit', async t => {
   const fixture = await nsisFixture(t);
   const { url, sha512, updates, calls, publish } = fixture;

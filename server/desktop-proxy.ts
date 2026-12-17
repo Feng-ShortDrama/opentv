@@ -91,7 +91,7 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
   }
 }
 
-export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>) {
+export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>, shutdown?: () => AbortSignal) {
   // Keep static files, local Studio reads and readiness independent of PAC.
   // Queue every other API (including CLI-backed routes) before it can cache
   // a network failure or spawn a child with the wrong proxy environment.
@@ -106,8 +106,16 @@ export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>) {
             (route === '/runtime-config' && c.req.query('wake') !== '1'));
         if (!read) {
           const { signal } = c.req.raw;
-          await waitForProxyOrAbort(initialProxy, signal);
+          const closing = shutdown?.();
+          await waitForProxyOrAbort(initialProxy, closing ? AbortSignal.any([signal, closing]) : signal);
+          // The parent stops answering PAC requests during shutdown. Local
+          // preference and canvas saves can still commit without a network connection.
           if (signal.aborted) return new Response(null, { status: 499 });
+          const localSave = c.req.method === 'PATCH' && route === '/settings' ||
+            ['PATCH', 'PUT'].includes(c.req.method) && /^\/projects\/[^/]+(?:\/canvases\/[^/]+)?$/.test(route);
+          if (closing?.aborted && !localSave) {
+            return c.body(null, 503, { Connection: 'close' });
+          }
         }
       }
       await next();
@@ -120,5 +128,5 @@ export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>) {
   function markPending(html: string) {
     return initialProxy ? html.replace('<html ', '<html data-proxy-pending ') : html;
   }
-  return { afterProxy, markPending };
+  return { afterProxy, markPending, proxyPending: () => !!initialProxy };
 }
