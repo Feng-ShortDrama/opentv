@@ -32,9 +32,9 @@ async function listen(t: TestContext, server: http.Server | https.Server) {
   return '127.0.0.1:' + address.port;
 }
 
-function isolateNetwork(t: TestContext) {
+function isolateNetwork(t: TestContext, overrides: NodeJS.ProcessEnv = {}) {
   const original = process.env;
-  process.env = { ...cleanEnv, NO_PROXY: 'internal.test' };
+  process.env = { ...cleanEnv, NO_PROXY: 'internal.test', ...overrides };
   t.after(() => { process.env = original; });
 }
 
@@ -516,3 +516,34 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
   assert.equal((await probe()).proxy, undefined);
   assert.deepEqual(hits, ['first', 'first', 'second', 'second', 'first', 'first']);
 });
+
+for (const override of [false, true]) {
+  test('native startup keeps fixed proxies on ' + (override ? 'an unknown Node override' : 'a legacy Node runtime'), async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-static-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await mkdir(path.join(root, 'server'));
+    await writeFile(path.join(root, 'server', 'index.mjs'), `
+      import http from 'node:http';
+      const { HOST, PORT, NODE_USE_ENV_PROXY, HTTPS_PROXY } = process.env;
+      http.createServer((req, res) => res.end(JSON.stringify({ NODE_USE_ENV_PROXY, HTTPS_PROXY })))
+        .listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
+      process.on('message', () => process.exit(0));
+    `);
+    if (!override) {
+      const property = Object.getOwnPropertyDescriptor(http, 'setGlobalProxyFromEnv');
+      if (property) {
+        Reflect.deleteProperty(http, 'setGlobalProxyFromEnv');
+        t.after(() => { Object.defineProperty(http, 'setGlobalProxyFromEnv', property); });
+      }
+    }
+    isolateNetwork(t, { HTTPS_PROXY: 'http://proxy.invalid:8080', OPENTV_NODE_BINARY: override ? process.execPath : undefined });
+    const manager = new DesktopSidecarManager({
+      appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, resolveProxy: async () => 'DIRECT',
+    });
+    t.after(() => manager.stop());
+    const { apiOrigin } = await manager.start();
+    assert.deepEqual(await (await fetch(apiOrigin)).json(), {
+      NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.invalid:8080',
+    });
+  });
+}
