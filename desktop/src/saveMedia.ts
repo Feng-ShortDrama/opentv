@@ -15,6 +15,15 @@ export interface MediaService {
 
 type MediaSession = MediaService & { sidecar: MediaService; trusted: () => boolean };
 
+function defaultSavePath(name: string) {
+  try {
+    return path.join(app.getPath('downloads'), name);
+  } catch {
+    // Windows can fail to resolve a missing Downloads folder. Let the dialog choose its directory.
+    return name;
+  }
+}
+
 export async function saveMedia(
   win: BrowserWindow, source: unknown, title: unknown,
   server: MediaSession, logger: Pick<DesktopLogger, 'log'>,
@@ -47,7 +56,7 @@ async function save(win: BrowserWindow, source: unknown, title: unknown, server:
   const stem = title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 72);
   const name = mediaFilename(stem || 'OpenTV', extension);
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    defaultPath: path.join(app.getPath('downloads'), name),
+    defaultPath: defaultSavePath(name),
     filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
   });
   if (canceled) return null;

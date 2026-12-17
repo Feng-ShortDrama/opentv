@@ -6,6 +6,28 @@ import { z } from 'zod';
 // Run the real preload and main in the same Electron fixture as the update tests.
 // Keep the expected wire vocabulary independent of both implementations.
 export function registerIpcContracts(desktopFixture) {
+  test('Windows media save still offers a filename when Downloads is unavailable', async t => {
+    const { app, bridge, electron } = await desktopFixture(t, 'win32', false);
+    const downloads = 'D:\\User Files\\Downloads';
+    const paths = [];
+    electron.dialog.showSaveDialog = async (_, options) => {
+      paths.push(options.defaultPath);
+      return { canceled: true };
+    };
+    const source = '/api/projects/id/assets/file?path=assets%2Fcut.mp4';
+    const getPath = app.getPath.bind(app);
+    let available = true;
+    app.getPath = key => {
+      if (key !== 'downloads') return getPath(key);
+      if (!available) throw new Error("Failed to get 'downloads' path");
+      return downloads;
+    };
+    assert.equal(await bridge.saveMedia(source, 'Cut:1'), null);
+    available = false;
+    assert.equal(await bridge.saveMedia(source, 'Cut:1'), null);
+    assert.deepEqual(paths, [downloads + '\\Cut_1.mp4', 'Cut_1.mp4']);
+  });
+
   test('desktop IPC has no path opener and only accepts the app main frame', async t => {
     const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(handlers.has('opentv:open-path'), false);

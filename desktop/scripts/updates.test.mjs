@@ -960,10 +960,9 @@ describe('desktop update entry points', () => {
         ? { then: resolve => startup.tracking.promise.then(resolve) }
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
+        origin = 'http://localhost';
         constructor(options) {
-          sidecarDir = options.projectsDir;
-          sidecarDiagnostics = options.diagnostics;
-          this.resolveProxy = options.resolveProxy;
+          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics, resolveProxy: this.resolveProxy } = options);
         }
         async stop() {
           actions.push('stop');
@@ -979,7 +978,7 @@ describe('desktop update entry points', () => {
           starts++;
           void this.resolveProxy('https://example.invalid/');
           if (starts === 1 && startup.sidecar) return startup.sidecar.promise;
-          return { appUrl: 'http://localhost', managed: true };
+          return { appUrl: this.origin, managed: true };
         }
       } },
       './updates.ts': {
@@ -996,7 +995,7 @@ describe('desktop update entry points', () => {
     const rethrows = [];
     if (startup.dom) mocks['node:os'] = { ...os, homedir: () => home, tmpdir: () => home };
     if (startup.dom) mocks['./cursorOverlay.ts'] = { updateSystemCursorOverlay(payload) { assert.equal(payload.action, 'hide'); } };
-    for (const entry of ['preload', 'observability', 'permissionGuide', 'main']) {
+    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
@@ -1009,6 +1008,7 @@ describe('desktop update entry points', () => {
           window: startup.dom, Event, setInterval, clearInterval, clearTimeout,
           module, require: id => {
             startup.onImport?.(id);
+            if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
             return mocks[id] ?? require(id);
           }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
