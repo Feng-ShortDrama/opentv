@@ -38,6 +38,7 @@ export type ProviderSetupPendingAction = ({ projectId: string; canvasId: string;
     }))
   | {
       kind: 'home-launch';
+      draftId?: string;
       draft: SetupDraft;
       files?: File[];
       agentId: string;
@@ -239,6 +240,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
           kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
+          draftId: home ? pendingAction.draftId : undefined,
         });
         destination = { projectId: project.id, canvasId: project.activeCanvasId };
         setHomeRetry(destination);

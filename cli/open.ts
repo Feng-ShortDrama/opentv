@@ -1,3 +1,4 @@
+import { BRAND, DISPLAY_NAMES } from '../shared/brand.ts';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -107,10 +108,10 @@ export async function discoverDesktopAppPath(options: {
   // Platform default locations
   const candidates =
     platform === 'darwin'
-      ? [
-          '/Applications/OpenDesign TV.app',
-          path.join(os.homedir(), 'Applications', 'OpenDesign TV.app'),
-        ]
+      ? [...new Set([`${BRAND.internal.macBundleBaseName}.app`, ...BRAND.legacy.macBundleNames])].flatMap(bundle => [
+          path.join('/Applications', bundle),
+          path.join(os.homedir(), 'Applications', bundle),
+        ])
       : platform === 'win32'
         ? [
             path.join(env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'OpenTV', 'OpenTV.exe'),
@@ -118,7 +119,7 @@ export async function discoverDesktopAppPath(options: {
           ]
         : [
             '/usr/bin/opentv',
-            '/opt/OpenDesign TV/opentv',
+            ...DISPLAY_NAMES.map(name => path.join('/opt', name, BRAND.internal.linuxExecutableName)),
           ];
 
   for (const candidate of candidates) {
@@ -216,7 +217,7 @@ async function spawnDetachedLocalServer(
   const fallbackOrigin = `http://127.0.0.1:${port}`;
   while (Date.now() < deadline) {
     if (spawnError) {
-      throw new CliError('STUDIO_START_FAILED', `Failed to start local OpenDesign TV server: ${spawnError.message}`, {
+      throw new CliError('STUDIO_START_FAILED', `Failed to start local ${BRAND.displayName} server: ${spawnError.message}`, {
         exitCode: CLI_EXIT.ERROR,
       });
     }
@@ -232,7 +233,7 @@ async function spawnDetachedLocalServer(
   }
   throw new CliError(
     'STUDIO_START_TIMEOUT',
-    `Local OpenDesign TV server did not become healthy on ${fallbackOrigin} within ${Math.round(waitMs / 1000)}s.`,
+    `Local ${BRAND.displayName} server did not become healthy on ${fallbackOrigin} within ${Math.round(waitMs / 1000)}s.`,
     { exitCode: CLI_EXIT.ERROR },
   );
 }
@@ -274,7 +275,7 @@ export async function openStudioCanvas(
         ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.canvasId ? { canvasId: options.canvasId } : {}),
         view,
-        hint: preview.hint || 'Running inside DeepSeek Harness: open the embedded OpenDesign TV panel.',
+        hint: preview.hint || `Running inside DeepSeek Harness: open the embedded ${BRAND.displayName} panel.`,
       };
     }
     const isDesktop = client.runtime?.managedBy === 'desktop-sidecar';
@@ -302,7 +303,7 @@ export async function openStudioCanvas(
       ...(options.projectId ? { projectId: options.projectId } : {}),
       ...(options.canvasId ? { canvasId: options.canvasId } : {}),
       view,
-      hint: 'Running inside DeepSeek Harness: open the embedded OpenDesign TV right split panel.',
+      hint: `Running inside DeepSeek Harness: open the embedded ${BRAND.displayName} right split panel.`,
     };
   }
 

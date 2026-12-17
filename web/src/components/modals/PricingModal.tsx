@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { useCallback, useEffect, useState } from 'react';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
@@ -110,7 +111,7 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
               <div style={{ minWidth: 0 }}>
                 <div className="otv-member-eyebrow">
                   <RiVipCrown2Line size={12} />
-                  <span>{isZh ? 'OpenDesign TV 会员与成本优势' : 'OpenDesign TV Membership & Cost Advantage'}</span>
+                  <span>{isZh ? `${BRAND.displayName} 会员与成本优势` : `${BRAND.displayName} Membership & Cost Advantage`}</span>
                 </div>
                 <h3 className="otv-member-pass-title">
                   {isZh

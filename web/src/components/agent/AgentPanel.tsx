@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/store/useI18n';
 import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/tracking-config';
@@ -64,10 +65,7 @@ import type {
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { api } from '@/api/client';
 import { GenerationModelMentions } from './GenerationModelMentions';
-import {
-  ComposerAttachmentTray,
-  FileKindIcon,
-} from '@/components/common/ComposerAttachmentTray';
+import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
@@ -307,7 +305,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     if (currentAgentId === 'opentv-native') {
       return {
         id: 'opentv-native',
-        label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
+        label: isZh ? `${BRAND.displayName} 智能导演` : `${BRAND.displayName} Native`,
         bin: 'builtin',
         installed: true,
         builtin: true,
@@ -326,7 +324,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     if (currentAgentId !== 'opentv-native') {
       alts.push({
         id: 'opentv-native',
-        label: isZh ? 'OpenDesign TV 智能导演' : 'OpenDesign TV Native',
+        label: isZh ? `${BRAND.displayName} 智能导演` : `${BRAND.displayName} Native`,
       });
     }
     for (const ag of discoveredAgents) {
@@ -766,8 +764,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       const nextAgentLabel =
         next.agentId === 'opentv-native'
           ? ctx.isZh
-            ? 'OpenDesign TV 智能导演'
-            : 'OpenDesign TV Native'
+            ? `${BRAND.displayName} 智能导演`
+            : `${BRAND.displayName} Native`
           : ctx.discoveredAgents.find((a) => a.id === next.agentId)?.label || next.agentId;
 
       if (ctx.activeProjectId && ctx.activeCanvasId) {
@@ -1340,7 +1338,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     <aside
       className={panelClass}
       inert={agentDock === 'closed'}
-      aria-label="OpenDesign TV Agent"
+      aria-label={`${BRAND.displayName} Agent`}
       data-testid="agent-panel"
       data-dragging={draggingFiles || undefined}
       onDragEnter={(e) => {

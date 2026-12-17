@@ -50,9 +50,11 @@ async function openCompanion(t: TestContext) {
   return { page, errors };
 }
 
-test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', {
+const browserOptions = {
   skip: !process.env.CHROME_PATH, timeout: 60_000,
-}, async t => {
+};
+
+test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', browserOptions, async t => {
   const { page, errors } = await openCompanion(t);
   const doubleEscape = () => page.evaluate(() => {
     const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
@@ -109,9 +111,7 @@ test('OpenSkydive leaves idle sessions, editing shortcuts and background pages a
   assert.deepEqual(errors, []);
 });
 
-test('double Escape still stops the Agent after the first press cancels a mic-off drive', {
-  skip: !process.env.CHROME_PATH, timeout: 60_000,
-}, async t => {
+test('double Escape still stops the Agent after the first press cancels a mic-off drive', browserOptions, async t => {
   const { page, errors } = await openCompanion(t);
   await page.evaluate(() => {
     navigator.mediaDevices.getDisplayMedia = async () => {
@@ -159,5 +159,77 @@ test('double Escape still stops the Agent after the first press cancels a mic-of
   assert.deepEqual(await escapeAt(2449), [['project', 'session']]);
   assert.deepEqual(await escapeAt(2500), [['project', 'session']]);
   assert.deepEqual(await escapeAt(2550), [['project', 'session']]);
+  assert.deepEqual(errors, []);
+});
+
+test('settings disable unsupported MLX actions and keep other downloads available', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
+      ? Promise.resolve(Response.json({ totalInstalledMb: 0, models: [
+          { id: 'qwen2.5-vl-7b', name: 'Qwen2.5-VL-7B-Instruct', format: 'MLX 4-bit', expectedMb: 5392, canDownload: false },
+          { id: 'amphionlive-9b', name: 'AmphionLive-1.0-9B', format: 'MLX 4-bit', expectedMb: 10215, canDownload: false },
+          { id: 'dexter-0.8b', name: 'Dexter-1-0.8B', format: 'MLX fp16', expectedMb: 4250, canDownload: false },
+          { id: 'sensevoice', name: 'SenseVoiceSmall', format: 'ONNX int8', expectedMb: 230, canDownload: true },
+        ] }))
+      : fetch(input, init);
+    window.render(true);
+  });
+  await page.waitForSelector('.otv-sk-set-model-row');
+  const reason = await page.$$eval('.otv-sc-row', rows =>
+    rows.find(row => row.textContent?.includes('AmphionLive-1.0-9B'))?.textContent);
+  assert.match(reason ?? '', /Apple Silicon · ≥ 16 GiB/);
+  const buttons = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.otv-sc-row')).filter(row =>
+      /Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall|AmphionLive-1.0-9B/.test(row.textContent ?? ''));
+    return rows.map(row => [
+      row.textContent?.match(/Qwen2.5-VL|Dexter-1-0.8B|SenseVoiceSmall|AmphionLive-1.0-9B/)?.[0],
+      row.querySelector('button')?.disabled,
+    ]);
+  });
+  assert.deepEqual(buttons, [
+    ['Qwen2.5-VL', true], ['SenseVoiceSmall', false], ['AmphionLive-1.0-9B', true], ['Qwen2.5-VL', true], ['Dexter-1-0.8B', true],
+  ]);
+  assert.deepEqual(errors, []);
+});
+
+test('unknown usage never appears as zero in the OpenSkydive library', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
+      ? Promise.resolve(Response.json({ totalInstalledMb: null, storageIncomplete: true, models: [
+          { id: 'streaming-asr', name: 'Zipformer', role: 'ASR', expectedMb: 590, installedMb: null, storageIncomplete: true },
+        ] }))
+      : fetch(input, init);
+    window.render(true);
+  });
+  await page.waitForSelector('.otv-sk-set-model-row');
+  const text = await page.$eval('.otv-sk-set-model-row', row => row.closest('section')!.textContent!);
+  assert.match(text, /protected or unreadable|无法读取|読み込めない|읽을 수 없/);
+  assert.match(text, /—/);
+  assert.doesNotMatch(text, /\b0 MB/);
+  assert.deepEqual(errors, []);
+});
+
+test('OpenSkydive distinguishes downloaded, verifying and damaged weights', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).startsWith('/api/voice-companion/local-models')
+      ? Promise.resolve(Response.json({ totalInstalledMb: 0, models: [
+          { id: 'qwen2.5-vl-7b', name: 'Qwen2.5-VL-7B', installed: true, verifying: true, canStart: true },
+          { id: 'amphionlive-9b', name: 'AmphionLive-1.0-9B', installed: true },
+          { id: 'whisper-base-global', name: 'Whisper', installed: false, partial: true, needsRepair: true },
+        ].map(model => ({ ...model, expectedMb: 9, installedMb: 9, canDownload: true })) }))
+      : fetch(input, init);
+    window.render(true);
+  });
+  await page.waitForSelector('.otv-sk-set-model-row');
+  const rows = await page.$$eval('.otv-sk-set-model-row', rows => rows.map(row => row.textContent));
+  assert.match(rows.find(row => row?.includes('Qwen2.5-VL-7B')) ?? '', /Verifying|校验中|検証中|검증 중/);
+  assert.match(rows.find(row => row?.includes('AmphionLive-1.0-9B')) ?? '', /Downloaded|已下载|ダウンロード済み|다운로드됨/);
+  assert.match(rows.find(row => row?.includes('Whisper')) ?? '', /Repair required|需要修复|修復が必要です|복구 필요/);
   assert.deepEqual(errors, []);
 });

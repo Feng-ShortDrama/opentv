@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { currentGeneration } from '../generation-tracking.ts';
 
 const ACTIVE_VIDEO_TASK_STATUSES = new Set(['running', 'processing', 'downloading', 'uploading']);
 
@@ -58,10 +59,12 @@ export async function submitImageWithRecovery(
     signal?.throwIfAborted();
     await check();
     const deadline = AbortSignal.timeout(90_000);
-    return fetch(url, {
+    const response = await fetch(url, {
       method: 'POST', headers, body,
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
+    currentGeneration()?.response(response.status);
+    return response;
   };
   const res = await send();
   if (res.status !== 503 || !headers['Idempotency-Key'] || res.headers.has('Retry-After')) return res;

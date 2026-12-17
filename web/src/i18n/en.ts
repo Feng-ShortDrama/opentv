@@ -4,7 +4,7 @@ import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn } from './openskydive.ts';
-
+import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask,
@@ -57,7 +57,7 @@ export const en = {
   },
   app: {
     mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
-    name: 'OpenDesign TV',
+    name: BRAND.displayName,
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',
     adaptDrama: 'Drama Adapt',
@@ -338,7 +338,7 @@ export const en = {
     refreshFailed: 'Failed to refresh templates. Check your connection and try again.',
     refreshSyncFailed: 'Could not sync online templates. Showing local cached templates.',
     challengeTitle: 'Creator Challenge',
-    academyTitle: 'OpenDesign TV Creator Academy',
+    academyTitle: `${BRAND.displayName} Creator Academy`,
     comingSoon: {
       challenge: { title: 'The Creator Challenge is almost here', desc: 'Prompts and prizes are on the way. Start a short drama or motion comic now and enter it when the challenge opens.' },
       academy: { title: 'Creator Academy is coming soon', desc: 'Lessons are on the way. Head home and make your first piece from a single prompt or a template.' },
@@ -359,7 +359,7 @@ export const en = {
     computerControl: 'Desktop & Files',
     other: 'Other',
     feedback: 'Feedback',
-    about: 'About OpenDesign TV',
+    about: `About ${BRAND.displayName}`,
     agentModelsTab: 'Agent Models',
     genModelsTab: 'Generation Models',
     addProvider: 'Add Provider',
@@ -384,9 +384,9 @@ export const en = {
     pricingTitle: 'Membership & Plans',
     exportTitle: 'Export & Share',
     shortcutsTitle: 'Canvas Keyboard Shortcuts',
-    helpTitle: 'OpenDesign TV Guide',
+    helpTitle: `${BRAND.displayName} Guide`,
     selectFolderFailed: 'Could not select folder',
-    linkFolderTitle: 'Link Local Folder as OpenDesign TV Project',
+    linkFolderTitle: `Link Local Folder as ${BRAND.displayName} Project`,
     canvasDelete: {
       title: 'Delete canvas?',
       activeBadge: 'Active canvas',

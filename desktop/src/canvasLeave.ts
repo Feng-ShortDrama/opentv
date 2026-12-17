@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import type { BrowserWindow } from 'electron';
 import { editors } from './canvasDraftFrame.ts';
 
@@ -6,7 +7,7 @@ export async function confirmDiscard(
   t: Pick<(typeof import('./i18n.ts').nativeStrings)['en-US'], 'saveFailed' | 'leaveWarning' | 'leaveButtons'>,
 ) {
   const result = await dialog.showMessageBox(win, {
-    title: 'OpenDesign TV',
+    title: BRAND.displayName,
     type: 'info',
     message: t.saveFailed,
     detail: t.leaveWarning,

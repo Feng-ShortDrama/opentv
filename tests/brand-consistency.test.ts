@@ -27,6 +27,7 @@ test('a rename updates only managed fields and can be round-tripped without refo
   const read = (file: string) => readFileSync(join(root, file), 'utf8');
   const files = [
     'package.json', 'desktop/package.json', 'desktop/build/brand.nsh', 'web/public/site.webmanifest',
+    'web/public/robots.txt', 'web/public/sitemap.xml',
     '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.cursor-plugin/plugin.json', '.codex-plugin/plugin.json',
     'packages/opentv/open-design.json', '.github/ISSUE_TEMPLATE/config.yml',
     'README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md', 'skills/opentv-cli/SKILL.md',
@@ -40,6 +41,11 @@ test('a rename updates only managed fields and can be round-tripped without refo
   config.internal.macBundleBaseName = 'Separate Bundle';
   write('shared/brand.json', JSON.stringify(config));
   const edits = brandEdits(dir);
+  assert.ok(edits.get('web/public/robots.txt')?.includes('Sitemap: https://studio.example/sitemap.xml'));
+  const sitemap = edits.get('web/public/sitemap.xml')!;
+  assert.deepEqual(Array.from(sitemap.matchAll(/(?:<loc>|href=")([^"<]+)/g), m => m[1]), [
+    'https://studio.example/', 'https://studio.example/?lang=zh', 'https://studio.example/?lang=en', 'https://studio.example/',
+  ]);
   assert.deepEqual([...edits.keys()].sort(), files.sort());
   assert.equal(JSON.parse(edits.get('desktop/package.json')!).productName, 'Separate Bundle');
   assert.match(edits.get('desktop/build/brand.nsh')!, /!define BRAND_DISPLAY_NAME "Example Studio"/);

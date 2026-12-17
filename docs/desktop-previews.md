@@ -36,6 +36,6 @@ node scripts/ci/preview-plane.ts --pr 123 --run 456 --apply OPEND-1234
 
 ## 每日测试包
 
-每天 UTC 18:23（北京时间次日 02:23）从 main 构建上述两个平台。在 [Desktop test previews](https://github.com/nexu-io/opendesign-tv/actions/workflows/pr-desktop-preview.yml) 选择 Nightly，下载 `test-nightly-<sha>-*` 和分平台截图。默认仅保留 7 天 Actions 产物。
+每天 UTC 18:23（北京时间次日 02:23）从 main 构建上述两个平台。在 [Desktop test previews](https://github.com/nexu-io/opentv/actions/workflows/pr-desktop-preview.yml) 选择 Nightly，下载 `test-nightly-<sha>-*` 和分平台截图。默认仅保留 7 天 Actions 产物。
 
 若需免登录直链，管理员须先批准公开测试包，给 `opentv/desktop/test/nightly/` 配置 7 天生命周期，确认已有发布桶变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`、`CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN` 和密钥 `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 可用，再设置仓库变量 `DESKTOP_NIGHTLY_R2=true`。仅定时任务把两个安装包放在该前缀下按运行 ID 分隔的目录，运行摘要列出下载地址和各安装包 SHA-256。不会更新 test 的 latest.json、自动更新源、stable 或 GitHub Release。PR 包始终只留在 Actions。

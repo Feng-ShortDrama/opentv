@@ -1,6 +1,6 @@
 # desktop/AGENTS.md
 
-Electron shell for OpenDesign TV. It spawns `server/index.ts`, bundled as the
+Electron shell for OpenTV. It spawns `server/index.ts`, bundled as the
 sidecar, on `127.0.0.1`. Root [AGENTS.md](../AGENTS.md) still applies. Read
 [README.md](README.md) before changing networking, updates, storage or signing.
 

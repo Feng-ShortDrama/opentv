@@ -1,7 +1,6 @@
 import { app, dialog, type BrowserWindow } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
+import { open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { get, type IncomingMessage } from 'node:http';
 import { pipeline } from 'node:stream/promises';
@@ -14,6 +13,15 @@ export interface MediaService {
 }
 
 type MediaSession = MediaService & { sidecar: MediaService; trusted: () => boolean };
+
+function defaultSavePath(name: string) {
+  try {
+    return path.join(app.getPath('downloads'), name);
+  } catch {
+    // Windows can fail to resolve a missing Downloads folder. Let the dialog choose its directory.
+    return name;
+  }
+}
 
 export async function saveMedia(
   win: BrowserWindow, source: unknown, title: unknown,
@@ -47,7 +55,7 @@ async function save(win: BrowserWindow, source: unknown, title: unknown, server:
   const stem = title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 72);
   const name = mediaFilename(stem || 'OpenTV', extension);
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    defaultPath: path.join(app.getPath('downloads'), name),
+    defaultPath: defaultSavePath(name),
     filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
   });
   if (canceled) return null;
@@ -55,7 +63,11 @@ async function save(win: BrowserWindow, source: unknown, title: unknown, server:
 
   // Stream large cuts beside the destination so a failed transfer preserves an existing file.
   const temp = path.join(path.dirname(filePath), '.' + randomUUID() + '.part');
+  // Fail before starting HTTP if the destination cannot be opened. Otherwise pipeline
+  // can wait for an unread response after the write stream has already failed.
+  const output = await open(temp, 'wx');
   try {
+    if (!current()) return false;
     // A direct loopback request bypasses environment proxies and never follows redirects.
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const headers = server.apiToken ? { 'X-OpenTV-Token': server.apiToken } : undefined;
@@ -67,12 +79,13 @@ async function save(win: BrowserWindow, source: unknown, title: unknown, server:
       response.destroy();
       throw Object.assign(new Error('Invalid media response'), { code: 'HTTP_' + response.statusCode });
     }
-    const stream = createWriteStream(temp, { flags: 'wx' });
+    const stream = output.createWriteStream();
     await pipeline(response, stream);
     if (!stream.bytesWritten || !current()) return false;
     await rename(temp, filePath);
     return path.basename(filePath);
   } finally {
+    await output.close();
     await rm(temp, { force: true });
   }
 }

@@ -1,3 +1,5 @@
+import { BRAND } from '../../shared/brand.ts';
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -52,17 +54,25 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
       getMediaAccessStatus: kind => (kind === 'screen' && screenCapture ? 'granted' : 'not-determined'),
     },
   };
-  const electronMock = { ...electronApi, app: { relaunch() {}, exit() {} }, desktopCapturer: { getSources: async () => [] } };
+  let sources = [];
+  const electronMock = {
+    ...electronApi, app: { relaunch() {}, exit() {}, getPath: () => os.homedir() },
+    desktopCapturer: { getSources: async () => sources },
+  };
   const mod = { exports: {} };
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
     require: id => (id === 'electron' ? electronMock : require(id)),
-    process: { platform: 'darwin', execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenDesign TV' },
+    process: { platform: 'darwin', execPath: `/Applications/${BRAND.internal.macBundleBaseName}.app/Contents/MacOS/${BRAND.internal.macExecutableName}` },
     setTimeout, clearTimeout, setInterval, clearInterval,
   });
   const { openPermissionGuideWindow, closePermissionGuideWindow, handlePermissionIpc } = mod.exports;
   t.after(() => closePermissionGuideWindow());
+  for (const name of [BRAND.displayName, ...BRAND.legacy.displayNames]) {
+    sources = [{ name: 'Other' }, { name: name.toUpperCase() + ' — Project' }];
+    assert.equal((await new Promise(mod.exports.pickDisplaySource)).video, sources[1]);
+  }
 
   let returned = 0;
   await openPermissionGuideWindow({
@@ -79,6 +89,7 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
   assert.deepEqual(openedPanes, ['accessibility']);
   assert.equal(guideWindows.length, 1);
   assert.equal(guideWindows[0].isDestroyed(), false);
+  assert.ok(decodeURIComponent(guideWindows[0].url).includes(BRAND.displayName));
 
   // Flipping Accessibility alone should close the guide and bring the main app back.
   accessibility = true;

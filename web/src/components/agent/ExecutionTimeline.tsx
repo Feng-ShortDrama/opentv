@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { actionBlockMessage, generationLabel, mayUseCredits } from '@shared/agent-action';
 import { getTranslations } from '@/i18n';
@@ -38,10 +39,7 @@ import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiToolsLine from 'open-design-ui/icons/tools-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { buildAssetUrl } from '@shared/asset-urls';
-import {
-  ComposerAttachmentTray,
-  FileKindIcon,
-} from '@/components/common/ComposerAttachmentTray';
+import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/ComposerAttachmentTray';
 import type {
   AgentApproval,
   AgentFileOperation,
@@ -416,7 +414,7 @@ function resolveLivePhaseMeta(
       }
       return { icon: 'spin', text: isZh ? `正在连接 ${rawLabel}…` : `Connecting to ${rawLabel}…` };
     }
-    const target = engineLabel || 'OpenDesign TV Agent';
+    const target = engineLabel || `${BRAND.displayName} Agent`;
     return { icon: 'spin', text: isZh ? `正在连接 ${target}…` : `Connecting to ${target}…` };
   }
   if (phase === 'waiting_approval' || hasPendingApproval) {

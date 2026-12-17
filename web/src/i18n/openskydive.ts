@@ -1,3 +1,5 @@
+import { BRAND } from '../../../shared/brand.ts';
+
 export const openskydiveZh = {
   screenControlLabel: '操控屏幕',
   screenControlTip: '默认开启：实时识别画面并用专属光标精准点击，关闭则切回快捷直控',
@@ -20,7 +22,7 @@ export const openskydiveZh = {
   permScreen: '屏幕录制（跨应用看屏）',
   permGrant: '前往开启',
   permRestart: '重启生效',
-  permMicDenied: '麦克风未授权，请在系统设置中允许 OpenDesign TV 访问麦克风',
+  permMicDenied: `麦克风未授权，请在系统设置中允许 ${BRAND.displayName} 访问麦克风`,
   duplexLabel: '全双工',
   duplexTip: '当前：AmphionLive 全双工边说边干（80ms 音频直通 + 随时打断）。点击切换其他模式',
   duplexSwitched: '已切至 AmphionLive 全双工·边说边干',
@@ -29,7 +31,7 @@ export const openskydiveZh = {
   duplexActing: '全双工派发：{text}',
   duplexYielded: '已检测到插话打断',
   duplexSceneInstructions:
-    '你是 OpenDesign TV（无限画布 AI 视频创作桌面客户端）的实时语音副驾 OpenSkydive。' +
+    `你是 ${BRAND.displayName}（无限画布 AI 视频创作桌面客户端）的实时语音副驾 OpenSkydive。` +
     '1) 只有当用户明确下达可执行的界面/画布/项目操作指令时，才调用 delegate 把具体指令交给后台执行；' +
     '2) 如果用户只是自言自语、评价画面、或犹豫思考，不要调用 delegate；' +
     '3) 用户一句话里连续交代多个操作时，前一个意图清晰完整就尽快分步派发；' +
@@ -55,6 +57,8 @@ export const openskydiveZh = {
   modelsStatusRunning: '运行中',
   modelsStatusStarting: '加载中',
   modelsStatusInstalled: '已下载',
+  modelsStatusVerifying: '校验中',
+  modelsStatusRepair: '需要修复',
   modelsBtnStart: '启动',
   modelsBtnStarting: '启动中',
   modelsBtnStop: '停止',
@@ -102,7 +106,7 @@ export const openskydiveEn = {
   duplexActing: 'Dispatched: {text}',
   duplexYielded: 'Interrupted by user speech',
   duplexSceneInstructions:
-    'You are OpenSkydive, the real-time voice copilot for OpenDesign TV (an infinite-canvas AI video studio). ' +
+    `You are OpenSkydive, the real-time voice copilot for ${BRAND.displayName} (an infinite-canvas AI video studio). ` +
     '1) Call delegate ONLY when the user gives a clear actionable UI/canvas/project command; ' +
     '2) Stay silent or reply briefly without delegate for commentary, hesitation, or thinking aloud; ' +
     '3) Dispatch completed clauses incrementally during multi-step speech; ' +
@@ -127,7 +131,9 @@ export const openskydiveEn = {
   modelsBadgeAdvanced: 'Advanced',
   modelsStatusRunning: 'Running',
   modelsStatusStarting: 'Starting',
-  modelsStatusInstalled: 'Installed',
+  modelsStatusInstalled: 'Downloaded',
+  modelsStatusVerifying: 'Verifying',
+  modelsStatusRepair: 'Repair required',
   modelsBtnStart: 'Start',
   modelsBtnStarting: 'Starting',
   modelsBtnStop: 'Stop',
@@ -177,7 +183,9 @@ export const openskydiveJa = {
   modelsBadgeAdvanced: '上級者向け',
   modelsStatusRunning: '実行中',
   modelsStatusStarting: '起動中',
-  modelsStatusInstalled: '導入済',
+  modelsStatusInstalled: 'ダウンロード済み',
+  modelsStatusVerifying: '検証中',
+  modelsStatusRepair: '修復が必要です',
   modelsBtnStart: '起動',
   modelsBtnStarting: '起動中',
   modelsBtnStop: '停止',
@@ -227,7 +235,9 @@ export const openskydiveKo = {
   modelsBadgeAdvanced: '고급 선택',
   modelsStatusRunning: '실행 중',
   modelsStatusStarting: '시작 중',
-  modelsStatusInstalled: '설치됨',
+  modelsStatusInstalled: '다운로드됨',
+  modelsStatusVerifying: '검증 중',
+  modelsStatusRepair: '복구 필요',
   modelsBtnStart: '시작',
   modelsBtnStarting: '시작 중',
   modelsBtnStop: '중지',

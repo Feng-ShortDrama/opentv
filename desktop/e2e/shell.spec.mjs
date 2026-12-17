@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, expect, candidate } from './fixture.mjs';
@@ -43,7 +44,7 @@ async function checkLocale({ app, page }, zh) {
   await clickMenu(app, zh ? '重新加载' : 'Reload');
   await expect.poll(() => dialogs.evaluate(calls => calls.length)).toBe(2);
   expect(await dialogs.jsonValue()).toMatchObject([
-    { title: zh ? '连接本地 OpenDesign TV 文件夹' : 'Connect Local OpenDesign TV Folder',
+    { title: zh ? `连接本地 ${BRAND.displayName} 文件夹` : `Connect Local ${BRAND.displayName} Folder`,
       buttonLabel: zh ? '选择文件夹' : 'Select Folder' },
     { buttons: zh ? ['留下', '放弃并离开'] : ['Stay', 'Discard and leave'], defaultId: 0, cancelId: 0 },
   ]);

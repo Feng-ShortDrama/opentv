@@ -29,7 +29,7 @@ export function isAutomatedTestRuntime(
   if (env.OPENTV_TEST_MODE?.trim() === '1') return true;
   if (env.NODE_TEST_CONTEXT) return true;
   if (env.JEST_WORKER_ID) return true;
-  if (env.VITEST) return true;
+  if (env.VITEST || env.TEST_WORKER_INDEX) return true;
   if (env.PLAYWRIGHT_TEST || env.PLAYWRIGHT_WORKER_INDEX || env.PW_TEST_SOURCE_TRANSFORM) {
     return true;
   }
@@ -41,11 +41,24 @@ export function isAutomatedTestRuntime(
 export function isDevModeTelemetryDisabled(
   env: Readonly<Record<string, string | undefined>>,
   argv: readonly string[] = [],
+  environment?: string | null,
+  bundled = false,
 ): boolean {
-  if (env.OPENTV_TRACERT_ENV?.trim()) return false;
+  const effectiveEnv =
+    environment !== undefined
+      ? environment
+      : (() => {
+          const v = env.OPENTV_TRACERT_ENV?.trim().toLowerCase();
+          if (!v || v === 'prod' || v === 'production') return 'prod';
+          return v === 'test' ? 'test' : null;
+        })();
+  if (effectiveEnv === 'test') return false;
+  if (env.OPENTV_DESKTOP_PACKAGED === '0') return true;
+  if (!bundled && (env.NODE_ENV?.trim().toLowerCase() === 'development' || env.OPENTV_DESKTOP_APP === '1')) {
+    return true;
+  }
   const rawDev = env.OPENTV_DEV_MODE?.trim().toLowerCase();
-  if (rawDev === '1' || rawDev === 'true') return true;
-  return argv.includes('--dev');
+  return rawDev === '1' || rawDev === 'true' || argv.includes('--dev');
 }
 
 export function isAutomatedUserAgent(userAgent?: string | null): boolean {

@@ -1,3 +1,5 @@
+import { BRAND } from '../../shared/brand.ts';
+import { projectArchiveExtension } from '../../shared/asset-drop.ts';
 import { withJobSignal } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -140,10 +142,11 @@ export async function cleanAbandonedExports(root = tmpdir()) {
 
 export function archiveDisposition(filename: string, projectId: string) {
   const safeFilename = filename.toWellFormed();
-  const ext = /\.opentv\.zip$/i.test(safeFilename) ? '.opentv.zip' : '.opendesign-tv.zip';
+  const suffix = projectArchiveExtension(safeFilename);
+  const ext = suffix ?? BRAND.internal.primaryArchiveExt;
   const asciiStem =
     safeFilename
-      .replace(/\.(?:opendesign-tv|opentv)\.zip$/i, '')
+      .slice(0, safeFilename.length - (suffix?.length ?? 0))
       .replace(/[^A-Za-z0-9._-]+/g, '-')
       .replace(/^-+|-+$/g, '') || projectId;
   const asciiFilename = `${asciiStem}${ext}`;

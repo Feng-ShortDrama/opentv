@@ -35,7 +35,7 @@ function tool<Shape extends McpToolDefinition['inputShape']>(
         && (!deps.turn || projectId === deps.turn.binding.projectId) && (deps.canAccessProject?.(projectId) ?? true);
       if (typeof args.projectId === 'string' && !allowed(args.projectId)) throw new Error('Project not found.');
       return deps.projectStore.withProjectAccess(allowed, () =>
-        run(input, new InteractiveStoryService(deps.projectStore, deps.providers), deps));
+        run(input, new InteractiveStoryService(deps.projectStore, deps.providers, deps.templateStore), deps));
     },
   };
 }
@@ -44,7 +44,7 @@ export function createInteractiveMcpTools(): McpToolDefinition[] {
   return [
     tool('list', 'List interactive stories and built-in templates', { projectId: projectIdSchema.optional() }, true,
       async ({ projectId }, service) => ({
-        templates: service.listTemplates(),
+        templates: await service.listTemplates(),
         stories: projectId ? await service.listProjectStories(projectId) : await service.listAllStories(),
       })),
     tool('get', 'Read an interactive story and its validation report', item, true,

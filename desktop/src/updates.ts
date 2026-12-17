@@ -244,6 +244,7 @@ export function createDesktopUpdates({
   let startup: ReturnType<typeof setTimeout> | undefined;
   let updater: Updater | undefined;
   let pending: Promise<void> | undefined;
+  let cleaning: Promise<void> | undefined;
   let manual = false;
   let downloaded: string | undefined;
   let payloads: string | undefined;
@@ -474,10 +475,27 @@ export function createDesktopUpdates({
     }
   }
 
-  function check(source: UpdateTrigger) {
+  function canCleanCache() {
+    return !(pending || cleaning || downloaded || mandatoryTarget || closing);
+  }
+
+  // Acquire after the native confirmation. A check requested while files
+  // are being revalidated or removed must still run once cleanup finishes.
+  function reserveCache() {
+    if (!canCleanCache()) throw new Error('Update busy');
+    const lock = Promise.withResolvers<void>();
+    cleaning = lock.promise;
+    return () => {
+      cleaning = undefined;
+      lock.resolve();
+    };
+  }
+
+  function check(source: UpdateTrigger): Promise<void> {
     // A click can join a background check, including its download and prompt.
     clearTimeout(startup);
     if (source === 'manual') manual = true;
+    if (cleaning) return cleaning.then(() => check(source));
     if (pending) return pending;
     clearTimeout(retry);
     pending = run(source)
@@ -519,7 +537,7 @@ export function createDesktopUpdates({
   }
 
   return {
-    check, start, prepareInstall, prepareRelaunch,
+    check, start, prepareInstall, prepareRelaunch, canCleanCache, reserveCache,
     get mandatory() { return Boolean(mandatoryTarget); },
     get manual() { return manual; },
     get staged() {

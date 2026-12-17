@@ -1,9 +1,9 @@
+import { BRAND } from '../../shared/brand.ts';
 import { resolveRuntimeStatePath } from '../../server/mcp/runtime-path.ts';
-import { formatStorage, storageGroups, storageText, type StorageCommand, type StorageGroup } from '../../shared/storage.ts';
-import { createInventory } from './storage.ts';
+import type { StorageCommand, StorageGroup } from '../../shared/storage-contract.ts';
+import { initializeStorage, updateCacheRoot } from './storageLayout.ts';
 import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
-import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { mainFrameGuard, secureWindow } from './window-security.ts';
 import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
@@ -30,7 +30,7 @@ import { draftHandler } from './canvasDraftFrame.ts';
 import type { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
-import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
+import { desktopLocaleFallback, pinFirstLocale, resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
 import type { PermissionIpcHost } from './permissionGuide.ts';
@@ -89,10 +89,6 @@ function resolveAppRoot(): string {
   return path.resolve(srcDir, '..', '..');
 }
 
-function resolveProjectsDir(): string {
-  return process.env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
-}
-
 // SSE and video ranges can occupy all six HTTP/1.1 slots on the app origin.
 app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1,localhost');
 const initialArgs = process.argv.slice(1);
@@ -106,11 +102,14 @@ if (!singleLock || toastLaunch) {
 }
 
 const appRoot = resolveAppRoot();
-const projectsDir = resolveProjectsDir();
-const inventory = createInventory({
+const env = process.env;
+const projectsDir = env.OPENTV_PROJECTS_DIR?.trim() || path.join(os.homedir(), 'OpenTVProjects');
+const updateCache = app.isPackaged && updateCacheRoot(os.homedir(), platform, updateChannel, env);
+const storage = initializeStorage({
+  updates: updateCache ? { root: updateCache, canClean: () => updates.canCleanCache(), reserve: () => updates.reserveCache() } : undefined,
   home: os.homedir(), temp: os.tmpdir(), profile, logs,
   projects: path.resolve(appRoot, projectsDir),
-  cache: path.resolve(appRoot, process.env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
+  cache: path.resolve(appRoot, env.OPENTV_TEMPLATE_CACHE_DIR?.trim() || path.join(os.homedir(), '.opentv', 'cache'),
     API_ENV === 'test' ? 'test' : '.'),
   runtime: resolveRuntimeStatePath(),
 });
@@ -176,9 +175,10 @@ const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(),
 let startupFailed = false;
 let shutdown: ReturnType<typeof createShutdown>;
 const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
+const configPath = resolveDesktopConfigPath({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env });
 const diagnostics = startDiagnostics({
   tracker, logs, crashDumps, dist: srcDir, channel: isCandidate ? 'candidate-' + API_ENV : 'stable',
-  config: resolveDesktopConfigPath({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env }),
+  config: configPath,
   locale: currentLocale, window: () => mainWindow, stopping: () => startupFailed || !!shutdown?.active,
   archive: client => sidecar.archive(client),
 });
@@ -223,21 +223,14 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   },
 });
 
-function readDesktopPreferences() {
-  return readPersistedDesktopPreferences({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env });
-}
-
-// Match the renderer's first-run default before its preference sync is available.
-const startupPreferences = readDesktopPreferences();
-let nativeLocale: UiLocale = startupPreferences.locale ?? 'zh-CN';
-
+const startupPreferences = readPersistedDesktopPreferences({ configPath });
+const startup = startupPreferences.locale ? { locale: startupPreferences.locale, resume: false } : desktopLocaleFallback(profile, configPath, API_ENV, warmProfile);
+let nativeLocale: UiLocale = startup.locale;
 function currentLocale() {
   return resolveNativeLocale(nativeLocale, () => app.getLocale());
 }
 
-function strings() {
-  return nativeStrings[currentLocale()];
-}
+function strings() { return nativeStrings[currentLocale()]; }
 
 let mainWindow: BrowserWindow | null = null;
 let currentTheme: 'light' | 'dark' = 'dark';
@@ -275,20 +268,15 @@ async function drainActivations(): Promise<void> {
           await navigateTo(mainWindow, activation.route);
           continue;
         }
-        const payload = await uploadBundle(sidecarAppUrl, activation.file) as {
-          project?: { id?: string; activeCanvasId?: string };
-          canvas?: { id?: string };
-        };
-        const projectId = payload.project?.id;
-        if (projectId && mainWindow && !mainWindow.isDestroyed()) {
-          const canvasId = payload.canvas?.id || payload.project?.activeCanvasId;
-          const route = `/projects/${encodeURIComponent(projectId)}/canvas`;
-          await navigateTo(mainWindow, canvasId ? `${route}/${encodeURIComponent(canvasId)}` : route);
-        }
+        // Capture the active sidecar URL before yielding to load the upload code.
+        const origin = sidecarAppUrl;
+        const { uploadBundle, importedCanvasRoute } = await import('./import-bundle.ts');
+        const route = importedCanvasRoute(await uploadBundle(origin, activation.file));
+        if (route && mainWindow && !mainWindow.isDestroyed()) await navigateTo(mainWindow, route);
       } catch (err) {
         const t = strings();
         const message = err instanceof Error ? err.message : String(err);
-        dialog.showErrorBox('OpenDesign TV', 'route' in activation ? t.openFailed(message) : t.importFailed(message));
+        dialog.showErrorBox(BRAND.displayName, 'route' in activation ? t.openFailed(message) : t.importFailed(message));
       }
     }
   } finally {
@@ -341,7 +329,7 @@ shutdown = createShutdown(
     const t = strings();
     const detail = reason === 'withdrawn' ? t.withdrawn : reason === 'offline' ? t.offline :
       reason === 'failed' ? t.verificationFailed : t.installFailed;
-    dialog.showErrorBox('OpenDesign TV', detail);
+    dialog.showErrorBox(BRAND.displayName, detail);
   },
   {
     report: event => updateTracking?.report(event),
@@ -384,12 +372,13 @@ function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOption
     minWidth: 960,
     minHeight: 620,
     show: true,
-    title: 'OpenDesign TV',
+    title: BRAND.displayName,
     ...(iconPath ? { icon: iconPath } : {}),
     backgroundColor,
     webPreferences: {
       backgroundThrottling: true,
       preload: preloadPath,
+      additionalArguments: ['--opentv-startup-locale=' + currentLocale(), ...(startup.resume ? ['--opentv-resume-locale'] : [])],
       ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
       contextIsolation: true,
       nodeIntegration: false,
@@ -491,28 +480,16 @@ function registerIpc(): void {
     async () => (await import('./canvasDraftIpc.ts')).createDraftHandler(profile, API_ENV, app)));
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
     const trusted = recheck(win);
-    if (command === 'scan') return inventory.scan();
-    if (!storageGroups.includes(group)) throw new Error('Invalid storage group');
-    if (command === 'reveal') {
-      const dir = await inventory.folder(group);
-      if (!dir || !trusted() || await shell.openPath(dir)) throw new Error('Folder unavailable');
-      return [];
-    }
-    if (command !== 'clean') throw new Error('Invalid storage command');
-    await inventory.clean(group, async bytes => {
-      if (!trusted()) return false;
-      const locale = currentLocale();
-      const t = storageText[locale];
-      const action = group === 'models' ? t.remove : t.clean;
-      const result = await dialog.showMessageBox(win, {
-        title: 'OpenDesign TV', type: 'info',
-        message: `${action} · ${t[group]} (${formatStorage(bytes, locale)})`,
-        detail: group === 'models' ? t.modelWarning : t.warning,
-        buttons: [t.cancel, action], defaultId: 0, cancelId: 0,
-      });
-      return result.response === 1 && Boolean(trusted());
+    const loadFailed = (): never => {
+      diagnostics.logger.log('main', 'error', 'storage_load_failed');
+      throw new Error('Storage unavailable');
+    };
+    const { manageStorage } = await import('./storage.ts').catch(loadFailed);
+    if (!trusted()) return;
+    return manageStorage(storage, command, group, {
+      trusted, loadFailed, currentLocale, openPath: dir => shell.openPath(dir),
+      showMessageBox: options => dialog.showMessageBox(win, options),
     });
-    return inventory.scan();
   });
 
   handle('opentv:check-for-updates', () => checkForUpdates());
@@ -537,7 +514,7 @@ function registerIpc(): void {
       if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
       const t = strings();
       const { response } = await dialog.showMessageBox(win, {
-        title: 'OpenDesign TV', type: 'info',
+        title: BRAND.displayName, type: 'info',
         message: t.switchTo(next.toUpperCase()),
         detail: (next === 'prod' ? t.charges : '') + t.tasksStop,
         buttons: t.switchButtons,
@@ -665,7 +642,7 @@ function installMenu(): void {
   const template: Array<Record<string, unknown>> = [
     ...(platform === 'darwin'
       ? [{
-          label: 'OpenDesign TV',
+          label: BRAND.displayName,
           submenu: [
             { role: 'about', label: t.about },
             checkItem,
@@ -754,7 +731,7 @@ function installMenu(): void {
   menuStrings = t;
 }
 
-function openMainWindow(preferences = readDesktopPreferences(), initial = false): Promise<void> {
+function openMainWindow(preferences = readPersistedDesktopPreferences({ configPath }), initial = false): Promise<void> {
   if (startupFailed || shutdown.active) return Promise.resolve();
   if (mainWindow || opening) return opening ?? Promise.resolve();
   // A Mac window can close before its service is ready. Its pending launch
@@ -939,7 +916,7 @@ app.on('before-quit', event => {
 const restartAndInstall: typeof shutdown.restartAndInstall = async (updater, version) => {
   if (updates.staged?.target !== version) return;
   if (await updateReadiness(sidecar.origin) !== 'idle') {
-    if (!updates.mandatory) dialog.showErrorBox('OpenDesign TV', strings().waitForTasks);
+    if (!updates.mandatory) dialog.showErrorBox(BRAND.displayName, strings().waitForTasks);
     return;
   }
   const win = mainWindow;
@@ -960,7 +937,7 @@ function createUpdates() {
   let waitingForJobs: string | undefined;
   // The macOS application menu remains available after closing the last window.
   function show(options: MessageBoxOptions) {
-    options.title = 'OpenDesign TV';
+    options.title = BRAND.displayName;
     return mainWindow && !mainWindow.isDestroyed()
       ? dialog.showMessageBox(mainWindow, options)
       : dialog.showMessageBox(options);
@@ -1014,7 +991,7 @@ function createUpdates() {
       if (shutdown.active) return;
       if (response === 0) return install ? 'restart' : 'retry';
       if (response === 1) {
-        await shell.openExternal(url).catch(() => dialog.showErrorBox('OpenDesign TV', url));
+        await shell.openExternal(url).catch(() => dialog.showErrorBox(BRAND.displayName, url));
       } else {
         // Escape also reaches this path. Never exit or launch a browser implicitly.
         const confirm = await show({
@@ -1134,8 +1111,11 @@ void app.whenReady().then(async () => {
   timing.mark('electron_ready');
   health?.electronReady();
   if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
-  app.setName('OpenDesign TV');
+  app.setName(BRAND.displayName);
 
+  if (!startupPreferences.locale && nativeLocale === 'system') {
+    nativeLocale = pinFirstLocale(profile, API_ENV, () => app.getLocale());
+  }
   updates = createUpdates();
   diagnostics.ready();
   registerIpc();

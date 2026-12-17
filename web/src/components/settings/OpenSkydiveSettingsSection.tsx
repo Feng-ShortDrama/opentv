@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -9,10 +10,11 @@ import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
 import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
 import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSnapshot } from '../../host';
+import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
-import { OpenSkydiveLocalModelLibrary, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
+import { OpenSkydiveLocalModelLibrary, mlxHardware, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
 import {
   observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
@@ -26,12 +28,14 @@ import {
 
 // LocalModelEntry is defined and exported by OpenSkydiveLocalModelLibrary.
 
-function formatSize(mb: number): string {
+function formatSize(mb: number | null): string {
+  if (mb === null) return '—';
   if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
   return `${Math.round(mb)} MB`;
 }
 
 export function OpenSkydiveSettingsSection() {
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -43,7 +47,7 @@ export function OpenSkydiveSettingsSection() {
   const [visionModels, setVisionModels] = useState<VisionModelOption[]>([]);
   const [defaultVisionSpec, setDefaultVisionSpec] = useState<string>('');
   const [localModels, setLocalModels] = useState<LocalModelEntry[]>([]);
-  const [totalMb, setTotalMb] = useState(0);
+  const [totalMb, setTotalMb] = useState<number | null>(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [vlmStarting, setVlmStarting] = useState(false);
@@ -72,9 +76,7 @@ export function OpenSkydiveSettingsSection() {
           defaultVisionModel?: string;
         };
         if (signal.aborted) return;
-        if (Array.isArray(data.visionModels)) {
-          setVisionModels(data.visionModels);
-        }
+        if (Array.isArray(data.visionModels)) setVisionModels(data.visionModels);
         if (data.defaultVisionModel) {
           setDefaultVisionSpec(data.defaultVisionModel);
           const cur = readOpenSkydivePrefs();
@@ -85,10 +87,10 @@ export function OpenSkydiveSettingsSection() {
         }
       }
       if (localRes.ok) {
-        const ldata = (await localRes.json()) as { models: LocalModelEntry[]; totalInstalledMb: number };
+        const ldata = (await localRes.json()) as { models: LocalModelEntry[]; totalInstalledMb: number | null };
         if (signal.aborted) return;
         setLocalModels(ldata.models || []);
-        setTotalMb(ldata.totalInstalledMb || 0);
+        setTotalMb(ldata.totalInstalledMb ?? null);
       }
     } catch {
       // Ignore transient poll errors.
@@ -147,11 +149,9 @@ export function OpenSkydiveSettingsSection() {
 
   // Poll while downloading or starting local VLM so speed/progress stays live.
   useEffect(() => {
-    const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting) || vlmStarting;
+    const active = localModels.some((m) => m.downloadState === 'downloading' || m.starting || m.verifying) || vlmStarting;
     if (!active) return;
-    const timer = window.setInterval(() => {
-      void fetchStatus();
-    }, 1500);
+    const timer = window.setInterval(() => void fetchStatus(), 1500);
     return () => window.clearInterval(timer);
   }, [localModels, vlmStarting, fetchStatus]);
 
@@ -182,10 +182,7 @@ export function OpenSkydiveSettingsSection() {
     [providers],
   );
 
-  const localVlmEntry = useMemo(
-    () => localModels.find((m) => m.id === 'qwen2.5-vl-7b'),
-    [localModels],
-  );
+  const localVlmEntry = localModels.find((m) => m.id === 'qwen2.5-vl-7b');
 
   const handleSelectVisionModel = (spec: string) => {
     writeOpenSkydivePrefs({ visionModelSpec: spec });
@@ -293,7 +290,7 @@ export function OpenSkydiveSettingsSection() {
       setMicGranted(true);
       pushToast(isZh ? '麦克风权限已开启' : 'Microphone permission granted', 'success');
     } catch {
-      pushToast(isZh ? '请在系统设置中允许 OpenDesign TV 访问麦克风' : 'Allow microphone in System Settings', 'error');
+      pushToast(isZh ? `请在系统设置中允许 ${BRAND.displayName} 访问麦克风` : 'Allow microphone in System Settings', 'error');
     }
   };
 
@@ -526,7 +523,12 @@ export function OpenSkydiveSettingsSection() {
             <div className="otv-sc-row-info">
               <div className="otv-sk-set-inline">
                 <span className="otv-sc-row-label">{isZh ? '内置纯离线本地视觉（免 Ollama）' : 'Built-in Offline Local Vision'}</span>
-                {localVlmEntry?.running ? (
+                {localVlmEntry?.canDownload === false && mlxHardware(localVlmEntry.id)}
+                {localVlmEntry?.needsRepair ? (
+                  <span className="otv-sc-pill">{t.openskydive.modelsStatusRepair}</span>
+                ) : localVlmEntry?.verifying ? (
+                  <span className="otv-sc-pill">{t.openskydive.modelsStatusVerifying}</span>
+                ) : localVlmEntry?.running ? (
                   <span className="otv-sc-pill otv-sc-pill--success">{isZh ? '本机运行中 · 免费' : 'Running locally'}</span>
                 ) : localVlmEntry?.starting || vlmStarting ? (
                   <span className="otv-sc-pill">{isZh ? '正在加载权重...' : 'Loading weights...'}</span>
@@ -582,7 +584,7 @@ export function OpenSkydiveSettingsSection() {
                       variant="primary"
                       size="sm"
                       icon={<RiPlayLine size={13} />}
-                      disabled={vlmStarting || Boolean(localVlmEntry.starting)}
+                      disabled={localVlmEntry.canStart === false || vlmStarting || Boolean(localVlmEntry.starting || localVlmEntry.verifying)}
                       onClick={() => void handleStartLocalVlm()}
                     >
                       {vlmStarting || localVlmEntry.starting ? (isZh ? '启动中...' : 'Starting...') : (isZh ? '启动本地视觉' : 'Start Local VLM')}
@@ -595,7 +597,7 @@ export function OpenSkydiveSettingsSection() {
                   variant="primary"
                   size="sm"
                   icon={<RiDownload2Line size={13} />}
-                  disabled={busyId === 'qwen2.5-vl-7b' || localVlmEntry?.downloadState === 'downloading'}
+                  disabled={!localVlmEntry?.canDownload || busyId === 'qwen2.5-vl-7b' || localVlmEntry.downloadState === 'downloading'}
                   onClick={() => void handleDownloadModel('qwen2.5-vl-7b')}
                 >
                   {localVlmEntry?.downloadState === 'downloading'

@@ -34,7 +34,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            scripts/release
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'

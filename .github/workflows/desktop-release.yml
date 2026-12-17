@@ -54,7 +54,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            scripts/release
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -138,6 +140,27 @@ jobs:
           name: upgrade-${{ steps.prepare.outputs.evidence }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/assets/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Read desktop brand at the verified candidate commit
+        id: brand
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+        run: |
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { BRAND } from './shared/brand.ts';
+          const { GITHUB_REPOSITORY, CANDIDATE_SHA } = process.env;
+          if (!/^[0-9a-f]{40}$/.test(CANDIDATE_SHA)) throw new Error('Invalid candidate SHA');
+          const read = path => execFileSync('gh', ['api', `repos/${GITHUB_REPOSITORY}/contents/${path}?ref=${CANDIDATE_SHA}`,
+            '-H', 'Accept: application/vnd.github.raw+json'], { encoding: 'utf8' });
+          // Pre-brand candidates lack the file. Never treat API failures as missing metadata.
+          const hasBrand = JSON.parse(read('shared')).some(file => file.name === 'brand.json');
+          const name = hasBrand ? JSON.parse(read('shared/brand.json')).brand.displayName
+            : JSON.parse(read('desktop/package.json')).productName;
+          if (typeof name !== 'string' || !name.trim() || /[\r\n\0]/.test(name)) throw new Error('Invalid candidate display name');
+          console.log('brand_display_name=' + name);
+          console.log('sentry_release_prefix=' + BRAND.internal.sentryReleasePrefix);
+          NODE
 
       - name: Upload desktop sourcemaps to Sentry
         if: steps.prepare.outcome == 'success' && !inputs.dry_run && env.PRERELEASE == 'false' && vars.OPENTV_SENTRY_DSN != ''
@@ -145,6 +168,7 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_RELEASE_PREFIX: ${{ steps.brand.outputs.sentry_release_prefix }}
         run: |
           if [[ -z "$SENTRY_AUTH_TOKEN" || -z "$SENTRY_ORG" || -z "$SENTRY_PROJECT" ]]; then
             echo "::warning::Desktop symbol upload is not configured"
@@ -152,7 +176,7 @@ jobs:
           fi
           for dir in "$RUNNER_TEMP"/candidates/desktop-symbols-*; do
             test -f "$dir/main.mjs.map"
-            npx --yes @sentry/cli@2.58.6 sourcemaps upload --release "opendesign-tv-desktop@${RELEASE_TAG#v}" \
+            npx --yes @sentry/cli@2.58.6 sourcemaps upload --release "${SENTRY_RELEASE_PREFIX}@${RELEASE_TAG#v}" \
               --ext js --ext mjs --ext cjs --ext map "$dir"
           done
 
@@ -161,6 +185,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
+          BRAND_DISPLAY_NAME: ${{ steps.brand.outputs.brand_display_name }}
         run: |
           # Reject alternate spellings and existing drafts, including partial uploads.
           version=${RELEASE_TAG#v}
@@ -183,7 +208,7 @@ jobs:
           JS
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "OpenDesign TV $RELEASE_TAG" --latest=false --prerelease="$PRERELEASE" "${notes[@]}"
+            --title "$BRAND_DISPLAY_NAME $RELEASE_TAG" --latest=false --prerelease="$PRERELEASE" "${notes[@]}"
 
   # GITHUB_TOKEN publication does not trigger release.published.
   sync:

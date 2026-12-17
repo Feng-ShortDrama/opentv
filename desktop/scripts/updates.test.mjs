@@ -1,6 +1,10 @@
+import { BRAND } from '../../shared/brand.ts';
 import { registerIpcContracts } from './ipc-contract.test.mjs';
+import { testStartupLocale } from './startup-locale.test.mjs';
 import './recovery.test.mjs';
+import './sidecar-brand.test.mjs';
 import './permissionGuide.test.mjs';
+import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -22,7 +26,7 @@ import { createClient } from 'electron-updater/out/providerFactory.js';
 import { parse } from 'yaml';
 import JSZip from 'jszip';
 import './canvas-leave.test.mjs';
-import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidecar.ts';
+import { DesktopSidecarManager } from '../src/sidecar.ts';
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
@@ -36,30 +40,17 @@ const nexuWinArgv = ['C:\\Open TV\\OpenTV.exe', '--allow-file-access-from-files'
 
 const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
 
-test('the sidecar uses the current Helper under either installed bundle name', () => {
-  for (const bundle of ['OpenTV.app', 'OpenDesign TV.app', 'Renamed.app']) {
-    const contents = path.resolve(bundle, 'Contents');
-    const execPath = path.join(contents, 'MacOS', 'OpenTV');
-    const helper = name => path.join(contents, 'Frameworks', name + ' Helper.app', 'Contents', 'MacOS', name + ' Helper');
-    const resolve = paths => resolveSidecarRuntimeBinary({
-      platform: 'darwin', execPath, env: {}, exists: candidate => paths.includes(candidate),
-    });
-    assert.equal(resolve([helper('OpenTV'), helper('OpenDesign TV')]), helper('OpenDesign TV'));
-    assert.equal(resolve([helper('OpenTV')]), helper('OpenTV'));
-  }
-});
-
 test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
   const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
   assert.deepEqual(publish, { provider: 'generic', url: stable, channel: 'latest', useMultipleRangeRequest: false });
-  const zip = version => `${version}/OpenDesign-TV-${version}-mac-arm64.zip`;
+  const zip = version => `${version}/${BRAND.internal.updateFeedCompatArtifactPrefix}-${version}-mac-arm64.zip`;
   for (const [platform, manifest] of [['win32', 'latest.yml'], ['darwin', 'latest-mac.yml']]) {
     const provider = createClient(publish, {}, {
       platform,
       executor: {
         async request({ protocol, hostname, path }) {
           assert.equal(protocol + '//' + hostname + path, stable + manifest);
-          const url = platform === 'darwin' ? zip('0.1.0') : '0.1.0/OpenDesign-TV-0.1.0-win-x64-setup.exe';
+          const url = platform === 'darwin' ? zip('0.1.0') : `0.1.0/${BRAND.internal.updateFeedCompatArtifactPrefix}-0.1.0-win-x64-setup.exe`;
           return JSON.stringify({ version: '0.1.0', files: [{ url, sha512: 'digest' }] });
         },
       },
@@ -85,13 +76,11 @@ async function nsisFixture(t, signatureError = null) {
   requirePublisher(publisherName);
   await writeFile(appUpdateConfigPath, JSON.stringify({ ...publish, publisherName, updaterCacheDirName: 'cache' }));
   const contents = Buffer.from('offline installer fixture');
-  const url = '1.2.3/OpenDesign-TV-1.2.3-win-x64-setup.exe';
+  const url = `1.2.3/${BRAND.internal.updateFeedCompatArtifactPrefix}-1.2.3-win-x64-setup.exe`;
   const sha512 = createHash('sha512').update(contents).digest('base64');
   let feed = { version: '1.2.3', files: [{ url, sha512 }] };
-  let quit;
-  let restart;
-  const checks = [];
-  const calls = [];
+  let quit, restart;
+  const checks = [], calls = [];
   const updater = new NsisUpdater(null, {
     isPackaged: true, version: '1.2.2', appUpdateConfigPath, userDataPath: dir, baseCachePath: dir,
     whenReady: async () => {}, onQuit: fn => { quit = fn; },
@@ -132,6 +121,7 @@ async function nsisFixture(t, signatureError = null) {
     click() { restart(); },
   };
 }
+testUpdateCache(nsisFixture);
 
 test('NSIS checks the stable artifact and its SHA-512 before arming silent install on quit', async t => {
   const fixture = await nsisFixture(t);
@@ -537,7 +527,7 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData, env: { APPIMAGE: 'app', PORTABLE_EXECUTABLE_FILE: 'app.exe' } };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    const installer = platform === 'win32' ? 'OpenDesign-TV-win-x64-setup.exe' : 'OpenDesign-TV-linux-x86_64.AppImage';
+    const installer = platform === 'win32' ? `${BRAND.artifactPrefix}-win-x64-setup.exe` : `${BRAND.artifactPrefix}-linux-x86_64.AppImage`;
     assert.deepEqual(await simulate(options), [...prompt, stable + 'latest/' + installer]);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
@@ -792,7 +782,7 @@ describe('desktop update entry points', () => {
     const home = previousHome ?? await mkdtemp(path.join(os.tmpdir(), 'opentv-startup-'));
     if (!previousHome) t.after(() => rm(home, { recursive: true, force: true }));
     const config = path.join(home, 'config.json');
-    await writeFile(config, JSON.stringify({ settings: { locale } }));
+    if (startup.config !== null) await writeFile(config, JSON.stringify(startup.config ?? { settings: { locale } }));
     env = { ...env, OPENTV_CONFIG_PATH: config };
     const appData = path.join(home, 'appData');
     const paths = new Map([['appData', appData], ['home', home]]);
@@ -832,7 +822,7 @@ describe('desktop update entry points', () => {
             startup.quit?.resolve();
           }
         },
-        getLocale: () => zh ? 'zh-CN' : 'en-US', getVersion: () => '0.1.0',
+        getLocale: () => startup.systemLocale ?? (zh ? 'zh-CN' : 'en-US'), getVersion: () => '0.1.0',
         getPath(key) { assert.ok(paths.has(key), key); return paths.get(key); },
         setPath(key, value) {
           assert.ok(statSync(value).isDirectory(), key);
@@ -867,6 +857,7 @@ describe('desktop update entry points', () => {
           } else {
             assert.equal(options.show, true);
             assert.equal(options.webPreferences.v8CacheOptions, 'bypassHeatCheck');
+            this.arguments = options.webPreferences.additionalArguments;
             window = this;
           }
         }
@@ -945,6 +936,7 @@ describe('desktop update entry points', () => {
       quitAndInstall() { actions.push('restart'); },
     });
     const mocks = {
+      get './storage.ts'() { return startup.loadStorage?.(); },
       electron,
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
@@ -960,10 +952,9 @@ describe('desktop update entry points', () => {
         ? { then: resolve => startup.tracking.promise.then(resolve) }
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
+        origin = 'http://localhost';
         constructor(options) {
-          sidecarDir = options.projectsDir;
-          sidecarDiagnostics = options.diagnostics;
-          this.resolveProxy = options.resolveProxy;
+          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics, resolveProxy: this.resolveProxy } = options);
         }
         async stop() {
           actions.push('stop');
@@ -979,7 +970,7 @@ describe('desktop update entry points', () => {
           starts++;
           void this.resolveProxy('https://example.invalid/');
           if (starts === 1 && startup.sidecar) return startup.sidecar.promise;
-          return { appUrl: 'http://localhost', managed: true };
+          return { appUrl: this.origin, managed: true };
         }
       } },
       './updates.ts': {
@@ -996,7 +987,7 @@ describe('desktop update entry points', () => {
     const rethrows = [];
     if (startup.dom) mocks['node:os'] = { ...os, homedir: () => home, tmpdir: () => home };
     if (startup.dom) mocks['./cursorOverlay.ts'] = { updateSystemCursorOverlay(payload) { assert.equal(payload.action, 'hide'); } };
-    for (const entry of ['preload', 'observability', 'permissionGuide', 'main']) {
+    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
@@ -1009,7 +1000,8 @@ describe('desktop update entry points', () => {
           window: startup.dom, Event, setInterval, clearInterval, clearTimeout,
           module, require: id => {
             startup.onImport?.(id);
-            return mocks[id] ?? require(id);
+            if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
+            return startup.modules?.[id] ?? mocks[id] ?? require(id);
           }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
@@ -1037,7 +1029,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(proxyCalls, ['https://example.invalid/']);
     assert.equal(splashes.length, 1);
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
-    assert.deepEqual(names, platform === 'win32' ? ['OpenDesign TV'] : [profileName, 'OpenDesign TV']);
+    assert.deepEqual(names, platform === 'win32' ? [BRAND.displayName] : [profileName, BRAND.displayName]);
     return {
       launches, splashes, get starts() { return starts; },
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
@@ -1051,12 +1043,7 @@ describe('desktop update entry points', () => {
     };
   }
 
-  test('the splash follows the native locale before the workspace loads', async t => {
-    for (const [locale, text] of [['en-US', 'Starting…'], ['zh-CN', '正在启动…'], ['ja-JP', '起動中…'], ['ko-KR', '시작 중…']]) {
-      const { splashes } = await desktopFixture(t, 'linux', false, 'silent', {}, locale);
-      assert.ok(decodeURIComponent(splashes[0]).includes(text));
-    }
-  });
+  testStartupLocale(desktopFixture);
 
   test('a splash crash and interrupted navigation share a single fatal startup path', async t => {
     const splash = Promise.withResolvers();
@@ -1105,7 +1092,7 @@ describe('desktop update entry points', () => {
 
   test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
     const { electron, logs, handlers, event, bridge } = await desktopFixture(t, 'linux', false);
-    assert.equal(electron.crashOptions.productName, 'OpenDesign TV');
+    assert.equal(electron.crashOptions.productName, BRAND.displayName);
     assert.equal(electron.crashOptions.uploadToServer, false);
     const record = handlers.get('opentv:renderer-error');
     const file = path.join(logs, 'renderer.log');
@@ -1186,7 +1173,7 @@ describe('desktop update entry points', () => {
     let saves = 0;
     electron.dialog.showSaveDialog = async (parent, options) => {
       assert.equal(parent, pages[0]);
-      assert.equal(options.defaultPath, 'OpenDesign-TV-' + marker.incidentId + '.zip');
+      assert.equal(options.defaultPath, `${BRAND.artifactPrefix}-` + marker.incidentId + '.zip');
       saves++;
       return { filePath };
     };
@@ -1499,7 +1486,7 @@ describe('desktop update entry points', () => {
     assert.equal(fixture.checks, 1);
     t.mock.timers.tick(1000);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(fixture.actions, [stable + 'latest/OpenDesign-TV-win-x64-setup.exe']);
+    assert.deepEqual(fixture.actions, [stable + `latest/${BRAND.artifactPrefix}-win-x64-setup.exe`]);
     assert.equal(fixture.checks, 2);
   });
 
@@ -1582,7 +1569,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual([message, save].map(fn => fn.mock.calls[0].arguments.length), [1, 1]);
     const marker = JSON.parse(await readFile(path.join(f.logs, 'crash-marker.json'), 'utf8'));
     assert.equal(marker.role, 'sidecar');
-    assert.equal(save.mock.calls[0].arguments[0].defaultPath, 'OpenDesign-TV-' + marker.incidentId + '.zip');
+    assert.equal(save.mock.calls[0].arguments[0].defaultPath, `${BRAND.artifactPrefix}-` + marker.incidentId + '.zip');
     assert.equal(marker.reason, 'startup_failed');
     assert.ok(f.dialogs[0].detail.includes(marker.incidentId));
     assert.doesNotMatch(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /startup_failed/);
@@ -1604,7 +1591,7 @@ describe('desktop update entry points', () => {
       ]);
       assert.equal(existsSync(f.marker), false);
       assert.equal(f.dialogs.length, 1);
-      assert.equal(f.dialogs[0].message, 'Unable to start OpenDesign TV');
+      assert.equal(f.dialogs[0].message, `Unable to start ${BRAND.displayName}`);
       const marker = JSON.parse(await readFile(path.join(f.logs, 'crash-marker.json'), 'utf8'));
       assert.equal(marker.reason, reason);
       assert.equal(marker.role, 'renderer');
@@ -1645,7 +1632,7 @@ describe('desktop update entry points', () => {
       ]);
       assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
       assert.equal(f.dialogs.length, 1);
-      assert.equal(f.dialogs[0].message, 'Unable to start OpenDesign TV');
+      assert.equal(f.dialogs[0].message, `Unable to start ${BRAND.displayName}`);
       const marker = JSON.parse(await readFile(path.join(f.logs, 'crash-marker.json'), 'utf8'));
       assert.equal(marker.reason, reason);
       assert.equal(marker.role, 'renderer');
@@ -1676,7 +1663,7 @@ describe('desktop update entry points', () => {
     ]);
     assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
     assert.equal(f.dialogs.length, 1);
-    assert.equal(f.dialogs[0].message, 'Unable to start OpenDesign TV');
+    assert.equal(f.dialogs[0].message, `Unable to start ${BRAND.displayName}`);
   });
 
   test('an error page revealed before load rejection cannot count as a launch or trigger a second recovery', async t => {
@@ -1694,7 +1681,7 @@ describe('desktop update entry points', () => {
     assert.deepEqual(f.actions, ['flush:1000', 'stop', 'quit']);
     assert.equal(f.dialogs.length, 1);
     assert.equal(message.mock.calls[0].arguments[0], f.window);
-    assert.equal(f.dialogs[0].message, 'Unable to start OpenDesign TV');
+    assert.equal(f.dialogs[0].message, `Unable to start ${BRAND.displayName}`);
   });
 
   test('only a loaded and revealed workspace can recover in place and mark the running session crashed', async t => {
@@ -1745,7 +1732,7 @@ describe('desktop update entry points', () => {
       ]);
       assert.deepEqual(f.actions, fail ? ['flush:1000', 'stop', 'quit'] : []);
       assert.equal(f.dialogs.length, fail ? 2 : 1);
-      if (fail) assert.equal(f.dialogs[1].message, 'Unable to start OpenDesign TV');
+      if (fail) assert.equal(f.dialogs[1].message, `Unable to start ${BRAND.displayName}`);
     }
   });
 
@@ -1814,7 +1801,7 @@ describe('desktop update entry points', () => {
       assert.deepEqual(states, [true, false]);
       assert.equal(fixture.checks, 1);
       assert.equal(dialogs.length, 1);
-      assert.equal(dialogs[0].message, zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date');
+      assert.equal(dialogs[0].message, zh ? `${BRAND.displayName} 已是最新版本` : `${BRAND.displayName} is up to date`);
       assert.equal(dialogs[0].detail, zh ? '当前版本 0.1.0' : 'Current version: 0.1.0');
     }
   });
@@ -1824,7 +1811,7 @@ describe('desktop update entry points', () => {
       for (const [locale, systemZh, zh] of [
         ['zh-CN', false, true], ['en-US', true, false],
         ['system', true, true], ['system', false, false],
-        [null, false, true], // first run matches the renderer default
+        [null, false, true], [null, true, true], // existing config without a valid language
       ]) {
         const fixture = await desktopFixture(t, platform, systemZh, 'show', {}, locale);
         const { menu, bridge, dialogs, result } = fixture;
@@ -1833,7 +1820,7 @@ describe('desktop update entry points', () => {
         const file = menu.find(item => item.label === (zh ? '文件' : 'File'));
         assert.equal(file.submenu[0].label, zh ? '新建项目' : 'New Project');
         if (platform === 'darwin') {
-          assert.equal(menu[0].submenu[0].label, zh ? '关于 OpenDesign TV' : 'About OpenDesign TV');
+          assert.equal(menu[0].submenu[0].label, zh ? `关于 ${BRAND.displayName}` : `About ${BRAND.displayName}`);
           assert.equal(menu.find(item => item.role === 'windowMenu').label, zh ? '窗口' : 'Window');
         }
         if (platform !== 'win32') {
@@ -1843,7 +1830,7 @@ describe('desktop update entry points', () => {
         const pending = bridge.checkForUpdates();
         result.resolve({ isUpdateAvailable: false });
         await pending;
-        assert.equal(dialogs[0].message, zh ? 'OpenDesign TV 已是最新版本' : 'OpenDesign TV is up to date');
+        assert.equal(dialogs[0].message, zh ? `${BRAND.displayName} 已是最新版本` : `${BRAND.displayName} is up to date`);
         assert.equal(dialogs[0].detail, zh ? '当前版本 0.1.0' : 'Current version: 0.1.0');
         assert.equal(dialogs[0].buttons[0], zh ? '好' : 'OK');
         assert.equal(await bridge.selectFolder(), null);
@@ -1852,15 +1839,7 @@ describe('desktop update entry points', () => {
     }
   });
 
-  test('storage rejects subframes, off-origin windows, raw paths and project deletion', async t => {
-    const { handlers, event, bridge } = await desktopFixture(t, 'linux', false);
-    const handle = handlers.get('opentv:storage');
-    assert.equal(handle({ ...event, senderFrame: {} }, 'scan'), undefined);
-    await assert.rejects(bridge.storage('clean', '../projects'), /Invalid storage/);
-    await assert.rejects(bridge.storage('clean', 'projects'), /Read-only/);
-    event.senderFrame.url = 'https://other.invalid';
-    assert.equal(await bridge.storage('scan'), undefined);
-  });
+  testStorageIpc(desktopFixture);
 
   test('Japanese and Korean menus follow explicit and system language changes', async t => {
     const fixture = await desktopFixture(t, 'darwin', false, 'show', {}, 'ja-JP');
@@ -1914,12 +1893,12 @@ describe('desktop update entry points', () => {
     assert.equal(fixture.menu[0].submenu[1].label, '检查更新…');
     result.reject(new Error('offline'));
     await pending;
-    assert.equal(dialogs[0].message, 'OpenDesign TV 检查更新失败');
+    assert.equal(dialogs[0].message, `${BRAND.displayName} 检查更新失败`);
     await bridge.setLocale('system');
     assert.equal(fixture.menuCount, 3);
     assert.equal(fixture.menu[0].submenu[1].label, 'Check for Updates…');
     await bridge.checkForUpdates();
-    assert.equal(dialogs[1].message, 'OpenDesign TV could not check for updates');
+    assert.equal(dialogs[1].message, `${BRAND.displayName} could not check for updates`);
   });
 
   test('release prompts, notifications and restart confirmations read the current language', async t => {
@@ -1932,18 +1911,18 @@ describe('desktop update entry points', () => {
       if (platform === 'darwin') native.emit('update-downloaded');
       await updates.check('startup');
       if (platform === 'linux') {
-        assert.equal(dialogs[0].message, '发现新版本 OpenDesign TV 0.1.1');
+        assert.equal(dialogs[0].message, `发现新版本 ${BRAND.displayName} 0.1.1`);
         assert.equal(dialogs[0].buttons[0], '下载新版本');
         continue;
       }
-      assert.equal(fixture.toast.title, 'OpenDesign TV 0.1.1 已准备好');
+      assert.equal(fixture.toast.title, `${BRAND.displayName} 0.1.1 已准备好`);
       if (platform === 'darwin') assert.equal(fixture.toast.actions[0].text, '立即重启');
       else assert.match(fixture.toast.toastXml, /点击此通知立即重启/);
       await bridge.checkForUpdates();
       assert.equal(dialogs[0].buttons[0], '立即重启');
       await bridge.setLocale('en-US');
       await bridge.checkForUpdates();
-      assert.equal(dialogs[1].message, 'Restart to install OpenDesign TV 0.1.1?');
+      assert.equal(dialogs[1].message, `Restart to install ${BRAND.displayName} 0.1.1?`);
       if (platform === 'darwin') {
         assert.equal(fixture.menu[0].submenu[2].label, 'Restart to Install 0.1.1');
       }
@@ -2521,7 +2500,7 @@ test('test prereleases enforce a reachable floor, with manual fallback when down
     });
     await updates.check('startup');
     assert.equal(updates.mandatory, true);
-    assert.deepEqual(prompts, [['1.0.0-test.10', !failed, feedUrl('test') + 'latest/OpenDesign-TV-win-x64-setup.exe']]);
+    assert.deepEqual(prompts, [['1.0.0-test.10', !failed, feedUrl('test') + `latest/${BRAND.artifactPrefix}-win-x64-setup.exe`]]);
   }
 });
 
@@ -2635,8 +2614,8 @@ test('NSIS requires concrete publisher names before enabling downloads', () => {
 
 test('manual installers use the packaged channel, Mac architecture and the available Windows installer', () => {
   for (const arch of ['x64', 'arm64']) {
-    assert.equal(manualInstaller('test', 'darwin', arch), feedUrl('test') + 'latest/OpenDesign-TV-mac-' + arch + '.dmg');
-    assert.equal(manualInstaller('stable', 'win32', arch), stable + 'latest/OpenDesign-TV-win-x64-setup.exe');
+    assert.equal(manualInstaller('test', 'darwin', arch), feedUrl('test') + `latest/${BRAND.artifactPrefix}-mac-` + arch + '.dmg');
+    assert.equal(manualInstaller('stable', 'win32', arch), stable + `latest/${BRAND.artifactPrefix}-win-x64-setup.exe`);
   }
 });
 

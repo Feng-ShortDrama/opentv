@@ -159,9 +159,11 @@ function smoke(executable, resources) {
 function smokeMac(app) {
   const root = join(app, 'Contents');
   // Also run the full sidecar and MCP smoke through the pre-upgrade command.
-  const helper = 'OpenTV Helper';
-  const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
-  smoke(binary, join(root, 'Resources'));
+  const { LEGACY_MAC_HELPERS } = require('../../shared/brand.ts');
+  for (const helper of LEGACY_MAC_HELPERS) {
+    const binary = join(root, 'Frameworks', helper + '.app', 'Contents', 'MacOS', helper);
+    smoke(binary, join(root, 'Resources'));
+  }
 }
 
 // electron-builder afterPack, before signing.
@@ -173,7 +175,7 @@ module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
   require('./smoke-pi.cjs')({ appOutDir, electronPlatformName, packager });
   if (electronPlatformName === 'darwin') {
     const app = join(appOutDir, product + '.app');
-    await require('./mac-helpers.cjs')(app);
+    await require('./mac-helpers.cjs')(app, packager.appInfo.productName);
     // Apple scans nested archives. Drop only the two prebuilt iOS test tools,
     // keeping all OpenH264 build sources and notices for offline rebuilds.
     const archive = join(app, 'Contents/Resources/app-server/media/sources/openh264-source.tar.gz');

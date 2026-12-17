@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { compareVersions, releaseTag } from '../../shared/desktop-version.ts';
 
 export type UpdateChannel = 'stable' | 'test' | 'none';
@@ -49,7 +50,7 @@ export function manualInstaller(channel: UpdateChannel, platform: NodeJS.Platfor
   // Windows currently publishes only the x64 installer, including for ARM emulation.
   const suffix = platform === 'darwin' ? 'mac-' + arch + '.dmg' :
     platform === 'win32' ? 'win-x64-setup.exe' : 'linux-x86_64.AppImage';
-  return feedUrl(channel) + 'latest/OpenDesign-TV-' + suffix;
+  return feedUrl(channel) + `latest/${BRAND.artifactPrefix}-` + suffix;
 }
 
 export async function updateReadiness(origin: string) {

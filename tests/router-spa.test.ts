@@ -1,4 +1,5 @@
 import { answerAppConfirmation, dismissUnload } from './helpers/app-confirmation.ts';
+import { BRAND, resolveGitHubRepository } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -8,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
@@ -31,17 +32,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
-function resolveChromeBinary(): string | null {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter((v): v is string => Boolean(v));
-  return candidates.find((p) => existsSync(p)) ?? null;
-}
 
 const CHROME_PATH =
   process.env.CHROME_PATH ||
@@ -1298,15 +1288,18 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 1280, height: 800 });
-    await page.evaluateOnNewDocument(() => {
+    const repo = resolveGitHubRepository(process.env);
+    const cacheKey = repo === BRAND.repositorySlug ? 'opentv.github-stars' : `opentv.github-stars.${repo}`;
+    await page.evaluateOnNewDocument(key => {
       localStorage.setItem('opentv.locale', 'zh-CN');
       localStorage.setItem('opentv.theme', 'light');
-      localStorage.setItem('opentv.github-stars', JSON.stringify({ count: 12345, at: Date.now() }));
-    });
+      localStorage.setItem(key, JSON.stringify({ count: 12345, at: Date.now() }));
+    }, cacheKey);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     const stars = '[data-testid="github-stars-link"]';
     const tip = '.otv-icon-tooltip:popover-open';
     await page.waitForSelector(stars, { visible: true });
+    assert.equal(await page.$eval(stars, link => link.getAttribute('href')), `https://github.com/${repo}`);
     const colors = await page.$eval(stars, link => ({
       primary: getComputedStyle(document.body).color,
       count: getComputedStyle(link.querySelector('.otv-github-stars-count')!).color,
@@ -1752,7 +1745,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('.tv-estimates b', { visible: true });
       await page.evaluate(() => document.fonts.ready);
       assert.equal(await page.evaluate(() => location.pathname), '/pricing');
-      assert.equal(await page.title(), '料金 · OpenDesign TV');
+      assert.equal(await page.title(), `料金 · ${BRAND.displayName}`);
       assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
       assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
       assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);

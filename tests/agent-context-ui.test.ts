@@ -1232,3 +1232,82 @@ test('opening a project or tab publishes the canvas before media validation and 
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(store.getState().canvasMediaHealth['p:a'], { current: {} });
 });
+
+test('home tracking retains only the edited draft ID for each account and workspace', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { agentDraftScope } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const first = agentDraftScope({ signedIn: true, userId: 'a', workspaceId: 'team' });
+  const second = agentDraftScope({ signedIn: true, userId: 'b', workspaceId: 'team' });
+  const other = agentDraftScope({ signedIn: true, userId: 'a', workspaceId: 'personal' });
+  const submitted = tracking.edit(first, 'one');
+  assert.ok(submitted);
+  assert.equal(tracking.edit(first, 'one changed'), undefined);
+  assert.equal(tracking.id(first), submitted);
+  const next = tracking.edit(second, 'two');
+  const third = tracking.edit(other, 'three');
+  assert.equal(new Set([submitted, next, third]).size, 3);
+  tracking.reset(first);
+  assert.notEqual(tracking.id(first), submitted);
+  assert.equal(tracking.id(second), next);
+  assert.equal(tracking.id(other), third);
+  tracking.edit(second, '  ');
+  assert.notEqual(tracking.edit(second, 'new'), next);
+});
+
+test('attachment and restored home submissions keep their ID through retries and the first edit', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const submitted = tracking.id('local');
+  assert.equal(tracking.id('local'), submitted);
+  assert.equal(tracking.edit('local', 'first edit'), submitted);
+  assert.equal(tracking.edit('local', 'more'), undefined);
+  tracking.reset('local');
+  assert.notEqual(tracking.id('local'), submitted);
+});
+
+test('development browser blocks project draft IDs when the collector is production', async t => {
+  const { api, vite } = await loadUi(t);
+  const tracking = await vite.ssrLoadModule('/src/tracking/tracert.ts');
+  let body: Record<string, unknown> | undefined;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (String(url).endsWith('/tracking/config')) return Response.json({
+      enabled: true, locked: false, tracert: { spmA: 99, endpoint: 'http://127.0.0.1:1/track', environment: 'prod' },
+    });
+    body = JSON.parse(String(init.body));
+    return Response.json({ project: { id: 'proj-11111111' } });
+  });
+  tracking.registerTrackingLoader(async () => { throw new Error('blocked'); });
+  await tracking.initWebTracking({ telemetryEnabled: true });
+  assert.equal(tracking.getTrackingRuntimeStatus().configured, true);
+  await api.createProject({ name: 'project', draftId: 'cbfc04a2-00c9-4e49-854d-af833af9a2fe' });
+  assert.deepEqual(body, { name: 'project' });
+});
+
+test('clearing the last attachment ends only an otherwise empty draft', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const id = tracking.id('team');
+  const otherId = tracking.id('personal');
+  tracking.filesChanged('team', ' ', 1);
+  assert.equal(tracking.id('team'), id);
+  tracking.filesChanged('team', 'new text', 0);
+  assert.equal(tracking.id('team'), id);
+  tracking.filesChanged('team', ' ', 0);
+  assert.notEqual(tracking.id('team'), id);
+  assert.equal(tracking.id('personal'), otherId);
+});
+
+test('removing text while an attachment remains keeps the original edited draft', async t => {
+  const vite = await createTestViteModuleLoader(t);
+  const { createHomeDraftTracking } = await vite.ssrLoadModule('/src/tracking/homeDraft.ts');
+  const tracking = createHomeDraftTracking();
+  const id = tracking.edit('local', 'start');
+  tracking.edit('local', '', 1);
+  tracking.filesChanged('local', '', 1);
+  assert.equal(tracking.id('local'), id);
+  assert.equal(tracking.edit('local', 'again', 1), undefined);
+});

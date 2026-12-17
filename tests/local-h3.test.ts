@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { createServer } from './fixtures/server.ts';
 import { reserveH3 } from '../server/storage-maintenance.ts';
 import { createHash } from 'node:crypto';
@@ -214,11 +215,56 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.deepEqual(logs, []);
   });
 
+  it('identifies AMD and Intel displays without claiming CUDA readiness or leaking Electron flags', async () => {
+    const root = await makeTempDir('h3-gpu-');
+    const preload = path.join(root, 'gpu.mjs');
+    await writeFile(preload, `
+      import os from 'node:os';
+      import child from 'node:child_process';
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const exists = fs.existsSync;
+      fs.existsSync = file => file !== '/sys/class/drm' && exists(file);
+      os.platform = () => process.env.TEST_PLATFORM;
+      os.arch = () => 'x64';
+      child.execFileSync = (cmd, args, opts) => {
+        if (!opts.windowsHide || !opts.env || opts.env.ELECTRON_RUN_AS_NODE || !opts.timeout) return '';
+        if (cmd === 'nvidia-smi') return process.env.TEST_NVIDIA || '';
+        if (cmd === process.env.TEST_COMMAND) return process.env.TEST_DISPLAY;
+        return '';
+      };
+      syncBuiltinESMExports();
+      globalThis.fetch = async () => ({ ok: false });
+    `);
+    for (const [platform, command, display, vendor, name, nvidia] of [
+      ['linux', 'lspci', '00:02.0 VGA compatible controller: Intel Corporation UHD Graphics\n03:00.0 Display controller: AMD Radeon RX 7900', 'amd', 'RX 7900'],
+      ['win32', 'powershell', '{"Name":"Intel(R) Arc(TM) A770 Graphics"}', 'intel', 'A770'],
+      ['win32', 'powershell', '{"Name":"Intel Arc A750","AdapterRAM":8589934592}', 'intel', 'A750'],
+      ['darwin', 'system_profiler', '  Chipset Model: AMD Radeon Pro 5500M', 'amd', '5500M'],
+      ['linux', 'lspci', '00:01.0 Audio device: Intel Corporation\n01:02.0 Host bridge: AMD', 'unknown', ''],
+      ['win32', 'powershell', '{"Name":"AMD Radeon Graphics"}', 'nvidia', 'RTX 4090', 'RTX 4090, 24576, 8.9'],
+    ]) {
+      const { stdout } = await execFileAsync(process.execPath, [
+        '--import', pathToFileURL(preload).href, path.join(REPO_ROOT, 'scripts/local-h3/doctor-h3.mjs'), '--json', '--install-dir', root,
+      ], { env: { TEST_PLATFORM: platform, TEST_COMMAND: command, TEST_DISPLAY: display,
+        ELECTRON_RUN_AS_NODE: '1', TEST_NVIDIA: nvidia || '' } });
+      const report = JSON.parse(stdout) as LocalH3DoctorReport;
+      assert.equal(report.hardware.gpuVendor, vendor);
+      assert.ok((report.hardware.gpuName ?? '').includes(name));
+      if (name === 'A750') {
+        assert.equal(report.hardware.vramGb, 8);
+        assert.equal(report.recommendedEngine, 'h3-ncnn');
+        assert.equal(report.canRunLocally, true);
+      } else assert.equal(report.canRunLocally, vendor === 'nvidia');
+      if (vendor === 'amd' || vendor === 'intel') assert.ok(report.summary.includes(name));
+    }
+  });
+
   it('only recommends a bundled H3 on macOS 15+ Apple Silicon with at least 24 GB', async () => {
     const root = await makeTempDir('h3-mac-');
     const scripts = path.join(root, 'scripts', 'local-h3');
     await mkdir(scripts, { recursive: true });
-    for (const file of ['doctor-h3.mjs', 'weights.mjs', 'fl2va.json']) {
+    for (const file of ['doctor-h3.mjs', 'display.mjs', 'weights.mjs', 'fl2va.json']) {
       await copyFile(path.join(REPO_ROOT, 'scripts', 'local-h3', file), path.join(scripts, file));
     }
     await mkdir(path.join(root, 'h3'));
@@ -242,7 +288,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     ] as const) {
       const { stdout } = await execFileAsync(process.execPath, [
         '--import', pathToFileURL(preload).href, path.join(scripts, 'doctor-h3.mjs'), '--json', '--install-dir', root,
-      ], { env: { ...process.env, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
+      ], { env: { ...process.env, OPENTV_DOCTOR_DISPLAY_NAME: BRAND.displayName, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
       const report = JSON.parse(stdout) as LocalH3DoctorReport;
       assert.equal(report.services.find(service => service.engine === 'h3c')?.installed, eligible);
       assert.equal(report.canRunLocally, eligible);

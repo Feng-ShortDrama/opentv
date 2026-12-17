@@ -1,3 +1,4 @@
+import { BRAND } from '../../../shared/brand.ts';
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
@@ -34,9 +35,9 @@ function needsLogin(account?: SessionAccount) {
 // Called by mount after connectShell(ctx.bridge), before rendering the product.
 // Unmount the React root and stop the store before calling the returned disposer.
 export function mountApi({ manifest, sdk, account }: ApiMount): () => void {
-  if (mounted) throw new Error('OpenDesign TV API already mounted');
+  if (mounted) throw new Error(`${BRAND.displayName} API already mounted`);
   const prefix = productApiPrefix(manifest.name);
-  if (prefix !== hostedApiPrefix) throw new Error('Unexpected OpenDesign TV product name');
+  if (prefix !== hostedApiPrefix) throw new Error(`Unexpected ${BRAND.displayName} product name`);
   const host: HostedApi = {
     send: sdk.fetch ?? shellFetch, session: sdk.session,
     requests: new AbortController(), paused: needsLogin(account), streams: new Set(),
@@ -92,7 +93,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   const host = mounted;
   const url = apiUrl(path);
   if (host === undefined) return fetch(url, init);
-  if (host === null) throw new DOMException('OpenDesign TV API unmounted', 'AbortError');
+  if (host === null) throw new DOMException(`${BRAND.displayName} API unmounted`, 'AbortError');
   const signal = init?.signal ? AbortSignal.any([host.requests.signal, init.signal]) : host.requests.signal;
   signal.throwIfAborted();
   const response = await host.send(url, {

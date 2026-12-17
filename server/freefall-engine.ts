@@ -1,5 +1,6 @@
+import { BRAND } from '../shared/brand.ts';
 // Freefall-aligned streaming vision planner engine:
-// 1. Pluggable vision model registry reusing OpenDesign TV's ProviderService (OpenDesign Cloud + BYOK)
+// 1. Pluggable vision model registry reusing the app's ProviderService (OpenDesign Cloud + BYOK)
 //    plus built-in zero-Ollama MLX-VLM (Qwen2.5-VL-7B) and optional Ollama / AMR fallback
 // 2. <1ms zero-model Instant Command grammar (inspired by freefall/instant.py)
 // 3. Plain-text one-command-per-line LineParser (inspired by freefall/commands.py)
@@ -8,12 +9,7 @@
 
 import type { ProviderService } from './providers/store.ts';
 import type { ChatMessage } from './providers/atlascloud.ts';
-import {
-  BUILTIN_LOCAL_VLM_CHAT_URL,
-  BUILTIN_LOCAL_VLM_MODEL_ID,
-  ensureLocalVlmReady,
-  getLocalVlmStatus,
-} from './local-models.ts';
+import { BUILTIN_LOCAL_VLM_CHAT_URL, BUILTIN_LOCAL_VLM_MODEL_ID, ensureLocalVlmReady, getLocalVlmStatus } from './local-models.ts';
 
 export type FreefallMode = 'drive' | 'guide' | 'dry-run';
 
@@ -206,7 +202,7 @@ export async function listAvailableVisionModels(
   const isZh = isZhLocale(locale);
   const options: FreefallModelOption[] = [];
 
-  // 1. Reuse OpenDesign TV's own ProviderService (OpenDesign Cloud Account + configured BYOK providers).
+  // 1. Reuse the app's own ProviderService (OpenDesign Cloud Account + configured BYOK providers).
   if (providers) {
     try {
       const [providerList, accountStatus, textModels] = await Promise.all([
@@ -776,7 +772,7 @@ export function buildFreefallSystemPrompt(
   const isZh = isZhLocale(locale);
   const langName = isZh ? 'Chinese' : 'English';
   if (mode === 'guide') {
-    return `You are OpenSkydive in Guide mode for OpenDesign TV: a helpful visual guide who NEVER clicks or mutates anything. You explain in ${langName} and draw annotations on screen; the user acts themselves.
+    return `You are OpenSkydive in Guide mode for ${BRAND.displayName}: a helpful visual guide who NEVER clicks or mutates anything. You explain in ${langName} and draw annotations on screen; the user acts themselves.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 Coordinates are on a 0-1000 grid over the screenshot (0 0 top-left, 1000 1000 bottom-right).
@@ -803,7 +799,7 @@ Rules:
     ? `point "Clear English visual description" X Y   (hand off one mouse click to local Dexter-1-0.8B pointer model; X Y is 0-1000 approximate center hint)\n`
     : '';
 
-  return `You are OpenSkydive, a real-time computer-use agent operating OpenDesign TV by emitting short plain-text command lines. Each line executes the instant its newline arrives, while you keep writing.
+  return `You are OpenSkydive, a real-time computer-use agent operating ${BRAND.displayName} by emitting short plain-text command lines. Each line executes the instant its newline arrives, while you keep writing.
 
 Reply with command lines ONLY: one command per line, no JSON, no prose, no numbering, no markdown, no code fences.
 Coordinates are on a 0-1000 grid over the attached screenshot (0 0 top-left, 1000 1000 bottom-right).
@@ -872,7 +868,7 @@ type ResolvedTarget =
     }
   | { error: string };
 
-// Resolve model spec to either OpenDesign TV's ProviderService, built-in zero-Ollama MLX-VLM, Ollama, or AMR.
+// Resolve model spec to either the app's ProviderService, built-in zero-Ollama MLX-VLM, Ollama, or AMR.
 function resolveModelTarget(
   modelSpec: string,
   amrEndpoint: string,
@@ -1074,7 +1070,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         }
       };
 
-      // Path A: Reuse OpenDesign TV's own ProviderService (OpenDesign Cloud Account + all configured BYOK providers).
+      // Path A: Reuse the app's own ProviderService (OpenDesign Cloud Account + all configured BYOK providers).
       if (target.kind === 'provider' && input.providers) {
         emit({ type: 'meta', source: 'provider', model: input.modelSpec, mode: input.mode });
         try {

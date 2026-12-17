@@ -320,8 +320,11 @@ export function detectClientSurface(): ClientSurface {
   return getHost().surface;
 }
 
-export function isBrowserDntEnabled(): boolean {
-  return mounted ? false : detectBrowserDnt();
+export function isBrowserDntEnabled(includeAutomation = true): boolean {
+  if (mounted) return false;
+  if (detectBrowserDnt()) return true;
+  if (!includeAutomation) return false;
+  return detectAutomatedBrowser() && (runtimeConfig ?? readTrackingRuntimeConfigFromDocument())?.tracert?.environment !== 'test';
 }
 
 async function resolveRuntimeConfig(options?: { readonly forceNetwork?: boolean }): Promise<BrowserTrackingRuntimeConfig | null> {
@@ -329,11 +332,7 @@ async function resolveRuntimeConfig(options?: { readonly forceNetwork?: boolean 
   if (!options?.forceNetwork) {
     if (runtimeConfig) return runtimeConfig;
     const fromDoc = readTrackingRuntimeConfigFromDocument();
-    if (fromDoc) {
-      runtimeConfig = fromDoc;
-      notifyStatusListeners();
-      return runtimeConfig;
-    }
+    if (fromDoc) { runtimeConfig = fromDoc; notifyStatusListeners(); return runtimeConfig; }
   }
   if (!runtimeConfigPromise) {
     runtimeConfigPromise = (async () => {
@@ -353,23 +352,15 @@ async function resolveRuntimeConfig(options?: { readonly forceNetwork?: boolean 
   return runtimeConfigPromise;
 }
 
-export function isAutomatedBrowser(): boolean {
-  return mounted ? false : detectAutomatedBrowser();
-}
-
+export const isAutomatedBrowser = (): boolean => (mounted ? false : detectAutomatedBrowser());
 const isBrowserEnvBlockedForProd = (cfg: BrowserTrackingRuntimeConfig | null | undefined) =>
   mounted ? false : detectProdBrowserBlock(cfg);
-const getUnifiedDeviceId = (): string | null => {
-  const id = runtimeConfig?.deviceId;
-  return typeof id === 'string' && id.trim() ? id.trim() : null;
-};
+const getUnifiedDeviceId = (): string | null => runtimeConfig?.deviceId?.trim() || null;
 export const shouldSuppressServerTracking = (): boolean =>
   mounted ? false : shouldSuppressServerTrackingForBrowser(runtimeConfig ?? readTrackingRuntimeConfigFromDocument());
-const shouldCollectNow = (): boolean =>
-  Boolean(
-    loadTracking && runtimeConfig?.enabled && runtimeConfig.tracert && !runtimeConfig.locked &&
-      !isBrowserEnvBlockedForProd(runtimeConfig) && consentEnabled === true && !isBrowserDntEnabled(),
-  );
+export const shouldCollectNow = (): boolean =>
+  Boolean(!mounted && loadTracking && runtimeConfig?.enabled && runtimeConfig.tracert && !runtimeConfig.locked &&
+    !isBrowserEnvBlockedForProd(runtimeConfig) && consentEnabled === true && !isBrowserDntEnabled());
 
 function currentTrackingPage(override?: unknown): OpenTvTrackingPage {
   const parsed = parseTrackingPage(override);
@@ -557,6 +548,7 @@ async function ensureLensInitialized(
                 typeof rawProps.work_id === 'string' && rawProps.work_id.trim()
                   ? toTrackingWorkId(rawProps.work_id)
                   : resolveTrackingWorkIdFromPath(pathname);
+              const { buildChannel } = targetTracert;
               const cleaned = sanitizeTrackingProperties({
                 product: OPENTV_PRODUCT,
                 surface,
@@ -565,6 +557,7 @@ async function ensureLensInitialized(
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
                 ...utmProps,
                 ...rawProps,
+                ...(buildChannel ? { build_channel: buildChannel, is_packaged: buildChannel !== 'source' } : {}),
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
               });
               const nextAttribution = utmContext
@@ -608,7 +601,8 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
-  const dntBlocked = isBrowserDntEnabled();
+  // Automation blocks collection but is not a consent withdrawal. Preserve pending test attribution.
+  const dntBlocked = isBrowserDntEnabled(false);
   if (consentEnabled !== true || dntBlocked) {
     bootQueue = [];
     lastIdentifiedUserId = null;
@@ -641,7 +635,7 @@ export function syncTrackingConsent(enabled: boolean): void {
   if (mounted || !loadTracking) return;
   const wasDisabled = consentEnabled !== true;
   consentEnabled = Boolean(enabled);
-  if (consentEnabled !== true || isBrowserDntEnabled()) {
+  if (consentEnabled !== true || isBrowserDntEnabled(false)) {
     bootQueue = [];
     lastIdentifiedUserId = null;
     clearStoredUtmAttribution();
@@ -788,7 +782,7 @@ export function trackDraftEdited(
     area,
     draft_id: properties.draft_id,
     input_kind: inputKind,
-    ...(properties.work_id ? { work_id: properties.work_id } : {}),
+    work_id: properties.work_id ?? properties.draft_id,
   });
 }
 

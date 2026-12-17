@@ -28,5 +28,18 @@ export async function uploadBundle(origin: string, file: string) {
     res.resume();
     throw new Error('HTTP ' + res.statusCode);
   }
-  return json(res);
+  return json(res) as Promise<ImportedBundle>;
+}
+
+interface ImportedBundle {
+  project?: { id?: string; activeCanvasId?: string };
+  canvas?: { id?: string };
+}
+
+export function importedCanvasRoute(payload: ImportedBundle) {
+  const projectId = payload.project?.id;
+  if (!projectId) return;
+  const canvasId = payload.canvas?.id || payload.project?.activeCanvasId;
+  const route = `/projects/${encodeURIComponent(projectId)}/canvas`;
+  return canvasId ? `${route}/${encodeURIComponent(canvasId)}` : route;
 }

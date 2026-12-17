@@ -300,7 +300,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
     const saved = saveInstallationAttribution(
       dirFallback,
       { utm_source: 'discord' },
-      { env: {}, execArgv: [], forceAllowInTests: true, readMachineId: () => null },
+      { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true, readMachineId: () => null },
     );
     assert.ok(saved && saved.installation_id.length === 36);
     assert.equal(saved.utm_source, 'discord');
@@ -328,7 +328,6 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         argv: [],
         flushIntervalMs: 30,
         batchSize: 1,
-        forceAllowInTests: true,
         readMachineId: () => rawMachineId,
       },
     });
@@ -347,7 +346,6 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         env: {},
         execArgv: [],
         argv: [],
-        forceAllowInTests: true,
         readMachineId: () => rawMachineId,
       },
     });
@@ -533,7 +531,6 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         argv: [],
         flushIntervalMs: 30,
         batchSize: 1,
-        forceAllowInTests: true,
         readMachineId: () => rawMachineId,
       },
     });

@@ -1,5 +1,6 @@
 import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
 import type { StitchOptions } from './stitch-options';
+import { BRAND } from '../../../shared/brand.ts';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
@@ -49,7 +50,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
-import type { UiPreferenceSource } from '@shared/ui-preferences';
+import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -57,11 +58,13 @@ import type {
   PreviewResult,
   RestoreResult,
 } from '@shared/agent-models';
-import { detectClientSurface, getTrackingRequestHeaders, shouldSuppressServerTracking } from '../tracking/tracert';
 import {
-  recordClientDiagnosticError,
-  type ClientDiagnosticsPayload,
-} from '../diagnostics/clientDiagnostics';
+  detectClientSurface,
+  getTrackingRequestHeaders,
+  shouldCollectNow,
+  shouldSuppressServerTracking,
+} from '../tracking/tracert';
+import { recordClientDiagnosticError, type ClientDiagnosticsPayload } from '../diagnostics/clientDiagnostics';
 
 declare const __OPENTV_MOUNTED__: boolean;
 
@@ -356,15 +359,14 @@ export const api = {
     aspectRatio?: AspectRatio;
     description?: string;
     rootDir?: string;
-    initialPrompt?: string;
+    initialPrompt?: string; draftId?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+    const { draftId, ...projectInput } = input;
     const data = await request<Record<string, unknown>>('/projects', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
     });
-    const project = unwrap<ProjectMetadata>(data, 'project');
-    const canvas = 'canvas' in data ? (data.canvas as CanvasDocument) : undefined;
-    return { project, canvas };
+    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas as CanvasDocument | undefined };
   },
 
   async getProject(projectId: string): Promise<{
@@ -982,7 +984,7 @@ export const api = {
 
   async updateSettings(
     patch: Partial<UserSettingsConfig>,
-    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceWriteSource },
   ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
@@ -1014,7 +1016,7 @@ export const api = {
     }
     const disposition = res.headers.get('content-disposition') ?? '';
     const match = disposition.match(/filename="([^"]+)"/);
-    const filename = match?.[1] || 'opendesign-tv-diagnostics.zip';
+    const filename = match?.[1] || `${BRAND.slug}-diagnostics.zip`;
     return { blob: await res.blob(), filename };
   },
 

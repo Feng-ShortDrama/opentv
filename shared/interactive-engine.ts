@@ -1,7 +1,7 @@
 import interactiveCopy from "./interactive-copy.json" with { type: "json" };
 import { INTERACTIVE_SCHEMA_VERSION } from './interactive-types.ts';
 import type {
-  InteractiveSaveSnapshot, InteractiveStoryDocument, MediaSwapReport, PlayAction,
+  InteractiveSaveSnapshot, InteractiveStoryDocument, InteractiveTemplateTopology, MediaSwapReport, PlayAction,
   PlayerSpoilerSafeTree, PlaySessionState, PlayStepResult, PlayTransitionTrace,
   PlayTriggerKind, SaveRestoreResult, StoryAspectRatio, StoryBranchInteraction, StoryCharacterActor,
   StoryChoice, StoryChoiceZone, StoryConditionGroup,
@@ -497,6 +497,44 @@ export function autoLayoutStoryNodes(nodes: StoryNode[], startNodeId: string): S
     const row = occupied[depth]++ + (height - rows[depth]) / 2;
     return { ...node, position: { x: 64 + depth * 360, y: 64 + row * 320 } };
   });
+}
+
+export function buildInteractiveStoryTopology(
+  story: Pick<InteractiveStoryDocument, 'nodes' | 'startNodeId'>,
+): InteractiveTemplateTopology {
+  if (!story.nodes.length) return { nodes: [], edges: [] };
+  const laid = autoLayoutStoryNodes(story.nodes, story.startNodeId);
+  const xs = laid.map(node => node.position.x);
+  const ys = laid.map(node => node.position.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const round1 = (value: number) => Math.round(value * 10) / 10;
+
+  const edges: InteractiveTemplateTopology['edges'] = [];
+  for (const node of laid) {
+    const seen = new Set<string>();
+    for (const edge of getStoryEdges(node)) {
+      if (!edge.targetNodeId || seen.has(edge.targetNodeId)) continue;
+      seen.add(edge.targetNodeId);
+      const dashed = edge.kind === 'hidden_route' || Boolean(edge.condition);
+      edges.push({ from: node.id, to: edge.targetNodeId, ...(dashed ? { dashed: true } : {}) });
+    }
+  }
+
+  return {
+    nodes: laid.map(node => ({
+      id: node.id,
+      x: spanX > 0 ? round1(8 + ((node.position.x - minX) / spanX) * 84) : 50,
+      y: spanY > 0 ? round1(12 + ((node.position.y - minY) / spanY) * 76) : 50,
+      role: node.role,
+      ...(node.choices.length > 0 ? { hasChoice: true } : {}),
+    })),
+    edges,
+  };
 }
 
 export function getStoryNodeProductionStage(node: StoryNode): StoryProductionStage {

@@ -1,10 +1,10 @@
 {
   "brand": {
-    "displayName": "OpenDesign TV",
-    "candidateDisplayName": "OpenDesign TV Candidate",
-    "shortName": "OpenDesign TV",
-    "slug": "opendesign-tv",
-    "artifactPrefix": "OpenDesign-TV",
+    "displayName": "OpenTV",
+    "candidateDisplayName": "OpenTV Candidate",
+    "shortName": "OpenTV",
+    "slug": "opentv",
+    "artifactPrefix": "OpenTV",
     "websiteUrl": "https://opendesign.tv",
     "copyright": "Copyright © OpenTV Contributors",
     "maintainer": "OpenTV <maintainers@opentv.dev>"
@@ -16,10 +16,10 @@
   "internal": {
     "appId": "io.opentv.desktop",
     "candidateAppId": "io.opentv.desktop.candidate",
-    "macBundleBaseName": "OpenDesign TV",
+    "macBundleBaseName": "OpenTV",
     "macExecutableName": "OpenTV",
     "winExecutableName": "OpenTV",
-    "winCandidateInstallDirName": "OpenDesignTV-Candidate",
+    "winCandidateInstallDirName": "OpenTV-Candidate",
     "linuxExecutableName": "opentv",
     "profileName": "OpenTV",
     "candidateProfileName": "OpenTV Test",

@@ -201,14 +201,17 @@ test('unsigned card preview reads the published v0.1.1 body and uses its first s
   assert.match(highlights(english), /^\*\*本次更新\*\*\n- Faster downloads\.\n- Check for updates anytime\./);
 });
 
+const previousRepository = BRAND.legacy.repositorySlugs.find(slug => slug !== BRAND.repositorySlug);
+assert.ok(previousRepository);
+
 test('a curated list overrides v0.1.1 notes and drops engineering references before counting items', () => {
   const items = [
     '- **后台更新**，退出时自动安装。 (#123)',
-    '- [#432](https://github.com/nexu-io/opendesign-tv/pull/432)',
+    `- [#432](https://github.com/${previousRepository}/pull/432)`,
     '- `abcdef0`',
-    '- https://github.com/nexu-io/opendesign-tv/actions/runs/12345/job/9876',
+    `- https://github.com/${previousRepository}/actions/runs/12345/job/9876`,
     '- 画布支持批量生成。',
-    '- 构建记录 [构建](https://github.com/nexu-io/opendesign-tv/actions/runs/432)',
+    `- 构建记录 [构建](https://github.com/${previousRepository}/actions/runs/432)`,
     '- 修复导出画幅。 （OPENTV-321） ' + 'aB12'.repeat(10),
     '- run 12345',
   ].join('\r\n');
@@ -265,7 +268,7 @@ for (const reference of [
   'https://team.linear.app/issue/TV-5',
   ...['pull/432', 'issues/380', 'compare/v0.1.0...v0.1.1', 'runs/123456789', 'actions/runs/123/job/4',
     'actions/workflows/desktop-release.yml', 'commit/abcdef0', 'commits/main']
-    .map(path => 'https://github.com/nexu-io/opendesign-tv/' + path),
+    .map(path => `https://github.com/${previousRepository}/` + path),
 ]) {
   test('omits the entire item before shortening an engineering link: ' + reference, () => {
     assert.equal(curated('修复崩溃 ' + reference, '下载提速。'), '**本次更新**\n- 下载提速。');
@@ -713,6 +716,21 @@ releaseDate: '2026-12-16T09:15:10.697Z'
   return { root, prefix, objects, events, manifest, store };
 }
 
+test('CLI installer URLs resolve to the corresponding published stable channel objects', async t => {
+  const { getDesktopDownloadUrl } = await import('../cli/update-check.ts');
+  const { objects, store } = existingChannel();
+  await updatePointers(temp(t), { tag: 'v0.1.0', channel: 'stable', feedsOnly: true }, store);
+  for (const [platform, arch, suffix] of [
+    ['darwin', 'arm64', 'mac-arm64.dmg'],
+    ['darwin', 'x64', 'mac-x64.dmg'],
+    ['win32', 'x64', 'win-x64-setup.exe'],
+  ] as const) {
+    const url = new URL(getDesktopDownloadUrl(platform, arch));
+    assert.equal(url.origin, BRAND.internal.updateFeedOrigin);
+    assert.equal(objects.get(url.pathname.slice(1)), 'OpenDesign-TV-0.1.0-' + suffix, url.href);
+  }
+});
+
 test('full test-channel promotion requires a pinned installer before writing pointers', async t => {
   const { root, objects, events, store } = existingChannel('OpenDesign-TV', 'test');
   const options = { tag: 'v0.1.0', channel: 'test', feedsOnly: true, percentage: 100 };
@@ -949,6 +967,24 @@ test('release and preview scripts get repository names and IDs from shared brand
       }
       assert.doesNotMatch(source, /\b(?:process\.env|env)\.GITHUB_REPOSITORY\b/, file);
     }
+  }
+});
+
+test('active code and documentation contain no retired repository slugs', () => {
+  for (const slug of BRAND.legacy.repositorySlugs) {
+    if (slug === BRAND.repositorySlug) continue;
+    const result = spawnSync('git', [
+      'grep', '-nIFi', '-e', slug, '--', '.', ':!shared/brand.json', ':!docs/release-notes/**',
+    ], { cwd: join(import.meta.dirname, '..'), encoding: 'utf8' });
+    assert.ok(result.status === 0 || result.status === 1, result.stderr || result.error?.message);
+    const violations = result.stdout.split('\n').filter(Boolean).filter(line => {
+      // Preserve the original attestation identity.
+      if (line.startsWith('docs/releasing-desktop.md:')) {
+        line = line.replace(`仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 \`${slug}\``, '');
+      }
+      return line.toLowerCase().includes(slug.toLowerCase());
+    });
+    assert.deepEqual(violations, [], `Replace retired repository slug ${slug} in active files`);
   }
 });
 

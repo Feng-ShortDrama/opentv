@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -90,7 +91,7 @@ export function buildLocalAgentTextPrompt(
   }
 
   systemParts.push(
-    'You are executing a single read-only text generation node inside OpenDesign TV. Do not inspect files, do not run shell commands, and do not modify the workspace. Reply directly with the requested output only.',
+    `You are executing a single read-only text generation node inside ${BRAND.displayName}. Do not inspect files, do not run shell commands, and do not modify the workspace. Reply directly with the requested output only.`,
   );
 
   if (responseFormat?.type === 'json_object') {

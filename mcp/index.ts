@@ -1,3 +1,4 @@
+import { isLegacyMacHelper } from '../shared/mac-helpers.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -15,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 async function main(): Promise<void> {
-  if (process.execPath.endsWith('/OpenTV Helper.app/Contents/MacOS/OpenTV Helper')) {
+  if (isLegacyMacHelper(process.execPath)) {
     process.stderr.write('[opentv-mcp] Legacy Helper in use. Sync local integrations.\n');
   }
   const endpoint = studioTurnEndpoint(process.env.OPENTV_MCP_URL);

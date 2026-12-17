@@ -1,4 +1,5 @@
-import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
+import { BRAND } from '../../shared/brand.ts';
+import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage-contract.ts';
 import { isAutomatedUserAgent } from '../../shared/tracking-guards.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
@@ -32,6 +33,8 @@ export interface NativeCursorOverlayPayload {
 }
 
 interface Preload {
+  startupLocale?: string;
+  resumeLocale?: boolean;
   platform?: ClientPlatform;
   insetLeft?: number;
   canvasDrafts?: import('../../shared/canvas-drafts.ts').DesktopDrafts;
@@ -111,6 +114,8 @@ export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
   platform: ClientPlatform;
   surface: 'web' | 'desktop';
+  startupLocale?: UiLocale;
+  resumeLocale?: boolean;
   insets?: { paddingLeft?: number; paddingRight?: number };
 }
 
@@ -297,6 +302,8 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
 
   return {
     platform, insets, surface: desktop ? 'desktop' : 'web',
+    startupLocale: parseUiLocale(desktop?.startupLocale),
+    resumeLocale: desktop?.resumeLocale,
     info: async () => ({
       // A legacy folder picker alone does not establish a desktop surface.
       hostKind: desktop ? 'electron' : 'web',
@@ -343,7 +350,7 @@ let current: ProductHost | undefined;
 export function getHost(): ProductHost {
   if (!current) {
     if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) {
-      throw new Error('OpenDesign TV host is not bound');
+      throw new Error(`${BRAND.displayName} host is not bound`);
     }
     try {
       current = createStandaloneHost(typeof window === 'undefined' ? undefined : window as HostWindow);

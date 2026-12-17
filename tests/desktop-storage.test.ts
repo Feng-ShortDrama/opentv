@@ -12,9 +12,12 @@ import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '.
 import { uploadBundle } from '../desktop/src/import-bundle.ts';
 import { findActivation, parseLink } from '../desktop/src/activation.ts';
 import { DesktopLogger, logFiles, streams } from '../desktop/src/logger.ts';
-import { createInventory, storageLayout } from '../desktop/src/storage.ts';
+import { createInventory as openInventory } from '../desktop/src/storage.ts';
+import { initializeStorage, storageLayout, updateCacheRoot, type Paths } from '../desktop/src/storageLayout.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
+
+const createInventory = (paths: Paths) => openInventory(initializeStorage(paths));
 
 test('a live runtime owner survives a second writer and its shutdown', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'runtime-'));
@@ -78,6 +81,64 @@ async function fixture(t: TestContext) {
 
 const approve = async () => true;
 const hash = '0'.repeat(64) + '.zip';
+
+test('update cache follows builder channel names and native cache roots, excluding portable and metadata-only builds', () => {
+  const home = 'C:\\Users\\张 三';
+  const local = 'D:\\本地 缓存';
+  assert.equal(updateCacheRoot(home, 'win32', 'stable', { LOCALAPPDATA: local }), local + '\\@opentvdesktop-updater');
+  assert.equal(updateCacheRoot(home, 'win32', 'test', {}), home + '\\AppData\\Local\\@opentvdesktop-test-updater');
+  assert.equal(updateCacheRoot('/Users/A B', 'darwin', 'stable', {}), '/Users/A B/Library/Caches/@opentvdesktop-updater');
+  assert.equal(updateCacheRoot(home, 'win32', 'stable', { PORTABLE_EXECUTABLE_FILE: 'app.exe' }), undefined);
+  assert.equal(updateCacheRoot(home, 'win32', 'none', {}), undefined);
+  assert.equal(updateCacheRoot(home, 'linux', 'test', {}), undefined);
+});
+
+test('a busy updater still reports cache usage but offers no deletion or confirmation', async t => {
+  const { paths } = await fixture(t);
+  const root = updateCacheRoot(paths.home, 'darwin', 'stable', {})!;
+  await mkdir(root, { recursive: true });
+  await writeFile(path.join(root, 'installer.exe'), 'staged');
+  let busy = true;
+  const inventory = createInventory({ ...paths, updates: {
+    root, canClean: () => !busy, reserve: () => assert.fail('busy cache must stay locked'),
+  } });
+  const row = async () => (await inventory.scan()).find(row => row.group === 'updates')!;
+  assert.equal((await row()).bytes, 6);
+  assert.equal((await row()).reclaimable, 0);
+  await assert.rejects(inventory.clean('updates', async () => assert.fail('unexpected prompt')), /Update busy/);
+  busy = false;
+  assert.equal((await row()).reclaimable, 6);
+});
+
+test('cache cleanup upgrades the old layout and rechecks updater ownership after confirmation', async t => {
+  const { paths, inventory: legacy, manifest } = await fixture(t);
+  assert.ok(!(await legacy.scan()).some(row => row.group === 'updates'));
+  const root = updateCacheRoot(paths.home, 'darwin', 'stable', {})!;
+  const pending = path.join(root, 'pending');
+  await mkdir(pending, { recursive: true });
+  const managed = ['installer.exe', 'update.zip', 'current.blockmap', 'pending/current.blockmap', 'pending/update-info.json',
+    'pending/OpenDesign-TV-0.1.2-win-x64-setup.exe', 'pending/0-temp-OpenDesign-TV-0.1.3-test.3-mac-arm64.zip'];
+  const other = ['custom.exe', 'pending/movie.zip', 'pending/notes.txt', '../@opentvdesktop-test-updater/installer.exe'];
+  await mkdir(path.join(root, '../@opentvdesktop-test-updater'));
+  for (const file of [...managed, ...other]) await writeFile(path.join(root, file), 'abc');
+  let busy = false;
+  let released = 0;
+  const inventory = createInventory({ ...paths, updates: { root, canClean: () => !busy, reserve() {
+    if (busy) throw new Error('Update busy');
+    return () => { released++; };
+  } } });
+  assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).roots.updates, [root]);
+  const row = (await inventory.scan()).find(row => row.group === 'updates');
+  assert.equal(row?.reclaimable, managed.length * 3);
+  await inventory.clean('updates', async () => false);
+  await assert.rejects(inventory.clean('updates', async () => { busy = true; return true; }), /busy/);
+  for (const file of managed) assert.equal(await readFile(path.join(root, file), 'utf8'), 'abc');
+  busy = false;
+  await inventory.clean('updates', approve);
+  assert.equal(released, 1);
+  for (const file of managed) await assert.rejects(lstat(path.join(root, file)), { code: 'ENOENT' });
+  for (const file of other) assert.equal(await readFile(path.join(root, file), 'utf8'), 'abc');
+});
 
 test('log cleanup reclaims only logger archives while all live streams append during confirmation', async t => {
   const { paths: { logs }, inventory } = await fixture(t);
@@ -364,4 +425,99 @@ test('H3 rotates only oversized logs', async t => {
   await rotateH3Log(file);
   await assert.rejects(readFile(file), { code: 'ENOENT' });
   assert.equal((await lstat(file + '.1')).size, 8 * 1024 ** 2);
+});
+
+test('OpenSkydive storage counts and cleans only recognized idle model files', async t => {
+  const { paths, inventory } = await fixture(t);
+  const root = path.join(paths.home, '.opentv', 'openskydive');
+  const weights = [
+    'models/whisper-base-global/ggml-base.bin.part',
+    'turn-detector/onnx/model_q8.onnx',
+    'mlx-vlm/qwen2.5-vl-7b-4bit/model-00001-of-00002.safetensors',
+    'dexter/Dexter-1-0.8B/pretrained_model/model.safetensors',
+    'sensevoice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.int8.onnx',
+    'streaming-asr/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/encoder-epoch-99-avg-1.onnx',
+  ];
+  const preserved = ['mlx-vlm/.venv/bin/python', 'turn-detector/server.py', 'turn-detector/onnx/custom.onnx',
+    'custom space/model.safetensors', 'turn-detector/.opendive-manifest.json'];
+  for (const relative of [...weights, ...preserved]) {
+    const file = path.join(root, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'data');
+  }
+  const row = (await inventory.scan()).find(row => row.group === 'models');
+  assert.equal(row?.bytes, weights.length * 4);
+  assert.equal(row?.partial, false);
+  assert.equal(row?.reclaimable, weights.length * 4);
+  await inventory.clean('models', async () => false);
+  const release = await reserveH3('use', paths.home);
+  await assert.rejects(inventory.clean('models', approve), /busy/);
+  await release();
+  await inventory.clean('models', async bytes => {
+    assert.equal(bytes, weights.length * 4);
+    return true;
+  });
+  for (const relative of weights) await assert.rejects(readFile(path.join(root, relative)), { code: 'ENOENT' });
+  for (const relative of preserved) assert.equal(await readFile(path.join(root, relative), 'utf8'), 'data');
+});
+
+test('the inventory and native confirmation name both model families in every language', async () => {
+  const { storageText } = await import('../shared/storage.ts');
+  for (const language of Object.values(storageText)) {
+    assert.match(language.models, /MiniMax H3/);
+    assert.match(language.models, /OpenSkydive/);
+    assert.match(language.modelWarning, /OpenSkydive/);
+    assert.match(language.modelWarning, /H3/);
+  }
+});
+
+test('active OpenSkydive models block model cleanup but leave archived logs clearable', async t => {
+  const { reserveModelUse } = await import('../server/local-model-weights.ts');
+  const { paths, inventory } = await fixture(t);
+  const archive = path.join(paths.logs, 'sidecar.1.log');
+  await writeFile(archive, 'old log');
+  const model = path.join(paths.home, '.opentv/openskydive/models/whisper-base-global/ggml-base.bin');
+  await mkdir(path.dirname(model), { recursive: true });
+  await writeFile(model, 'weights');
+  t.mock.method(os, 'homedir', () => paths.home);
+  const release = await reserveModelUse();
+  assert.ok(release);
+  t.after(release);
+  await assert.rejects(inventory.clean('models', approve), /busy/);
+  await inventory.clean('logs', approve);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
+  assert.equal(await readFile(model, 'utf8'), 'weights');
+  await writeFile(archive, 'another log');
+  const h3 = await reserveH3('use', paths.home);
+  t.after(h3);
+  await assert.rejects(inventory.clean('logs', approve), /busy/);
+});
+
+test('OpenSkydive inventory reports an incomplete scan and keeps readable siblings after EACCES', async t => {
+  const { paths, inventory } = await fixture(t);
+  const dir = path.join(paths.home, '.opentv/openskydive/turn-detector');
+  await mkdir(dir, { recursive: true });
+  const denied = path.join(dir, 'added_tokens.json');
+  await writeFile(denied, 'private');
+  await writeFile(path.join(dir, 'tokenizer.json'), 'safe');
+  const stat = fs.promises.lstat;
+  const mock = t.mock.method(fs.promises, 'lstat', async (file: fs.PathLike, options?: fs.StatOptions) => {
+    if (file === denied) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return stat(file, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const row = (await inventory.scan()).find(row => row.group === 'models');
+  assert.equal(row?.partial, true);
+  assert.equal(row?.bytes, 4);
+  assert.equal(row?.reclaimable, 4);
+  await inventory.clean('models', approve);
+  assert.equal(await readFile(denied, 'utf8'), 'private');
+});
+
+test('storage labels distinguish unknown usage from an empty folder', async () => {
+  const { formatStorage } = await import('../shared/storage.ts');
+  assert.equal(formatStorage(0, 'en-US', true), '—');
+  assert.equal(formatStorage(1024, 'en-US', true), '≥ 1 KiB');
+  assert.equal(formatStorage(0, 'en-US'), '0 B');
 });

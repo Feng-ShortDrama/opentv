@@ -1,6 +1,6 @@
 # REVIEW.md
 
-What to check first when reviewing an OpenDesign TV pull request, whether the
+What to check first when reviewing an OpenTV pull request, whether the
 reviewer is a person or an AI tool. CI already runs typecheck, harness lint,
 offline tests, browser tests, desktop budgets, gitleaks and actionlint; do not
 repeat what a green check proves. Report only findings with a concrete failure

@@ -14,6 +14,7 @@ import {
   getLocalH3SystemRequirementsCopy,
   resolveLocalH3RecommendationCode,
 } from '../web/src/i18n/local-h3.ts';
+import { storageText } from '../shared/storage.ts';
 import { settingsNav } from '../web/src/i18n/settings-nav.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -293,6 +294,51 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     // Unknown locale falls back cleanly to en-US
     assert.equal(getLocalH3SystemRequirementsCopy('fr-FR').title, 'System Requirements');
     assert.equal(getLocalH3SystemRequirementsCopy(undefined).title, 'System Requirements');
+  });
+
+  it('keeps storage errors in the current Settings language after an update action fails', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) return t.skip('Requires Chrome and web/dist');
+    const root = await makeTempDir('opentv-storage-i18n-');
+    const handle = await createServer({
+      projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, tracking: { spmA: null },
+    });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const browser = await launchBrowser(t, {
+      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    });
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(() => {
+      Object.assign(window, { __OPENTV_DESKTOP__: {
+        platform: 'win32',
+        async storage(command: string) {
+          if (command !== 'scan') throw new Error('busy');
+          return [{ group: 'updates', bytes: 42, reclaimable: 42, available: true, partial: false }];
+        },
+      } });
+    });
+    await page.goto(url + '/settings/general');
+    const panel = '[data-testid="storage-panel"]';
+    const language = async (locale: 'zh-CN' | 'en-US') => {
+      await page.locator('[data-testid="settings-language-select"]').click();
+      await page.locator(`[data-testid="settings-language-select-option-${locale}"]`).click();
+      await page.waitForFunction((selector, title) => document.querySelector(selector)?.textContent?.includes(title),
+        {}, panel, storageText[locale].title);
+    };
+    const status = () => page.$eval(panel + ' [role="status"]', el => el.textContent);
+    await language('en-US');
+    for (const [selector, key] of [['button:last-child', 'updateFailure'], ['button:first-of-type', 'openUpdateFailure']] as const) {
+      await page.locator(panel + ' .otv-sc-row:last-child ' + selector).click();
+      await page.waitForFunction((selector, expected) => document.querySelector(selector)?.textContent === expected,
+        {}, panel + ' [role="status"]', storageText['en-US'][key]);
+      await language('zh-CN');
+      assert.equal(await status(), storageText['zh-CN'][key]);
+      await language('en-US');
+      assert.equal(await status(), storageText['en-US'][key]);
+    }
   });
 
   it('verifies Settings search empty state, clear controls, and Local H3 i18n in headless Chrome (light + dark, zh + en)', async (t) => {
