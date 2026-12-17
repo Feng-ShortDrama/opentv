@@ -1221,3 +1221,16 @@ test('rollback requires exact confirmation, revokes the bad tag and checks GitHu
   assert.match(rollback.header.title.content, /0\.2\.0 → 0\.1\.0/);
   assert.ok(JSON.stringify(rollback.body).includes(mirror + '/stable/0.1.0/'));
 });
+
+test('every non-dry-run sync waits for desktop-production-release approval', () => {
+  const { sync } = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8')).jobs;
+  const environment = (inputs: object) => new Function('inputs', 'return ' + sync.environment.slice(3, -2))(inputs);
+  // The release event has no inputs, so it is a real sync.
+  assert.equal(environment({}), 'desktop-production-release');
+  assert.equal(environment({ dry_run: false }), 'desktop-production-release');
+  assert.equal(environment({ dry_run: true }), '');
+  // Draft publication calls this workflow, so the approval also covers desktop-release.yml.
+  const caller = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8')).jobs.sync;
+  assert.equal(caller.uses, './.github/workflows/release-sync.yml');
+  assert.equal(caller.with.dry_run, false);
+});

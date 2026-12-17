@@ -411,7 +411,7 @@ test('first stage messages and setup replay persist the actual session destinati
           await page.click('.react-flow__node[data-id="stage"]');
         }
         const togglePermission = async (target: 'on-request' | 'auto') => {
-          await page.click('.otv-composer-settings-btn');
+          await page.click('.otv-mode-status-chip');
           const label = target === 'on-request' ? 'Step-by-step' : 'Auto-approve';
           await page.waitForSelector('.otv-composer-seg-btn');
           await page.evaluate((text) => {
@@ -419,8 +419,14 @@ test('first stage messages and setup replay persist the actual session destinati
             buttons.find((btn) => btn.textContent?.trim() === text)?.click();
           }, label);
           await page.keyboard.press('Escape');
+          await page.waitForSelector(`.otv-mode-status-chip[data-permission-mode="${target}"]`, { visible: true });
+          assert.equal(await page.$eval('[data-permission-mode]', chip => chip.textContent?.trim()), label);
         };
         await page.waitForSelector(input + ':enabled');
+        if (scenario === 'home') {
+          await togglePermission('auto');
+          await togglePermission('on-request');
+        }
         if (toggle) await togglePermission(scenario === 'account' ? 'on-request' : 'auto');
         if (scenario === 'setup') {
           await page.type(composer, 'draft');

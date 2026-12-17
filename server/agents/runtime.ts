@@ -2,7 +2,7 @@ import { BRAND } from '../../shared/brand.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
-import { hasTextHistory } from '../../shared/agent-session-utils.ts';
+import { hasTextHistory, type CreateSessionInput, type UpdateAgentSessionPatch } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
 import { agentModelRequest, agentProviderModelId } from '../../shared/agent-model-id.ts';
 import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConfirmation, turnAuthorization, workflowPreflight } from './turn-policy.ts';
@@ -76,7 +76,7 @@ import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
-import { CanvasRevisionConflictError, computeCanvasRevision, ProjectStore, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
+import { CanvasRevisionConflictError, computeCanvasRevision, ProjectStore, readJsonFile, sanitizeId, writeJsonAtomic } from '../projects/store.ts';
 import {
   audioTrackForBinding,
   loadGraphModels,
@@ -229,19 +229,6 @@ export interface AgentRuntimeDeps {
   repoRoot?: string;
 }
 
-export interface CreateSessionInput {
-  textOnlyTarget?: string;
-  returnSessionId?: string;
-  id?: string;
-  title?: string;
-  agentId?: string;
-  modelId?: string;
-  reasoning?: string;
-  mode?: AgentExecutionMode;
-  permissionMode?: AgentPermissionMode;
-  canvasId?: string;
-}
-
 export class StaleAgentSelectionError extends Error {}
 export class AgentTurnNotSavedError extends Error {}
 
@@ -294,17 +281,6 @@ export interface SendAgentMessageInput {
   stagePrompt?: string;
   mcpUrl?: string;
   signal?: AbortSignal;
-}
-
-export interface UpdateAgentSessionPatch {
-  localDraft?: AgentSession['localDraft'] | null;
-  title?: string;
-  pinned?: boolean;
-  agentId?: string;
-  modelId?: string;
-  reasoning?: string;
-  mode?: AgentExecutionMode;
-  permissionMode?: AgentPermissionMode;
 }
 
 interface ResolvedMentions {
@@ -1573,7 +1549,14 @@ export class AgentRuntime {
 
   private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
     const file = path.join(root, RUNTIME_SESSIONS, `${id}.json`);
-    return this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+    const session = await this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+    if (!session) return null;
+    const receipt = await readJsonFile<unknown>(this.receiptPath(root, id)).catch(error => {
+      if (error?.code !== 'ENOENT') console.warn('Could not load agent read receipt');
+      return undefined;
+    });
+    if (typeof receipt === 'string' && receipt === summarizeAgentSession(session).lastTurnId) session.readTurnId = receipt;
+    return session;
   }
 
   private async readSessionFile(root: string, projectId: string, id: string): Promise<AgentSession | null> {
@@ -1585,6 +1568,7 @@ export class AgentRuntime {
         if (session?.id !== id || !Array.isArray(session.messages)) continue;
         // A linked or imported folder may have been assigned a different ID.
         session.projectId = projectId;
+        delete session.readTurnId;
         // Keep legacy files untouched. The first explicit save writes the
         // current format atomically and shadows the original on later reads.
         return await this.normalizeSession(session, dir === RUNTIME_SESSIONS ? file : undefined);
@@ -1593,6 +1577,22 @@ export class AgentRuntime {
       }
     }
     return null;
+  }
+
+  // Separate receipts preserve portable transcripts, concurrent turns and history order.
+  private receiptPath(root: string, id: string) {
+    return path.join(root, 'agent', 'reads', sanitizeId(id) + '.json');
+  }
+
+  async markSessionRead(projectId: string, id: string, turnId: string): Promise<boolean> {
+    const file = this.receiptPath(await this.resolveProjectDir(projectId), id);
+    return this.withSessionFile(file, async () => {
+      const session = await this.getSession(projectId, id);
+      if (!session || session.id !== id || session.state === 'running' || session.state === 'waiting' ||
+          summarizeAgentSession(session).lastTurnId !== turnId) return false;
+      await writeJsonAtomic(file, turnId);
+      return true;
+    });
   }
 
   async listSessions(projectId: string, opts?: { canvasId?: string }): Promise<AgentSession[]> {
@@ -1614,9 +1614,7 @@ export class AgentRuntime {
       for (const id of ids) {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
         if (!session || (session.accountOwner && session.accountOwner !== owner)) continue;
-        if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) {
-          continue;
-        }
+        if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) continue;
         list.push(session);
       }
       return list.sort((a, b) => {
@@ -1659,7 +1657,7 @@ export class AgentRuntime {
     const active = this.activeRuns.get(runKey(session.projectId, session.id));
     if (active?.session === session) active.guard.advanceQueue(session);
     const file = path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`);
-    await this.withSessionFile(file, () => writeJsonAtomic(file, session));
+    await this.withSessionFile(file, () => writeJsonAtomic(file, { ...session, readTurnId: undefined }));
     return session;
   }
 
@@ -1806,6 +1804,8 @@ export class AgentRuntime {
       for (const dir of [...SESSION_DIRECTORIES].reverse()) {
         await rm(path.join(root, dir, `${sanitizeId(sessionId)}.json`), { force: true });
       }
+      const receipt = this.receiptPath(root, sessionId);
+      await this.withSessionFile(receipt, () => rm(receipt, { force: true }));
       this.queuedReports.delete(JSON.stringify([projectId, sanitizeId(sessionId)]));
       emitEvent({
         type: 'agent:session',

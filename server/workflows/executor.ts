@@ -1,4 +1,5 @@
 import { toAssetRef } from '../projects/asset-paths.ts';
+import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
@@ -125,24 +126,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     signal?: AbortSignal,
     contexts?: ReadonlyMap<string, NodeModelValidationContext>,
   ): Promise<void>;
-  resolveNodeModelBinding?(input: {
-    nodeType: CanvasNode['type'];
-    model?: string;
-    providerId?: string;
-    mode?: string;
-    audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
-    hasFirstFrame?: boolean;
-    hasLastFrame?: boolean;
-    hasReferenceImages?: boolean;
-    hasVideoInput?: boolean;
-    aspectRatio?: AspectRatio;
-    resolution?: string;
-    durationSec?: number;
-  }): Promise<{
-    model?: string;
-    providerId?: string;
-    reconciledParams?: Partial<Pick<CanvasNode['data'], 'aspectRatio' | 'resolution' | 'durationSec'>>;
-  }>;
+  resolveNodeModelBinding?(input: NodeModelBindingInput): Promise<NodeModelBindingResult>;
 
   generateText(input: {
     beforeDispatch?: () => Promise<void>;
@@ -3622,6 +3606,7 @@ export class WorkflowExecutor {
         .resolveNodeModelBinding?.({
           nodeType: 'audio',
           mode: 'text-to-speech',
+          initializeVoice: true,
           audioTrackKind: 'voiceover',
         })
         .catch(() => undefined),
@@ -3754,6 +3739,7 @@ export class WorkflowExecutor {
             prompt: shot.dialogue,
             ...(audBinding?.model ? { model: audBinding.model } : {}),
             ...(audBinding?.providerId ? { providerId: audBinding.providerId } : {}),
+            ...audBinding?.reconciledParams,
             mode: 'text-to-speech',
             audioTrackKind: 'voiceover',
           },

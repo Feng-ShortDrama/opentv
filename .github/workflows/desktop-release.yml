@@ -139,6 +139,8 @@ jobs:
       mac_percentage: ${{ inputs.mac_percentage }}
       windows_percentage: ${{ inputs.windows_percentage }}
       require_sync: true
+    # Pass only these secrets by name. The sync job declares desktop-production-release,
+    # whose secrets resolve through these names and take precedence over repository copies.
     secrets:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
