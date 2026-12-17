@@ -1,3 +1,4 @@
+import interactiveCopy from "./interactive-copy.json" with { type: "json" };
 import { createPlaySession, getStoryEdges, getVisibleChoices, resolveBranchInteraction, stepPlaySession } from './interactive-engine.ts';
 import type {
   EndingVariableRange, InteractiveStoryDocument, PlayAction, PlaySessionState,
@@ -201,6 +202,15 @@ function includeEnding(range: EndingVariableRange, state: PlaySessionState) {
   }
 }
 
+const copy = interactiveCopy.validation;
+
+function validationText(
+  text: { message: string; fixHint: string },
+  values: Record<string, string> = {},
+): [string, string] {
+  return [text.message.replace(/\{(\w+)\}/g, (_, key) => values[key]), text.fixHint];
+}
+
 export function validateInteractiveStory(story: InteractiveStoryDocument, opts: {
   maxStatesBudget?: number; strictMedia?: boolean;
 } = {}): ValidationReport {
@@ -217,7 +227,7 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
     issues.push({ id: `${code}-${issues.length + 1}`, code, severity: 'error', message, fixHint, ...details });
   };
   const hasEntry = !!story.startNodeId && graph.has(story.startNodeId);
-  if (!hasEntry) issue('missing_entry', '还没有设置开场片段', '任选一个片段设为开场');
+  if (!hasEntry) issue('missing_entry', ...validationText(copy.missingEntry));
   for (const node of story.nodes) {
     const nodeId = node.id;
     if (node.role === 'ending') {
@@ -230,45 +240,42 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
       media.get(assetPath)!.push(nodeId);
     }
     if (kind !== 'placeholder' && !assetPath?.trim() && !url?.trim()) {
-      issue('missing_media', `「${node.title}」还没有画面`, '生成或替换分镜图、图片或视频', { nodeId });
+      issue('missing_media', ...validationText(copy.missingMedia, { title: node.title }), { nodeId });
     } else if (kind === 'placeholder' && opts.strictMedia && !placeholderConfirmed) {
-      issue('unconfirmed_placeholder', `「${node.title}」尚未生成画面`, '生成画面或替换为已有素材', { nodeId });
+      issue('unconfirmed_placeholder', ...validationText(copy.placeholder, { title: node.title }), { nodeId });
     }
     const outside = (time?: number) => time !== undefined && (time < 0 || time > durationMs);
-    const durationText = `${Number((durationMs / 1000).toFixed(1))} 秒`;
+    const durationText = `${Number((durationMs / 1000).toFixed(1))} ${copy.seconds}`;
     for (const event of node.events) {
       if (outside(event.triggerAtMs) || outside(event.endAtMs)) {
-        issue('timing_out_of_bounds', `「${event.label ?? '互动'}」时间超出片段时长 (${durationText})`,
-          '点击自动对齐，或调整互动时间', { nodeId, eventId: event.id, autoFixable: true });
+        issue('timing_out_of_bounds', ...validationText(copy.eventTime, { label: event.label ?? copy.interaction, durationText }), { nodeId, eventId: event.id, autoFixable: true });
       }
     }
     if (outside(node.choiceTrigger?.triggerAtMs)) {
-      issue('timing_out_of_bounds', `选项出现时间超出片段时长 (${durationText})`, '点击自动对齐，或调整选项时间', { nodeId, autoFixable: true });
+      issue('timing_out_of_bounds', ...validationText(copy.choiceTime, { durationText }), { nodeId, autoFixable: true });
     }
     if (node.branchInteraction && node.choices.length) {
       const { actor, dropTarget } = node.branchInteraction;
       const choices = new Set(node.choices.map(choice => choice.id));
       if (actor && !onStage(actor.startX, actor.startY)) {
-        issue('invalid_interaction', `「${node.title}」角色起点超出画面`, '将起点坐标调整到 0–100%', { nodeId });
+        issue('invalid_interaction', ...validationText(copy.actorPosition, { title: node.title }), { nodeId });
       }
       if (dropTarget && !onStage(dropTarget.xPct, dropTarget.yPct)) {
-        issue('invalid_interaction', `「${node.title}」拖放目标超出画面`, '将目标坐标调整到 0–100%', { nodeId });
+        issue('invalid_interaction', ...validationText(copy.dropPosition, { title: node.title }), { nodeId });
       }
       for (const { choiceId, xPct, yPct, radiusPct } of node.branchInteraction.zones ?? []) {
         if (!choices.has(choiceId)) {
-          issue('invalid_interaction', `「${node.title}」交互区域指向不存在的选项「${choiceId}」`, '重新绑定当前节点的选项', { nodeId, choiceId });
+          issue('invalid_interaction', ...validationText(copy.missingChoice, { title: node.title, choiceId }), { nodeId, choiceId });
         }
         if (!onStage(xPct, yPct) || (radiusPct !== undefined && (!Number.isFinite(radiusPct) || radiusPct <= 0 || radiusPct > 45))) {
-          issue('invalid_interaction', `「${node.title}」选项「${choiceId}」的交互区域无效`,
-            '将坐标调整到 0–100%，半径应大于 0 且不超过 45%', { nodeId, choiceId });
+          issue('invalid_interaction', ...validationText(copy.invalidZone, { title: node.title, choiceId }), { nodeId, choiceId });
         }
       }
       if ((node.branchInteraction.mode ?? story.defaultBranchMode) === 'character_walk') {
         const { actor: start, zones } = resolveBranchInteraction(story, node);
         for (const zone of zones) {
           if (Math.hypot(start.startX - zone.xPct, start.startY - zone.yPct) <= zone.radiusPct!) {
-            issue('invalid_interaction', `「${node.title}」角色起点位于选项「${zone.choiceId}」的交互区域内`,
-              '将角色起点移到交互区域外，避免自动触发选择', { nodeId, choiceId: zone.choiceId, severity: 'warning' });
+            issue('invalid_interaction', ...validationText(copy.overlappingZone, { title: node.title, choiceId: zone.choiceId }), { nodeId, choiceId: zone.choiceId, severity: 'warning' });
           }
         }
       }
@@ -290,10 +297,10 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
     const complete = hasEntry && !search.budgetExceeded;
     if (complete && !reachable.has(nodeId)) {
       issue(node.role === 'ending' ? 'unreachable_ending' : 'unreachable_node',
-        `从开场无法到达「${node.title}」`, '检查上游连线和触发条件', { nodeId });
+        ...validationText(copy.unreachable, { title: node.title }), { nodeId });
     }
     if (node.role !== 'ending' && (!edges.some(edge => graph.has(edge.targetNodeId)) || (complete && runtimeDeadEnds.has(nodeId)))) {
-      issue('dead_end', `「${node.title}」没有后续去向`, '连向下一片段、添加默认分支或设为结局', { nodeId });
+      issue('dead_end', ...validationText(copy.deadEnd, { title: node.title }), { nodeId });
     }
     for (const edge of edges) {
       const { kind, targetNodeId, choiceId, branchId, eventId, condition, label } = edge;
@@ -308,18 +315,20 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
         issue(code, message, hint, { nodeId, edgeKey: key, choiceId, eventId });
       }
       if (!graph.has(targetNodeId)) {
-        fail('dangling_target', `「${label ?? kind}」指向的片段不存在`, '重新连向已有片段');
+        fail('dangling_target', ...validationText(copy.dangling, { label: label ?? kind }));
         continue;
       }
       if (roots.has(nodeId) && roots.get(nodeId) === roots.get(targetNodeId)) {
-        fail('illegal_cycle', `从「${node.title}」出发会回到自身`, '断开循环连线，挑战失败可设置重试次数');
+        fail('illegal_cycle', ...validationText(copy.cycle, { title: node.title }));
       }
       if (condition && complete && reachable.has(nodeId)
         && !taken.has(keyFor(nodeId, choiceId ? 'choice' : 'condition_route', choiceId ?? `${eventId}:${branchId}`))) {
         const variableNames = new Map(story.variables.map(item => [item.id, item.name]));
         const clauses = condition.clauses.map(clause => `${variableNames.get(clause.variableId) ?? clause.variableId} ${clause.op} ${clause.value}`);
-        fail('unsatisfiable_condition', `分支「${label ?? '条件分支'}」的条件（${clauses.join(condition.mode === 'all' ? ' 且 ' : ' 或 ')}）在当前设定下无法满足`,
-          '检查数值初始值、增减幅度或条件顺序');
+        fail('unsatisfiable_condition', ...validationText(copy.condition, {
+          label: label ?? copy.conditionBranch,
+          conditions: clauses.join(condition.mode === 'all' ? copy.and : copy.or),
+        }));
       }
     }
   }

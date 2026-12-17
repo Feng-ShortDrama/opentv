@@ -6,6 +6,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiLockLine from 'open-design-ui/icons/lock-line';
+import { getInteractivePlayerCopy } from '@/i18n/interactive-player';
 import { getSpoilerSafeTree } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, PlaySessionState } from '@shared/interactive-types';
 import { storyMediaUrl } from '@/api/interactive';
@@ -29,7 +30,7 @@ export function PlayerStoryTreeModal({
   const dialog = useRef<HTMLDialogElement>(null);
   const [ready, setReady] = useState(false);
   const [playerView, setPlayerView] = useState(false);
-  const zh = locale === 'zh-CN';
+  const copy = getInteractivePlayerCopy(locale);
   const reveal = authorRevealAll && !playerView;
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -47,9 +48,7 @@ export function PlayerStoryTreeModal({
   const tree = reveal ? getSpoilerSafeTree(story, {
     ...session, unlockedNodeIds: story.nodes.map(node => node.id),
   }) : progress;
-  const roles = zh
-    ? { main: '主线', branch: '分支', converge: '汇合', ending: '结局' }
-    : { main: 'Main', branch: 'Branch', converge: 'Merge', ending: 'Ending' };
+  const roles = copy.roles;
   const ids = new Map(tree.nodes.map((node, index) => [node.nodeId, `scene-${index}`]));
   const nodes = tree.nodes.map(node => ({
     id: ids.get(node.nodeId)!,
@@ -60,13 +59,13 @@ export function PlayerStoryTreeModal({
     data: {
       label: node.visibility !== 'unlocked' ? (
         <Button disabled variant="secondary" className="otv-ig-tree-locked" data-testid="player-tree-locked"
-          icon={<RiLockLine />}>{zh ? '未解锁剧情' : 'Locked scene'}</Button>
+          icon={<RiLockLine />}>{copy.lockedScene}</Button>
       ) : (
         <Button className="otv-ig-tree-node" variant="outline"
           data-testid={`player-tree-node-${node.nodeId}`} aria-current={node.isCurrent ? 'step' : undefined}
           onClick={() => { onRewind(node.nodeId); onClose(); }}>
           {node.posterUrl && <img src={storyMediaUrl(story.projectId, undefined, node.posterUrl) || node.posterUrl} alt="" />}
-          <small>{node.code} · {roles[node.role]} {node.isCurrent && (zh ? '· 当前播放' : '· Playing now')}</small>
+          <small>{node.code} · {roles[node.role]} {node.isCurrent && copy.playingNow}</small>
           <strong>{node.title}</strong>
         </Button>
       ),
@@ -78,19 +77,18 @@ export function PlayerStoryTreeModal({
   }));
   return (
     <dialog ref={dialog} className="otv-ig-tree-modal" data-testid="player-tree-modal"
-      aria-label={zh ? '剧情树' : 'Story tree'} onCancel={onClose}
+      aria-label={copy.storyTree} onCancel={onClose}
       style={{ width: 'min(1440px, 94vw)', margin: 'auto', padding: 'var(--od-space-16)', maxHeight: '85dvh', overflow: 'auto', background: 'var(--otv-surface-1)',
         color: 'var(--otv-text-1)', border: '1px solid var(--otv-border)', borderRadius: 'var(--otv-radius-lg)' }}>
       <header className="otv-ig-toolbar" style={{ display: 'flex', gap: 'var(--od-space-10)', flexWrap: 'wrap', alignItems: 'center' }}>
         <strong style={{ marginInlineEnd: 'auto' }}>
-          {zh ? `剧情探索度 ${progress.unlockPercent}% · 已解锁 ${progress.unlockedEndings}/${progress.totalEndings} 个结局`
-            : `${progress.unlockPercent}% explored · ${progress.unlockedEndings}/${progress.totalEndings} endings`}
+          {copy.progress(progress)}
         </strong>
         {authorRevealAll && <Button size="sm" variant="outline" data-testid="tree-toggle-view"
-          onClick={() => setPlayerView(!playerView)}>{reveal ? (zh ? '玩家视角' : 'Player view') : (zh ? '完整剧情' : 'Full tree')}</Button>}
+          onClick={() => setPlayerView(!playerView)}>{reveal ? copy.playerView : copy.fullTree}</Button>}
         <Button icon={<RiArrowGoBackLine />} disabled={!session.lastChoiceNodeId} data-testid="tree-rewind-last-choice"
-          onClick={() => { onRewindLastChoice(); onClose(); }}>{zh ? '回到上次选择' : 'Last choice'}</Button>
-        <IconButton variant="ghost" icon={<RiCloseLine />} aria-label={zh ? '关闭' : 'Close'} onClick={onClose} />
+          onClick={() => { onRewindLastChoice(); onClose(); }}>{copy.lastChoice}</Button>
+        <IconButton variant="ghost" icon={<RiCloseLine />} aria-label={copy.close} onClick={onClose} />
       </header>
       <progress style={{ marginBlock: 'var(--od-space-12)' }} max={100} value={progress.unlockPercent} />
       <div className="otv-ig-tree-graph" style={{ height: 'min(58dvh, 560px)' }}>

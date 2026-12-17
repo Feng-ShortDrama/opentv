@@ -1,3 +1,4 @@
+import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import type { InteractiveTemplateMeta, InteractiveTemplateTopology } from '@shared/interactive-types';
 import { productMediaUrl } from '@/api/transport';
 
@@ -21,16 +22,16 @@ const TEMPLATE_BACKDROPS: Record<string, { name: string; focus: string }> = {
 };
 
 export function difficultyLabels(zh: boolean) {
-  return zh ? { beginner: '入门', intermediate: '进阶', advanced: '高阶' }
-    : { beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced' };
+  return { ...getInteractiveStudioCopy(zh).topology.difficulty };
 }
 
 const pill = { background: 'var(--otv-stage-hud-bg)', color: 'var(--otv-stage-hud-text)', border: '1px solid var(--otv-stage-hud-border)' };
 
 export function TemplateTopologyPreview({ template, zh }: { template: InteractiveTemplateMeta; zh: boolean }) {
+  const copy = getInteractiveStudioCopy(zh).topology;
   const { nodes, edges } = template.topology?.nodes.length ? template.topology : fork;
   const points = new Map(nodes.map(node => [node.id, { ...node, x: node.x * 2.8 }]));
-  const kind = template.kind === 'skeleton' ? (zh ? '模板' : 'Template') : (zh ? '样片' : 'Sample');
+  const kind = template.kind === 'skeleton' ? copy.template : copy.sample;
   const backdrop = TEMPLATE_BACKDROPS[template.id];
   return <div className="otv-ig-topology-card">
     {backdrop && (
@@ -46,7 +47,7 @@ export function TemplateTopologyPreview({ template, zh }: { template: Interactiv
     <div className="otv-ig-topology-scrim" aria-hidden="true" />
     <div className="otv-ig-topology-content">
       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <span className="otv-ig-chip" style={pill}>{difficultyLabels(zh)[template.difficulty ?? 'beginner']} · {kind}</span>
+        <span className="otv-ig-chip" style={pill}>{copy.difficulty[template.difficulty ?? 'beginner']} · {kind}</span>
         <span className="otv-ig-chip" style={pill}>{template.aspectRatio}</span>
       </div>
       <svg aria-hidden="true" viewBox="-12 -12 304 124" width="100%" style={{ display: 'block', maxHeight: 148 }}>

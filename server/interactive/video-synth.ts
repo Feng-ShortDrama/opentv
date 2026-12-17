@@ -440,6 +440,7 @@ async function readableFile(file: string) {
     await access(file);
     return file;
   } catch {
+    // fail-open: Missing example clips fall back to the generated animatic.
     return undefined;
   }
 }

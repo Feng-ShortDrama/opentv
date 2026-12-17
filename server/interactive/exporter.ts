@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { localAssetLocation } from '../../shared/asset-urls.ts';
+import interactiveCopy from '../../shared/interactive-copy.json' with { type: 'json' };
 import {
   applyEffects, buildInitialVariables, clamp, createPlaySession, evaluateCondition,
   getSpoilerSafeTree, getStoryEdges, getVisibleChoices, resolveBranchInteraction, restoreSave, serializeSave, stepPlaySession, unlock,
@@ -12,10 +13,11 @@ import {
 } from '../../shared/interactive-types.ts';
 import { validateInteractiveStory } from '../../shared/interactive-validator.ts';
 import { mimeTypeFromFilename, type ProjectStore } from '../projects/store.ts';
+import copy from './exporter-copy.json' with { type: 'json' };
 import { projectIdSchema, storySchema } from './service.ts';
 
 function blocked(validation: ValidationReport): never {
-  throw Object.assign(new Error('请先修复剧情或媒体问题，再导出作品。'), {
+  throw Object.assign(new Error(copy.exportBlocked), {
     status: 422, code: 'EXPORT_BLOCKED', validation,
   });
 }
@@ -139,7 +141,7 @@ Promise<{ buffer: Buffer; contentType: string; summary: InteractiveExportSummary
       validation.valid = validation.publishable = false;
       validation.issues.push({
         id: `missing-media-${nodeId ?? 'cover'}`, nodeId, severity: 'error', code: 'missing_media',
-        message: '无法读取本项目的离线媒体。', fixHint: '请重新绑定当前项目中的图片、音频或视频。',
+        message: copy.mediaReadError, fixHint: copy.mediaFixHint,
       });
       blocked(validation);
     }
@@ -164,8 +166,8 @@ Promise<{ buffer: Buffer; contentType: string; summary: InteractiveExportSummary
   if (opts.format === 'zip') {
     zip.file('index.html', html);
     zip.file('story.json', json);
-    zip.file('README.txt', '先解压整个压缩包，保留 assets 目录与 index.html 的相对位置。用浏览器打开 index.html。'
-      + (external.size ? '作品包含外部媒体，播放时需要联网。' : '本作品可离线游玩。') + '存档保存在当前浏览器中。');
+    zip.file('README.txt', copy.readme
+      + (external.size ? copy.online : copy.offline) + copy.saves);
     buffer = await zip.generateAsync({ type: 'nodebuffer' });
   } else buffer = Buffer.from(html);
   return {
@@ -184,7 +186,9 @@ function engineSource() {
     clamp, unlock, evaluateCondition, applyEffects, buildInitialVariables, getVisibleChoices, getStoryEdges,
     createPlaySession, stepPlaySession, getSpoilerSafeTree, resolveBranchInteraction, serializeSave, restoreSave,
   ];
-  return `const INTERACTIVE_SCHEMA_VERSION = ${INTERACTIVE_SCHEMA_VERSION};
+  // Serialized engine functions lose their module scope in the offline player.
+  return `const engineCopy = ${portableJson(interactiveCopy.engine)};
+    const INTERACTIVE_SCHEMA_VERSION = ${INTERACTIVE_SCHEMA_VERSION};
     const structuredClone = value => JSON.parse(JSON.stringify(value));
     if (!Array.prototype.findLast) Object.defineProperty(Array.prototype, 'findLast', {
       value(predicate) {
@@ -206,7 +210,7 @@ function playerHtml(json: string, inline: Record<string, string>, hasExternal: b
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${sources}; media-src ${sources}; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>互动影游</title><style>
+<title>${copy.player.title}</title><style>
 *{box-sizing:border-box}body{margin:0;color:#f7f4ed;background:#090b10;font:16px/1.5 system-ui,sans-serif}
 body,main{display:grid;place-items:center;height:100vh;height:100dvh;overflow:hidden}
 main{width:100vw;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;padding:8px}
@@ -244,12 +248,12 @@ width:clamp(72px,16%,136px);aspect-ratio:1;padding:6px;font-size:14px;pointer-ev
 #time{font-variant-numeric:tabular-nums;color:#ffdfa9}.spot{position:absolute;background:#b781304d;border-color:#ffe7af;padding:4px}
 progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#ffce83}
 </style></head><body><main>
-<header><strong id="title"></strong><span id="hud"></span><button id="unmute" hidden>开启声音</button><button id="openTree">剧情树</button></header>
+<header><strong id="title"></strong><span id="hud"></span><button id="unmute" hidden>${copy.player.unmute}</button><button id="openTree">${copy.player.tree}</button></header>
 <section id="stage"><img id="image" alt=""><video id="video" playsinline></video><audio id="audio"></audio>
 <div id="feedback"></div><div id="subtitle"></div><div id="spots"></div><div id="prompt"></div>
-<button id="play" hidden>点击播放</button>
+<button id="play" hidden>${copy.player.play}</button>
 <div id="tree" hidden></div><progress id="progress" max="1" value="0"></progress></section>
-<footer><div id="quick"></div><button id="back">上次选择</button><button id="pause">暂停</button><button id="restart">重新开始</button><span id="time"></span></footer>
+<footer><div id="quick"></div><button id="back">${copy.player.back}</button><button id="pause">${copy.player.pause}</button><button id="restart">${copy.player.restart}</button><span id="time"></span></footer>
 </main><script type="application/json" id="story">${json}</script>
 <script>
 (() => {
@@ -257,6 +261,7 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
   const engine = (() => { ${engineSource()} })();
   const byId = id => document.getElementById(id);
   const story = JSON.parse(byId('story').textContent);
+  const labels = ${portableJson(copy.player)};
   const files = ${JSON.stringify(inline)};
   for (const [key, uri] of Object.entries(files)) {
     if (uri.length <= 8 * 1024 * 1024) continue;
@@ -343,7 +348,7 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     byId('hud').textContent = story.variables.filter(def => def.showInHud).map(def =>
       (def.hudLabel || def.name) + ' ' + state.variables[def.id]).join('  ·  ');
     byId('feedback').textContent = state.lastFeedback || '';
-    byId('openTree').textContent = '剧情树 ' + getTree().unlockPercent + '%';
+    byId('openTree').textContent = labels.tree + ' ' + getTree().unlockPercent + '%';
     byId('back').disabled = !state.lastChoiceNodeId;
     resize();
   }
@@ -375,7 +380,7 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
   function sync() {
     lastTick = performance.now();
     if (frozen()) keys.clear();
-    byId('pause').textContent = paused ? '继续' : '暂停';
+    byId('pause').textContent = paused ? labels.resume : labels.pause;
     byId('play').hidden = !paused;
     for (const track of [video, audio]) {
       if (!playing() || !track.hasAttribute('src') || track.ended) { track.pause(); continue; }
@@ -501,8 +506,8 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
       spots.dataset.mode = mode;
       const instruction = document.createElement('div');
       instruction.className = 'instruction';
-      instruction.textContent = config.promptText || (walking ? '用 WASD、方向键或点击画面移动，停留确认'
-        : drag ? '将道具拖到目标上' : '点击画面中的标记');
+      instruction.textContent = config.promptText || (walking ? labels.walk
+        : drag ? labels.drag : labels.click);
       spots.append(instruction);
       if (drag) target = marker('drop', config.dropTarget.label, config.dropTarget);
     }
@@ -598,8 +603,8 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     } else if (state.status === 'ended') {
       const ending = state.completedEnding;
       prompt.textContent = ending ? ending.title + ' · ' + (ending.summary || '') : node.title;
-      button(prompt, '查看剧情树', openTree);
-      if (state.lastChoiceNodeId) button(prompt, '回到上次选择', () => rewind());
+      button(prompt, labels.viewTree, openTree);
+      if (state.lastChoiceNodeId) button(prompt, labels.rewind, () => rewind());
     } else if (event?.hotspot) {
       const hotspot = event.hotspot;
       const element = button(spots, hotspot.label, () => {
@@ -617,12 +622,12 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
   function openTree() {
     tree.hidden = false;
     const data = getTree();
-    tree.textContent = '解锁 ' + data.unlockPercent + '% · 结局 ' + data.unlockedEndings + '/' + data.totalEndings;
-    button(tree, '继续游玩', () => { tree.hidden = true; sync(); });
+    tree.textContent = labels.unlocked + ' ' + data.unlockPercent + '% · ' + labels.endings + ' ' + data.unlockedEndings + '/' + data.totalEndings;
+    button(tree, labels.continuePlaying, () => { tree.hidden = true; sync(); });
     for (const item of data.nodes) {
       const from = data.edges.filter(edge => edge.target === item.nodeId && !edge.hiddenRoute)
         .map(edge => data.nodes.find(node => node.nodeId === edge.source)?.code).join(' / ');
-      const label = item.visibility === 'unlocked' ? item.code + ' ' + item.title : '未解锁剧情';
+      const label = item.visibility === 'unlocked' ? item.code + ' ' + item.title : labels.locked;
       button(tree, (from ? from + ' → ' : '') + label, () => rewind(item.nodeId), item.visibility !== 'unlocked')
         .setAttribute('aria-current', String(item.isCurrent));
     }

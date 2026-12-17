@@ -3689,26 +3689,16 @@ export async function createServer(
       peer: peerSocket(c),
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
-      store,
-      executor,
-      providers,
-      templateStore,
-      adaptService,
+      store, executor, providers, templateStore, adaptService,
       onProjectCreated: watchCreatedProject,
-      skillStore,
-      agentRuntime,
-      tracker,
+      skillStore, agentRuntime, tracker,
     });
   });
 
   mountLazyRemake(app, remake);
-
   registerInteractiveRoutes(app, {
-    store,
-    providers,
-    canAccessProject: options.canAccessProject ? (c, id) => canReadProject(c, id) : undefined,
+    store, providers, canAccessProject: options.canAccessProject ? canReadProject : undefined,
   });
-
   registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================

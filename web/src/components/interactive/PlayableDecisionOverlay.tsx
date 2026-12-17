@@ -13,6 +13,7 @@ import RiLockLine from 'open-design-ui/icons/lock-line';
 import RiRadarLine from 'open-design-ui/icons/radar-line';
 import RiSwordLine from 'open-design-ui/icons/sword-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
+import { getInteractivePlayerCopy } from '@/i18n/interactive-player';
 import { resolveBranchInteraction } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, StoryCharacterActor, StoryChoice, StoryNode } from '@shared/interactive-types';
 
@@ -29,11 +30,11 @@ type Point = { xPct: number; yPct: number };
 const icons = { door: RiDoorOpenLine, person: RiUserLine, key: RiKeyLine, cup: RiCupLine,
   weapon: RiSwordLine, signal: RiRadarLine, flag: RiFlagLine };
 const directions = [
-  { key: 'arrowup', alias: 'w', dx: 0, dy: -1, Icon: RiArrowUpLine, zh: '向上' },
-  { key: 'arrowleft', alias: 'a', dx: -1, dy: 0, Icon: RiArrowLeftLine, zh: '向左' },
-  { key: 'arrowdown', alias: 's', dx: 0, dy: 1, Icon: RiArrowDownLine, zh: '向下' },
-  { key: 'arrowright', alias: 'd', dx: 1, dy: 0, Icon: RiArrowRightLine, zh: '向右' },
-];
+  { key: 'arrowup', alias: 'w', dx: 0, dy: -1, Icon: RiArrowUpLine },
+  { key: 'arrowleft', alias: 'a', dx: -1, dy: 0, Icon: RiArrowLeftLine },
+  { key: 'arrowdown', alias: 's', dx: 0, dy: 1, Icon: RiArrowDownLine },
+  { key: 'arrowright', alias: 'd', dx: 1, dy: 0, Icon: RiArrowRightLine },
+] as const;
 
 const clamp = (value: number) => Math.min(100, Math.max(0, value));
 const position = ({ xPct, yPct }: Point) => ({ left: `${xPct}%`, top: `${yPct}%` });
@@ -45,7 +46,7 @@ function pointOnStage(stage: HTMLElement, clientX: number, clientY: number): Poi
 }
 
 function interaction({ node, story, choices, locale }: Props) {
-  const zh = locale === 'zh-CN';
+  const copy = getInteractivePlayerCopy(locale);
   const resolved = resolveBranchInteraction(story, node);
   const mode = resolved.mode;
   const actor: StoryCharacterActor = resolved.actor;
@@ -53,7 +54,7 @@ function interaction({ node, story, choices, locale }: Props) {
   const zones = choices.map(({ choice, enabled, lockedHint }, index) => {
     const zone = zoneByChoiceId.get(choice.id);
     return {
-      index, enabled, choice, hint: zone?.hint, lockedHint: lockedHint || (zh ? '条件未满足' : 'Locked'),
+      index, enabled, choice, hint: zone?.hint, lockedHint: lockedHint || copy.locked,
       Icon: enabled ? icons[zone?.icon ?? 'flag'] ?? RiFlagLine : RiLockLine,
       hotkey: choice.hotkey || (index < 4 ? index + 1 : undefined),
       xPct: clamp(zone?.xPct ?? 50),
@@ -63,10 +64,10 @@ function interaction({ node, story, choices, locale }: Props) {
   });
   const target = resolved.dropTarget;
   const prompt = resolved.promptText || (mode === 'character_walk'
-    ? (zh ? 'WASD / 方向键 / 点击地面，走近选项' : 'Use WASD, arrows or tap to walk to a choice')
-    : mode === 'prop_drag' ? (zh ? '拖到目标，或轻点道具投掷' : 'Drag to the target or tap to throw')
-      : (zh ? '点击画面中的标记' : 'Tap a marker in the scene'));
-  return { mode, actor, zones, target, prompt, zh, dwell: resolved.confirmDwellMs };
+    ? copy.walkPrompt
+    : mode === 'prop_drag' ? copy.dragPrompt
+      : copy.hotspotPrompt);
+  return { mode, actor, zones, target, prompt, copy, dwell: resolved.confirmDwellMs };
 }
 
 type Interaction = ReturnType<typeof interaction>;
@@ -127,7 +128,7 @@ function Marker({ zone, walk, progress, active, onClick }: {
   </Button>;
 }
 
-function Walk({ actor, zones, active, dwell, zh, onChoose, onLocked }: Controls & { onLocked: (hint: string) => void }) {
+function Walk({ actor, zones, active, dwell, copy, onChoose, onLocked }: Controls & { onLocked: (hint: string) => void }) {
   const [pose, setPose] = useState({ xPct: actor.startX, yPct: actor.startY, moving: false, left: false });
   const [target, setTarget] = useState<Point | null>(null);
   const [trail, setTrail] = useState<Array<Point & { time: number }>>([]);
@@ -240,8 +241,8 @@ function Walk({ actor, zones, active, dwell, zh, onChoose, onLocked }: Controls 
     <div className="otv-ig-actor" data-testid="playable-actor" data-moving={active && pose.moving}
       data-left={pose.left} style={position(pose)} role="img" aria-label={actor.name}><Sprite actor={actor} /></div>
     <div className="otv-ig-dpad">
-      {directions.map(({ key, Icon, zh: label, dx, dy }) => <Button key={key} variant="plain" disabled={!active}
-        aria-label={zh ? label : key.replace('arrow', 'Move ')}
+      {directions.map(({ key, Icon, dx, dy }) => <Button key={key} variant="plain" disabled={!active}
+        aria-label={copy.directions[key]}
         onPointerDown={event => {
           if (event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -263,7 +264,7 @@ function Walk({ actor, zones, active, dwell, zh, onChoose, onLocked }: Controls 
   </>;
 }
 
-function PropDock({ zones, target, active, zh, onChoose, onLocked }: Controls & { onLocked: (hint: string) => void }) {
+function PropDock({ zones, target, active, copy, onChoose, onLocked }: Controls & { onLocked: (hint: string) => void }) {
   const drop = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; startX: number; startY: number; moved: boolean } | null>(null);
   const [over, setOver] = useState(false);
@@ -279,7 +280,7 @@ function PropDock({ zones, target, active, zh, onChoose, onLocked }: Controls & 
   }
   return <>
     <div className="otv-ig-drop-target" data-testid="playable-drop-target" style={position(target)} data-over={over} ref={drop}>
-      <RiCrosshairLine size={26} /><span>{target.label || (zh ? '拖到这里' : 'Drop here')}</span>
+      <RiCrosshairLine size={26} /><span>{target.label || copy.dropHere}</span>
     </div>
     <div className="otv-ig-prop-dock">
       {zones.map(({ choice, Icon, index, enabled, hint, hotkey, lockedHint }) => (
@@ -314,7 +315,7 @@ function PropDock({ zones, target, active, zh, onChoose, onLocked }: Controls & 
           }}>
           <span><Icon size={18} />{hotkey && <kbd>{hotkey}</kbd>}</span>
           <strong>{choice.label}</strong>
-          <small>{enabled ? hint || (zh ? '投掷' : 'Throw') : lockedHint}</small>
+          <small>{enabled ? hint || copy.throwProp : lockedHint}</small>
         </Button>
       ))}
     </div>

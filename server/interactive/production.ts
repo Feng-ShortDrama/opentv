@@ -14,7 +14,8 @@ import {
   type StoryNode, type StoryNodeGenerateRequest, type StoryNodeGenerateResult,
 } from '../../shared/interactive-types.ts';
 import { sanitizeProviderErrorMessage } from '../../shared/provider-errors.ts';
-import type { CanvasNodeData } from '../../shared/types.ts';
+import type { CanvasNodeData, ProjectMetadata } from '../../shared/types.ts';
+import { classifyDiagnosticError } from '../diagnostics.ts';
 import { extractVideoPosterFrame, probeMedia, resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { inferAssetKindFromFilename, type ProjectStore } from '../projects/store.ts';
@@ -56,7 +57,7 @@ export function composeNodeGenerationPrompt(story: InteractiveStoryDocument, nod
   const cast = castFor(story, node).map(member => [member.name, member.description?.trim()].filter(Boolean).join(' — '));
   const dialogue = node.dialogue?.trim();
   const shot = promptOverride?.trim() || node.visualPrompt?.trim() || node.summary?.trim() || dialogue || node.title;
-  const cue = dialogue && !shot.includes(dialogue) ? `表情与动作呼应台词「${dialogue.slice(0, 100)}」的情绪。` : '';
+  const cue = dialogue && !shot.includes(dialogue) ? `Match the expression and movement to the emotion in “${dialogue.slice(0, 100)}”.` : '';
   return [...styles, ...cast, shot, cue].filter(Boolean).join('\n');
 }
 
@@ -64,19 +65,28 @@ const run = promisify(execFile);
 const videoFormats = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi';
 
 async function nonempty(file: string) {
-  const info = await stat(file).catch(() => undefined);
+  const info = await stat(file).catch(() => {
+    // fail-open: An inaccessible optional reference is treated as absent.
+    return undefined;
+  });
   return info?.isFile() && info.size > 0;
 }
 
 async function localAsset(ctx: StoryContext, file?: string, kind?: 'image' | 'video') {
   if (!file?.startsWith('assets/') || !isSafeRelativeAssetPath(file)) return;
   if (kind && inferAssetKindFromFilename(file) !== kind) return;
-  const absolute = await ctx.store.resolveAssetAbsolutePath(ctx.projectId, file).catch(() => undefined);
+  const absolute = await ctx.store.resolveAssetAbsolutePath(ctx.projectId, file).catch(() => {
+    // fail-open: Skip unavailable references and continue without them.
+    return undefined;
+  });
   if (absolute && await nonempty(absolute)) return absolute;
 }
 
 async function durationSec(file: string, signal?: AbortSignal) {
-  const info = await probeMedia(file, signal, videoFormats).catch(() => undefined);
+  const info = await probeMedia(file, signal, videoFormats).catch(() => {
+    // fail-open: Use the requested duration when media probing is unavailable.
+    return undefined;
+  });
   signal?.throwIfAborted();
   return info?.durationSec || 0;
 }
@@ -237,11 +247,16 @@ export async function generateInteractiveNodeMedia(
     usedParentLastFrame, parentNodeId: parent?.id };
 }
 
-function fatalProviderError(error: unknown, message: string) {
+function fatalProviderError(error: unknown) {
   const detail = error as { status?: number; statusCode?: number; code?: string; name?: string } | null;
+  if (error instanceof MissingProviderCredentialsError || detail?.name === 'ModelUnavailableError') return true;
   const status = detail?.status ?? detail?.statusCode ?? Number(detail?.code);
-  return error instanceof MissingProviderCredentialsError || detail?.name === 'ModelUnavailableError'
-    || (status >= 400 && status < 500) || /\b(?:HTTP\s+4\d\d|unauthorized|forbidden|invalid api key|auth_expired)\b/i.test(message);
+  if (Number.isFinite(status)) return status >= 400 && status < 500;
+  if (['auth_expired', 'invalid_api_key', 'unauthorized', 'forbidden'].includes(detail?.code ?? '')) return true;
+  // Legacy providers can return an ordinary Error without a structured HTTP status.
+  const { httpStatus, category } = classifyDiagnosticError(error);
+  return category === 'auth_required' || category === 'permission_denied'
+    || (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500);
 }
 
 export async function batchGenerateStoryMedia(opts: GenerationContext & {
@@ -271,7 +286,7 @@ export async function batchGenerateStoryMedia(opts: GenerationContext & {
       signal?.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       batch.failedNodes.push({ nodeId, message: sanitizeProviderErrorMessage(message) });
-      if (fatalProviderError(error, message)) break;
+      if (fatalProviderError(error)) break;
       continue;
     }
     // Persistence errors must stop dispatch before we spend more on an unsaved story.
@@ -280,13 +295,14 @@ export async function batchGenerateStoryMedia(opts: GenerationContext & {
   return batch;
 }
 
+export function readStoryCanvas(store: ProjectStore, project: ProjectMetadata, canvasId?: string) {
+  const id = canvasId ?? project.activeCanvasId ?? project.canvases[0]?.id;
+  if (!project.canvases.some(ref => ref.id === id)) return;
+  return store.readCanvas(project, id);
+}
+
 async function readCanvas(ctx: StoryContext, canvasId?: string) {
-  try {
-    return await ctx.store.getCanvas(ctx.projectId, canvasId);
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Canvas not found:')) return;
-    throw error;
-  }
+  return readStoryCanvas(ctx.store, await ctx.store.getProject(ctx.projectId), canvasId);
 }
 
 export async function linkStoryNodeToCanvas(

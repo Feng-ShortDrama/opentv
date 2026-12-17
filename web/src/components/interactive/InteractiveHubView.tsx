@@ -1,3 +1,4 @@
+import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
@@ -42,6 +43,7 @@ export function ScriptImport({ zh, busy, onImport }: {
   busy: boolean;
   onImport: (scriptText: string, title?: string) => void;
 }) {
+  const { hub } = getInteractiveStudioCopy(zh);
   const fileInput = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   const [title, setTitle] = useState('');
@@ -49,7 +51,7 @@ export function ScriptImport({ zh, busy, onImport }: {
   const [error, setError] = useState(false);
   return (
     <div className="otv-ig-script" style={{ display: 'grid', gap: 'var(--od-space-12)' }}>
-      <h3>{zh ? '导入剧本' : 'Import script'}</h3>
+      <h3>{hub.importScript}</h3>
       <input ref={fileInput} data-testid="interactive-script-file" type="file" hidden accept=".txt,.md,.markdown,text/plain,text/markdown"
         onChange={async event => {
           const file = event.currentTarget.files?.[0];
@@ -67,22 +69,23 @@ export function ScriptImport({ zh, busy, onImport }: {
           }
         }} />
       <textarea className="otv-ig-textarea" data-testid="interactive-script-text" rows={5}
-        aria-label={zh ? '剧本内容' : 'Script'} disabled={reading || busy} value={text}
+        aria-label={hub.script} disabled={reading || busy} value={text}
         onChange={event => setText(event.target.value)}
-        placeholder={zh ? '## 站台\n末班车进站了。\n- 上车 → 车厢\n- 离开 → 街角' : '## Platform\nThe last train arrives.\n- Board → Carriage\n- Leave → Street'} />
-      {error && <span role="alert">{zh ? '文件读取失败，请重试或直接粘贴剧本。' : 'File unavailable. Try again or paste the script.'}</span>}
+        placeholder={hub.scriptExample} />
+      {error && <span role="alert">{hub.fileError}</span>}
       <div style={row}>
         <Button variant="secondary" icon={<RiUploadLine />} disabled={busy || reading} onClick={() => fileInput.current?.click()}>
-          {zh ? '选择文件' : 'Choose file'}
+          {hub.chooseFile}
         </Button>
         <Button data-testid="interactive-import-script" icon={<RiGitBranchLine />} disabled={busy || reading || !text.trim()}
-          onClick={() => onImport(text.trim(), title || undefined)}>{zh ? '生成剧情树' : 'Build story tree'}</Button>
+          onClick={() => onImport(text.trim(), title || undefined)}>{hub.buildTree}</Button>
       </div>
     </div>
   );
 }
 
 function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; onCreate: (id: string) => void }) {
+  const { hub } = getInteractiveStudioCopy(zh);
   const [kind, setKind] = useState('');
   const [category, setCategory] = useState('');
   const [difficulty, setDifficulty] = useState('');
@@ -91,7 +94,7 @@ function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; o
   const templates = INTERACTIVE_TEMPLATES.filter(item =>
     (!kind || kind === (item.kind ?? 'playable')) && (!category || category === item.category)
     && (!difficulty || difficulty === (item.difficulty ?? 'beginner')) && (!ratio || ratio === item.aspectRatio));
-  const all = zh ? '全部' : 'All';
+  const all = hub.all;
   function pills(label: string, options: Record<string, string>, value: string, select: (id: string) => void) {
     return <div role="group" aria-label={label} style={{ ...row, gap: 'var(--od-space-6)' }}>
       {Object.entries(options).map(([id, text]) => <Button key={id} size="sm" variant={value === id ? 'secondary' : 'ghost'}
@@ -101,21 +104,21 @@ function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; o
     </div>;
   }
   return <section className="otv-ig-stack">
-    <h2>{zh ? '互动模板' : 'Interactive Templates'}</h2>
+    <h2>{hub.templates}</h2>
     <div style={{ ...row, justifyContent: 'space-between' }}>
-      {pills(zh ? '类型' : 'Type', { '': all, playable: zh ? '成品样片' : 'Samples', skeleton: zh ? '结构模板' : 'Templates' }, kind, setKind)}
+      {pills(hub.type, { '': all, playable: hub.samples, skeleton: hub.skeletons }, kind, setKind)}
       <div style={row}>
-        <SelectDropdown variant="outline" ariaLabel={zh ? '难度' : 'Difficulty'} value={difficulty} onValueChange={setDifficulty}
-          options={[{ value: '', label: zh ? '全部难度' : 'All levels' }, ...Object.entries(difficultyLabels(zh)).map(([value, label]) => ({ value, label }))]} />
-        <SelectDropdown variant="outline" ariaLabel={zh ? '画幅' : 'Aspect ratio'} value={ratio} onValueChange={setRatio}
-          options={[{ value: '', label: zh ? '全部画幅' : 'All ratios' }, { value: '16:9', label: '16:9' }, { value: '9:16', label: '9:16' }]} />
+        <SelectDropdown variant="outline" ariaLabel={hub.difficulty} value={difficulty} onValueChange={setDifficulty}
+          options={[{ value: '', label: hub.allLevels }, ...Object.entries(difficultyLabels(zh)).map(([value, label]) => ({ value, label }))]} />
+        <SelectDropdown variant="outline" ariaLabel={hub.ratio} value={ratio} onValueChange={setRatio}
+          options={[{ value: '', label: hub.allRatios }, { value: '16:9', label: '16:9' }, { value: '9:16', label: '9:16' }]} />
       </div>
     </div>
-    {pills(zh ? '分类' : 'Category', { '': all, ...Object.fromEntries(Array.from(categories, name => [name, name])) }, category, setCategory)}
+    {pills(hub.category, { '': all, ...Object.fromEntries(Array.from(categories, name => [name, name])) }, category, setCategory)}
     {!templates.length && <div className="otv-ig-empty" role="status">
-      {zh ? '没有符合条件的模板。' : 'No matching templates. '}
+      {hub.noMatches}
       <Button size="sm" variant="ghost" onClick={() => { setKind(''); setCategory(''); setDifficulty(''); setRatio(''); }}>
-        {zh ? '清空筛选' : 'Clear filters'}
+        {hub.clearFilters}
       </Button>
     </div>}
     <div className="otv-ig-templates" style={{ ...grid, gridTemplateColumns: 'repeat(auto-fill,minmax(min(320px,100%),1fr))' }}>
@@ -128,12 +131,11 @@ function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; o
           </div>
           <p>{template.description}</p>
           <div className="otv-ig-stack">
-            <span>{zh ? `${template.nodeCount} 个片段 · ${template.interactionCount ?? '—'} 次互动 · ${template.endingCount} 个结局`
-              : `${template.nodeCount} scenes · ${template.interactionCount ?? '—'} interactions · ${template.endingCount} endings`}</span>
+            <span>{hub.templateStats(template)}</span>
             <small>{template.tags.join(' · ')}</small>
           </div>
           <Button variant="secondary" data-testid={`interactive-template-${template.id}`} disabled={busy} onClick={() => onCreate(template.id)}>
-            {template.kind === 'skeleton' ? (zh ? '使用模板' : 'Use template') : (zh ? '体验样片' : 'Try sample')}
+            {template.kind === 'skeleton' ? hub.useTemplate : hub.trySample}
           </Button>
         </article>
       ))}
@@ -142,7 +144,7 @@ function TemplateLibrary({ zh, busy, onCreate }: { zh: boolean; busy: boolean; o
 }
 
 export function InteractiveHubView() {
-  const zh = useAppStore(state => state.locale === 'zh-CN');
+  const { hub, isZh: zh } = getInteractiveStudioCopy(useAppStore(state => state.locale));
   const projects = useAppStore(state => state.projects);
   const activeProjectId = useAppStore(state => state.activeProjectId);
   const createProject = useAppStore(state => state.createProject);
@@ -183,7 +185,7 @@ export function InteractiveHubView() {
     try {
       await operation();
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : (zh ? '操作失败，请重试' : 'Operation failed. Try again.'), 'error');
+      pushToast(error instanceof Error ? error.message : hub.operationFailed, 'error');
     } finally {
       setBusy(false);
     }
@@ -193,40 +195,36 @@ export function InteractiveHubView() {
     void run(async () => {
       const template = INTERACTIVE_TEMPLATES.find(item => item.id === body.templateId);
       const owner = await createProject({
-        name: template?.title ?? body.title ?? (zh ? '未命名互动影游' : 'Untitled interactive film'),
+        name: template?.title ?? body.title ?? hub.untitled,
         aspectRatio: template?.aspectRatio ?? '16:9', launchAgent: false,
       });
       const { story } = await interactiveApi.createStory(owner.id, body);
       open(owner.id, story.id);
     });
   }
-  function counts(item: { aspectRatio: string; nodeCount: number; endingCount: number }) {
-    return zh ? `${item.aspectRatio} · ${item.nodeCount} 个片段 · ${item.endingCount} 个结局`
-      : `${item.aspectRatio} · ${item.nodeCount} scenes · ${item.endingCount} endings`;
-  }
   const myStoriesSection = (loadError || (stories && stories.length > 0)) && (
     <section className="otv-ig-stack">
-      <h2>{zh ? '我的互动影游' : 'My interactive films'}</h2>
+      <h2>{hub.myFilms}</h2>
       <div className="otv-ig-library" data-testid="interactive-story-list" style={grid}>
         {loadError ? (
-          <Button variant="outline" onClick={() => setReload(reload + 1)}>{zh ? '加载失败，点击重试' : 'Load failed. Retry'}</Button>
+          <Button variant="outline" onClick={() => setReload(reload + 1)}>{hub.loadFailed}</Button>
         ) : stories?.map(item => (
           <article key={`${item.projectId}:${item.id}`} className="otv-ig-card" style={panel} data-testid={`interactive-story-${item.id}`}>
             <small>{item.projectName ?? item.projectId}</small>
             <h3>{item.title}</h3>
-            <span>{counts(item)}</span>
+            <span>{hub.filmStats(item)}</span>
             <span style={row}>
               <Badge dot variant={item.publishable ? 'success' : 'warning'} />
-              {item.publishable ? (zh ? '可发布' : 'Ready')
-                : item.errorCount ? (zh ? `待修复 ${item.errorCount} 项` : `${item.errorCount} issues`) : (zh ? '待检查' : 'Review needed')}
+              {item.publishable ? hub.ready
+                : item.errorCount ? hub.issues(item.errorCount) : hub.reviewNeeded}
             </span>
             <div style={row}>
-              <Button size="sm" disabled={busy} onClick={() => open(item.projectId, item.id)}>{zh ? '继续编辑' : 'Edit'}</Button>
+              <Button size="sm" disabled={busy} onClick={() => open(item.projectId, item.id)}>{hub.edit}</Button>
               <Button size="sm" variant="secondary" icon={<RiPlayFill />} disabled={busy} data-testid={`interactive-play-${item.id}`}
-                onClick={() => open(item.projectId, item.id, true)}>{zh ? '立即试玩' : 'Play now'}</Button>
-              <IconButton variant="ghost" icon={<RiDeleteBinLine />} disabled={busy} aria-label={zh ? '删除影游' : 'Delete film'}
+                onClick={() => open(item.projectId, item.id, true)}>{hub.playNow}</Button>
+              <IconButton variant="ghost" icon={<RiDeleteBinLine />} disabled={busy} aria-label={hub.deleteFilm}
                 data-testid={`interactive-delete-${item.id}`} onClick={() => {
-                  if (!window.confirm(zh ? `确定删除《${item.title}》？此操作无法撤销。` : `Permanently delete “${item.title}”?`)) return;
+                  if (!window.confirm(hub.confirmDelete(item.title))) return;
                   void run(async () => {
                     await interactiveApi.deleteStory(item.projectId, item.id);
                     setStories(previous => previous?.filter(story => story.id !== item.id || story.projectId !== item.projectId));
@@ -259,27 +257,27 @@ export function InteractiveHubView() {
           </div>
         </div>
         <div className="otv-ig-hub-intro">
-          <h1 id="otv-ig-hub-title">{zh ? '互动影游' : 'Interactive Film'}</h1>
-          <p>{zh ? '选模板、编分支、一键出片，创作可看可玩的互动故事。' : 'Pick a template, shape branches, and generate playable interactive films.'}</p>
+          <h1 id="otv-ig-hub-title">{hub.title}</h1>
+          <p>{hub.subtitle}</p>
         </div>
         <div className="otv-ig-hub-actions">
           {latestStory && (
             <Button icon={<RiEditLine />} data-testid="interactive-resume-latest" disabled={busy}
               onClick={() => open(latestStory.projectId, latestStory.id)}>
-              {zh ? `继续编辑《${latestStory.title}》` : `Continue “${latestStory.title}”`}
+              {hub.resume(latestStory.title)}
             </Button>
           )}
           <Button variant={latestStory ? 'secondary' : 'primary'} icon={<RiPlayFill />} data-testid="interactive-create-featured"
             disabled={busy} onClick={() => create({ mode: 'template', templateId: featured.id })}>
-            {zh ? '体验样片《午夜末班车》' : 'Try The Midnight Train'}
+            {hub.tryFeatured}
           </Button>
           <Button variant="secondary" icon={<RiAddLine />} data-testid="interactive-create-blank"
-            disabled={busy} onClick={() => create({ mode: 'blank' })}>{zh ? '新建空白' : 'New blank'}</Button>
+            disabled={busy} onClick={() => create({ mode: 'blank' })}>{hub.newBlank}</Button>
           <Button variant="secondary" onClick={() => scriptPanel.current?.querySelector('textarea')?.focus()}>
-            {zh ? '导入剧本' : 'Import script'}
+            {hub.importScript}
           </Button>
           <Button variant="secondary" onClick={() => canvasPanel.current?.scrollIntoView({ block: 'center' })}>
-            {zh ? '从画布导入' : 'Import from canvas'}
+            {hub.importCanvas}
           </Button>
         </div>
       </header>
@@ -289,13 +287,13 @@ export function InteractiveHubView() {
         <Divider />
         <div style={grid}>
           <section ref={canvasPanel} className="otv-ig-card" style={panel}>
-            <h3>{zh ? '从已有画布导入' : 'Import from a canvas'}</h3>
+            <h3>{hub.importExisting}</h3>
             <SelectDropdown
               testId="interactive-project"
               variant="outline"
               size="sm"
-              ariaLabel={zh ? '选择项目' : 'Select project'}
-              placeholder={zh ? '还没有可导入的项目' : 'No projects to import'}
+              ariaLabel={hub.selectProject}
+              placeholder={hub.noProjects}
               disabled={busy || !projects.length}
               value={project?.id ?? ''}
               style={{ width: '100%' }}
@@ -306,8 +304,8 @@ export function InteractiveHubView() {
               testId="interactive-canvas"
               variant="outline"
               size="sm"
-              ariaLabel={zh ? '项目画布' : 'Project canvas'}
-              placeholder={zh ? '没有可用画布' : 'No canvases available'}
+              ariaLabel={hub.projectCanvas}
+              placeholder={hub.noCanvases}
               disabled={busy || !canvas}
               value={canvas?.id ?? ''}
               style={{ width: '100%' }}
@@ -318,7 +316,7 @@ export function InteractiveHubView() {
               trackUiClick('interactive', 'import_canvas', { work_id: project.id, trigger: 'hub' });
               const { story } = await interactiveApi.importFromCanvas(project.id, { canvasId: canvas.id });
               open(project.id, story.id, false, canvas.id);
-            })}>{zh ? '导入并创建' : 'Import & create'}</Button>
+            })}>{hub.importCreate}</Button>
           </section>
           <section ref={scriptPanel} className="otv-ig-card" style={panel}>
             <ScriptImport zh={zh} busy={busy} onImport={(scriptText, title) => create({ mode: 'script', scriptText, title })} />

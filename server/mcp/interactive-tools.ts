@@ -6,7 +6,18 @@ import {
   createSchema, exportSchema, importSchema, interactiveDirectory, InteractiveStoryService,
   projectIdSchema, simulationSchema, storyIdSchema, storySchema, validationSchema,
 } from '../interactive/service.ts';
-import type { McpDeps, McpToolDefinition } from './tools.ts';
+import type { McpDeps, McpToolCategory, McpToolDefinition } from './tools.ts';
+
+export const INTERACTIVE_MCP_TOOL_CATEGORIES = {
+  opentv_interactive_list: 'project',
+  opentv_interactive_get: 'project',
+  opentv_interactive_create: 'project',
+  opentv_interactive_import_canvas: 'canvas',
+  opentv_interactive_save: 'canvas',
+  opentv_interactive_validate: 'execution',
+  opentv_interactive_simulate: 'execution',
+  opentv_interactive_export: 'export',
+} satisfies Record<string, McpToolCategory>;
 
 const project = { projectId: projectIdSchema };
 const item = { ...project, storyId: storyIdSchema };

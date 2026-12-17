@@ -1,4 +1,5 @@
-import { use, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
+import { use, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -66,6 +67,7 @@ function ExportIssues({ report, zh, onFocus, onRetry, onClose }: {
   onRetry: () => void;
   onClose: () => void;
 }) {
+  const { studio } = getInteractiveStudioCopy(zh);
   const dialog = useRef<HTMLDialogElement>(null);
   const [allow, setAllow] = useState(false);
   const errors = report.issues.filter(issue => issue.severity === 'error');
@@ -82,22 +84,22 @@ function ExportIssues({ report, zh, onFocus, onRetry, onClose }: {
       style={{ background: 'var(--otv-surface-1)', color: 'var(--otv-text-1)', width: 'min(560px, 90vw)',
         maxHeight: '80dvh', overflow: 'auto', border: '1px solid var(--otv-border)', borderRadius: 'var(--otv-radius-lg)' }}>
       <div style={stack}>
-        <h2>{zh ? '导出前请处理以下问题' : 'Resolve these issues before export'}</h2>
-        {report.budgetExceeded && <p>{zh ? '分支过多，仅检查了主要路径。' : 'Many branches; only primary paths were checked.'}</p>}
+        <h2>{studio.resolveIssues}</h2>
+        {report.budgetExceeded && <p>{studio.budgetExceeded}</p>}
         {report.issues.map(issue => (
           <div key={issue.id}>
             <strong>{issue.message}</strong>
             <p>{issue.fixHint}</p>
-            <Button size="sm" variant="outline" onClick={() => onFocus(issue.nodeId)}>{zh ? '定位修复' : 'Locate issue'}</Button>
+            <Button size="sm" variant="outline" onClick={() => onFocus(issue.nodeId)}>{studio.locate}</Button>
           </div>
         ))}
         {canAllowPlaceholders && (
           <label><input type="checkbox" data-testid="interactive-allow-placeholders" checked={allow}
-            onChange={event => setAllow(event.target.checked)} /> {zh ? '允许带分镜图试玩导出' : 'Allow storyboard frames for a test export'}</label>
+            onChange={event => setAllow(event.target.checked)} /> {studio.allowPlaceholders}</label>
         )}
         <div style={row}>
-          {canAllowPlaceholders && <Button disabled={!allow} onClick={onRetry}>{zh ? '重新导出' : 'Export again'}</Button>}
-          <Button variant="secondary" onClick={onClose}>{zh ? '取消' : 'Cancel'}</Button>
+          {canAllowPlaceholders && <Button disabled={!allow} onClick={onRetry}>{studio.exportAgain}</Button>}
+          <Button variant="secondary" onClick={onClose}>{studio.cancel}</Button>
         </div>
       </div>
     </dialog>
@@ -113,8 +115,7 @@ export function InteractiveStudioView(props: InteractiveStudioViewProps) {
 function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewProps) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const zh = useAppStore(state => state.locale === 'zh-CN');
-  const locale = zh ? 'zh-CN' : 'en-US';
+  const { studio, locale, isZh: zh } = getInteractiveStudioCopy(useAppStore(state => state.locale));
   const activeCanvasId = useAppStore(state => state.activeCanvasId);
   const projectAssets = useAppStore(state => state.projectAssets[projectId]);
   const refreshProjectAssets = useAppStore(state => state.refreshProjectAssets);
@@ -163,6 +164,12 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const videoCount = stages.filter(stage => stage === 'video').length;
   const node = story?.nodes.find(item => item.id === selected) ?? null;
 
+  // Reading the latest locale and selection must not restart the story request.
+  const checkSaved = useEffectEvent((key: string) => {
+    if (saves.hasUnsavedChanges(key)) throw new Error(studio.unsavedEdits);
+  });
+  const selectStartNode = useEffectEvent((id: string) => setSelected(id));
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -176,14 +183,12 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       const key = `interactive:${projectId}:${id}`;
       await saves.flush(key);
       if (cancelled) return;
-      if (saves.hasUnsavedChanges(key)) {
-        throw new Error(zh ? '还有未保存的修改，无法重新载入。' : 'Unsaved edits prevent reloading this film.');
-      }
+      checkSaved(key);
       const response = await interactiveApi.getStory(projectId, id);
       if (cancelled) return;
       latest.current = response.story;
       setStory(response.story);
-      setSelected(response.story.startNodeId);
+      selectStartNode(response.story.startNodeId);
     }
     void load().catch(error => {
       if (!cancelled) setLoadError(String(error));
@@ -244,7 +249,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       } catch (error) {
         if (latest.current === next) {
           setSaving('failed');
-          pushToast(zh ? '影游未保存，请检查后手动保存。' : 'Film not saved. Check the story and save again.', 'error');
+          pushToast(studio.saveFailed, 'error');
         }
         throw error;
       }
@@ -279,7 +284,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       try {
         manifest = JSON.parse(text);
       } catch {
-        throw new Error(zh ? '文件格式无法识别，请选择有效的互动作品文件。' : 'Unrecognized file format. Choose a valid interactive story file.');
+        throw new Error(studio.invalidFile);
       }
       const result = await interactiveApi.importInteractiveManifest(projectId, { manifest });
       open(result.story.id);
@@ -297,7 +302,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
         void refreshProjectAssets(projectId);
         const rendered = result.renderedNodeIds.length;
         const skipped = result.skippedNodeIds.length;
-        pushToast(zh ? `已生成 ${rendered} 段预览视频，跳过 ${skipped} 个已有片段` : `Videos rendered: ${rendered} · Scenes skipped: ${skipped}`, 'success');
+        pushToast(studio.rendered(rendered, skipped), 'success');
       } finally {
         setRendering(false);
       }
@@ -316,9 +321,9 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
         apply(result.story);
         setSwap(result.report);
         void refreshProjectAssets(projectId);
-        const output = req.target === 'image' ? (zh ? '分镜图' : 'Storyboard frame') : (zh ? '视频' : 'Video');
-        const note = result.usedParentLastFrame ? (zh ? ' · 已衔接上一幕' : ' · Continued from previous') : '';
-        pushToast(zh ? `${output}已生成${note}` : `${output} generated${note}`, 'success');
+        const output = req.target === 'image' ? studio.frame : studio.video;
+        const note = result.usedParentLastFrame ? studio.continued : '';
+        pushToast(studio.generated(output, note), 'success');
       } finally {
         if (generationAbort.current === controller) generationAbort.current = null;
         if (mounted.current) setGeneratingNodeId(null);
@@ -342,8 +347,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
         const generated = result.generatedNodeIds.length;
         const skipped = result.skippedNodeIds.length;
         const failed = result.failedNodes.length;
-        pushToast(zh ? `已生成 ${generated} · 跳过 ${skipped} · 失败 ${failed}`
-          : `Generated ${generated} · Skipped ${skipped} · Failed ${failed}`, failed ? 'warning' : 'success');
+        pushToast(studio.batchResult(generated, skipped, failed), failed ? 'warning' : 'success');
       } finally {
         if (generationAbort.current === controller) generationAbort.current = null;
         if (mounted.current) setBatchTarget(undefined);
@@ -357,7 +361,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       if (canvas) {
         const key = canvasKey(projectId, canvas);
         await saves.flush(key);
-        if (saves.hasUnsavedChanges(key)) throw new Error(zh ? '请先保存画布修改' : 'Save pending canvas edits first.');
+        if (saves.hasUnsavedChanges(key)) throw new Error(studio.saveCanvas);
       }
       const result = await interactiveApi.linkNodeToCanvas(projectId, story.id, { nodeId, canvasId: canvas, nodeType });
       if (!mounted.current) return;
@@ -379,8 +383,8 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       apply(result.story);
       if (result.report) setSwap(result.report);
       if (result.synced) void refreshProjectAssets(projectId);
-      pushToast(result.synced ? (zh ? '已同步画布成品' : 'Synced canvas output')
-        : (zh ? '关联画布还没有新的出图或视频' : 'No new output on the linked canvas.'), result.synced ? 'success' : 'info');
+      pushToast(result.synced ? studio.synced
+        : studio.noNewOutput, result.synced ? 'success' : 'info');
     });
   }
   function create(input: Parameters<typeof interactiveApi.createStory>[1] | { mode: 'canvas' }) {
@@ -453,7 +457,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
     if (!original || !story) return;
     const copy = structuredClone(original);
     copy.id = crypto.randomUUID();
-    copy.title += zh ? ' 副本' : ' Copy';
+    copy.title += studio.copySuffix;
     let index = 1;
     do { copy.code = `${original.code}-${index++}`; } while (story.nodes.some(item => item.code === copy.code));
     do { copy.position.y += 300; } while (story.nodes.some(item =>
@@ -479,7 +483,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
     setSelected(copy.id);
   }
   function remove(id: string) {
-    if (!story || !window.confirm(zh ? '删除这个片段？指向它的分支需要重新连线。' : 'Delete this scene? Incoming branches will need reconnecting.')) return;
+    if (!story || !window.confirm(studio.confirmDelete)) return;
     const nodes = story.nodes.filter(item => item.id !== id);
     edit({ ...story, nodes, startNodeId: story.startNodeId === id ? nodes[0]?.id ?? '' : story.startNodeId });
     setSelected(nodes[0]?.id ?? null);
@@ -492,19 +496,18 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const script = <ScriptImport zh={zh} busy={busy} onImport={(scriptText, title) => create({ mode: 'script', scriptText, title })} />;
   const importCanvas = (
     <Button disabled={busy} size="sm" variant="secondary" data-testid="studio-import-canvas" icon={<RiFilmLine />}
-      onClick={() => create({ mode: 'canvas' })}>{zh ? '从画布导入' : 'Import canvas'}</Button>
+      onClick={() => create({ mode: 'canvas' })}>{studio.importCanvas}</Button>
   );
   const importJson = (
     <Button size="sm" variant="secondary" disabled={busy} icon={<RiUploadLine />} data-testid="studio-import-manifest"
-      title={zh ? '导入作品文件' : 'Import film file'} onClick={() => manifestFile.current?.click()}>
-      {zh ? '导入作品' : 'Import file'}
+      title={studio.importFileTitle} onClick={() => manifestFile.current?.click()}>
+      {studio.importFile}
     </Button>
   );
   const blank = <Button size="sm" disabled={busy} variant="outline" icon={<RiAddLine />} data-testid="studio-new-blank"
-    onClick={() => create({ mode: 'blank' })}>{zh ? '空白新建' : 'New blank film'}</Button>;
-  const modes = { edit: zh ? '编排' : 'Edit', split: zh ? '分屏' : 'Split', play: zh ? '试玩' : 'Play' };
-  const saveLabel = zh ? { saved: '已保存', pending: '保存中…', failed: '未保存' }
-    : { saved: 'Saved', pending: 'Saving…', failed: 'Unsaved' };
+    onClick={() => create({ mode: 'blank' })}>{studio.newBlank}</Button>;
+  const modes = { edit: studio.edit, split: studio.split, play: studio.play };
+  const saveLabel = studio.saveStatus;
   const issues = validation?.issues.filter(issue => issue.severity === 'error') ?? [];
   const producing = Boolean(batchTarget || rendering);
   const fixTiming = (id: string) => run(async () => {
@@ -525,11 +528,11 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       <header className="otv-ig-topbar">
         <div className="otv-ig-topbar-left">
           <Button size="sm" variant="ghost" icon={<RiArrowLeftSLine size={16} />} disabled={busy} onClick={() => back('canvas')}>
-            {zh ? '画布' : 'Canvas'}
+            {studio.canvas}
           </Button>
           <Divider orientation="vertical" />
           {renaming && story ? (
-            <input autoFocus className="otv-ig-input otv-ig-rename-input" aria-label={zh ? '影游标题' : 'Film title'}
+            <input autoFocus className="otv-ig-input otv-ig-rename-input" aria-label={studio.filmTitle}
               data-testid="studio-title" value={story.title} disabled={busy}
               onChange={event => edit({ ...story, title: event.target.value })}
               onBlur={() => setRenaming(false)}
@@ -539,14 +542,14 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
               <DropdownTrigger render={
                 <Button size="sm" variant="ghost" className="otv-ig-story-trigger" disabled={busy || loading}
                   data-testid="studio-story-select">
-                  <span className="otv-ig-ellipsis">{story?.title ?? (zh ? '互动影游' : 'Interactive film')}</span>
+                  <span className="otv-ig-ellipsis">{story?.title ?? studio.title}</span>
                   <RiArrowDownSLine size={14} aria-hidden="true" />
                 </Button>
               } />
               <DropdownContent container={portalContainer} placement="bottom-start" positionerClassName="otv-od-positioner">
                 {!!stories.length && <>
                   <DropdownGroup>
-                    <DropdownGroupLabel>{zh ? '当前项目作品' : 'Stories in project'}</DropdownGroupLabel>
+                    <DropdownGroupLabel>{studio.projectFilms}</DropdownGroupLabel>
                     {stories.map(item => (
                       <DropdownItem key={item.id} icon={item.id === story?.id ? <RiCheckLine size={14} /> : undefined}
                         onClick={() => void run(() => open(item.id))}>
@@ -557,16 +560,16 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                   <DropdownSeparator />
                 </>}
                 {story && <DropdownItem icon={<RiPencilLine size={14} />} onClick={() => setRenaming(true)}>
-                  {zh ? '重命名作品' : 'Rename'}
+                  {studio.rename}
                 </DropdownItem>}
                 <DropdownGroup>
-                  <DropdownGroupLabel>{zh ? '新建与导入' : 'New & import'}</DropdownGroupLabel>
+                  <DropdownGroupLabel>{studio.newAndImport}</DropdownGroupLabel>
                   <DropdownItem icon={<RiAddLine size={14} />} data-testid="studio-new-blank" onClick={() => create({ mode: 'blank' })}>
-                    {zh ? '新建空白影游' : 'New blank film'}
+                    {studio.newFilm}
                   </DropdownItem>
                   <DropdownSub>
                     <DropdownSubTrigger icon={<RiLayoutGridLine size={14} />} data-testid="studio-template">
-                      {zh ? '从模板新建' : 'New from template'}
+                      {studio.fromTemplate}
                     </DropdownSubTrigger>
                     <DropdownContent container={portalContainer} placement="right-start" positionerClassName="otv-od-positioner">
                       {INTERACTIVE_TEMPLATES.map(template => (
@@ -577,14 +580,14 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                     </DropdownContent>
                   </DropdownSub>
                   <DropdownItem icon={<RiFilmLine size={14} />} data-testid="studio-import-canvas" onClick={() => create({ mode: 'canvas' })}>
-                    {zh ? '从画布导入' : 'Import from canvas'}
+                    {studio.fromCanvas}
                   </DropdownItem>
                   <DropdownItem icon={<RiFileTextLine size={14} />} onClick={() => { setMode('edit'); setShowScript(v => !v); }}>
-                    {zh ? '导入剧本' : 'Import script'}
+                    {studio.importScript}
                   </DropdownItem>
                   <DropdownItem icon={<RiUploadLine size={14} />} data-testid="studio-import-manifest"
                     onClick={() => manifestFile.current?.click()}>
-                    {zh ? '导入作品文件' : 'Import file'}
+                    {studio.importFilm}
                   </DropdownItem>
                 </DropdownGroup>
               </DropdownContent>
@@ -594,7 +597,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
 
         <div className="otv-ig-topbar-center">
           {story && (
-            <div className="otv-ig-segmented" role="group" aria-label={zh ? '工作模式' : 'Studio mode'}>
+            <div className="otv-ig-segmented" role="group" aria-label={studio.mode}>
               {(['edit', 'split', 'play'] as const).map(item => (
                 <Button key={item} size="xs" variant="plain" data-testid={`studio-mode-${item}`}
                   aria-pressed={mode === item} disabled={busy} onClick={() => switchMode(item)}>
@@ -614,34 +617,33 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
               <Button size="sm" variant="ghost" data-testid="studio-validation"
                 title={saveLabel[saving]} onClick={() => { setMode('edit'); setShowIssues(!showIssues); }}>
                 <Badge dot variant={validation?.valid ? 'success' : 'warning'} />
-                {validation?.budgetExceeded ? (zh ? '部分已检' : 'Partial')
-                  : issues.length ? (zh ? `待修复 ${issues.length}` : `${issues.length} issues`) : (zh ? '检查通过' : 'Valid')}
+                {validation?.budgetExceeded ? studio.partial
+                  : issues.length ? studio.issues(issues.length) : studio.valid}
               </Button>
               <Dropdown>
                 <DropdownTrigger render={
                   <Button size="sm" variant="secondary" icon={<RiSparklingLine size={14} />} disabled={busy || !stages.length}
                     loading={producing} data-testid="studio-batch-produce">
-                    {producing ? (zh ? '出片中…' : 'Generating…') : (zh ? '出片' : 'Produce')}
+                    {producing ? studio.producing : studio.produce}
                     <RiArrowDownSLine size={13} aria-hidden="true" />
                   </Button>
                 } />
                 <DropdownContent container={portalContainer} placement="bottom-end" positionerClassName="otv-od-positioner">
                   <DropdownGroup>
                     <DropdownGroupLabel data-testid="studio-production-progress">
-                      {zh ? `分镜 ${storyboardCount}/${stages.length} · 视频 ${videoCount}/${stages.length}`
-                        : `Frames ${storyboardCount}/${stages.length} · Videos ${videoCount}/${stages.length}`}
+                      {studio.progress(storyboardCount, videoCount, stages.length)}
                     </DropdownGroupLabel>
                     <DropdownItem icon={<RiImageAddLine size={14} />} onClick={() => void batchGenerate('image')}>
-                      {zh ? '生成未完成分镜图' : 'Generate missing frames'}
+                      {studio.missingFrames}
                     </DropdownItem>
                     <DropdownItem icon={<RiSparklingLine size={14} />} onClick={() => void batchGenerate('video')}>
-                      {zh ? '生成未完成视频' : 'Generate missing videos'}
+                      {studio.missingVideos}
                     </DropdownItem>
                   </DropdownGroup>
                   <DropdownSeparator />
                   <DropdownItem icon={<RiVideoAddLine size={14} />} data-testid="studio-render-videos"
                     onClick={() => void renderVideos()}>
-                    {zh ? '快速合成动态预览' : 'Render quick previews'}
+                    {studio.renderPreviews}
                   </DropdownItem>
                 </DropdownContent>
               </Dropdown>
@@ -649,58 +651,58 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
             <Dropdown>
               <DropdownTrigger render={
                 <Button size="sm" variant="primary" icon={<RiDownloadLine size={14} />} disabled={busy}>
-                  {zh ? '导出' : 'Export'}
+                  {studio.export}
                   <RiArrowDownSLine size={13} aria-hidden="true" />
                 </Button>
               } />
               <DropdownContent container={portalContainer} placement="bottom-end" positionerClassName="otv-od-positioner">
                 <DropdownItem icon={<RiDownloadLine size={14} />} data-testid="studio-export-html"
                   onClick={() => exportFilm('html')}>
-                  {zh ? '导出网页 (.html)' : 'Export webpage (.html)'}
+                  {studio.exportHtml}
                 </DropdownItem>
                 <DropdownItem icon={<RiDownloadLine size={14} />} data-testid="studio-export-zip"
                   onClick={() => exportFilm('zip')}>
-                  {zh ? '导出离线包 (.zip)' : 'Export offline ZIP'}
+                  {studio.exportZip}
                 </DropdownItem>
               </DropdownContent>
             </Dropdown>
             <Dropdown>
               <DropdownTrigger render={
                 <IconButton size="sm" variant="ghost" disabled={busy} icon={<RiMoreLine size={16} />}
-                  aria-label={zh ? '更多操作' : 'More actions'} />
+                  aria-label={studio.moreActions} />
               } />
               <DropdownContent container={portalContainer} placement="bottom-end" positionerClassName="otv-od-positioner">
                 <DropdownItem icon={<RiAspectRatioLine size={14} />} data-testid="studio-aspect"
                   shortcut={story.aspectRatio}
                   onClick={() => edit({ ...story, aspectRatio: story.aspectRatio === '16:9' ? '9:16' : '16:9' })}>
-                  {zh ? '切换画幅' : 'Aspect ratio'}
+                  {studio.aspectRatio}
                 </DropdownItem>
                 <DropdownItem icon={<RiSaveLine size={14} />} data-testid="studio-save"
-                  onClick={() => void run(() => pushToast(zh ? '已保存' : 'Saved', 'success'))}>
-                  {zh ? '立即保存' : 'Save now'}
+                  onClick={() => void run(() => pushToast(studio.saved, 'success'))}>
+                  {studio.saveNow}
                 </DropdownItem>
                 <DropdownSeparator />
                 <DropdownItem icon={<RiClapperboardLine size={14} />} onClick={() => back('storyboard')}>
-                  {zh ? '切换到故事板' : 'Storyboard'}
+                  {studio.storyboard}
                 </DropdownItem>
                 <DropdownItem icon={<RiHomeLine size={14} />} onClick={() => void run(() => void navigate('/interactive'))}>
-                  {zh ? '互动影游大厅' : 'Interactive hub'}
+                  {studio.hub}
                 </DropdownItem>
               </DropdownContent>
             </Dropdown>
           </>}
         </div>
       </header>
-      {loading ? <p>{zh ? '正在载入剧情…' : 'Loading story…'}</p> : loadError ? (
-        <div role="alert">{loadError} <Button onClick={() => setReload(reload + 1)}>{zh ? '重试' : 'Retry'}</Button></div>
+      {loading ? <p>{studio.loading}</p> : loadError ? (
+        <div role="alert">{loadError} <Button onClick={() => setReload(reload + 1)}>{studio.retry}</Button></div>
       ) : !story ? (
         <div className="otv-ig-empty" data-testid="studio-empty"
           style={{ ...stack, ...scroll, maxWidth: 660, margin: 'auto', padding: 'var(--od-space-24)' }}>
-          <h2>{zh ? '开始创作互动影游' : 'Start your interactive film'}</h2>
+          <h2>{studio.start}</h2>
           {importCanvas}
           {importJson}
           <Button data-testid="studio-create-featured" disabled={busy} onClick={() => create({ mode: 'template', templateId: featured.id })}>
-            {zh ? '体验样片《午夜末班车》' : 'Try The Midnight Train'}
+            {studio.tryFeatured}
           </Button>
           {blank}
           <Divider />
@@ -709,8 +711,8 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       ) : <>
         {showScript && mode === 'edit' && script}
         {showIssues && mode === 'edit' && <div data-testid="studio-issues" role="region" style={{ ...scroll, maxHeight: '22dvh' }}>
-          {validation?.budgetExceeded && <p>{zh ? '分支过多，仅检查了主要路径。' : 'Many branches; only primary paths were checked.'}</p>}
-          {!issues.length && validation?.valid && <p>{zh ? '没有发现问题，可以导出。' : 'No blocking issues.'}</p>}
+          {validation?.budgetExceeded && <p>{studio.budgetExceeded}</p>}
+          {!issues.length && validation?.valid && <p>{studio.noIssues}</p>}
           {issues.map(issue => <div key={issue.id}>
             <Button variant="ghost" size="sm" onClick={() => focusIssue(issue.nodeId)}>{issue.message} · {issue.fixHint}</Button>
           </div>)}

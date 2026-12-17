@@ -1,3 +1,5 @@
+import interactiveCopy from "./interactive-copy.json" with { type: "json" };
+
 /**
  * Shared Interactive Film-Game (互动影游) manifest, runtime state machine,
  * validation, simulation, media-swap, and export contracts.
@@ -11,9 +13,7 @@ export const INTERACTIVE_SCHEMA_VERSION = 1;
 export type StoryAspectRatio = '16:9' | '9:16';
 
 export type StoryVariableType = 'number' | 'boolean';
-
 export type StoryVariableValue = number | boolean;
-
 export type StoryVariableMap = Record<string, StoryVariableValue>;
 
 export interface StoryVariableDef {
@@ -117,26 +117,11 @@ export interface StoryChoiceTrigger {
  * - prop_drag: drag an interactive prop card onto a scene target zone
  * - scene_hotspots: click spatial hotspots positioned directly over the video frame
  */
-export type BranchInteractionMode =
-  | 'drama_buttons'
-  | 'character_walk'
-  | 'prop_drag'
-  | 'scene_hotspots';
+export type BranchInteractionMode = 'drama_buttons' | 'character_walk' | 'prop_drag' | 'scene_hotspots';
 
-export type StoryCharacterAvatarStyle =
-  | 'umbrella_traveler'
-  | 'cyber_agent'
-  | 'palace_empress'
-  | 'custom';
+export type StoryCharacterAvatarStyle = 'umbrella_traveler' | 'cyber_agent' | 'palace_empress' | 'custom';
 
-export type StoryChoiceZoneIcon =
-  | 'door'
-  | 'person'
-  | 'key'
-  | 'cup'
-  | 'weapon'
-  | 'signal'
-  | 'flag';
+export type StoryChoiceZoneIcon = 'door' | 'person' | 'key' | 'cup' | 'weapon' | 'signal' | 'flag';
 
 export interface StoryCharacterActor {
   name: string;
@@ -180,11 +165,7 @@ export interface StoryBranchInteraction {
   allowButtonFallback?: boolean;
 }
 
-export type StoryTimedEventKind =
-  | 'variable_adjust'
-  | 'condition_route'
-  | 'hotspot'
-  | 'qte';
+export type StoryTimedEventKind = 'variable_adjust' | 'condition_route' | 'hotspot' | 'qte';
 
 export interface StoryConditionRouteBranch {
   id: string;
@@ -249,37 +230,37 @@ export interface StoryStylePreset {
 export const STORY_STYLE_PRESETS: ReadonlyArray<StoryStylePreset> = [
   {
     id: 'cinematic_realism',
-    labelZh: '写实电影感',
+    labelZh: interactiveCopy.styles.cinematic_realism,
     labelEn: 'Cinematic Realism',
     prompt: 'cinematic live-action film still, 35mm anamorphic lens, natural motivated lighting, shallow depth of field, rich film grain',
   },
   {
     id: 'anime_2d',
-    labelZh: '日系动漫',
+    labelZh: interactiveCopy.styles.anime_2d,
     labelEn: '2D Anime',
     prompt: 'high-budget 2D theatrical anime film style, crisp cel shading, expressive lighting, detailed atmospheric background',
   },
   {
     id: 'guofeng_3d',
-    labelZh: '国风 3D',
+    labelZh: interactiveCopy.styles.guofeng_3d,
     labelEn: 'Guofeng 3D',
     prompt: 'Chinese guofeng 3D stylized cinematic render, ornate silk textures, warm lantern rim light, misty palace atmosphere',
   },
   {
     id: 'cyberpunk_noir',
-    labelZh: '赛博朋克',
+    labelZh: interactiveCopy.styles.cyberpunk_noir,
     labelEn: 'Cyberpunk Noir',
     prompt: 'rain-slicked cyberpunk neo-noir cinematography, cyan and magenta neon reflections, wet asphalt, moody chiaroscuro',
   },
   {
     id: 'suspense_thriller',
-    labelZh: '悬疑暗调',
+    labelZh: interactiveCopy.styles.suspense_thriller,
     labelEn: 'Suspense Thriller',
     prompt: 'atmospheric psychological thriller cinematography, cool teal shadows, warm amber practical accents, high-contrast framing',
   },
   {
     id: 'commercial_clean',
-    labelZh: '质感棚拍',
+    labelZh: interactiveCopy.styles.commercial_clean,
     labelEn: 'Studio Commercial',
     prompt: 'clean luxury studio commercial photography, soft diffused key light, crisp macro product detail, modern editorial palette',
   },
@@ -503,12 +484,7 @@ export interface NodeEntrySnapshot {
   enteredAtSeq: number;
 }
 
-export type PlaySessionStatus =
-  | 'title'
-  | 'playing'
-  | 'awaiting_choice'
-  | 'awaiting_qte'
-  | 'ended';
+export type PlaySessionStatus = 'title' | 'playing' | 'awaiting_choice' | 'awaiting_qte' | 'ended';
 
 export interface PlaySessionState {
   storyId: string;

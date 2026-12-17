@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +15,7 @@ import { registerInteractiveRoutes } from '../server/interactive/routes.ts';
 import { createInteractiveMcpTools } from '../server/mcp/interactive-tools.ts';
 import { createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { ProjectStore } from '../server/projects/store.ts';
+import { resolveChromeBinary } from './helpers/browser.ts';
 
 const sample = { mode: 'template', templateId: 'midnight-station' } as const;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -74,6 +74,22 @@ test('interactive REST creates a featured story, preserves versions and scopes p
   assert.equal((await request(`${route}/swap-media`, { nodeId: 'bad', media: {} })).status, 400);
   assert.equal((await json(route, undefined, 'DELETE')).ok, true);
   assert.equal((await request(route)).status, 404);
+});
+
+test('project and canvas misses return 404 without masking unrelated provider failures', async context => {
+  const { store, projectId, base, request, service } = await setup(context);
+  assert.equal((await request('/api/projects/missing-project/interactive')).status, 404);
+  assert.equal((await request(`${base}/import-canvas`, { canvasId: 'missing-canvas' })).status, 404);
+  const app = new Hono();
+  const unavailable = async () => { throw new Error('Model not found'); };
+  registerInteractiveRoutes(app, { store, providers: { generateImage: unavailable, generateVideo: unavailable } });
+  const { story } = await service.createStory(projectId, { mode: 'blank' });
+  const response = await app.request(`${base}/${story.id}/generate-node`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: 'image', nodeId: story.startNodeId }),
+  });
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).code, 'INTERACTIVE_FAILED');
 });
 
 test('canvas import preserves shot dialogue, linked and standalone media, order and original file bytes', async context => {
@@ -271,8 +287,8 @@ test('interactive MCP tools validate, enumerate three endings and export within 
 });
 
 test('offline player in Chrome restores progress, rewinds variables, gates choices and processes timed events', async context => {
-  const executablePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (!existsSync(executablePath)) return context.skip('Requires local CHROME_PATH.');
+  const executablePath = resolveChromeBinary();
+  if (!executablePath) return context.skip('Requires local CHROME_PATH.');
   const { root, store, projectId, service } = await setup(context);
   const { story } = await service.createStory(projectId, sample);
   for (const node of story.nodes) {
@@ -295,6 +311,9 @@ test('offline player in Chrome restores progress, rewinds variables, gates choic
       const file = path.join(root, `play-${story.storyVersion}.html`);
       await writeFile(file, buffer);
       await page.goto(pathToFileURL(file).href);
+      assert.deepEqual(problems, [], 'Offline player must initialize without errors or remote requests');
+      assert.equal(await page.title(), story.title);
+      assert.equal(await page.$eval('#restart', button => button.textContent), '重新开始');
     }
     await play();
     await waitFor('awaiting_choice');

@@ -16,10 +16,11 @@ import {
 } from '../../shared/interactive-types.ts';
 import { simulateInteractiveStory, validateInteractiveStory } from '../../shared/interactive-validator.ts';
 import type { CanvasDocument, CanvasNode, ScriptShot } from '../../shared/types.ts';
+import { classifyDiagnosticError } from '../diagnostics.ts';
 import { isCanonicalProjectId, type ProjectStore, readJsonFile, writeJsonAtomic } from '../projects/store.ts';
 import { importExternalStoryManifest } from './importers.ts';
 import {
-  batchGenerateStoryMedia, generateInteractiveNodeMedia, linkStoryNodeToCanvas, syncStoryNodeFromCanvas,
+  batchGenerateStoryMedia, generateInteractiveNodeMedia, linkStoryNodeToCanvas, readStoryCanvas, syncStoryNodeFromCanvas,
   type InteractiveMediaProviders,
 } from './production.ts';
 import { synthesizeStoryVideos } from './video-synth.ts';
@@ -203,6 +204,15 @@ function fail(status: 400 | 404 | 422 | 503, message: string): never {
   throw Object.assign(new Error(message), { status });
 }
 
+// ProjectStore still throws a plain Error for unknown or inaccessible projects.
+// Limit legacy classification to project lookups so a missing model is not a missing project.
+function projectLookupFailed(error: unknown): never {
+  if (error instanceof Error && classifyDiagnosticError(error).category === 'not_found') {
+    throw Object.assign(error, { status: 404 });
+  }
+  throw error;
+}
+
 export async function interactiveDirectory(root: string, create: boolean, exporting = false) {
   let directory = root;
   for (const part of exporting ? ['exports', 'interactive'] : ['interactive']) {
@@ -266,7 +276,10 @@ async function canvasNodes(store: ProjectStore, canvas: CanvasDocument) {
   async function exists(file: string) {
     if (!available.has(file)) {
       const usable = await store.resolveAssetAbsolutePath(canvas.projectId, file)
-        .then(absolute => stat(absolute)).then(info => info.isFile() && info.size > 0).catch(() => false);
+        .then(absolute => stat(absolute)).then(info => info.isFile() && info.size > 0).catch(() => {
+          // fail-open: Try the next canvas asset when this candidate is unreadable.
+          return false;
+        });
       available.set(file, usable);
     }
     return available.get(file);
@@ -332,7 +345,7 @@ async function canvasNodes(store: ProjectStore, canvas: CanvasDocument) {
 export class InteractiveStoryService {
   private readonly store: ProjectStore;
   private readonly providers?: InteractiveMediaProviders;
-  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly queues = new Map<string, Promise<void>>();
 
   constructor(store: ProjectStore, providers?: InteractiveMediaProviders) {
     this.store = store;
@@ -345,7 +358,7 @@ export class InteractiveStoryService {
 
   private async file(projectId: string, storyId: string, create = false) {
     storyIdSchema.parse(storyId);
-    const root = await this.store.resolveProjectRoot(projectIdSchema.parse(projectId));
+    const root = await this.store.resolveProjectRoot(projectIdSchema.parse(projectId)).catch(projectLookupFailed);
     return path.join(await interactiveDirectory(root, create), `${storyId}.json`);
   }
 
@@ -361,9 +374,9 @@ export class InteractiveStoryService {
     const prior = this.queues.get(queueKey) ?? Promise.resolve();
     let releaseQueue!: () => void;
     const current = new Promise<void>(resolve => { releaseQueue = resolve; });
-    const tail = prior.then(() => current, () => current);
-    this.queues.set(queueKey, tail);
-    await prior.catch(() => undefined);
+    // Only the release signal is queued. Errors from run() go to its caller.
+    this.queues.set(queueKey, current);
+    await prior;
     try {
       const file = await this.file(projectId, storyId, true);
       let compromised = false;
@@ -381,7 +394,7 @@ export class InteractiveStoryService {
       }
     } finally {
       releaseQueue();
-      if (this.queues.get(queueKey) === tail) this.queues.delete(queueKey);
+      if (this.queues.get(queueKey) === current) this.queues.delete(queueKey);
     }
   }
 
@@ -397,7 +410,7 @@ export class InteractiveStoryService {
   }
 
   async listProjectStories(projectId: string): Promise<InteractiveStorySummary[]> {
-    const project = await this.store.getProject(projectIdSchema.parse(projectId));
+    const project = await this.store.getProject(projectIdSchema.parse(projectId)).catch(projectLookupFailed);
     const directory = await interactiveDirectory(project.rootDir, false).catch(error => {
       if (!missing(error)) throw error;
     });
@@ -445,7 +458,7 @@ export class InteractiveStoryService {
       story = createStoryFromTemplate(template, options);
     } else if (mode === 'script') {
       if (!scriptText) fail(400, 'Script text required.');
-      story = parseScriptToStory({ projectId, title: title ?? '剧本影游', scriptText, aspectRatio });
+      story = parseScriptToStory({ projectId, title: title ?? 'Interactive Script', scriptText, aspectRatio });
     } else story = createBlankStory(options);
     const saved = await this.saveStory(projectId, {
       ...story, id: options.storyId, sourceCanvasId, aspectRatio: aspectRatio ?? story.aspectRatio,
@@ -469,7 +482,7 @@ export class InteractiveStoryService {
 
   async importManifest(projectId: string, input: z.infer<typeof importManifestSchema>) {
     const parsed = importManifestSchema.parse(input);
-    await this.store.getProject(projectIdSchema.parse(projectId));
+    await this.store.getProject(projectIdSchema.parse(projectId)).catch(projectLookupFailed);
     const story = importExternalStoryManifest({
       projectId,
       rawManifest: parsed.manifest,
@@ -485,7 +498,7 @@ export class InteractiveStoryService {
     opts: z.infer<typeof renderVideosSchema> = {},
   ): Promise<StoryVideoRenderResult> {
     const parsed = renderVideosSchema.parse(opts);
-    const project = await this.store.getProject(projectIdSchema.parse(projectId));
+    const project = await this.store.getProject(projectIdSchema.parse(projectId)).catch(projectLookupFailed);
     return this.locked(projectId, storyId, async file => {
       const story = await this.read(projectId, storyId);
       const result = await synthesizeStoryVideos({
@@ -510,8 +523,8 @@ export class InteractiveStoryService {
   }
 
   async importFromCanvas(projectId: string, opts: z.infer<typeof importSchema> = {}) {
-    const project = await this.store.getProject(projectIdSchema.parse(projectId));
-    const canvas = await this.store.getCanvas(projectId, opts.canvasId);
+    const project = await this.store.getProject(projectIdSchema.parse(projectId)).catch(projectLookupFailed);
+    const canvas = await readStoryCanvas(this.store, project, opts.canvasId) ?? fail(404, 'Canvas not found.');
     const nodes = await canvasNodes(this.store, canvas);
     const story = createBlankStory({
       projectId, storyId: `story-${randomUUID()}`, title: opts.title || canvas.name,

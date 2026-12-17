@@ -79,7 +79,7 @@ export function registerInteractiveRoutes(app: Hono, opts: {
     if (error instanceof z.ZodError || error instanceof SyntaxError) {
       return context.json({ error: 'Invalid interactive story request.', code: 'INVALID_INPUT' }, 400);
     }
-    if (detail.code === 'ENOENT' || detail.status === 404 || /^(Project|Canvas) not found/.test(error.message)) {
+    if (detail.code === 'ENOENT' || detail.status === 404) {
       return context.json({ error: 'Project, canvas, story or node not found.', code: 'NOT_FOUND' }, 404);
     }
     if (error instanceof MissingProviderCredentialsError) {
@@ -189,7 +189,7 @@ export function registerInteractiveRoutes(app: Hono, opts: {
     const options = exportSchema.strict().parse(await body(context));
     const { story } = await service.getStory(projectId, storyId);
     const { buffer, contentType, summary } = await exportInteractiveStory(opts.store, story, options);
-    const { validation, ...counts } = summary;
+    const counts = { ...summary, validation: undefined };
     const full = Buffer.from(JSON.stringify(summary)).toString('base64');
     return context.body(new Uint8Array(buffer), 200, {
       'Content-Type': contentType,

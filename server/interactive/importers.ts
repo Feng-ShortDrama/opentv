@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { isSafeRelativeAssetPath } from '../../shared/asset-urls.ts';
 import { autoLayoutStoryNodes } from '../../shared/interactive-engine.ts';
 import { INTERACTIVE_SCHEMA_VERSION, type InteractiveStoryDocument, type StoryNode } from '../../shared/interactive-types.ts';
+import copy from './exporter-copy.json' with { type: 'json' };
 import { storySchema } from './service.ts';
 
 const identifier = z.string().min(1).max(256).refine(value => !['__proto__', 'constructor', 'prototype'].includes(value));
@@ -142,7 +143,7 @@ export function importExternalStoryManifest(opts: {
     delete node.choiceTrigger;
     if (node.nextNodeId) continue;
     node.role = 'ending';
-    node.ending = { id: node.id, title: node.title, kind: node.title.includes('好结局') ? 'good' : 'bad' };
+    node.ending = { id: node.id, title: node.title, kind: node.title.includes(copy.goodEndingMarker) ? 'good' : 'bad' };
   }
   return {
     ...identity, schemaVersion: INTERACTIVE_SCHEMA_VERSION, storyVersion: 1,

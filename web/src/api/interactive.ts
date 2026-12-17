@@ -49,6 +49,7 @@ async function request(path: string, method: string, body?: unknown, signal?: Ab
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (response.ok) return response;
+  // fail-open: non-JSON error responses still surface the HTTP status below.
   const failure = await response.json().catch(() => null);
   const message = typeof failure?.error === 'string' ? failure.error
     : failure?.error?.message || failure?.message || `HTTP ${response.status}`;
@@ -70,6 +71,7 @@ function exportSummary(header: string | null): InteractiveExportSummary | null {
     const summary = JSON.parse(text);
     return summary?.validation && Array.isArray(summary.validation.issues) ? summary : null;
   } catch {
+    // fail-open: the optional summary header must not prevent downloading a valid export.
     return null;
   }
 }

@@ -1,3 +1,4 @@
+import interactiveCopy from "./interactive-copy.json" with { type: "json" };
 import { INTERACTIVE_SCHEMA_VERSION } from './interactive-types.ts';
 import type {
   InteractiveSaveSnapshot, InteractiveStoryDocument, MediaSwapReport, PlayAction,
@@ -6,6 +7,8 @@ import type {
   StoryChoice, StoryChoiceZone, StoryConditionGroup,
   StoryEdgeKind, StoryEffect, StoryMediaSnapshot, StoryNode, StoryProductionStage, StoryVariableDef, StoryVariableMap,
 } from './interactive-types.ts';
+
+const engineCopy = interactiveCopy.engine;
 
 export function evaluateCondition(group: StoryConditionGroup | undefined, vars: StoryVariableMap): boolean {
   if (!group) return true;
@@ -95,10 +98,10 @@ export function resolveBranchInteraction(story: InteractiveStoryDocument, node: 
     allowButtonFallback: config?.allowButtonFallback ?? true,
     confirmDwellMs: Number.isNaN(dwell) ? 650 : Math.max(150, Math.min(3000, dwell)),
     actor: {
-      ...actor, name: actor?.name ?? '主角', avatarStyle: actor?.avatarStyle ?? (story.aspectRatio === '9:16' ? 'palace_empress' : 'umbrella_traveler'),
+      ...actor, name: actor?.name ?? engineCopy.actor, avatarStyle: actor?.avatarStyle ?? (story.aspectRatio === '9:16' ? 'palace_empress' : 'umbrella_traveler'),
       startX: actor?.startX ?? 50, startY: actor?.startY ?? 78, speedPctPerSec: actor?.speedPctPerSec ?? 38,
     },
-    zones, dropTarget: { xPct: target?.xPct ?? 50, yPct: target?.yPct ?? 44, label: target?.label ?? '拖放到此处抉择' },
+    zones, dropTarget: { xPct: target?.xPct ?? 50, yPct: target?.yPct ?? 44, label: target?.label ?? engineCopy.dropTarget },
   };
 }
 
@@ -122,7 +125,7 @@ export function getStoryEdges(node: StoryNode): StoryEdge[] {
   const timer = node.choiceTrigger;
   if (timer?.timeoutChoiceId || timer?.timeoutTargetNodeId) {
     const choice = node.choices.find(item => item.id === timer.timeoutChoiceId);
-    edges.push({ kind: 'timeout', targetNodeId: (timer.timeoutChoiceId ? choice?.targetNodeId : timer.timeoutTargetNodeId) ?? '', label: '超时' });
+    edges.push({ kind: 'timeout', targetNodeId: (timer.timeoutChoiceId ? choice?.targetNodeId : timer.timeoutTargetNodeId) ?? '', label: engineCopy.timeout });
   }
   for (const event of node.events) {
     const eventId = event.id;
@@ -136,8 +139,8 @@ export function getStoryEdges(node: StoryNode): StoryEdge[] {
       edges.push({ kind: 'hotspot', eventId, targetNodeId: event.hotspot.targetNodeId, label: event.hotspot.label });
     }
     if (event.kind === 'qte' && event.qte) {
-      edges.push({ kind: 'qte_success', eventId, targetNodeId: event.qte.successTargetNodeId ?? '', label: '成功' });
-      edges.push({ kind: 'qte_fail', eventId, targetNodeId: event.qte.failTargetNodeId ?? '', label: '失败' });
+      edges.push({ kind: 'qte_success', eventId, targetNodeId: event.qte.successTargetNodeId ?? '', label: engineCopy.success });
+      edges.push({ kind: 'qte_fail', eventId, targetNodeId: event.qte.failTargetNodeId ?? '', label: engineCopy.failure });
     }
   }
   return edges;
@@ -211,7 +214,7 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     next.lastChoiceNodeId = null;
     next.lastFeedback = null;
     next.processedEventKeys = [];
-    return enter(start ? action.startNodeId ?? state.currentNodeId : story.startNodeId, 'start', '开始播放');
+    return enter(start ? action.startNodeId ?? state.currentNodeId : story.startNodeId, 'start', engineCopy.start);
   }
   if (action.type === 'rewind' || action.type === 'rewind_last_choice') {
     const id = action.type === 'rewind' ? action.targetNodeId : state.lastChoiceNodeId;
@@ -223,7 +226,7 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     next.lastChoiceNodeId = next.currentPath.findLast(item => story.nodes.some(scene => scene.id === item && scene.choices.length)) ?? null;
     next.lastFeedback = null;
     next.processedEventKeys = [];
-    return enter(id, 'rewind', '恢复进入节点时的变量与路径');
+    return enter(id, 'rewind', engineCopy.rewind);
   }
   if (state.status === 'title' || state.status === 'ended') return unchanged;
   if (action.type === 'choose') {
@@ -232,7 +235,7 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     if (!choice || !evaluateCondition(choice.condition, state.variables)) return unchanged;
     next.lastChoiceNodeId = node.id;
     next.lastFeedback = choice.feedbackText ?? null;
-    return enter(choice.targetNodeId, 'choice', '玩家选择', choice.id, choice.label, choice.effects);
+    return enter(choice.targetNodeId, 'choice', engineCopy.choice, choice.id, choice.label, choice.effects);
   }
   if (action.type === 'timeout') {
     if (state.status !== 'awaiting_choice') return unchanged;
@@ -247,7 +250,7 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     return enter(
       targetId,
       'timeout',
-      '倒计时结束',
+      engineCopy.countdownEnd,
       choiceUsable ? timeoutChoice!.id : undefined,
       choiceUsable ? timeoutChoice!.label : undefined,
       choiceUsable ? timeoutChoice!.effects : undefined,
@@ -261,7 +264,7 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
       return finish();
     }
     return enter(action.success ? qte.successTargetNodeId : qte.failTargetNodeId,
-      action.success ? 'qte_success' : 'qte_fail', action.success ? '挑战成功' : '挑战失败',
+      action.success ? 'qte_success' : 'qte_fail', action.success ? engineCopy.qteSuccess : engineCopy.qteFail,
       action.eventId, qte.prompt, action.success ? qte.successEffects : qte.failEffects);
   }
   if (state.status !== 'playing') return unchanged;
@@ -273,10 +276,10 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
       || state.currentTimeMs < event.triggerAtMs || state.currentTimeMs > (event.endAtMs ?? node.media.durationMs)) return unchanged;
     next.lastFeedback = hotspot.feedbackText ?? null;
     next.activePromptEventId = null;
-    if (hotspot.targetNodeId) return enter(hotspot.targetNodeId, 'hotspot', '点击画面', event.id, hotspot.label, hotspot.effects);
+    if (hotspot.targetNodeId) return enter(hotspot.targetNodeId, 'hotspot', engineCopy.hotspot, event.id, hotspot.label, hotspot.effects);
     mark(clickKey);
     next.variables = applyEffects(hotspot.effects, state.variables, story.variables);
-    record('hotspot', null, state.variables, '点击画面', event.id, hotspot.label);
+    record('hotspot', null, state.variables, engineCopy.hotspot, event.id, hotspot.label);
     return finish();
   }
   const ended = action.type === 'clip_end';
@@ -303,19 +306,19 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     if (event.kind === 'variable_adjust') {
       const before = next.variables;
       next.variables = applyEffects(event.effects, before, story.variables);
-      record('variable_adjust', null, before, '调整数值', event.id, event.label);
+      record('variable_adjust', null, before, engineCopy.adjustVariable, event.id, event.label);
     } else if (event.kind === 'condition_route') {
       const branch = event.branches?.find(item => !item.isFallback && evaluateCondition(item.condition, next.variables))
         ?? event.branches?.find(item => item.isFallback);
       if (branch) {
         const hasValidTarget = Boolean(branch.targetNodeId && story.nodes.some(item => item.id === branch.targetNodeId));
         if (hasValidTarget) {
-          return enter(branch.targetNodeId, 'condition_route', branch.isFallback ? '默认分支' : '满足条件',
+          return enter(branch.targetNodeId, 'condition_route', branch.isFallback ? engineCopy.fallback : engineCopy.condition,
             `${event.id}:${branch.id}`, branch.label, branch.effects);
         }
         const before = next.variables;
         next.variables = applyEffects(branch.effects, before, story.variables);
-        record('condition_route', null, before, branch.isFallback ? '默认分支（未连线）' : '满足条件（未连线）', `${event.id}:${branch.id}`, branch.label);
+        record('condition_route', null, before, branch.isFallback ? engineCopy.fallbackUnlinked : engineCopy.conditionUnlinked, `${event.id}:${branch.id}`, branch.label);
       }
     } else if (event.kind === 'qte' && event.qte) {
       next.activePromptEventId = event.id;
@@ -337,7 +340,7 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     next.activePromptEventId = null;
     return finish();
   }
-  if (ended && node.nextNodeId) return enter(node.nextNodeId, 'clip_end', '顺序播放');
+  if (ended && node.nextNodeId) return enter(node.nextNodeId, 'clip_end', engineCopy.sequential);
   return state.currentTimeMs === next.currentTimeMs && state.processedEventKeys === next.processedEventKeys
     && state.activePromptEventId === next.activePromptEventId ? unchanged : finish();
 }
@@ -358,7 +361,7 @@ export function getSpoilerSafeTree(story: InteractiveStoryDocument, state: PlayS
   const nodes: PlayerSpoilerSafeTree['nodes'] = story.nodes.filter(node => unlocked.has(node.id) || frontier.has(node.id)).map(node => {
     const visible = unlocked.has(node.id);
     return {
-      nodeId: node.id, code: node.code, title: visible ? node.title : '未解锁剧情', role: node.role,
+      nodeId: node.id, code: node.code, title: visible ? node.title : engineCopy.lockedTitle, role: node.role,
       visibility: visible ? 'unlocked' : 'locked_frontier', isCurrent: node.id === state.currentNodeId,
       isEnding: node.role === 'ending', endingKind: visible ? node.ending?.kind : undefined,
       posterUrl: visible ? node.media.posterUrl ?? (node.media.kind !== 'video' ? node.media.url : undefined) : undefined,
@@ -377,16 +380,16 @@ export function serializeSave(state: PlaySessionState): InteractiveSaveSnapshot 
 }
 
 export function restoreSave(story: InteractiveStoryDocument, raw: unknown): SaveRestoreResult {
-  const invalid = { ok: false, reason: 'invalid_format', message: '存档格式无效或不受支持' } as const;
+  const invalid = { ok: false, reason: 'invalid_format', message: engineCopy.invalidSave } as const;
   const save = raw as Partial<InteractiveSaveSnapshot> | null;
   if (!save || save.schemaVersion !== INTERACTIVE_SCHEMA_VERSION || !save.session || typeof save.storyId !== 'string'
     || typeof save.storyVersion !== 'number') return invalid;
   const session = save.session;
-  if (save.storyId !== story.id || session.storyId !== story.id) return { ok: false, reason: 'story_mismatch', message: '存档属于另一部作品' };
+  if (save.storyId !== story.id || session.storyId !== story.id) return { ok: false, reason: 'story_mismatch', message: engineCopy.storyMismatch };
   if (save.storyVersion !== story.storyVersion || session.storyVersion !== story.storyVersion) {
-    return { ok: false, reason: 'version_mismatch', message: '剧情版本已变更，请在原版本中读取此存档' };
+    return { ok: false, reason: 'version_mismatch', message: engineCopy.versionMismatch };
   }
-  if (!story.nodes.some(node => node.id === session.currentNodeId)) return { ok: false, reason: 'missing_node', message: '存档中的剧情节点已不存在' };
+  if (!story.nodes.some(node => node.id === session.currentNodeId)) return { ok: false, reason: 'missing_node', message: engineCopy.missingNode };
   const validVariables = (vars: StoryVariableMap) => vars && typeof vars === 'object' && !Array.isArray(vars)
     && story.variables.every(def => typeof vars[def.id] === def.type && (def.type === 'boolean' || Number.isFinite(vars[def.id])));
   const validIds = (ids: string[]) => Array.isArray(ids) && ids.every(id => typeof id === 'string');
@@ -427,7 +430,7 @@ export function applyMediaSwap(story: InteractiveStoryDocument, nodeId: string, 
   story: InteractiveStoryDocument; report: MediaSwapReport;
 } {
   const node = story.nodes.find(item => item.id === nodeId);
-  if (!node) throw new Error(`找不到剧情节点 ${nodeId}`);
+  if (!node) throw new Error(`${engineCopy.nodeNotFound} ${nodeId}`);
   const { previousMedia: _previous, ...previousMedia } = node.media;
   const maxAllowedMs = nextMedia.durationMs;
   const affectedNodeIds = story.nodes.filter(item => item.id === nodeId
@@ -548,7 +551,7 @@ export function parseScriptToStory(input: {
   const { projectId, title, scriptText, aspectRatio = '16:9' } = input;
   const scenes: { title: string; lines: string[]; choices: { label: string; target: string }[] }[] = [];
   function addScene(name: string) {
-    const scene = { title: name || `场景 ${scenes.length + 1}`, lines: [], choices: [] };
+    const scene = { title: name || `${engineCopy.scene} ${scenes.length + 1}`, lines: [], choices: [] };
     scenes.push(scene);
     return scene;
   }
@@ -566,7 +569,7 @@ export function parseScriptToStory(input: {
       paragraph = inChoices = false;
       continue;
     }
-    const marker = /^\s*[\[【](?:选项|选择|choices?|options?)[\]】]\s*[:：]?\s*/i;
+    const marker = /^\s*[[【](?:选项|选择|choices?|options?)[\]】]\s*[:：]?\s*/i;
     if (marker.test(line)) inChoices = true;
     const content = line.replace(marker, '');
     if (!content) continue;
@@ -593,9 +596,9 @@ export function parseScriptToStory(input: {
     if (short) aliases.set(short.toLowerCase(), index);
   }
   if (!scenes.some(scene => scene.choices.length)) {
-    if (scenes.length === 1) addScene('继续前行');
+    if (scenes.length === 1) addScene(engineCopy.continueForward);
     const fork = scenes.at(-2)!;
-    fork.choices.push({ label: '继续前行', target: scenes.at(-1)!.title }, { label: '留在原地', target: '另一种结局' });
+    fork.choices.push({ label: engineCopy.continueForward, target: scenes.at(-1)!.title }, { label: engineCopy.stay, target: engineCopy.alternateEnding });
   }
   scenes.forEach((scene, index) => indexScene(scene.title, index));
   const idAt = (index: number) => `scene-${index + 1}`;

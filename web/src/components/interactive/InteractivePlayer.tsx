@@ -1,5 +1,5 @@
 import {
-  forwardRef, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState,
+  forwardRef, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState,
   type CSSProperties,
 } from 'react';
 import { Button } from 'open-design-ui/button';
@@ -13,10 +13,13 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
+import { getInteractivePlayerCopy } from '@/i18n/interactive-player';
 import { createPlaySession, getSpoilerSafeTree, getStoryEdges, getVisibleChoices, restoreSave, serializeSave, stepPlaySession } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, PlayAction, PlaySessionState, StoryVariableMap } from '@shared/interactive-types';
 import { storyMediaUrl } from '@/api/interactive';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
+import type { Preferences } from '@/store/preferences';
+import { useAppStore } from '@/store/useAppStore';
 import { PlayerStoryTreeModal } from './PlayerStoryTreeModal';
 import { PlayableDecisionOverlay } from './PlayableDecisionOverlay';
 import './interactive.css';
@@ -42,11 +45,16 @@ const overlay: CSSProperties = { ...fill, display: 'grid', justifyItems: 'center
   background: 'var(--otv-stage-hud-bg)', color: 'var(--otv-stage-hud-text)', textAlign: 'center',
   gap: 'var(--od-space-12)', padding: 'var(--od-space-16)', overflow: 'auto', boxSizing: 'border-box' };
 
-function loadPlayer({ story, mode, initialStartNodeId, initialVariables }: InteractivePlayerProps, key: string) {
+function readSave(preferences: Preferences, storyId: string) {
+  // Standalone preferences also recognize saves written with the old opentv. prefix.
+  return preferences.get(`homeDraft.interactive.${storyId}`) ?? preferences.get(`interactive.save:${storyId}`);
+}
+
+function loadPlayer({ story, mode, initialStartNodeId, initialVariables }: InteractivePlayerProps, preferences: Preferences) {
   const fresh = createPlaySession(story, { startNodeId: initialStartNodeId, initialVariables, autoStart: mode === 'author_debug' });
   if (mode === 'player') {
     try {
-      const raw = localStorage.getItem(key);
+      const raw = readSave(preferences, story.id);
       if (raw) {
         const result = restoreSave(story, JSON.parse(raw));
         if (result.ok && result.session) return { session: result.session, resumed: true };
@@ -57,11 +65,6 @@ function loadPlayer({ story, mode, initialStartNodeId, initialVariables }: Inter
     }
   }
   return { session: fresh };
-}
-
-function clock(time: number) {
-  const seconds = Math.floor(time / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 function useFrameClock(running: boolean, identity: string, advance: (elapsed: number) => void) {
@@ -81,9 +84,9 @@ function useFrameClock(running: boolean, identity: string, advance: (elapsed: nu
 
 const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps>(function PlayerSession(props, ref) {
   const { story, mode, onSessionChange, onExit, locale } = props;
-  const zh = locale === 'zh-CN';
-  const saveKey = `opentv.interactive.save:${story.id}`;
-  const [initial] = useState(() => loadPlayer(props, saveKey));
+  const copy = getInteractivePlayerCopy(locale);
+  const preferences = useAppStore(state => state.preferences);
+  const [initial] = useState(() => loadPlayer(props, preferences));
   const [session, setSession] = useState(initial.session);
   const current = useRef(session);
   const [resumed, setResumed] = useState(!!initial.resumed);
@@ -140,20 +143,20 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
   const continueDuringChoice = status === 'awaiting_choice' && node?.choiceTrigger?.pauseOnPrompt === false && displayTimeMs < duration;
   const playing = active && ((status === 'playing' && !(prompt?.hotspot && prompt.pauseClip)) || continueDuringChoice);
 
-  function persist(state: PlaySessionState) {
+  const persist = useCallback((state: PlaySessionState) => {
     if (mode !== 'player' || state.status === 'title') return;
     try {
       if (preservePrevious.current) {
-        const previous = localStorage.getItem(saveKey);
-        if (previous) localStorage.setItem(`${saveKey}:backup:${Date.now()}`, previous);
+        const previous = readSave(preferences, story.id);
+        if (previous) preferences.set(`homeDraft.interactive.backup.${story.id}`, previous);
         preservePrevious.current = false;
       }
-      localStorage.setItem(saveKey, JSON.stringify(serializeSave(state)));
+      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state)));
       setSaveError(false);
     } catch {
       setSaveError(true);
     }
-  }
+  }, [mode, preferences, story.id]);
 
   function commit(next: PlaySessionState) {
     const previous = current.current;
@@ -204,7 +207,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
       window.removeEventListener('pagehide', save);
       save();
     };
-  }, [mode, saveKey]);
+  }, [mode, persist]);
   useEffect(() => {
     if (!resumed) return;
     const timeout = window.setTimeout(() => setResumed(false), 5000);
@@ -308,6 +311,10 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
       element.volume = volume;
     }
   }, [visit, speed, muted, volume, isVideo, mediaError]);
+  // Sample the latest clock only when playback starts. Frame updates must not restart media.
+  const playbackPosition = useEffectEvent(() => ({
+    videoStartTime, audioStartTime, continueDuringChoice, trimStart, duration,
+  }));
   useEffect(() => {
     let cancelled = false;
     const elements = [video.current, audio.current];
@@ -333,6 +340,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
         }
       }
     }
+    const { videoStartTime, audioStartTime, continueDuringChoice, trimStart, duration } = playbackPosition();
     for (const element of elements) {
       if (!element) continue;
       if (!playing) element.pause();
@@ -364,12 +372,11 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
     }
     dispatch({ type: 'time_update', timeMs, isScrubbing: true });
   }
-  if (!node) return <p role="alert">{zh ? '未设置开场片段，请在剧情图中指定开场。' : 'Start scene missing. Check the story graph.'}</p>;
+  if (!node) return <p role="alert">{copy.missingStart}</p>;
   const title = status === 'title';
   const ended = status === 'ended';
   const ending = session.completedEnding;
-  const endingTypes = zh ? { good: '好结局', bad: '坏结局', true: '真结局', hidden: '隐藏结局', neutral: '普通结局' }
-    : { good: 'Good ending', bad: 'Bad ending', true: 'True ending', hidden: 'Hidden ending', neutral: 'Neutral ending' };
+  const endingTypes = copy.endingTypes;
   const portrait = story.aspectRatio === '9:16';
   const percent = getSpoilerSafeTree(story, session).unlockPercent;
   const poster = storyMediaUrl(story.projectId, node.media.posterPath, node.media.posterUrl)
@@ -380,7 +387,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
   const lastChoice = () => dispatch({ type: 'rewind_last_choice' });
   const rewindButton = (
     <Button size="sm" variant="secondary" icon={<RiArrowGoBackLine />} data-testid="player-rewind-last-choice-btn"
-      disabled={!session.lastChoiceNodeId} onClick={lastChoice}>{zh ? '回到上次选择' : 'Last choice'}</Button>
+      disabled={!session.lastChoiceNodeId} onClick={lastChoice}>{copy.lastChoice}</Button>
   );
   return (
     <section className="otv-ig-player" data-testid="interactive-player" data-aspect={story.aspectRatio}
@@ -393,13 +400,13 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           </span>
         ))}
         {!title && <Button size="sm" icon={<RiGitBranchLine />} variant="secondary" data-testid="player-tree-btn" onClick={() => setTree(true)}>
-          {zh ? '剧情树' : 'Story tree'} <span data-testid="player-unlock-badge">{percent}%</span>
+          {copy.storyTree} <span data-testid="player-unlock-badge">{percent}%</span>
         </Button>}
         {!title && !ended && <>
           {rewindButton}
-          <IconButton size="sm" icon={<RiRefreshLine />} variant="ghost" aria-label={zh ? '重新开始' : 'Restart'} data-testid="player-restart-btn" onClick={restart} />
+          <IconButton size="sm" icon={<RiRefreshLine />} variant="ghost" aria-label={copy.restart} data-testid="player-restart-btn" onClick={restart} />
         </>}
-        {onExit && <IconButton variant="ghost" icon={<RiCloseLine />} aria-label={zh ? '退出试玩' : 'Exit preview'} data-testid="player-exit" onClick={onExit} />}
+        {onExit && <IconButton variant="ghost" icon={<RiCloseLine />} aria-label={copy.exitPreview} data-testid="player-exit" onClick={onExit} />}
       </header>
       <div className="otv-ig-player-stage" data-testid="player-stage" data-aspect={story.aspectRatio}
         style={{ position: 'relative', marginInline: 'auto', overflow: 'hidden', flexShrink: 0,
@@ -413,7 +420,11 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
               const targetSec = Number.isFinite(el.duration) && el.duration > 0
                 ? Math.min(videoStartTime, Math.max(0, el.duration - 0.001))
                 : videoStartTime;
-              try { el.currentTime = targetSec; } catch { /* ignore non-seekable streams */ }
+              try {
+                el.currentTime = targetSec;
+              } catch {
+                // fail-open: non-seekable streams can still play from their current position.
+              }
             }}
             onTimeUpdate={event => {
               const element = event.currentTarget;
@@ -435,25 +446,24 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           {story.description && <p>{story.description}</p>}
           {initial.issue && <p role="alert" data-testid="player-save-warning">
             {initial.issue === 'version_mismatch'
-              ? (zh ? '旧版本存档与当前剧情不兼容。重新开始时会保留旧档。' : 'This save belongs to an earlier version. Restarting keeps a backup.')
-              : (zh ? '无法读取存档，重新开始时会保留旧档。' : 'Cannot read this save. Restarting keeps a backup.')}
+              ? copy.oldSave
+              : copy.invalidSave}
           </p>}
           <Button size="lg" data-testid="player-start-btn" icon={<RiPlayFill />} onClick={() => dispatch({ type: 'start' })}>
-            {initial.issue ? (zh ? '从头开始' : 'Start over') : (zh ? '开始游玩' : 'Start playing')}
+            {initial.issue ? copy.startOver : copy.startPlaying}
           </Button>
         </div>}
         {ended && <div className="otv-ig-ending-card" data-testid="player-ending-card" style={{ ...overlay, gap: 'var(--od-space-8)' }}>
           <span className="otv-ig-badge">{endingTypes[ending?.kind ?? 'neutral']}</span>
           <h2>{ending?.title ?? node.title}</h2>
           <p>{ending?.summary ?? node.summary}</p>
-          <small>{zh ? `本次经过 ${session.currentPath.length} 个片段 · 剧情探索度 ${percent}%`
-            : `${session.currentPath.length} scenes · ${percent}% explored`}</small>
+          <small>{copy.explored(session.currentPath.length, percent)}</small>
           <div className="otv-ig-ending-actions" style={{ ...row, justifyContent: 'center' }}>
             <Button icon={<RiGitBranchLine />} data-testid="player-ending-tree" onClick={() => setTree(true)}>
-              {zh ? '回剧情树改选' : 'Explore another branch'}
+              {copy.exploreBranch}
             </Button>
             {rewindButton}
-            <Button size="sm" variant="secondary" data-testid="player-restart-btn" onClick={restart}>{zh ? '重新开始' : 'Restart'}</Button>
+            <Button size="sm" variant="secondary" data-testid="player-restart-btn" onClick={restart}>{copy.restart}</Button>
           </div>
         </div>}
         {status === 'playing' && node.events.map(event => {
@@ -475,16 +485,16 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           choices={choices} active={active} onChoose={choose} locale={locale} />}
         {muted && autoMuted && !title && !ended && !mediaError && <Button className="otv-ig-unmute-pill" variant="plain"
           data-testid="player-unmute-hint" icon={<RiVolumeUpFill />} onClick={() => changeMute(false)}>
-          {zh ? '开启声音' : 'Unmute'}
+          {copy.enableSound}
         </Button>}
         {mediaError && <div role="alert" style={overlay}>
-          {zh ? '媒体播放失败' : 'Playback failed'}
+          {copy.playbackFailed}
           <Button data-testid="player-retry" onClick={() => {
             setMediaError(false);
             setPaused(false);
             video.current?.load();
             audio.current?.load();
-          }}>{zh ? '重试' : 'Retry'}</Button>
+          }}>{copy.retry}</Button>
         </div>}
       </div>
       {!title && !ended && <>
@@ -492,7 +502,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           {node.subtitles?.length ? lines?.map(line => <div key={line.id}>{line.speaker && `${line.speaker} · `}{line.text}</div>)
             : node.dialogue && <span>{node.speaker && `${node.speaker} · `}{node.dialogue}</span>}
         </div>
-        {!!deadline && deadline > 0 && <progress data-testid="player-countdown" aria-label={zh ? '剩余时间' : 'Time left'}
+        {!!deadline && deadline > 0 && <progress data-testid="player-countdown" aria-label={copy.timeLeft}
           style={{ width: '100%' }} value={Math.max(0, deadline - elapsed)} max={deadline} />}
         {!!choices.length && (!playable || node.branchInteraction?.allowButtonFallback !== false) &&
           <div className={playable ? 'otv-ig-quick-choices' : 'otv-ig-choices'} data-testid="player-choices">
@@ -501,17 +511,17 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
               disabled={!enabled} onClick={event => { if (event.detail < 2) choose(index); }}
               style={{ minHeight: 44, minWidth: 44, height: 'auto', whiteSpace: 'normal', padding: 'var(--od-space-8)' }}>
               {index < 4 && <kbd>{index + 1}</kbd>} {choice.label}
-              {!enabled && <small>{lockedHint || (zh ? '条件未满足' : 'Locked')}</small>}
+              {!enabled && <small>{lockedHint || copy.locked}</small>}
             </Button>
           ))}
         </div>}
         <div className="otv-ig-player-controls" style={row}>
           <IconButton size="sm" data-testid="player-toggle-play" icon={paused ? <RiPlayFill /> : <RiPauseFill />}
-            aria-label={paused ? (zh ? '播放' : 'Play') : (zh ? '暂停' : 'Pause')} onClick={() => setPaused(!paused)} />
-          <span>{clock(displayTimeMs)} / {clock(duration)}</span>
+            aria-label={paused ? copy.play : copy.pause} onClick={() => setPaused(!paused)} />
+          <span>{copy.clock(displayTimeMs)} / {copy.clock(duration)}</span>
           <div data-testid="player-scrub" style={{ flex: 1, minWidth: 80 }}
             onPointerDownCapture={() => { if (status === 'playing') setPaused(true); }}>
-            <Slider label={zh ? '播放进度' : 'Seek'} min={0} max={Math.max(1, duration)} step={1}
+            <Slider label={copy.seek} min={0} max={Math.max(1, duration)} step={1}
               value={Math.round(displayTimeMs)} disabled={status !== 'playing'} onPreview={scrub} onCommit={scrub} />
           </div>
           <SelectDropdown
@@ -519,26 +529,26 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
             variant="secondary"
             size="sm"
             placement="top-end"
-            ariaLabel={zh ? '播放倍速' : 'Speed'}
+            ariaLabel={copy.speed}
             value={String(speed)}
             style={{ minWidth: 68 }}
-            options={[1, 1.5, 2].map(rate => ({ value: String(rate), label: `${rate}×` }))}
+            options={[1, 1.5, 2].map(rate => ({ value: String(rate), label: copy.playbackRate(rate) }))}
             onValueChange={next => setSpeed(Number(next))}
           />
           <IconButton size="sm" variant="ghost" data-testid="player-mute" icon={muted ? <RiVolumeMuteFill /> : <RiVolumeUpFill />}
-            aria-label={muted ? (zh ? '取消静音' : 'Unmute') : (zh ? '静音' : 'Mute')} onClick={() => changeMute(!muted)} />
+            aria-label={muted ? copy.unmute : copy.mute} onClick={() => changeMute(!muted)} />
           <div data-testid="player-volume" style={{ width: 72 }}>
-            <Slider label={zh ? '音量' : 'Volume'} min={0} max={1} step={0.01} value={muted ? 0 : volume}
+            <Slider label={copy.volume} min={0} max={1} step={0.01} value={muted ? 0 : volume}
               onPreview={setVolume} onCommit={next => { setVolume(next); changeMute(false); }} />
           </div>
         </div>
       </>}
       {feedback && <div role="status" className="otv-ig-feedback" data-testid="player-feedback">{feedback}</div>}
-      {saveError && <div role="alert">{zh ? '无法保存本地进度' : 'Unable to save progress locally'}</div>}
+      {saveError && <div role="alert">{copy.saveFailed}</div>}
       {resumed && <div role="status" data-testid="player-resume-banner" className="otv-ig-resume-banner"
         style={{ ...row, position: 'sticky', bottom: 0, marginInlineStart: 0, width: 'fit-content', background: 'var(--otv-surface-1)' }}>
-        {zh ? '已从上次进度继续 ·' : 'Resumed your last session ·'}
-        <Button size="xs" variant="ghost" onClick={restart}>{zh ? '从头开始' : 'Start over'}</Button>
+        {copy.resumed}
+        <Button size="xs" variant="ghost" onClick={restart}>{copy.startOver}</Button>
       </div>}
       <PlayerStoryTreeModal open={tree} story={story} session={session} authorRevealAll={mode === 'author_debug'}
         onClose={() => setTree(false)} onRewind={rewind} onRewindLastChoice={lastChoice} locale={locale} />
