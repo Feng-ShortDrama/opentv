@@ -265,7 +265,7 @@ export function isCanonicalProjectId(id: unknown): id is string {
 }
 
 export function sanitizeFilename(raw: string): string {
-  const base = path.basename(raw.trim()).replace(/[\x00-\x1f/\\:]/g, '-');
+  const base = path.basename(raw.trim()).replace(/[\x00-\x1f/\\:]/g, '-').replace(/(?<![. ])[. ]+$/, '');
   return base || `asset-${Date.now()}`;
 }
 

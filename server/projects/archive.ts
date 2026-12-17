@@ -25,7 +25,6 @@ import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   ProjectStore,
   isCanonicalProjectId,
-  readJsonFile,
   sanitizeFilename,
   writeJsonAtomic,
 } from './store.ts';
@@ -215,8 +214,6 @@ async function addDirectoryToZip(
       } else if (rel.startsWith('sessions/') && rel.endsWith('.json')) {
         const session = sessionDocument(await readFile(full));
         if (session !== undefined) zipFolder.file(rel, serialize(session));
-      } else if (rel.endsWith('.json')) {
-        zipFolder.file(rel, serialize(await readJsonFile(full)));
       }
     }
   }
@@ -596,7 +593,9 @@ async function parseArchiveZip(zip: ZipFile) {
       canvases.set(name, canvas);
     } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&
         !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {
-      throw new Error('Unsupported path in archive: ' + name);
+      // Hand-packed projects can include reports, previews and private state.
+      // These entries counted toward extraction limits, but must never be written.
+      fileMap.delete(name);
     }
   }
   for (const name of canvasFiles) {
