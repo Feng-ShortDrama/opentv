@@ -509,3 +509,19 @@ test('published releases are only edited in ways GitHub Immutable Releases still
     assert.doesNotMatch(read('scripts/release/' + file), /releases\/assets|uploads\.github\.com|'DELETE'/, file);
   }
 });
+
+test('GitHub Actions cache hits never seed the trusted R2 release channel', () => {
+  const pkg = parse(read(workflows + 'desktop-candidate.yml')).jobs.package;
+  const step = (name: string) => pkg.steps.find((s: { name?: string }) => s.name === name);
+  // The old media-v1 GHA entries were writable by the Mac mini, so the fallback key rotates too.
+  assert.match(step('Restore native media tools (GHA fallback)').with.key, /^media-v2-/);
+  // Only media built from pinned sources on this runner may be promoted into R2.
+  assert.match(step('Save native media tools to R2').if, /steps\.media_gha\.outputs\.cache-hit != 'true'/);
+});
+
+test('dependency review gates development and unknown scopes as well as runtime', () => {
+  const { review } = parse(read(workflows + 'dependency-review.yml')).jobs;
+  const action = review.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/dependency-review-action@'));
+  // Electron and the packaging toolchain are devDependencies that ship or build the app.
+  assert.deepEqual(String(action.with['fail-on-scopes']).split(/,\s*/).sort(), ['development', 'runtime', 'unknown']);
+});

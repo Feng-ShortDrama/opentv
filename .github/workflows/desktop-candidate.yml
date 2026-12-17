@@ -323,7 +323,8 @@ jobs:
           path: |
             desktop/.media
             desktop/media.sha256
-          key: media-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
+          # v2: entries before the Mac mini was removed must not be restored.
+          key: media-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/media.sh', 'desktop/scripts/MEDIA.txt') }}
       - name: Prepare MinGW
         if: steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true' && runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -377,7 +378,8 @@ jobs:
           .media/ffmpeg -hide_banner -encoders | grep libopenh264
           .media/ffprobe -version
       - name: Save native media tools to R2
-        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.media_r2.outputs.cache-hit != 'true'
+        # Only promote media built here from pinned sources, never a GitHub Actions cache hit.
+        if: inputs.profile == 'release' && github.ref == 'refs/heads/main' && !matrix.certum && matrix.host != 'opentv-macos-arm64' && !(inputs.sign && startsWith(matrix.runner, 'macos')) && steps.media_r2.outputs.cache-hit != 'true' && steps.media_gha.outputs.cache-hit != 'true'
         shell: bash
         env:
           R2_CACHE_BUCKET: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_BUCKET }}
