@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "OpenDesign TV は音声コマンドを受け取るためにマイクを使用します。";
+"NSScreenCaptureUsageDescription" = "OpenDesign TV は画面をキャプチャして、リアルタイムの視覚的な操作と画面上のガイドを提供します。";

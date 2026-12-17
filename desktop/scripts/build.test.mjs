@@ -175,6 +175,35 @@ test('desktop keeps the supported locales and excludes site metadata from the we
   assert.ok(web.filter.includes('!og-image*.png'));
 });
 
+test('macOS ships both privacy descriptions in every declared localization', async t => {
+  const { copyFiles } = require('app-builder-lib/out/fileMatcher.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-localizations-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const builder = new Packager({ projectDir: path.resolve(import.meta.dirname, '..') });
+  await builder.validateConfig();
+  const mac = new MacPackager(builder);
+  const resources = mac.getResourcesDir(dir);
+  const options = mac.createGetFileMatchersOptions(dir, Arch.arm64, builder.config.mac);
+  const matchers = mac.getExtraFileMatchers(true, dir, options);
+  await copyFiles(matchers.filter(m => m.to === resources));
+  const { extendInfo } = builder.config.mac;
+  const keys = ['NSMicrophoneUsageDescription', 'NSScreenCaptureUsageDescription'];
+  const scripts = { en: /[a-z]/, zh_CN: /\p{Script=Han}/u, ja: /\p{Script=Hiragana}/u, ko: /\p{Script=Hangul}/u };
+  for (const locale of extendInfo.CFBundleLocalizations) {
+    const file = path.join(resources, locale + '.lproj', 'InfoPlist.strings');
+    const entries = (await readFile(file, 'utf8')).trim().split(/\r?\n/).map(line => {
+      const match = /^"(\w+)" = "([^"\\]+)";$/.exec(line);
+      assert.ok(match, file);
+      return match.slice(1);
+    });
+    assert.deepEqual(entries.map(([key]) => key).sort(), keys, file);
+    for (const [key, value] of entries) {
+      assert.match(value, scripts[locale], file);
+      if (locale === 'en') assert.equal(value, extendInfo[key]);
+    }
+  }
+});
+
 test('Electron keeps en.lproj and drops en_GB.lproj from both macOS resource directories', async t => {
   const { removeUnusedLanguagesIfNeeded } = require('app-builder-lib/out/electron/ElectronFramework.js');
   const appOutDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-locales-'));
