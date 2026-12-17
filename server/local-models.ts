@@ -3,7 +3,7 @@
 // and safe weight-only cleanup.
 
 import type { ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ export const BUILTIN_LOCAL_VLM_BASE_URL = `http://127.0.0.1:${BUILTIN_LOCAL_VLM_
 export const BUILTIN_LOCAL_VLM_CHAT_URL = `${BUILTIN_LOCAL_VLM_BASE_URL}/v1/chat/completions`;
 export const BUILTIN_LOCAL_VLM_DIR = path.join(OPENSKYDIVE_DIR, pins[BUILTIN_LOCAL_VLM_MODEL_ID].folder);
 const BUILTIN_LOCAL_VLM_VENV_PY = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', '.venv', 'bin', 'python');
+const VLM_INSTALL_PENDING = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', '.install-pending');
 const BUILTIN_LOCAL_VLM_SCRIPT_USER = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', 'server.py');
 const BUILTIN_LOCAL_VLM_SCRIPT_REPO = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -155,7 +156,7 @@ function canDownload(spec: ModelSpec) {
 
 function supportsLocalVlm() {
   // The locked OpenCV wheel targets macOS 15 (Darwin 24). Preserve older working runtimes.
-  return supportsMlx() && (Number.parseInt(os.release(), 10) >= 24 || existsSync(BUILTIN_LOCAL_VLM_VENV_PY));
+  return supportsMlx() && (Number.parseInt(os.release(), 10) >= 24 || runtimeReady());
 }
 
 export function mlxChildOptions(base?: NodeJS.ProcessEnv, runtime?: NodeJS.ProcessEnv) {
@@ -327,7 +328,7 @@ export async function listLocalModels(locale?: string): Promise<{
           ? {
               canStart: supportsLocalVlm(),
               starting: localVlmState.starting && !running,
-              runtimeReady: existsSync(BUILTIN_LOCAL_VLM_VENV_PY),
+              runtimeReady: runtimeReady(),
             }
           : {}),
         deletable: spec.deletable,
@@ -502,12 +503,14 @@ export async function selectMlxPython(candidates: string[], probe = runSubproces
   return null;
 }
 
+// Preserve working legacy environments, but never treat a venv left by an
+// interrupted or failed installation as ready merely because Python exists.
+function runtimeReady() {
+  return existsSync(BUILTIN_LOCAL_VLM_VENV_PY) && !existsSync(VLM_INSTALL_PENDING);
+}
+
 // Automatically provision <OpenSkydive home>/mlx-vlm/.venv with mlx-vlm when starting on a clean Mac.
 async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }> {
-  if (existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
-    const check = await runSubprocess(BUILTIN_LOCAL_VLM_VENV_PY, ['-c', 'import mlx_vlm'], 15_000);
-    if (check.ok) return { ok: true };
-  }
   if (localVlmState.provisioningPromise) {
     return localVlmState.provisioningPromise;
   }
@@ -518,7 +521,7 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
 
   localVlmState.provisioningPromise = (async () => {
     try {
-      mkdirSync(path.dirname(venvDir), { recursive: true });
+      mkdirSync(VLM_INSTALL_PENDING, { recursive: true });
       const uvCandidates = [
         path.join(os.homedir(), '.local', 'bin', 'uv'),
         '/opt/homebrew/bin/uv',
@@ -538,10 +541,13 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
 
       if (uvBin) {
         if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
-          const mk = await runSubprocess(uvBin, ['venv', '--python', '>=3.11,<3.15', venvDir], 60_000);
+          const mk = await runSubprocess(uvBin, ['venv', '--python', 'cpython->=3.11,<3.15-macos-aarch64-none', venvDir], 60_000);
           if (!mk.ok) {
             return { ok: false, error: mk.stderr.split('\n').pop() || '无法创建 MLX-VLM 虚拟环境' };
           }
+        }
+        if (!await selectMlxPython([BUILTIN_LOCAL_VLM_VENV_PY])) {
+          return { ok: false, error: 'MLX requires arm64 CPython 3.11–3.14.' };
         }
         const inst = await runSubprocess(
           uvBin,
@@ -582,6 +588,7 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
   })();
 
   const result = await localVlmState.provisioningPromise;
+  if (result.ok) rmdirSync(VLM_INSTALL_PENDING);
   if (!result.ok && result.error) {
     localVlmState.lastError = result.error;
   }
@@ -624,7 +631,7 @@ export async function getLocalVlmStatus(): Promise<{
     installed,
     running: installed && running,
     starting: (localVlmState.starting || localVlmState.provisioning) && !running,
-    runtimeReady: existsSync(BUILTIN_LOCAL_VLM_VENV_PY),
+    runtimeReady: runtimeReady(),
     ...(localVlmState.lastError ? { error: localVlmState.lastError } : {}),
   };
 }
@@ -671,7 +678,7 @@ async function launchVlm(onLaunch: (proc: ChildProcess) => void): Promise<VlmSta
   if (localVlmState.proc && localVlmState.starting) {
     return { ok: true, starting: true };
   }
-  if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
+  if (!runtimeReady()) {
     const provisioned = await ensureLocalVlmRuntime();
     if (!provisioned.ok) {
       return { ok: false, error: provisioned.error || '本机 MLX-VLM 运行环境初始化失败' };

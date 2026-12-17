@@ -516,3 +516,39 @@ test('repair progress counts only the replacement and storage counts both copies
   assert.equal(progress.bytes, 2);
   assert.equal(progress.diskBytes, 9);
 });
+
+test('uv requests native CPython and retries a failed locked install even after creating Python', {
+  skip: process.platform === 'win32' && 'POSIX uv fixture',
+}, async t => {
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
+  t.mock.method(os, 'release', () => '24.0');
+  t.mock.method(os, 'homedir', () => profile);
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { BUILTIN_LOCAL_VLM_DIR, getLocalVlmStatus } = await import('../server/local-models.ts');
+  t.mock.property(pins['qwen2.5-vl-7b'], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
+  await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'good');
+  const venv = path.join(home, 'mlx-vlm/.venv');
+  await rm(venv, { recursive: true, force: true });
+  const uv = path.join(profile, '.local/bin/uv');
+  const log = path.join(profile, 'uv.log');
+  await mkdir(path.dirname(uv), { recursive: true });
+  await writeFile(uv, `#!/bin/sh
+echo "$*" >> '${log}'
+case "$1" in
+  venv) mkdir -p "$4/bin"; printf '#!/bin/sh\\n[ "$1" = "-c" ]\\n' > "$4/bin/python"; chmod +x "$4/bin/python" ;;
+  pip) echo 'offline fixture' >&2; exit 1 ;;
+esac
+`, { mode: 0o700 });
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await startLocalVlmServer()).ok, false);
+    assert.equal((await getLocalVlmStatus()).runtimeReady, false);
+  }
+  const calls = await readFile(log, 'utf8');
+  assert.match(calls, /venv --python cpython->=3.11,<3.15-macos-aarch64-none /);
+  assert.equal(calls.match(/^pip install .*--require-hashes/gm)?.length, 2);
+});
