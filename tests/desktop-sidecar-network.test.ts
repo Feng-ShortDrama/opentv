@@ -32,6 +32,12 @@ async function listen(t: TestContext, server: http.Server | https.Server) {
   return '127.0.0.1:' + address.port;
 }
 
+function isolateNetwork(t: TestContext) {
+  const original = process.env;
+  process.env = { ...cleanEnv, NO_PROXY: 'internal.test' };
+  t.after(() => { process.env = original; });
+}
+
 test('managed sidecar receives the PAC result before Node starts and bypasses loopback', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-network-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -46,9 +52,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   `);
   const extraCa = path.join(root, 'company roots.pem');
   await writeFile(extraCa, tls.rootCertificates[0]);
-  const original = process.env;
-  process.env = { ...cleanEnv, NO_PROXY: 'internal.test' };
-  t.after(() => { process.env = original; });
+  isolateNetwork(t);
   const manager = new DesktopSidecarManager({
     appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, extraCa,
     resolveProxy: async () => 'PROXY 127.0.0.1:7890; DIRECT',
@@ -416,4 +420,79 @@ test('compatible catalogs respect desktop extra and system CAs both directly and
     assert.deepEqual(tunnels.splice(0), ['api.example.invalid:443']);
     assert.deepEqual(hits.splice(0), trusted ? [local + '/v1/models', 'api.example.invalid/v1/models'] : []);
   }
+});
+
+test('stalled PAC cannot block readiness and the same sidecar follows proxy changes', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv 代理 '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const hits: string[] = [];
+  const proxy = async (name: string) => {
+    const server = http.createServer((_req, res) => { hits.push(name); res.end(name); });
+    server.on('connect', (_req, socket) => {
+      hits.push(name);
+      socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    });
+    return listen(t, server);
+  };
+  const first = await proxy('first');
+  const second = await proxy('second');
+  await mkdir(path.join(root, 'server'));
+  const module = new URL('../server/desktop-proxy.ts', import.meta.url);
+  await writeFile(path.join(root, 'server', 'index.mjs'), `
+    import http from 'node:http';
+    const { HOST, PORT } = process.env;
+    http.createServer(async (req, res) => {
+      if (req.url === '/probe') {
+        await fetch('https://proxy-check.invalid/').catch(() => {});
+        await new Promise(resolve => http.get('http://proxy-check.invalid/', response => {
+          response.resume();
+          response.on('end', resolve);
+        }).on('error', resolve));
+      }
+      res.end(JSON.stringify({ ok: true, pid: process.pid, proxy: process.env.HTTPS_PROXY,
+        lower: process.env.https_proxy, bypass: process.env.NO_PROXY }));
+    }).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
+    process.on('message', msg => { if (msg === 'opentv:shutdown') process.exit(0); });
+    (await import('${module.href}')).installDesktopNetwork(process);
+  `);
+  isolateNetwork(t);
+  const pending = Promise.withResolvers<string>();
+  let route = pending.promise;
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true,
+    resolveProxy: () => route,
+  });
+  t.after(() => manager.stop());
+  const { apiOrigin } = await manager.start(AbortSignal.timeout(1500));
+  const status = async (suffix = '') => (await fetch(apiOrigin + '/' + suffix)).json();
+  const initial = await status();
+  assert.equal(initial.proxy, undefined);
+  pending.resolve('PROXY ' + first);
+  const waitProxy = async (proxy?: string) => {
+    for (let i = 0; i < 100; i++) {
+      const state = await status();
+      if (state.proxy === proxy) {
+        assert.equal(state.lower, proxy);
+        assert.equal(state.pid, initial.pid);
+        assert.ok(state.bypass.split(',').includes('internal.test'));
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('stale proxy');
+  };
+  await waitProxy('http://' + first);
+  await status('probe');
+  route = Promise.resolve('PROXY ' + second);
+  manager.refreshProxy();
+  await waitProxy('http://' + second);
+  await status('probe');
+  route = Promise.resolve('DIRECT');
+  manager.refreshProxy();
+  await waitProxy();
+  await status('probe');
+  assert.deepEqual(hits, ['first', 'first', 'second', 'second']);
+  assert.equal(await manager.healthy(), true);
 });

@@ -5,7 +5,7 @@ import { mergeProxyAwareEnv, proxyUrl, resolveSystemProxyEnv } from './proxy-env
 
 export type ResolveProxy = (url: string) => Promise<string>;
 
-// A PAC decision is a startup snapshot for the active API environment. Never
+// A PAC decision is a snapshot for the active API environment. Never
 // download or evaluate scripts here. Electron returns an ordered fallback list.
 async function resolveRoute(url: string, resolveProxy: ResolveProxy, timeoutMs: number) {
   let timer: NodeJS.Timeout | undefined;
@@ -39,13 +39,13 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
-export async function sidecarNetworkEnv(
+async function proxyEnvironment(
   env: NodeJS.ProcessEnv,
   resolveProxy?: ResolveProxy,
   readSystem = resolveSystemProxyEnv,
   timeoutMs = 2000,
-): Promise<NodeJS.ProcessEnv> {
-  const extraCa = readableExtraCa(env);
+  keepLast = false,
+) {
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
     const deadline = Date.now() + timeoutMs;
@@ -60,6 +60,8 @@ export async function sidecarNetworkEnv(
       return { route, sample };
     };
     const [fixed, httpRoutes, httpsRoutes] = await Promise.all([readSystem(), routes('http'), routes('https')]);
+    // A timeout during a VPN transition is not a DIRECT decision.
+    if (keepLast && (httpRoutes.route === undefined || httpsRoutes.route === undefined)) return;
     system = { ...fixed };
     if (httpRoutes.route) system.HTTP_PROXY = httpRoutes.route;
     if (httpsRoutes.route) system.HTTPS_PROXY = httpsRoutes.route;
@@ -85,7 +87,17 @@ export async function sidecarNetworkEnv(
       }
     }
   }
-  const merged = mergeProxyAwareEnv(process.platform, system, env);
+  return mergeProxyAwareEnv(process.platform, system, env);
+}
+
+export async function sidecarNetworkEnv(
+  env: NodeJS.ProcessEnv,
+  resolveProxy?: ResolveProxy,
+  readSystem = resolveSystemProxyEnv,
+  timeoutMs = 2000,
+): Promise<NodeJS.ProcessEnv> {
+  const extraCa = readableExtraCa(env);
+  const merged = (await proxyEnvironment(env, resolveProxy, readSystem, timeoutMs))!;
   for (const key of Object.keys(merged)) {
     if (/^(NODE|OPENTV)_EXTRA_CA_CERTS$/i.test(key)) delete merged[key];
   }
@@ -98,6 +110,43 @@ export async function sidecarNetworkEnv(
   merged.NODE_USE_ENV_PROXY ??= '1';
   merged.NODE_USE_SYSTEM_CA = env.OPENTV_NO_SYSTEM_CA === '1' ? '0' : env.NODE_USE_SYSTEM_CA ?? '1';
   return merged;
+}
+
+// Share one OS read. Use a PAC answer that arrives during port/path/CA
+// setup, but never put Chromium readiness or PAC on the spawn path.
+export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolveProxy) {
+  const enabled = env.OPENTV_NO_SYSTEM_PROXY !== '1' && resolveProxy;
+  const fixed = enabled && resolveSystemProxyEnv();
+  const read = fixed ? () => fixed : resolveSystemProxyEnv;
+  let latest: NodeJS.ProcessEnv | undefined;
+  let generation = 0;
+  let publish: ((value: NodeJS.ProcessEnv) => void) | undefined;
+  async function probe(initial: boolean) {
+    if (!enabled) return;
+    const current = ++generation;
+    const result = await proxyEnvironment(env, enabled, initial ? read : resolveSystemProxyEnv, 2000, !initial);
+    if (result && current === generation) {
+      latest = result;
+      publish?.(result);
+    }
+  }
+  void probe(true);
+  return {
+    startup: sidecarNetworkEnv(env, undefined, read),
+    snapshot(base: NodeJS.ProcessEnv) {
+      if (!latest) return base;
+      for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']) {
+        if (latest[key] === undefined) delete base[key];
+        else base[key] = latest[key];
+      }
+      return base;
+    },
+    connect(send: (value: NodeJS.ProcessEnv) => void) {
+      publish = send;
+      if (latest) send(latest);
+    },
+    refresh: () => probe(false),
+  };
 }
 
 // The parent may itself have started with NODE_USE_ENV_PROXY and no bypass.

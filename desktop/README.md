@@ -26,10 +26,14 @@ can fall back to Electron in Node mode while the installation is available.
 
 ## Sidecar networking
 
-At startup, Electron resolves the active API host's HTTP and HTTPS routes
-through the default session, including system PAC settings. The local server
-uses this snapshot for outbound requests. Restart the app after changing the
-proxy. A PAC script that selects different routes by destination cannot be
+The local server starts with shell and fixed system proxy settings while
+Electron resolves the active API host's HTTP and HTTPS routes, including
+PAC. Requests made before that lookup completes use the initial settings.
+Electron refreshes routes on focus, resume and once a minute. Changes apply
+to new requests and newly launched tools. Already running external tools
+keep their launch environment.
+
+A PAC script that selects different routes by destination cannot be
 fully represented by environment variables. Only HTTP and HTTPS proxies are
 supported. The address-pinned video importer keeps its direct connections.
 

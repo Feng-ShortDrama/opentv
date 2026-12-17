@@ -6,7 +6,7 @@ import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
-import { checkServerHealth, sidecarNetworkEnv, type ResolveProxy } from './sidecar-network.ts';
+import { checkServerHealth, prepareNetwork, type ResolveProxy } from './sidecar-network.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { prewarmAppImage } from './prewarm.ts';
@@ -184,6 +184,7 @@ export class DesktopSidecarManager {
   private readonly onSpawn?: () => void;
   private readonly extraCa?: string;
   private readonly resolveProxy?: ResolveProxy;
+  private network?: ReturnType<typeof prepareNetwork>;
   private child: ChildProcess | null = null;
   private stopping = false;
   onUnexpectedExit?: () => void;
@@ -281,10 +282,11 @@ export class DesktopSidecarManager {
       throw new Error(`${BRAND.displayName} server entry not found at ${serverEntry}`);
     }
 
+    const network = prepareNetwork({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy);
     const [{ port }, desktopPath, networkEnv] = await Promise.all([
       resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort),
       process.env.PATH === '' ? '' : augmentDesktopPath(),
-      sidecarNetworkEnv({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy),
+      network.startup,
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
@@ -307,7 +309,7 @@ export class DesktopSidecarManager {
 
     const desktopAppPath = resolveDesktopAppBundlePath(process.execPath, process.platform, this.isPackaged);
     const env: NodeJS.ProcessEnv = {
-      ...networkEnv,
+      ...network.snapshot(networkEnv),
       PATH: desktopPath,
       ...(this.cacheDir && !isTranslocated ? { NODE_COMPILE_CACHE: this.cacheDir } : {}),
       ELECTRON_RUN_AS_NODE: '1',
@@ -339,6 +341,12 @@ export class DesktopSidecarManager {
 
     const nodeBin = resolveSidecarRuntimeBinary({ env });
     const args = serverEntry === compiled ? [compiled] : ['--experimental-strip-types', serverEntry];
+    // The sidecar installs the initial proxy itself so Node's restore()
+    // always returns to direct agents, even when a proxy was set at launch.
+    if (env.NODE_USE_ENV_PROXY === '1' && env.OPENTV_NO_SYSTEM_PROXY !== '1' &&
+        !env.OPENTV_NODE_BINARY && process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+      args.unshift('--no-use-env-proxy');
+    }
     const child = spawn(nodeBin, args, {
       cwd: this.appRoot,
       env,
@@ -348,6 +356,7 @@ export class DesktopSidecarManager {
     });
     watchSidecarGroups(child);
     this.child = child;
+    this.network = network;
     this.onSpawn?.();
 
     if (this.storage) attachSecretBridge(child, this.storage);
@@ -361,6 +370,13 @@ export class DesktopSidecarManager {
     child.stderr?.on('data', chunk => log?.output('sidecar', 'warn', chunk.toString('utf8')));
     child.on('message', (msg: unknown) => {
       if (this.child !== child || this.stopping) return;
+      if (msg && typeof msg === 'object' && 'type' in msg && msg.type === 'opentv:proxy-ready') {
+        network.connect(({ HTTP_PROXY, HTTPS_PROXY, NO_PROXY }) => {
+          if (this.child === child && !this.stopping && child.connected) {
+            child.send({ type: 'opentv:proxy', HTTP_PROXY, HTTPS_PROXY, NO_PROXY }, () => {});
+          }
+        });
+      }
       // Keep the credential bridge and archive replies out of diagnostic events.
       if (msg === 'opentv:consent-changed' || (msg && typeof msg === 'object' && 'type' in msg &&
           (msg.type === 'fault' || msg.type === 'diagnostic'))) this.diagnostics?.message(msg);
@@ -401,6 +417,10 @@ export class DesktopSidecarManager {
     }
 
     return { appUrl: origin, apiOrigin: origin, managed: true };
+  }
+
+  refreshProxy(): void {
+    if (!this.stopping && this.child?.connected) void this.network?.refresh();
   }
 
   refreshProjects(): void {
