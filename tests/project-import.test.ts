@@ -6,7 +6,8 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
-import { importCanvasFromZip } from '../server/projects/archive.ts';
+import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { exportProjectZip, importCanvasFromZip, importProjectZip } from '../server/projects/archive.ts';
 import { createServer } from './fixtures/server.ts';
 import type { AssetRef, CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
@@ -259,7 +260,22 @@ test('canvas imports support volumes without hard links and never replace a raci
   assert.equal((await fs.readdir(dir)).some(name => name.includes('.tmp-') || name === 'broken.png'), false);
 });
 
-test('hand-packed Windows bundles skip Explorer metadata while rejecting unknown files', async t => {
+test('OPEND-7525: project and canvas bundles cannot seed the template media cache', async t => {
+  const { store, importZip } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Template' });
+  const zip = new JSZip();
+  zip.file('project.json', JSON.stringify(project));
+  zip.file(project.canvases[0].file, JSON.stringify(canvas));
+  const name = 'assets/.template-media/' + 'a'.repeat(64) + '.mp4';
+  zip.file(name, VALID_MP4_BUFFER);
+  const imported = await importZip(await zip.generateAsync({ type: 'arraybuffer' }));
+  await importCanvasFromZip(store, project.id, await zip.generateAsync({ type: 'nodebuffer' }));
+  for (const id of [project.id, imported.id]) {
+    await assert.rejects(fs.stat(path.join(await store.resolveProjectRoot(id), name)), { code: 'ENOENT' });
+  }
+});
+
+test('hand-packed Windows bundles skip Explorer metadata and unrelated files', async t => {
   const { store, importZip } = await fixture(t);
   const { project, canvas } = await store.createProject({ name: 'Windows' });
   const zip = new JSZip();
@@ -268,10 +284,82 @@ test('hand-packed Windows bundles skip Explorer metadata while rejecting unknown
   zip.file('bundle/THUMBS.DB', 'cache');
   zip.file('bundle/Desktop.ini', 'settings');
   zip.file('bundle/assets/images/Thumbs.db', 'cache');
+  const extras = ['unknown.bin', 'README.md', 'cost-report.json', 'final.mp4', 'thumb-1.png', 'agent/private.json', 'canvases/notes.json'];
+  for (const name of extras) zip.file('bundle/' + name, 'other');
   const imported = await importZip(await zip.generateAsync({ type: 'arraybuffer' }));
   const root = await store.resolveProjectRoot(imported.id);
-  await assert.rejects(fs.stat(path.join(root, 'assets/images/Thumbs.db')), { code: 'ENOENT' });
-  zip.file('bundle/unknown.bin', 'other');
-  const { importProjectZip } = await import('../server/projects/archive.ts');
-  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), /Unsupported path/);
+  for (const name of ['assets/images/Thumbs.db', ...extras]) {
+    await assert.rejects(fs.stat(path.join(root, name)), { code: 'ENOENT' });
+  }
+});
+
+test('official example directories import with their canvases and media', async t => {
+  const { store } = await fixture(t);
+  for (const name of ['short-drama-neon-rain', 'comic-drama-cyber-changan']) {
+    const dir = path.resolve('examples', name);
+    const zip = new JSZip();
+    for (const file of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const full = path.join(file.parentPath, file.name);
+      zip.file(path.relative(dir, full).split(path.sep).join('/'), await fs.readFile(full));
+    }
+    const { project, canvas, missingAssets } = await importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' }));
+    assert.equal(project.id, name);
+    assert.ok(canvas.nodes.length);
+    assert.equal(missingAssets, undefined);
+    assert.ok(project.coverAssetPath);
+    assert.deepEqual(await fs.readFile(path.join(project.rootDir, project.coverAssetPath)),
+      await fs.readFile(path.join(dir, project.coverAssetPath)));
+    await assert.rejects(fs.stat(path.join(project.rootDir, 'final.mp4')), { code: 'ENOENT' });
+  }
+});
+
+test('exports round-trip uploaded names ending in dots and omit unrelated canvas JSON', async t => {
+  const { store } = await fixture(t);
+  const { project } = await store.createProject({ name: 'Roundtrip' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: 'draft. .', buffer: Buffer.from('draft') });
+  await fs.writeFile(path.join(project.rootDir, 'canvases/notes.json'), '{}');
+  const { buffer } = await exportProjectZip(store, project.id);
+  const copy = await importProjectZip(store, buffer);
+  assert.doesNotMatch(asset.relativePath, /[. ]$/);
+  assert.equal(await fs.readFile(path.join(copy.project.rootDir, asset.relativePath), 'utf8'), 'draft');
+  assert.equal((await JSZip.loadAsync(buffer)).file(/notes\.json$/).length, 0);
+});
+
+test('legacy Windows separators are normalized and old trailing-dot assets survive import', async t => {
+  const { store } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Legacy' });
+  const zip = new JSZip();
+  zip.file('bundle\\project.json', JSON.stringify(project));
+  zip.file('bundle\\' + project.canvases[0].file.replaceAll('/', '\\'), JSON.stringify(canvas));
+  zip.file('bundle\\assets\\draft.', 'old');
+  const copy = await importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' }));
+  assert.equal(copy.canvas.id, canvas.id);
+  assert.equal(await fs.readFile(path.join(copy.project.rootDir, 'assets/draft.'), 'utf8'), 'old');
+});
+
+test('unsafe entries still fail before skipping extras or extracting normalized names', async t => {
+  const { store } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Unsafe' });
+  const zip = new JSZip();
+  zip.file('project.json', JSON.stringify(project));
+  zip.file(project.canvases[0].file, JSON.stringify(canvas));
+  zip.file('assets/draft', 'original');
+  for (const name of ['../escape', '..\\escape', 'assets\\..\\escape', '/absolute', 'C:\\absolute',
+    '\\\\host\\share', 'assets\\draft', 'assets/draft.', 'assets/...', 'assets/.. /escape', 'assets/file:stream']) {
+    zip.file(name, 'invalid', { createFolders: false });
+    await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })),
+      /Unsafe path|invalid relative path|absolute path/, name);
+    zip.remove(name);
+  }
+  zip.file('preview.mp4', 'tiny');
+  const oversized = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  // Inflate the last central directory entry's declared size without allocating 4 GiB.
+  const header = oversized.lastIndexOf(Buffer.from('PK\x01\x02'));
+  oversized.writeUInt32LE(0xfffffffe, header + 24);
+  await assert.rejects(importProjectZip(store, oversized), /extraction limits/);
+
+  zip.file('extra.link', 'target', { unixPermissions: 0o120777 });
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' })), /Unsafe path/);
+  assert.deepEqual((await store.listProjects()).map(p => p.id), [project.id]);
 });

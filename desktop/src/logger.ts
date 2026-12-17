@@ -7,10 +7,10 @@ type Stream = typeof streams[number];
 const levels = ['debug', 'info', 'warn', 'error'] as const;
 type Level = typeof levels[number];
 export const maxBytes = 2 * 1024 * 1024;
-export const logFiles = [
-  ...streams.flatMap(stream => [stream + '.log', stream + '.previous.log']),
-  'sidecar.1.log', 'sidecar.2.log',
-];
+const previousLog = (stream: Stream) => stream + '.previous.log';
+export const sidecarRotations = ['sidecar.1.log', 'sidecar.2.log'];
+export const archivedLogFiles = [...streams.map(previousLog), ...sidecarRotations];
+export const logFiles = [...streams.map(stream => stream + '.log'), ...archivedLogFiles];
 
 export function redactDesktopText(text: string) {
   const sanitized = text.replace(/(?:https?|file):\/\/\S+|(?:[A-Za-z]:)?[/\\][^\r\n]*/gi, '[path]')
@@ -51,7 +51,7 @@ export class DesktopLogger {
 
   private previous(stream: Stream) {
     try {
-      renameSync(path.join(this.dir, stream + '.log'), path.join(this.dir, stream + '.previous.log'));
+      renameSync(path.join(this.dir, stream + '.log'), path.join(this.dir, previousLog(stream)));
     } catch { /* Missing or locked. Keep appending to the original file. */ }
   }
 
@@ -74,8 +74,8 @@ export class DesktopLogger {
       if (stat && !stat.isFile()) return;
       if (stat && stat.size + Buffer.byteLength(line) > this.limit) {
         if (stream === 'sidecar') {
-          const older = path.join(this.dir, 'sidecar.1.log');
-          if (existsSync(older)) renameSync(older, path.join(this.dir, 'sidecar.2.log'));
+          const older = path.join(this.dir, sidecarRotations[0]);
+          if (existsSync(older)) renameSync(older, path.join(this.dir, sidecarRotations[1]));
           renameSync(file, older);
         } else {
           // Keep the previous launch intact and bound each current stream.

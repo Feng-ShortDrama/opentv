@@ -1,3 +1,4 @@
+import { isWorkflowSource } from '../../shared/media-refs.ts';
 import type { ZipFile } from 'yauzl';
 import { archiveEntries, extractFile, readDocument, withArchive } from './archive-reader.ts';
 export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
@@ -25,7 +26,6 @@ import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import {
   ProjectStore,
   isCanonicalProjectId,
-  readJsonFile,
   sanitizeFilename,
   writeJsonAtomic,
 } from './store.ts';
@@ -215,8 +215,6 @@ async function addDirectoryToZip(
       } else if (rel.startsWith('sessions/') && rel.endsWith('.json')) {
         const session = sessionDocument(await readFile(full));
         if (session !== undefined) zipFolder.file(rel, serialize(session));
-      } else if (rel.endsWith('.json')) {
-        zipFolder.file(rel, serialize(await readJsonFile(full)));
       }
     }
   }
@@ -596,7 +594,9 @@ async function parseArchiveZip(zip: ZipFile) {
       canvases.set(name, canvas);
     } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&
         !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {
-      throw new Error('Unsupported path in archive: ' + name);
+      // Hand-packed projects can include reports, previews and private state.
+      // These entries counted toward extraction limits, but must never be written.
+      fileMap.delete(name);
     }
   }
   for (const name of canvasFiles) {
@@ -866,15 +866,11 @@ async function importCanvas(
   const remappedNodes = sourceCanvas.nodes.map((node) => {
     const newId = `node-${randomUUID().slice(0, 8)}`;
     idMap.set(node.id, newId);
-    const clonedData = structuredClone(node.data);
-    clonedData.status = 'idle';
-    delete clonedData.lastJobId;
-    delete clonedData.errorMessage;
-    return {
-      ...structuredClone(node),
-      id: newId,
-      data: clonedData,
-    };
+    const cloned = structuredClone(node);
+    if (!isWorkflowSource(sourceCanvas, node)) cloned.data.status = 'idle';
+    delete cloned.data.lastJobId;
+    delete cloned.data.errorMessage;
+    return { ...cloned, id: newId };
   });
   const remappedEdges = sourceCanvas.edges
     .filter((edge) => idMap.has(edge.source) && idMap.has(edge.target))

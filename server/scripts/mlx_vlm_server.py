@@ -2,7 +2,7 @@
 """Lightweight OpenAI-compatible streaming HTTP server for local MLX-VLM models.
 
 Zero Ollama dependency: loads a locally downloaded MLX 4-bit VLM directory
-(e.g. ~/.config/deskdive/mlx-vlm/qwen2.5-vl-7b-4bit) and serves:
+(e.g. ~/.opentv/openskydive/mlx-vlm/qwen2.5-vl-7b-4bit) and serves:
   - GET /
   - GET /v1/models
   - POST /v1/chat/completions  (stream=true SSE and stream=false JSON)

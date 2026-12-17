@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { channelOf, inspectRelease, plan, readChecksums, sha256, sums, verify, type Manifest } from './manifest.ts';
 import { downloadPublic } from './r2.ts';
 
+// Actions sets GITHUB_REPOSITORY to the current name, so a repository rename cannot strand API calls.
+export const repo = process.env.GITHUB_REPOSITORY || 'nexu-io/opentv';
+
 type Published = Parameters<typeof plan>[0];
 export type Release = Omit<Published, 'assets'> & {
   id: number;
@@ -50,7 +53,7 @@ export function installerNotes(body: string | null, manifest: Manifest) {
 }
 
 function api(path: string, method = 'GET', body?: string) {
-  const args = ['api', 'repos/nexu-io/opendesign-tv/releases/' + path, '-X', method];
+  const args = ['api', `repos/${repo}/releases/` + path, '-X', method];
   if (body !== undefined) args.push('--input', '-');
   return execFileSync('gh', args, { encoding: 'utf8', input: body });
 }

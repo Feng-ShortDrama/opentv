@@ -1,10 +1,9 @@
-import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { Hono } from 'hono';
+import { runCommand as execFileAsync } from './child-processes.ts';
+import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import type { ProviderService } from './providers/store.ts';
+import type { ChatMessage } from './providers/atlascloud.ts';
 import {
   createFreefallCommandStream,
   DEFAULT_VISION_MODEL_SPEC,
@@ -23,9 +22,8 @@ import {
   stopLocalVlmServer,
 } from './local-models.ts';
 
-const execFileAsync = promisify(execFile);
-
 const STREAMING_ASR_URL = process.env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082';
+export const STREAMING_ASR_WS_URL = STREAMING_ASR_URL.replace(/^http/, 'ws');
 const SENSEVOICE_URL = process.env.OPENTV_VOICE_SENSEVOICE_URL || 'http://127.0.0.1:8081/v1/audio/transcriptions';
 const WHISPER_URL = process.env.OPENTV_VOICE_WHISPER_URL || 'http://127.0.0.1:8080/v1/audio/transcriptions';
 const DEXTER_URL = process.env.OPENTV_VOICE_DEXTER_URL || 'http://127.0.0.1:8084';
@@ -33,8 +31,7 @@ const LIVEKIT_EOU_URL = process.env.OPENTV_VOICE_LIVEKIT_EOU_URL || 'http://127.
 const LOCAL_MLX_URL = process.env.OPENTV_VOICE_LOCAL_MLX_URL || 'http://127.0.0.1:8083/v1/chat/completions';
 const LOCAL_MLX_MODEL =
   process.env.OPENTV_VOICE_LOCAL_MLX_MODEL ||
-  path.join(os.homedir(), '.config', 'deskdive', 'mlx-router', 'qwen2.5-3b-4bit');
-const AMR_ENDPOINT = process.env.OPENTV_VOICE_AMR_ENDPOINT || 'https://vela-link.powerformer.net/v1/chat/completions';
+  path.join(resolveOpenSkydiveHome(), 'mlx-router', 'qwen2.5-3b-4bit');
 const AMR_MODEL = process.env.OPENTV_VOICE_AMR_MODEL || 'deepseek-v4.1-flash';
 const AMR_VISION_MODEL = process.env.OPENTV_VOICE_VISION_MODEL || 'deepseek-v4-flash-vision-exp';
 
@@ -125,27 +122,29 @@ interface TurnPlanResponse {
   source: 'emergency-stop' | 'fast-rule' | 'livekit-eou' | 'local-mlx' | 'llm' | 'fallback';
 }
 
-function resolveAmrKey(): string | null {
-  if (process.env.OPENDESIGN_AMR_API_KEY?.trim()) {
-    return process.env.OPENDESIGN_AMR_API_KEY.trim();
-  }
-  const envFile = path.join(os.homedir(), '.config', 'deskdive', 'env');
-  if (existsSync(envFile)) {
-    try {
-      const content = readFileSync(envFile, 'utf8');
-      for (const line of content.split('\n')) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('OPENDESIGN_AMR_API_KEY=')) {
-          const value = trimmed.slice('OPENDESIGN_AMR_API_KEY='.length).trim();
-          if (value) return value;
-        }
-      }
-    } catch {
-      // Ignore unreadable local env file.
-    }
-  }
-  return null;
+export interface VoiceAmrConfig {
+  endpoint: string;
+  apiKey: string;
 }
+
+// The direct OpenAI-compatible planner is opt-in: it is used only when both the
+// endpoint and the key are set explicitly. There is no built-in endpoint and no
+// key file; without them, vision falls back to ProviderService and text planning
+// is reported as unavailable.
+export function resolveVoiceAmrConfig(env: NodeJS.ProcessEnv = process.env): VoiceAmrConfig | null {
+  const endpoint = env.OPENTV_VOICE_AMR_ENDPOINT?.trim();
+  const apiKey = env.OPENDESIGN_AMR_API_KEY?.trim();
+  if (!endpoint || !apiKey) return null;
+  try {
+    const url = new URL(endpoint);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null;
+  } catch {
+    return null;
+  }
+  return { endpoint, apiKey };
+}
+
+const AMR_NOT_CONFIGURED = '未配置云端规划服务（需设置 OPENTV_VOICE_AMR_ENDPOINT 与 OPENDESIGN_AMR_API_KEY）';
 
 function cleanWhisperText(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
@@ -667,19 +666,19 @@ function createVisionPlanNdjsonStream(input: {
       const emit = (obj: Record<string, unknown>) => {
         controller.enqueue(encoder.encode(`${JSON.stringify({ ...obj, elapsedMs: Math.round(performance.now() - t0) })}\n`));
       };
-      const apiKey = resolveAmrKey();
-      if (!apiKey) {
-        emit({ type: 'meta', observation: '未配置 AMR API Key', reply: '未配置视觉规划 Key' });
+      const amr = resolveVoiceAmrConfig();
+      if (!amr) {
+        emit({ type: 'meta', observation: AMR_NOT_CONFIGURED, reply: '未配置视觉规划服务' });
         emit({ type: 'done', done: true });
         controller.close();
         return;
       }
 
       try {
-        const upstream = await fetch(AMR_ENDPOINT, {
+        const upstream = await fetch(amr.endpoint, {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${apiKey}`,
+            Authorization: `Bearer ${amr.apiKey}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
@@ -775,11 +774,11 @@ async function planVisionDexterSteps(input: {
   previousSteps?: string[];
 }): Promise<{ observation: string; reply: string; steps: VisionDexterStep[]; done: boolean; latencyMs: number }> {
   const t0 = performance.now();
-  const apiKey = resolveAmrKey();
-  if (!apiKey) {
+  const amr = resolveVoiceAmrConfig();
+  if (!amr) {
     return {
-      observation: '未配置 AMR API Key',
-      reply: '未配置视觉规划 Key',
+      observation: AMR_NOT_CONFIGURED,
+      reply: '未配置视觉规划服务',
       steps: [],
       done: true,
       latencyMs: 0,
@@ -814,10 +813,10 @@ async function planVisionDexterSteps(input: {
       ? `\n当前为第 ${(input.round ?? 1)} 轮复查。前面已执行：${input.previousSteps.join(' -> ')}。请根据当前最新截图判断是否已完成目标（done=true）或输出下一步动作。`
       : '';
 
-  const response = await fetch(AMR_ENDPOINT, {
+  const response = await fetch(amr.endpoint, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${amr.apiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -1000,26 +999,127 @@ function parsePlannerJson(
   };
 }
 
-// Brain 2: High-precision cloud planner (deepseek-v4.1-flash) for complex/free-form commands.
+// Resolve a configured OpenDesign Cloud Account or enabled BYOK provider for text turn planning.
+async function resolvePlannerProviderTarget(
+  providers?: ProviderService,
+  modelSpec?: string,
+): Promise<{ providerId: string; model?: string } | null> {
+  if (!providers) return null;
+  try {
+    const [providerList, accountStatus] = await Promise.all([
+      providers.listProviders(),
+      providers.getAccountStatus().catch(() => ({ signedIn: false })),
+    ]);
+    const signedIn = Boolean(accountStatus?.signedIn);
+    const isUsable = (p: (typeof providerList)[number] | undefined): boolean => {
+      if (!p || !p.enabled) return false;
+      if (p.kind === 'opendesign-account') return signedIn;
+      return Boolean(p.hasApiKey) && (p.kind === 'openai-compatible' || p.kind === 'atlascloud');
+    };
+
+    const trimmedSpec = modelSpec?.trim() || '';
+    if (trimmedSpec.startsWith('provider:')) {
+      const rest = trimmedSpec.slice('provider:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        const providerId = rest.slice(0, sep).trim();
+        const model = rest.slice(sep + 1).trim();
+        const match = providerList.find((p) => p.id === providerId);
+        if (isUsable(match)) {
+          return { providerId, model: model || match?.defaultTextModel };
+        }
+      }
+    }
+
+    const odProvider = providerList.find((p) => p.kind === 'opendesign-account' && isUsable(p));
+    if (odProvider) {
+      const catalog = await providers.listModels({ modality: 'text', providerId: odProvider.id }).catch(() => []);
+      const odModels = catalog.filter((m) => m.providerId === odProvider.id);
+      const preferred =
+        odModels.find((m) => m.id === `opendesign:${AMR_MODEL}` || m.id === AMR_MODEL) ||
+        odModels.find((m) => m.id === `opendesign:${AMR_VISION_MODEL}` || m.id === AMR_VISION_MODEL) ||
+        odModels[0];
+      return {
+        providerId: odProvider.id,
+        model: preferred?.id || odProvider.defaultTextModel || `opendesign:${AMR_MODEL}`,
+      };
+    }
+
+    const byok = providerList.find((p) => p.kind !== 'opendesign-account' && isUsable(p));
+    if (byok) {
+      const catalog = await providers.listModels({ modality: 'text', providerId: byok.id }).catch(() => []);
+      const firstModel = catalog.find((m) => m.providerId === byok.id);
+      return {
+        providerId: byok.id,
+        model: byok.defaultTextModel || firstModel?.id,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function completePlannerJson(options: {
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  maxTokens: number;
+  timeoutMs: number;
+  providers?: ProviderService;
+  modelSpec?: string;
+}): Promise<string | null> {
+  const amr = resolveVoiceAmrConfig();
+  if (amr) {
+    const response = await fetch(amr.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${amr.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: AMR_MODEL,
+        messages: options.messages,
+        temperature: 0.1,
+        max_tokens: options.maxTokens,
+        reasoning_effort: 'none',
+        response_format: { type: 'json_object' },
+      }),
+      signal: AbortSignal.timeout(options.timeoutMs),
+    });
+    if (!response.ok) {
+      throw new Error(`AMR HTTP ${response.status}`);
+    }
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    return data.choices?.[0]?.message?.content?.trim() || '{}';
+  }
+
+  const target = await resolvePlannerProviderTarget(options.providers, options.modelSpec);
+  if (!target || !options.providers) return null;
+
+  const result = await options.providers.generateText({
+    providerId: target.providerId,
+    model: target.model,
+    requireExactProvider: true,
+    messages: options.messages as ChatMessage[],
+    temperature: 0.1,
+    maxTokens: options.maxTokens,
+    responseFormat: { type: 'json_object' },
+    signal: AbortSignal.timeout(options.timeoutMs),
+  });
+  return result.content?.trim() || '{}';
+}
+
+// Brain 2: High-precision cloud planner (explicit AMR override or ProviderService account/BYOK).
 async function planTurnWithCloudRouter(input: {
   transcript: string;
   context: TurnContext;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  providers?: ProviderService;
+  modelSpec?: string;
 }): Promise<Omit<TurnPlanResponse, 'latencyMs'>> {
-  const apiKey = resolveAmrKey();
-  if (!apiKey) {
-    return {
-      turnComplete: true,
-      waiting: false,
-      consumed: input.transcript,
-      reply: '未配置 AMR API Key，已按纯文本记录。',
-      actions: [],
-      source: 'fallback',
-    };
-  }
-
   const slimContext = compactContextForPlanner(input.context);
-  const messages = [
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
     { role: 'system', content: HIGH_PRECISION_ROUTER_SYSTEM_PROMPT },
     ...input.history.slice(-3).map((m) => ({ role: m.role, content: m.text })),
     {
@@ -1031,30 +1131,23 @@ async function planTurnWithCloudRouter(input: {
     },
   ];
 
-  const response = await fetch(AMR_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: AMR_MODEL,
-      messages,
-      temperature: 0.1,
-      max_tokens: 450,
-      reasoning_effort: 'none',
-      response_format: { type: 'json_object' },
-    }),
-    signal: AbortSignal.timeout(12_000),
+  const raw = await completePlannerJson({
+    messages,
+    maxTokens: 450,
+    timeoutMs: 12_000,
+    providers: input.providers,
+    modelSpec: input.modelSpec,
   });
-
-  if (!response.ok) {
-    throw new Error(`AMR HTTP ${response.status}`);
+  if (raw === null) {
+    return {
+      turnComplete: true,
+      waiting: false,
+      consumed: input.transcript,
+      reply: '未配置云端规划服务，请先登录 OpenDesign 账号或在「设置 → 模型供应商」添加 API Key。',
+      actions: [],
+      source: 'fallback',
+    };
   }
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const raw = data.choices?.[0]?.message?.content?.trim() || '{}';
   return {
     ...parsePlannerJson(raw, input.transcript, true),
     source: 'llm',
@@ -1104,13 +1197,12 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
     const locale = c.req.query('locale');
     const localMlxReady = await isLocalMlxAvailable();
-    const amrReady = Boolean(resolveAmrKey());
+    const amrReady = Boolean(resolveVoiceAmrConfig());
     const visionModels = await listAvailableVisionModels(amrReady, providers, locale);
     const defaultVisionModel = pickDefaultVisionModelSpec(visionModels);
-    const wsUrl = STREAMING_ASR_URL.replace(/^http/, 'ws');
     return c.json({
       streamingAsrReady,
-      streamingAsrWsUrl: wsUrl,
+      streamingAsrWsUrl: STREAMING_ASR_WS_URL,
       sensevoiceReady,
       whisperReady,
       livekitEouReady,
@@ -1154,6 +1246,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     } catch {
       dexterReady = false;
     }
+    const amrConfig = resolveVoiceAmrConfig();
     const stream = createFreefallCommandStream({
       transcript,
       jpegBase64,
@@ -1165,8 +1258,8 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       round: typeof body.round === 'number' ? body.round : 1,
       previousSteps: Array.isArray(body.previousSteps) ? body.previousSteps : [],
       dexterReady,
-      amrEndpoint: AMR_ENDPOINT,
-      amrApiKey: resolveAmrKey(),
+      amrEndpoint: amrConfig?.endpoint ?? '',
+      amrApiKey: amrConfig?.apiKey ?? null,
       providers,
       locale: typeof body.locale === 'string' ? body.locale : undefined,
       signal: c.req.raw.signal,
@@ -1352,6 +1445,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       localOnly?: boolean;
       speculative?: boolean;
       incremental?: boolean;
+      modelSpec?: string;
       context?: Record<string, unknown>;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     };
@@ -1414,7 +1508,13 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
           source: 'local-mlx',
         };
       }
-      const planned = await planTurnWithCloudRouter({ transcript: clause, context, history });
+      const planned = await planTurnWithCloudRouter({
+        transcript: clause,
+        context,
+        history,
+        providers,
+        modelSpec: typeof body.modelSpec === 'string' ? body.modelSpec : undefined,
+      });
       return {
         ...planned,
         turnComplete: true,
@@ -1753,45 +1853,31 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
 
     // General LLM recovery decision for unexpected runtime errors.
-    const apiKey = resolveAmrKey();
-    if (!apiKey) {
-      return c.json({
-        canAutoHeal: false,
-        reply: `监测到报错：${errorMessage.slice(0, 50)}`,
-        actions: [],
-        latencyMs: Math.round(performance.now() - t0),
-      });
-    }
-
     try {
-      const response = await fetch(AMR_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: AMR_MODEL,
-          messages: [
-            {
-              role: 'system',
-              content:
-                '你是 OpenDesign TV 语音副导演的错误自愈模块。刚执行用户指令后界面报错了。请输出严格 JSON：{"canAutoHeal":true|false,"reply":"<=22字中文说明报错原因与补救措施","actions":[]}。若适合转交 Agent 解决，返回 [{"type":"agent.send","prompt":"...","label":"自愈：转交 Agent"}]；若无法自动修复，actions=[] 并简明告知用户下一步。',
-            },
-            {
-              role: 'user',
-              content: JSON.stringify({ goal, errorMessage, uiContext: body.context || {} }),
-            },
-          ],
-          temperature: 0.1,
-          max_tokens: 350,
-          reasoning_effort: 'none',
-          response_format: { type: 'json_object' },
-        }),
-        signal: AbortSignal.timeout(8_000),
+      const raw = await completePlannerJson({
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是 OpenDesign TV 语音副导演的错误自愈模块。刚执行用户指令后界面报错了。请输出严格 JSON：{"canAutoHeal":true|false,"reply":"<=22字中文说明报错原因与补救措施","actions":[]}。若适合转交 Agent 解决，返回 [{"type":"agent.send","prompt":"...","label":"自愈：转交 Agent"}]；若无法自动修复，actions=[] 并简明告知用户下一步。',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({ goal, errorMessage, uiContext: body.context || {} }),
+          },
+        ],
+        maxTokens: 350,
+        timeoutMs: 8_000,
+        providers,
       });
-      const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      const raw = data.choices?.[0]?.message?.content?.trim() || '{}';
+      if (raw === null) {
+        return c.json({
+          canAutoHeal: false,
+          reply: `监测到报错：${errorMessage.slice(0, 50)}`,
+          actions: [],
+          latencyMs: Math.round(performance.now() - t0),
+        });
+      }
       const parsed = JSON.parse(raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim()) as {
         canAutoHeal?: boolean;
         reply?: string;

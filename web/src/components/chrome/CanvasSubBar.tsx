@@ -33,7 +33,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
-import { confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { canOpenExport, confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
@@ -76,6 +76,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const activeProjectId = project?.id;
   const createProject = useAppStore((s) => s.createProject);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const exportEnabled = useAppStore(canOpenExport);
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const saveStatus = useCanvasSaveStatus();
@@ -218,6 +219,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
   const totalRunningCount = activeJobCount + activeAgentTasks.length;
 
   const isZh = locale === 'zh-CN';
+  const exportHint = isZh ? '请先在画布中添加节点' : 'Add a node to the canvas first';
   const qCopy = queueCopy[locale];
   const localizeJobKind = (kind: WorkflowJob['kind']): string => qCopy.jobKind[kind] ?? kind;
   const getJobTitle = (j: WorkflowJob): string => {
@@ -969,7 +971,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               });
               openModal('export', 'bundle');
             }}
-            title={t.modals.exportTitle}
+            disabled={!exportEnabled}
+            title={exportEnabled ? t.modals.exportTitle : exportHint}
             aria-label={t.modals.exportTitle}
             data-testid="share-bundle-btn"
           >
@@ -989,7 +992,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
             });
             openModal('export', 'video');
           }}
-          title={t.workspace.exportSettings}
+          disabled={!exportEnabled}
+          title={exportEnabled ? t.workspace.exportSettings : exportHint}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
@@ -1117,6 +1121,8 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               <DropdownItem
                 icon={<RiShareLine size={14} aria-hidden="true" />}
                 data-testid="more-menu-share"
+                disabled={!exportEnabled}
+                title={exportEnabled ? undefined : exportHint}
                 onClick={() => {
                   setMoreMenuOpen(false);
                   trackUiClick('canvas_header', 'open_export', {

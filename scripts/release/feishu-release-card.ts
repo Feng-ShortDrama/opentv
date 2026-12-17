@@ -111,7 +111,7 @@ export function buildCard(manifest: Manifest, synced: boolean, body: string | nu
   const { version, tag, channel, files } = manifest;
   const test = channel === 'test';
   const title = rollbackFrom ? 'OpenDesign TV ' + channel + ' 已回滚 ' + rollbackFrom + ' → ' + version : `OpenDesign TV v${version}${test ? ' 测试版' : ''} 已发布`;
-  const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
+  const releases = 'https://github.com/nexu-io/opentv/releases';
   const releaseUrl = `${releases}/tag/${tag}`;
   const base = mirrorBase?.trim();
   const mirror = base && /^https:\/\/[\w.-]+(?:\/[\w.-]+)*\/?$/.test(base)

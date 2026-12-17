@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ProviderService } from '../server/providers/store.ts';
 import { DesktopAccount } from '../server/providers/desktop-account.ts';
+import { resolveIsolatedDesktopHome, resolveOpenTvConfigPath } from '../server/config-path.ts';
 import { type SecretBox } from '../server/providers/desktop-secrets.ts';
 import { atomicWrite, restrictWindows } from '../server/agent-models/engine/io.ts';
 import { preparePrivateDirectory, writePrivateConfig } from '../server/providers/private-config.ts';
@@ -335,3 +336,19 @@ test('managed stdio uses desktop keys and login after migration, isolates profil
     const independent = await connect({ OPENTV_CONFIG_PATH: path.join(dir, 'standalone.json'), AMR_HOME: path.join(dir, 'independent') });
     assert.deepEqual((await independent.callTool(status)).structuredContent, { signedIn: false, pending: false, mode: 'none' });
   });
+
+test('testChannel prod builds isolate config and desktop-account home away from stable ~/.opentv', () => {
+  const fakeHome = path.join(tmpdir(), 'opentv-test-channel-home');
+  assert.equal(resolveIsolatedDesktopHome(undefined, fakeHome), undefined);
+  assert.equal(resolveIsolatedDesktopHome({ testChannel: false }, fakeHome), undefined);
+  const isolated = resolveIsolatedDesktopHome({ testChannel: true }, fakeHome);
+  assert.equal(isolated, path.join(fakeHome, '.opentv', 'desktop-candidate', 'prod'));
+  assert.equal(
+    resolveOpenTvConfigPath({ candidateHome: isolated, apiEnv: 'prod', homedir: fakeHome, env: {} }),
+    path.join(fakeHome, '.opentv', 'desktop-candidate', 'prod', 'config.json'),
+  );
+  assert.equal(
+    resolveOpenTvConfigPath({ apiEnv: 'prod', homedir: fakeHome, env: {} }),
+    path.join(fakeHome, '.opentv', 'config.json'),
+  );
+});

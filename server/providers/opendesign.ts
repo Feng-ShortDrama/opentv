@@ -1,9 +1,11 @@
+import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
+import { VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
-import { API_ENV, desktopEnvironment, endpoints, isProductionHost } from '../../shared/api-environment.ts';
+import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isActiveVideoTaskStatus, mediaPollDelay, submitImageWithRecovery } from './media-recovery.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
@@ -145,7 +147,9 @@ export interface AccountLoginAttribution {
 }
 
 export interface AccountLoginFinishRecord {
-  readonly outcome: 'success' | 'failure' | 'cancelled';
+  readonly outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
+  readonly authStage?: AuthStage;
+  readonly exitCode?: number;
   readonly hookId: OpenTvHookId;
   readonly entryId: string;
   readonly entryOccurredAt: string;
@@ -161,10 +165,12 @@ export interface StartLoginOptions {
 }
 
 interface PendingLoginState {
-  cleanup?: Promise<void>;
+  id: string;
+  cleanup: Promise<void>;
+  progress: VelaLoginProgress;
   authUrl?: string;
-  error?: string;
-  stop: (reason: 'cancelled' | 'timeout' | 'invalid_authorization_url' | 'credentials_not_persisted') => void;
+  error?: LoginError;
+  stop: (reason: LoginError) => void;
 }
 
 let cachedStatus: {
@@ -299,6 +305,17 @@ let cacheEpoch = 0;
 let statusRequest = 0;
 let appliedStatusRequest = 0;
 let pendingLogin: PendingLoginState | null = null;
+// Polls can arrive after the child has been released. Keep the bounded reason
+// separate from account errors, which would break unrelated BYOK operations.
+let lastLoginError: LoginError | undefined;
+
+function loginFields(login: PendingLoginState) {
+  return {
+    loginPending: true, loginId: login.id,
+    ...(login.authUrl ? { authUrl: login.authUrl } : {}),
+    ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
+  };
+}
 // Only paired catalog 401s from the same account can disprove the local fallback.
 // Keep this evidence in memory, scoped to the credentials that were rejected.
 let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
@@ -1281,10 +1298,9 @@ export async function getAccountStatus(
     ...(remoteState.billingSyncWarning ? { billingSyncWarning: remoteState.billingSyncWarning } : {}),
     connectorInstalled,
     ...(reauthRequired ? { reauthRequired: true } : {}),
-    ...(!signedIn && pendingLogin ? { loginPending: true } : {}),
+    ...(!signedIn && pendingLogin ? loginFields(pendingLogin) : {}),
+    ...(!signedIn && !pendingLogin && lastLoginError ? { loginError: lastLoginError } : {}),
     ...(connectorVersion ? { connectorVersion } : {}),
-    ...(pendingLogin?.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
-    ...(pendingLogin?.error ? { error: pendingLogin.error } : {}),
     checkedAt,
   };
 
@@ -1336,16 +1352,8 @@ export async function getAccountStatus(
 
 // Vela output is meant for a terminal. Never forward arbitrary output or credential-bearing links.
 export function authorizationUrl(value?: string): string | undefined {
-  if (!value || !URL.canParse(value)) return;
-  const url = new URL(value);
   const profile = resolveAmrProfile();
-  const trusted = profile.profileName === 'prod'
-    ? isProductionHost(url.hostname)
-    : url.origin === new URL(profile.loginUrl).origin;
-  if (url.protocol !== 'https:' || !trusted || url.port ||
-      url.username || url.password || url.hash ||
-      [...url.searchParams.keys()].some(key => /token|cookie|secret|password|authorization|(?:control|runtime|api)[_-]?key/i.test(key))) return;
-  return url.href;
+  return safeAuthorizationUrl(value, profile.profileName === 'prod' ? undefined : new URL(profile.loginUrl).origin);
 }
 
 // The npm launcher spawns a native vela process. Stop both before the parent exits.
@@ -1366,7 +1374,10 @@ function terminateLoginTree(child: ChildProcess): void {
 
 let loginGeneration = 0;
 
-export function cancelPendingLogin(): Promise<void> {
+export function cancelPendingLogin(loginId?: string): Promise<void> {
+  // A stale tab cannot cancel a newer attempt.
+  if (loginId && pendingLogin?.id !== loginId) return Promise.resolve();
+  startingLogin = undefined;
   // A request still checking whoami must not spawn a new child after shutdown.
   loginGeneration++;
   const login = pendingLogin;
@@ -1383,11 +1394,11 @@ let startingLogin: Promise<AccountStatus> | undefined;
 
 export async function startLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   if (startingLogin) return startingLogin;
-  startingLogin = beginLogin(options);
+  const request = startingLogin = beginLogin(options);
   try {
     return await startingLogin;
   } finally {
-    startingLogin = undefined;
+    if (startingLogin === request) startingLogin = undefined;
   }
 }
 
@@ -1401,7 +1412,9 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
       : new Date().toISOString();
   const startedAt = Date.now();
   let reported = false;
-  const finishOnce = (outcome: 'success' | 'failure' | 'cancelled', error?: unknown) => {
+  const progress = new VelaLoginProgress();
+  let exitCode: number | undefined;
+  const finishOnce = (outcome: AccountLoginFinishRecord['outcome'], error?: LoginError) => {
     if (reported) return;
     reported = true;
     try {
@@ -1411,6 +1424,8 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
         entryId,
         entryOccurredAt,
         durationMs: Math.max(0, Date.now() - startedAt),
+        authStage: progress.stage,
+        exitCode,
         ...(error !== undefined ? { error } : {}),
       });
     } catch {
@@ -1419,40 +1434,38 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
-  const current = await getAccountStatus(true, options?.accountScope);
+  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
   if (current.signedIn) return current;
-
+  if (generation !== loginGeneration) {
+    finishOnce('cancelled', 'cancelled');
+    return current;
+  }
+  if (pendingLogin) return { ...current, ...loginFields(pendingLogin) };
+  lastLoginError = undefined;
   const bin = await resolveVelaBinary();
   const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
   if (generation !== loginGeneration) {
-    finishOnce('cancelled');
+    finishOnce('cancelled', 'cancelled');
     return current;
   }
   if (!command) {
-    const errorMsg = 'OpenDesign connector (@powerformer/vela-cli) was not found.';
-    finishOnce('failure', errorMsg);
-    return {
-      ...current,
-      error: errorMsg,
-    };
-  }
-
-  if (pendingLogin) {
-    return {
-      ...current,
-      ...(pendingLogin.authUrl ? { authUrl: pendingLogin.authUrl } : {}),
-      ...(pendingLogin.error ? { error: pendingLogin.error } : {}),
-    };
+    lastLoginError = 'vela_binary_missing';
+    finishOnce('failure', lastLoginError);
+    return { ...current, loginError: lastLoginError, error: lastLoginError };
   }
 
   const handoff = await desktopAccount?.handoff();
   if (generation !== loginGeneration) {
     if (handoff) await desktopAccount!.cleanup(handoff);
-    finishOnce('cancelled');
+    finishOnce('cancelled', 'cancelled');
     return current;
   }
+  // The stage protocol accepts only v4 UUIDs. Attribution also permits legacy IDs.
+  const attemptId = entryId[14] === '4' && /[89ab]/.test(entryId[19]) ? entryId : randomUUID();
   const env: NodeJS.ProcessEnv = {
     ...command.env,
+    OPEN_DESIGN_AMR_AUTH_STAGE_FORMAT: 'jsonl-v1',
+    OPEN_DESIGN_AMR_AUTH_ATTEMPT_ID: attemptId,
     ...(handoff ? { AMR_HOME: handoff } : {}),
     OPENTV_TRACKING_HOOK_ID: hookId,
     OPENTV_TRACKING_ENTRY_ID: entryId,
@@ -1465,51 +1478,72 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     windowsHide: true,
   });
 
-  let output = '';
   const initialUrl = Promise.withResolvers<void>();
-  const cleanup = handoff ? Promise.withResolvers<void>() : undefined;
+  const cleanup = Promise.withResolvers<void>();
   const state: PendingLoginState = {
-    cleanup: cleanup?.promise,
+    id: randomUUID(),
+    progress,
+    cleanup: cleanup.promise,
     stop(reason) {
       if (pendingLogin !== state) return;
-      state.error = reason;
+      state.error = lastLoginError = reason;
       release();
       terminateLoginTree(child);
-      finishOnce(reason === 'cancelled' ? 'cancelled' : 'failure', reason);
+      const outcome = reason === 'cancelled' || reason === 'timeout' ? reason : 'failure';
+      finishOnce(outcome, reason === 'timeout' && progress.browserFailed ? 'browser_open_error' : reason);
     },
   };
   pendingLogin = state;
-  const expiry = setTimeout(() => state.stop('timeout'), 5 * 60_000);
+  const expiry = setTimeout(() => state.stop('timeout'), LOGIN_TIMEOUT_MS);
   expiry.unref();
 
   function release() {
     clearTimeout(expiry);
     if (pendingLogin === state) pendingLogin = null;
+    initialUrl.resolve();
+    if (!state.error) return; // Keep the verified account cached for SSE readers.
     // A connector exit alone cannot revive the same rejected credentials.
     const previous = rejectedCatalog;
     clearOpenDesignCaches();
     if (previous?.confirmed) rejectedCatalog = previous;
-    initialUrl.resolve();
   }
 
-  const handleChunk = (chunk: Buffer) => {
-    if (pendingLogin !== state || state.authUrl) return;
-    output = (output + chunk.toString('utf8')).slice(-16_384);
-    const labeled = /Open this URL to continue:\s*(https:\/\/[^\s"'<>]+)/i.exec(output);
-    const url = labeled
-      ? authorizationUrl(labeled[1])
-      : output.match(/https:\/\/[^\s"'<>]+/gi)?.map(value => authorizationUrl(value)).find(Boolean);
-    if (!labeled && !url) return;
-    if (!url) return state.stop('invalid_authorization_url');
-    state.authUrl = url;
-    initialUrl.resolve();
-  };
-
-  child.stdout?.on('data', handleChunk);
-  child.stderr?.on('data', handleChunk);
+  // Parse complete lines, including frames after the URL. Never publish a
+  // partially received URL or mix interleaved stdout and stderr chunks.
+  function readOutput(stream: NodeJS.ReadableStream) {
+    let tail = '';
+    let labeled = false;
+    function readLine(line: string) {
+      if (pendingLogin !== state) return;
+      progress.read(line, attemptId);
+      if (state.authUrl || line.startsWith('OPEN_DESIGN_AMR_AUTH_STAGE')) return;
+      const label = /^Open this URL to continue:\s*/i;
+      if (label.test(line)) {
+        labeled = true;
+        line = line.replace(label, '');
+      }
+      if (!line) return;
+      const url = /^https:\/\/[^\s"'<>]+$/i.test(line) && authorizationUrl(line);
+      if (url) {
+        state.authUrl = url;
+        initialUrl.resolve();
+      } else if (labeled) state.stop('invalid_authorization_url');
+    }
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => {
+      const lines = (tail + chunk).split('\n');
+      tail = lines.pop()!.slice(-16_384);
+      for (const line of lines) readLine(line.trim());
+    });
+    stream.on('end', () => readLine(tail.trim()));
+  }
+  if (child.stdout) readOutput(child.stdout);
+  if (child.stderr) readOutput(child.stderr);
   child.stdin?.end();
 
-  child.once('close', async (code) => {
+  child.once('close', async (code, signal) => {
+    exitCode = code ?? undefined;
+    if (!handoff) cleanup.resolve();
     if (handoff && desktopAccount) {
       try {
         try {
@@ -1522,40 +1556,24 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
           await desktopAccount.cleanup(handoff);
         }
       } catch {
-        if (pendingLogin === state) state.stop('credentials_not_persisted');
+        if (pendingLogin === state) state.stop('credential_persist_error');
         return;
       } finally {
-        cleanup?.resolve();
+        cleanup.resolve();
       }
     }
     if (pendingLogin !== state) return;
+    if (code !== 0) return state.stop(progress.exitError(code, signal));
+    const after = await getAccountStatus(true, options?.accountScope).catch(() => null);
+    if (pendingLogin !== state) return;
+    if (!after?.signedIn) return state.stop('credential_persist_error');
     release();
-    if (code !== 0 && !state.authUrl) {
-      state.error = `vela login exited with status ${code ?? 'unknown'}`;
-    }
-    if (code === 0) {
-      void getAccountStatus(true, options?.accountScope)
-        .then((after) => {
-          if (after.signedIn) {
-            emitEvent({ type: 'account:updated' });
-            finishOnce('success');
-          } else {
-            finishOnce('failure', 'credentials_not_persisted');
-          }
-        })
-        .catch((err) => {
-          finishOnce('failure', err);
-        });
-    } else {
-      finishOnce('failure', state.error ?? `vela login exited with status ${code ?? 'unknown'}`);
-    }
+    emitEvent({ type: 'account:updated' });
+    finishOnce('success');
   });
 
-  child.once('error', (err) => {
-    if (pendingLogin !== state) return;
-    state.error = err.message;
-    release();
-    finishOnce('failure', err);
+  child.once('error', (err: NodeJS.ErrnoException) => {
+    state.stop(['ENOENT', 'EACCES', 'ENOEXEC'].includes(err.code ?? '') ? 'vela_binary_missing' : 'runtime');
   });
 
   // Wait briefly (up to 2.5s) to capture the browser authorization URL before returning non-blocking.
@@ -1569,19 +1587,15 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
     waitAbort.abort();
   }
 
-  if (pendingLogin === state && state.authUrl) return { ...current, loginPending: true, authUrl: state.authUrl };
   if (options?.requireAuthUrl && !state.authUrl) state.stop('timeout');
-  if (state.error) return { ...current, error: state.error };
-  const refreshed = await getAccountStatus(true, options?.accountScope);
-  return {
-    ...refreshed,
-    ...(state.authUrl ? { authUrl: state.authUrl } : {}),
-    ...(state.error ? { error: state.error } : {}),
-  };
+  if (pendingLogin === state) return { ...current, ...loginFields(state) };
+  if (state.error) return { ...current, error: state.error, loginError: state.error };
+  return getAccountStatus(true, options?.accountScope);
 }
 
 export async function logoutOpenDesign(): Promise<AccountStatus> {
   await cancelPendingLogin();
+  lastLoginError = undefined;
   const bin = await resolveVelaBinary();
   if (desktopAccount) {
     // A locked or corrupt record must not prevent a local sign-out.
@@ -3009,7 +3023,13 @@ export async function generateOpenDesignImage(opts: {
   };
 }
 
-function checkVideoImages(modelId: string, frames: number, references: number, model?: ModelDescriptor) {
+function checkVideoImages(
+  modelId: string,
+  frames: number,
+  references: number,
+  model?: ModelDescriptor,
+  hasVideoInput = false,
+) {
   if (frames && references) {
     const conflict = videoFrameReferenceError(`opendesign:${modelId}`, model);
     if (conflict) throw new Error(conflict);
@@ -3017,6 +3037,17 @@ function checkVideoImages(modelId: string, frames: number, references: number, m
   const limit = model?.capabilities?.maxInputImages;
   if (limit !== undefined && frames + references > limit) {
     throw new Error(`${model?.displayName || modelId} 最多支持 ${limit} 张输入图片，请移除多余图片、关闭角色一致性参考或切换模型。`);
+  }
+  if (
+    references > 0 &&
+    !frames &&
+    !hasVideoInput &&
+    (FIRST_FRAME_RATIO_VIDEO_MODELS.has(modelId) || isLiteModelId(modelId)) &&
+    !model?.supportedModes?.includes('reference-to-video')
+  ) {
+    throw new Error(
+      `${model?.displayName || modelId} 不支持「全能参考 / 参考图生视频」，请改用「首帧生视频」或切换至支持全能参考的模型。`,
+    );
   }
 }
 
@@ -3038,7 +3069,7 @@ export function buildOpenDesignVideoPayload(
   const images = opts.images ?? [];
   const videos = opts.videos ?? [];
   const frameCount = images.filter((img) => img.role === 'first_frame' || img.role === 'last_frame').length;
-  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc);
+  checkVideoImages(opts.modelId, frameCount, images.length - frameCount, modelDesc, videos.length > 0);
 
   let effectiveDuration = opts.duration;
   if (caps?.durations?.length) {
@@ -3262,7 +3293,7 @@ export async function generateOpenDesignVideo(opts: {
   if (isExtension && (!modelDesc || !openDesignModelSupportsRequest(modelDesc, 'video', { mode: opts.mode }))) {
     throw new Error(`Cannot confirm video-extend support for "${modelId}" in the OpenDesign catalog.`);
   }
-  checkVideoImages(modelId, frameCount, referenceCount, modelDesc);
+  checkVideoImages(modelId, frameCount, referenceCount, modelDesc, Boolean(opts.video));
   const baseTaskKey = opts.idempotencyKey?.trim() || randomUUID();
   const queue = opts.videoQueue ?? getOpenDesignVideoQueue();
   const bucketKey = buildOpenDesignVideoQueueKey({

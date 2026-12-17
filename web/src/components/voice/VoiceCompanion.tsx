@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
 import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
-import { canvasKey, useAppStore } from '../../store/useAppStore';
+import { canOpenExport, canvasKey, useAppStore } from '../../store/useAppStore';
 import {
   captureFrameAndThumb,
   collectVisibleElementTable,
@@ -14,8 +14,10 @@ import {
   type GuideAnnotation,
 } from './freefallClient';
 import { FreefallOverlay } from './FreefallOverlay';
+import { collectOrbObstacles, computeOrbOffset, type OrbOffset } from './orbPlacement';
 import {
   formatShortVisionLabel,
+  observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
   subscribeOpenSkydivePrefs,
   writeOpenSkydivePrefs,
@@ -263,6 +265,7 @@ export function VoiceCompanion() {
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const exportOpen = useAppStore(s => s.modal?.kind === 'export');
   const isZh = locale === 'zh-CN';
   const demoChips = isZh ? DEMO_CHIPS_ZH : DEMO_CHIPS_EN;
 
@@ -368,7 +371,7 @@ export function VoiceCompanion() {
   const specAbortRef = useRef<AbortController | null>(null);
   const specPlanRef = useRef<{ transcript: string; plan: TurnPlanResponse } | null>(null);
   const specPromiseRef = useRef<{ transcript: string; promise: Promise<TurnPlanResponse | null> } | null>(null);
-  const lastEscAtRef = useRef(0);
+  const lastEscAtRef = useRef<number | null>(null);
   const controlModeRef = useRef<ControlMode>('bridge');
   controlModeRef.current = controlMode;
   const freefallModeRef = useRef<FreefallMode>('drive');
@@ -430,34 +433,34 @@ export function VoiceCompanion() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const poll = () => {
-      fetch(`/api/voice-companion/status?locale=${encodeURIComponent(locale)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!active || !data) return;
-          setBackendStatus(data);
-          // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
-          if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
-            const cur = visionModelSpecRef.current;
-            const curValid = (data.visionModels as FreefallModelOption[]).some(
-              (m) => m.spec === cur && m.available,
-            );
-            if (!cur || !curValid) {
-              setVisionModelSpec(data.defaultVisionModel);
-              writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel });
+    if (!open) return;
+    return observeOpenSkydiveVisibility((signal) => {
+      const poll = () => {
+        if (document.hidden || signal.aborted) return;
+        fetch(`/api/voice-companion/status?locale=${encodeURIComponent(locale)}`, { signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (signal.aborted || !data) return;
+            setBackendStatus(data);
+            // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
+            if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
+              const cur = visionModelSpecRef.current;
+              const curValid = (data.visionModels as FreefallModelOption[]).some(
+                (m) => m.spec === cur && m.available,
+              );
+              if (!cur || !curValid) {
+                setVisionModelSpec(data.defaultVisionModel);
+                writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel });
+              }
             }
-          }
-        })
-        .catch(() => undefined);
-    };
-    poll();
-    const timer = window.setInterval(poll, 12_000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [locale]);
+          })
+          .catch(() => undefined);
+      };
+      poll();
+      const timer = window.setInterval(poll, 12_000);
+      signal.addEventListener('abort', () => window.clearInterval(timer));
+    });
+  }, [open, locale]);
 
   const flyCursorTo = useCallback((selector: string | null, label: string, isOs = false) => {
     let x = window.innerWidth * 0.5;
@@ -731,6 +734,10 @@ export function VoiceCompanion() {
               state.openSettings('providers');
               flyCursorTo('[data-testid="settings-modal"]', '打开设置');
             } else if (action.target === 'export') {
+              if (!canOpenExport(state)) {
+                state.pushToast(state.locale === 'zh-CN' ? '请先在画布中添加节点' : 'Add a node to the canvas first', 'warning');
+                break;
+              }
               state.openModal('export');
               flyCursorTo('.otv-modal', '打开导出');
             } else if (action.target === 'canvas') {
@@ -1905,6 +1912,7 @@ export function VoiceCompanion() {
             transcript: cleaned,
             isFinalPause,
             localOnly,
+            modelSpec: visionModelSpecRef.current,
             context: collectUiContext(),
             history: buildChronologicalHistory(feedRef.current, 2),
           }),
@@ -2806,12 +2814,15 @@ export function VoiceCompanion() {
   // Global shortcuts: Option+Space toggles mic, Double-Esc emergency stop.
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.repeat) return;
       if (ev.altKey && ev.code === 'Space') {
+        if (pillHidden || getHost().platform === 'win32') return;
+        const target = ev.composedPath()[0];
+        if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
         ev.preventDefault();
-        if (pillHidden || pillCollapsed) {
-          setPillHidden(false);
+        if (pillCollapsed) {
           setPillCollapsed(false);
-          writeOpenSkydivePrefs({ hidden: false, collapsed: false });
+          writeOpenSkydivePrefs({ collapsed: false });
         }
         setOpen(true);
         if (micOn) stopMic();
@@ -2819,6 +2830,13 @@ export function VoiceCompanion() {
         return;
       }
       if (ev.key === 'Escape') {
+        // The first active Esc can end driving or dismiss the last confirmation.
+        const now = performance.now();
+        const doubleEscape = lastEscAtRef.current !== null && now - lastEscAtRef.current < 450;
+        if (!doubleEscape && !micOn && !isDrivingRef.current && !pendingConfirm) {
+          lastEscAtRef.current = null;
+          return;
+        }
         if (isDrivingRef.current) {
           yieldedRef.current = true;
           freefallAbortRef.current?.abort();
@@ -2828,8 +2846,8 @@ export function VoiceCompanion() {
           pendingConfirm.resolve(false);
           setPendingConfirm(null);
         }
-        const now = performance.now();
-        if (now - lastEscAtRef.current < 450) {
+        if (doubleEscape) {
+          lastEscAtRef.current = null;
           stopMic();
           setGuideAnnotations([]);
           setGuideAnswer(null);
@@ -2840,13 +2858,14 @@ export function VoiceCompanion() {
           const sid = pid ? (cid ? s.activeSessionId[canvasKey(pid, cid)] : undefined) || s.activeSessionId[pid] : undefined;
           if (pid && sid) void s.stopAgentSession(pid, sid).catch(() => undefined);
           s.pushToast(isZh ? '已急停 OpenSkydive 与 Agent' : 'Emergency stopped OpenSkydive & Agent', 'info');
+        } else {
+          lastEscAtRef.current = now;
         }
-        lastEscAtRef.current = now;
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [micOn, pendingConfirm, startMic, stopMic]);
+  }, [isZh, micOn, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
   useEffect(() => stopMic, [stopMic]);
 
@@ -3048,7 +3067,71 @@ export function VoiceCompanion() {
   }, []);
 
   const isCompactOrb = pillCollapsed && !micOn && !open && !pendingConfirm && !dryRunPreview;
-  const isCompletelyHidden = pillHidden && !micOn && !open && !pendingConfirm && !dryRunPreview;
+  // The idle orb sits over the export action on narrow screens. Keep active voice controls available.
+  const isCompletelyHidden = (pillHidden || (exportOpen && pillCollapsed)) && !micOn && !open && !pendingConfirm && !dryRunPreview;
+
+  // Default-docked compact orb: step aside when the bottom-right corner holds a control
+  // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
+  const [orbOffset, setOrbOffset] = useState<OrbOffset>({ dx: 0, dy: 0 });
+  const orbOffsetRef = useRef<OrbOffset>(orbOffset);
+  const autoPlaceOrb = isCompactOrb && !pillPos && !isCompletelyHidden;
+  useEffect(() => {
+    if (!autoPlaceOrb) {
+      if (orbOffsetRef.current.dx || orbOffsetRef.current.dy) {
+        orbOffsetRef.current = { dx: 0, dy: 0 };
+        setOrbOffset(orbOffsetRef.current);
+      }
+      return;
+    }
+    let timer = 0;
+    let settleTimer = 0;
+    const place = () => {
+      const root = hudRootRef.current;
+      const orb = root?.querySelector('.otv-sk-mini-orb');
+      if (!root || !orb) return;
+      // The DOM currently shows the last committed offset; undo it (and the hover scale) to get the CSS dock.
+      const prev = orbOffsetRef.current;
+      const r = orb.getBoundingClientRect();
+      const cx = r.left + r.width / 2 + prev.dx;
+      const cy = r.top + r.height / 2 + prev.dy;
+      const size = (orb as HTMLElement).offsetWidth || r.width;
+      const base = { left: cx - size / 2, right: cx + size / 2, top: cy - size / 2, bottom: cy + size / 2 };
+      const next = computeOrbOffset({ base, obstacles: collectOrbObstacles(root) });
+      if (next.dx === prev.dx && next.dy === prev.dy) return;
+      orbOffsetRef.current = next;
+      setOrbOffset(next);
+    };
+    const schedule = () => {
+      if (!timer) {
+        timer = window.setTimeout(() => {
+          timer = 0;
+          place();
+        }, 80);
+      }
+      window.clearTimeout(settleTimer);
+      // Panels animate open/closed; check again once layout has settled.
+      settleTimer = window.setTimeout(place, 450);
+    };
+    place();
+    const observer = new MutationObserver((records) => {
+      const root = hudRootRef.current;
+      if (records.every((rec) => root?.contains(rec.target))) return;
+      schedule();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'hidden', 'aria-expanded', 'data-state'],
+    });
+    window.addEventListener('resize', schedule);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.clearTimeout(timer);
+      window.clearTimeout(settleTimer);
+    };
+  }, [autoPlaceOrb, location.pathname]);
 
   return (
     <>
@@ -3076,7 +3159,14 @@ export function VoiceCompanion() {
       <div
         ref={hudRootRef}
         className={`otv-vc-root ${pillPos ? 'is-custom-pos' : ''}`}
-        style={pillPos ? { left: pillPos.x, top: pillPos.y } : undefined}
+        style={
+          pillPos
+            ? { left: pillPos.x, top: pillPos.y }
+            : autoPlaceOrb && (orbOffset.dx || orbOffset.dy)
+              ? { transform: `translate(${-orbOffset.dx}px, ${-orbOffset.dy}px)` }
+              : undefined
+        }
+        data-orb-offset={autoPlaceOrb ? `${orbOffset.dx},${orbOffset.dy}` : undefined}
         data-testid="voice-companion-hud"
       >
         {isCompactOrb ? (

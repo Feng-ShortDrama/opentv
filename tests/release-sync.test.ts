@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -148,7 +148,7 @@ const snapshot = readFileSync(new URL('./fixtures/release-v0.1.1.json', import.m
 const published: Parameters<typeof inspectRelease>[0] & { body: string } = JSON.parse(snapshot);
 const releaseBody = published.body;
 const stableManifest = inspectRelease(published);
-const releaseUrl = 'https://github.com/nexu-io/opendesign-tv/releases/tag/v0.1.1';
+const releaseUrl = 'https://github.com/nexu-io/opentv/releases/tag/v0.1.1';
 
 function highlights(body: string | null) {
   const [first] = buildCard(stableManifest, true, body).card.body.elements;
@@ -342,13 +342,13 @@ test('Card 2.0 uses GitHub until synced and maps mirror channels independently',
       assert.equal(text.includes('仅接收测试渠道更新'), prerelease);
       assert.doesNotMatch(text, /UTC|curl|install\.sh|安装提示|xattr|chmod|历史版本/);
       const base = synced ? `https://cdn.example.org/opentv/desktop/${channel}/${tag.slice(1)}`
-        : `https://github.com/nexu-io/opendesign-tv/releases/download/${tag}`;
+        : `https://github.com/nexu-io/opentv/releases/download/${tag}`;
       assert.deepEqual(buttons.map(b => b.text.content), ['macOS Apple 芯片', 'macOS Intel', 'Windows 安装版', 'Linux AppImage']);
       const footer = card.body.elements.at(-1);
       assert.ok(footer && 'text_size' in footer && footer.text_size === 'notation');
       assert.doesNotMatch(footer.content, /<\/?font/);
       assert.match(footer.content, /^内网镜像下载 .* · \[GitHub 发布页\]/);
-      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opendesign-tv/releases/tag/${tag})`));
+      assert.ok(footer.content.endsWith(`(https://github.com/nexu-io/opentv/releases/tag/${tag})`));
       buttons.forEach((button, i) => {
         assert.equal(button.behaviors[0].default_url, base + '/' + installers[i]);
         assert.equal(button.type, i ? 'default' : 'primary_filled');
@@ -895,6 +895,33 @@ test('sync has no replacement mode and checks the upload result before cleanup o
   const upload = steps.findIndex((step: { id?: string }) => step.id === 'upload');
   assert.match(steps[upload + 1].if, /REQUIRE_SYNC == 'true'.*steps.upload.outputs.synced != 'true'/);
   assert.match(steps[upload + 1].run, /exit 1/);
+});
+
+test('repository gates use the immutable repository ID so a rename cannot skip release sync', () => {
+  const gate = "github.repository_id == '1496612577'";
+  const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  assert.equal(workflow.jobs.sync.if, gate);
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  for (const name of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
+    const text = readFileSync(new URL(name, dir), 'utf8');
+    assert.doesNotMatch(text, /github\.repository\s*[!=]=\s*'/, name);
+    for (const match of text.matchAll(/github\.repository_id\s*[!=]=\s*'([^']*)'/g)) {
+      assert.equal(match[1], '1496612577', name);
+    }
+  }
+});
+
+test('release API calls follow the current repository name from Actions', () => {
+  const read = (env: NodeJS.ProcessEnv) => spawnSync(process.execPath, [
+    '--experimental-strip-types', '--no-warnings', '--input-type=module', '-e',
+    "const { repo } = await import('./scripts/release/github.ts'); process.stdout.write(repo);",
+  ], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout;
+  assert.equal(read({ GITHUB_REPOSITORY: 'nexu-io/renamed' }), 'nexu-io/renamed');
+  assert.equal(read({}), 'nexu-io/opentv');
+  for (const file of ['github.ts', 'sync.ts']) {
+    const source = readFileSync(new URL('../scripts/release/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /opendesign-tv/, file);
+  }
 });
 
 test('independent OS staging preserves both public download pointers until full promotion', async t => {

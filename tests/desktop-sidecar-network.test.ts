@@ -115,17 +115,12 @@ test('fixed proxy fallback preserves system exceptions and explicit shell overri
   assert.equal(mergeProxyAwareEnv('linux', { no_proxy: '*' }).NO_PROXY, '*');
 });
 
-test('PAC respects order and protocol, DIRECT supersedes manual settings and timeouts fall back', async () => {
+test('PAC respects route order and protocol, falling back on timeout', async () => {
   const fixed = async () => ({ HTTPS_PROXY: 'http://proxy:1234' });
   const env = await sidecarNetworkEnv({}, async url => url === endpoints.api
     ? 'SOCKS5 unsupported:1080; HTTPS secure:8443; DIRECT' : 'PROXY plain:3128', fixed);
   assert.equal(env.HTTPS_PROXY, 'https://secure:8443');
   assert.equal(env.HTTP_PROXY, 'http://plain:3128');
-  const direct = await sidecarNetworkEnv({}, async () => 'DIRECT; PROXY ignored:5678', fixed);
-  assert.equal(direct.HTTPS_PROXY, undefined);
-  assert.equal(direct.HTTP_PROXY, undefined);
-  assert.equal(direct.NO_PROXY, 'localhost,127.0.0.1,[::1],::1');
-  assert.equal(direct.NODE_USE_SYSTEM_CA, '1');
   const stalled = await sidecarNetworkEnv({}, () => new Promise(() => {}), fixed, 10);
   assert.equal(stalled.HTTPS_PROXY, 'http://proxy:1234');
   const invalid = await sidecarNetworkEnv({}, async () => 'PROXY broken:99999; SOCKS5 unsupported:1080', noSettings);
@@ -133,6 +128,87 @@ test('PAC respects order and protocol, DIRECT supersedes manual settings and tim
   const broken = await sidecarNetworkEnv({ HTTP_PROXY: 'http://broken:99999', HTTPS_PROXY: 'socks5://proxy:1080' }, undefined, noSettings);
   assert.equal(broken.http_proxy, undefined);
   assert.equal(broken.HTTPS_PROXY, undefined);
+});
+
+test('DIRECT supersedes stale manual proxies unless the API matches a system exception', async () => {
+  const host = new URL(endpoints.api).hostname;
+  const fixed = async () => ({
+    HTTP_PROXY: 'http://stale:8080', HTTPS_PROXY: 'http://stale:8080', NO_PROXY: `*.corp.test;${host}.invalid`,
+  });
+  const env = await sidecarNetworkEnv({ NO_PROXY: host }, async () => 'DIRECT; PROXY ignored:8080', fixed);
+  assert.equal(env.HTTPS_PROXY, undefined);
+  assert.equal(env.HTTP_PROXY, undefined);
+  assert.ok(env.NO_PROXY?.split(',').includes(host));
+
+  const scoped = await sidecarNetworkEnv({}, async () => 'DIRECT', async () => ({
+    ...await fixed(), NO_PROXY: `*.corp.test;${host}:443`,
+  }));
+  assert.equal(scoped.HTTP_PROXY, undefined);
+  assert.equal(scoped.HTTPS_PROXY, 'http://stale:8080');
+});
+
+test('split PAC overrides stale manual proxies even when the API is direct', async () => {
+  const host = new URL(endpoints.api).hostname;
+  const env = await sidecarNetworkEnv({}, async url => {
+    if (url === 'https://api.openai.com') return 'PROXY pac-proxy:8888';
+    if (url === 'http://api.openai.com') return 'PROXY pac-http:8080';
+    return 'DIRECT';
+  }, async () => ({ HTTP_PROXY: 'http://stale:8080', HTTPS_PROXY: 'http://stale:8080' }));
+  assert.equal(env.HTTPS_PROXY, 'http://pac-proxy:8888');
+  assert.equal(env.HTTP_PROXY, 'http://pac-http:8080');
+  assert.ok(env.NO_PROXY?.split(',').includes(host));
+});
+
+test('a stalled HTTP lookup does not delay the HTTPS comparison past the deadline', async () => {
+  const env = await sidecarNetworkEnv({}, async url => {
+    if (url.startsWith('http:')) return new Promise<string>(() => {});
+    return url === endpoints.api ? 'DIRECT' : 'PROXY pac:8888';
+  }, async () => ({ HTTP_PROXY: 'http://fallback:8080', HTTPS_PROXY: 'http://stale:8080' }), 50);
+  assert.equal(env.HTTP_PROXY, 'http://fallback:8080');
+  assert.equal(env.HTTPS_PROXY, 'http://pac:8888');
+});
+
+test('DIRECT keeps fixed proxies for other hosts and bypasses only the direct API routes', async () => {
+  const host = new URL(endpoints.api).hostname;
+  const suffix = host.slice(host.indexOf('.'));
+  const fixed = async () => ({
+    HTTP_PROXY: 'http://plain:3128', HTTPS_PROXY: 'http://secure:8443', NO_PROXY: `*${suffix}`,
+  });
+  const direct = await sidecarNetworkEnv({ NO_PROXY: 'lan.test' }, async () => 'DIRECT; PROXY ignored:5678', fixed);
+  assert.equal(direct.HTTP_PROXY, 'http://plain:3128');
+  assert.equal(direct.HTTPS_PROXY, 'http://secure:8443');
+  assert.equal(direct.NO_PROXY, `localhost,127.0.0.1,[::1],::1,${suffix},${host},lan.test`);
+  assert.equal(direct.NODE_USE_SYSTEM_CA, '1');
+
+  for (const port of [80, 443]) {
+    const directUrl = port === 443 ? endpoints.api : endpoints.api.replace(/^https:/, 'http:');
+    const mixed = await sidecarNetworkEnv({}, async url => {
+      if (url === directUrl || new URL(url).hostname !== host) return 'DIRECT';
+      return 'PROXY routed:8080';
+    }, async () => ({ ...await fixed(), NO_PROXY: `${host}:${port}` }));
+    assert.equal(mixed.HTTP_PROXY, port === 80 ? 'http://plain:3128' : 'http://routed:8080');
+    assert.equal(mixed.HTTPS_PROXY, port === 443 ? 'http://secure:8443' : 'http://routed:8080');
+    assert.ok(mixed.NO_PROXY?.split(',').includes(`${host}:${port}`));
+    assert.ok(!mixed.NO_PROXY?.split(',').includes(host));
+  }
+});
+
+test('explicit shell proxies retain priority over system DIRECT', async () => {
+  const env = await sidecarNetworkEnv({ http_proxy: 'http://manual:8080' }, async () => 'DIRECT', noSettings);
+  assert.equal(env.HTTP_PROXY, 'http://manual:8080');
+  assert.equal(env.HTTPS_PROXY, undefined);
+  assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,[::1],::1');
+});
+
+test('PAC-only split routing keeps the API direct and proxies third-party HTTPS', async () => {
+  const host = new URL(endpoints.api).hostname;
+  const env = await sidecarNetworkEnv({}, async url =>
+    new URL(url).hostname === host ? 'DIRECT' : 'PROXY byok:8888', noSettings);
+  assert.equal(env.HTTPS_PROXY, 'http://byok:8888');
+  assert.ok(env.NO_PROXY?.split(',').includes(host));
+  const direct = await sidecarNetworkEnv({}, async () => 'DIRECT; PROXY ignored:8080', noSettings);
+  assert.equal(direct.HTTPS_PROXY, undefined);
+  assert.equal(direct.HTTP_PROXY, undefined);
 });
 
 test('extra CA handoff accepts only readable files, preserves spaces and never mutates the parent', async t => {
@@ -203,7 +279,9 @@ test('Node sends external fetch through the proxy while loopback and parent heal
   const local = await listen(t, http.createServer((req, res) => {
     res.end(req.url === '/api/health?media=0' ? JSON.stringify({ ok: true, pid: 123 }) : 'local');
   }));
-  const env = await sidecarNetworkEnv(cleanEnv, async () => 'PROXY ' + address, noSettings);
+  const env = await sidecarNetworkEnv(cleanEnv, async () => 'DIRECT', async () => ({
+    HTTP_PROXY: 'http://' + address, HTTPS_PROXY: 'http://' + address, NO_PROXY: new URL(endpoints.api).hostname,
+  }));
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
     await fetch('https://proxy-check.invalid/').catch(() => {});
     console.log(await (await fetch('http://${local}')).text());

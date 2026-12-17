@@ -12,7 +12,7 @@ const readmes = ['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md']
 
 test('each Quick Start links to stable desktop installers before the GitHub fallback', async () => {
   const base = 'https://releases.open-design.ai/opentv/desktop/stable/latest/';
-  const releases = 'https://github.com/nexu-io/opendesign-tv/releases';
+  const releases = 'https://github.com/nexu-io/opentv/releases';
   for (const file of readmes) {
     const markdown = await readFile(join(root, file), 'utf8');
     const quickStart = markdown.split('<a id="quick-start"></a>')[1]?.split('```sh')[0] ?? '';

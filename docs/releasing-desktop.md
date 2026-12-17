@@ -21,7 +21,7 @@
 用以下只读命令查找当前审批人和可见的配置名称。无权查看时请管理员核对组织授权及环境保护规则。
 
 ```sh
-repo=nexu-io/opendesign-tv
+repo=nexu-io/opentv
 gh api "repos/$repo/environments/windows-signing" --jq '.protection_rules[].reviewers[]?.reviewer | .login // .slug'
 gh secret list -R "$repo"
 gh secret list -R "$repo" --env windows-signing
@@ -172,10 +172,10 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 
 ### 验证安装包来源和 SBOM
 
-Apple 芯片包的证明可能来自 Blacksmith 托管的 Mac。以下命令同时限定签发工作流和来源分支。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。
+Apple 芯片包的证明可能来自 Blacksmith 托管的 Mac。以下命令同时限定签发工作流和来源分支。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
 
 ```sh
-repo=nexu-io/opendesign-tv
+repo=nexu-io/opentv
 installer=OpenDesign-TV-0.1.1-mac-arm64.dmg
 sbom=OpenDesign-TV-0.1.1-mac-arm64.cdx.json
 gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main

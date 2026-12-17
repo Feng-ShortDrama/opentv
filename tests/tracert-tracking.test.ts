@@ -18,7 +18,7 @@ import { createUpdateTracking } from '../desktop/src/updateTracking.ts';
 import { createServer } from '../server/index.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { RUNTIME_SESSIONS } from '../server/projects/session-files.ts';
-import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
+import { cancelPendingLogin, clearOpenDesignCaches, isLoginPending, startLogin } from '../server/providers/opendesign.ts';
 import { NodeValidationError, WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   OpenTvTracker,
@@ -375,6 +375,42 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     launch(target);
     await flush();
     assert.equal(events.length, 3);
+
+    // The in-app ready card and the Settings restart share the prompt events.
+    collector.reset();
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":false}}');
+    report({ type: 'prompt_shown', target, prompt: 'banner' });
+    await writeFile(configFilePath, '{"settings":{"telemetryEnabled":true}}');
+    report({ type: 'prompt_shown', target, prompt: 'banner' });
+    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'later' });
+    report({ type: 'prompt_choice', target, prompt: 'banner', choice: 'restart_install' });
+    report({ type: 'prompt_choice', target, prompt: 'settings', choice: 'restart_install' });
+    await flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.option_value ?? null]), [
+      ['element_viewed', 'banner', null],
+      ['element_clicked', 'banner', 'later'],
+      ['element_clicked', 'banner', 'restart_install'],
+      ['element_clicked', 'settings', 'restart_install'],
+    ]);
+    for (const event of events) {
+      assert.equal(event.properties?.area, 'desktop_update');
+      assert.equal(event.properties?.element, 'prompt');
+      assert.equal(event.properties?.target_version, target);
+    }
+    assert.ok(events.slice(1).every(e => e.properties?.nav_target === 'none'));
+
+    // Ready notification failures carry only a bounded category.
+    collector.reset();
+    for (const category of ['notification_disabled', 'platform_unavailable', 'dropped', 'other'] as const) {
+      report({ type: 'prompt_failed', target, prompt: 'notification', action: 'show', outcome: 'failure', error_category: category });
+    }
+    await flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties?.prompt_kind, e.properties?.error_category]), [
+      ['desktop_update_prompt_failed', 'notification', 'notification_disabled'],
+      ['desktop_update_prompt_failed', 'notification', 'platform_unavailable'],
+      ['desktop_update_prompt_failed', 'notification', 'dropped'],
+      ['desktop_update_prompt_failed', 'notification', 'other'],
+    ]);
   });
 
   it('resolves desktop attribution from the selected profile, environment and packaged markers in order', async () => {
@@ -1452,6 +1488,89 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_PROMPT|PRIVATE_PROVIDER_ERROR|RAW_HEADER/);
   });
 
+  it('reports only bounded Vela stages and terminal reasons, including legacy exits and explicit cancellation', {
+    skip: process.platform === 'win32',
+  }, async t => {
+    const collector = await startMockCollector();
+    const home = await makeTempDir('opentv-login-');
+    const bin = path.join(home, 'vela');
+    const previous = { ...process.env };
+    Object.assign(process.env, { HOME: home, AMR_HOME: home, OPENTV_VELA_BIN: bin });
+    clearOpenDesignCaches();
+    const tracker = new OpenTvTracker({
+      configDir: home, spmA: 99, endpoint: collector.url, environment: 'test',
+      batchSize: 1, flushIntervalMs: 50, forceAllowInTests: true,
+    });
+    t.after(async () => {
+      await cancelPendingLogin();
+      await tracker.shutdown();
+      await collector.close();
+      for (const key of ['HOME', 'AMR_HOME', 'OPENTV_VELA_BIN']) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+      clearOpenDesignCaches();
+    });
+    const cases = [
+      ['device_authorization_result', 'oauth_denied', 'cancelled', 'cancelled'],
+      ['device_authorization_result', 'oauth_timeout', 'timeout', 'timeout'],
+      ['device_auth_create_result', 'network_error', 'failure', 'network_error'],
+      ['browser_open_result', 'browser_open_error', 'failure', 'browser_open_error'],
+      ['credential_persist_result', 'credential_persist_error', 'failure', 'credential_persist_error'],
+      ['token_exchange_result', 'invalid_state', 'failure', 'invalid_state'],
+      ['private-stage', 'private-error', 'failure', 'runtime'],
+      ['', 'Vela CLI binary package @powerformer/vela-cli-linux-x64 is not installed or is incomplete', 'failure', 'vela_binary_missing'],
+      ['', 'device authorization was cancelled', 'cancelled', 'cancelled'],
+      ['', 'device authorization expired', 'timeout', 'timeout'],
+      ['', 'poll device authorization token: connection refused', 'failure', 'network_error'],
+      ['', '', 'failure', 'credential_persist_error', 0],
+      ['', '', 'failure', 'vela_binary_missing', 127],
+      ['', '', 'cancelled', 'cancelled', 130],
+    ] as const;
+    const run = () => startLogin({ onFinish: record => tracker.trackAccountSignInFinished(record) });
+    const script = (body: string) => writeFile(bin, `#!/bin/sh
+[ "$1" = login ] || exit 1
+[ "$OPEN_DESIGN_AMR_AUTH_STAGE_FORMAT" = jsonl-v1 ] || exit 2
+echo "private-stderr" >&2
+${body}
+`, { mode: 0o700 });
+    for (const [stage, kind, outcome, category, code = 1] of cases) {
+      const frame = JSON.stringify({ schema_version: 1, auth_attempt_id: '$OPEN_DESIGN_AMR_AUTH_ATTEMPT_ID',
+        stage, result: 'failed', error_kind: kind });
+      await script(`${stage
+        ? `printf 'OPEN_DESIGN_AMR_AUTH_STAGE\\t%s\\n' "${frame.replaceAll('"', '\\"')}"`
+        : `echo '${kind}' >&2`}
+exit ${code}`);
+      const account = await run();
+      assert.equal(account.loginError, category);
+      await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
+      const event = collector.events.find(e => e.event === 'account_sign_in_result')!;
+      assert.equal(event.properties?.outcome, outcome);
+      assert.equal(event.properties?.error_category, category);
+      assert.equal(event.properties?.auth_stage, stage && stage !== 'private-stage' ? stage : undefined);
+      assert.equal(event.properties?.exit_code, code);
+      assert.doesNotMatch(JSON.stringify(collector.events), /private-|OPEN_DESIGN_AMR/);
+      collector.reset();
+    }
+    await script(`echo $$ > "$AMR_HOME/pid"
+echo 'Open this URL to continue:'
+printf 'https://open-design.ai/'
+sleep 0.05
+echo 'mock'
+exec sleep 30`);
+    const first = await run();
+    assert.equal(first.authUrl, 'https://open-design.ai/mock');
+    assert.equal((await run()).loginId, first.loginId);
+    await cancelPendingLogin(randomUUID());
+    assert.equal(isLoginPending(), true);
+    await cancelPendingLogin(first.loginId);
+    assert.equal(isLoginPending(), false);
+    const pid = Number(await readFile(path.join(home, 'pid'), 'utf8'));
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await waitForCondition(() => collector.events.some(e => e.event === 'account_sign_in_result'));
+    assert.deepEqual(collector.events.filter(e => e.event === 'account_sign_in_result').map(e => e.properties?.outcome), ['cancelled']);
+  });
+
   it('reports server & MCP events to mock Tracert Collector with session correlation and opt-out gate', async () => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-proj-');
@@ -1629,6 +1748,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
         assert.equal(attempts.length, 1);
         assert.equal(attempts[0].properties?.surface, 'external_mcp');
         assert.equal(attempts[0].properties?.outcome, 'failure');
+        assert.equal(attempts[0].properties?.exit_code, 1);
+        assert.equal(attempts[0].properties?.error_category, 'runtime');
         assert.equal(attempts[0].identity?.session_id, 'mcp-login-session');
         assert.doesNotMatch(JSON.stringify(collector.batches), /mock login failed|authUrl|controlKey|runtimeKey/);
       } finally {

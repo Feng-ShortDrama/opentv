@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -12,6 +13,7 @@ import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { eventBus } from '../server/events.ts';
+import { rendererPolicy } from '../server/renderer-policy.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
@@ -211,6 +213,18 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     delete process.env.OPENTV_DSH_PORT;
   }
 
+  it('adds only the configured loopback ASR origin to connect-src', () => {
+    const html = '<script data-otv-theme-boot>init()</script>';
+    const base = rendererPolicy(html);
+    const policy = (url: string) => rendererPolicy(html, undefined, false, url);
+    for (const origin of ['ws://localhost:9090', 'ws://127.0.0.1:8082']) {
+      assert.equal(policy(origin + '/asr?lang=en'), base.replace(/connect-src [^;]+/, '$& ' + origin));
+    }
+    for (const url of ['ws://localhost.example:8082', 'ws://127.0.0.1@outside.invalid', 'wss://localhost:8082', 'bad']) {
+      assert.equal(policy(url), base);
+    }
+  });
+
   it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async t => {
     isolateDshPort(t);
     const projectsRoot = await makeTempDir('opentv-spa-proj-');
@@ -283,6 +297,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
         const csp = res.headers.get('content-security-policy') || '';
+        assert.match(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082;/);
         assert.match(csp, /script-src 'self';/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
@@ -297,6 +312,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       assert.match(policy, /frame-src 'none';/);
       assert.equal(embed.headers.get('x-frame-options'), null);
       const remote = await handle.app.request('https://studio.invalid/?hostChrome=1');
+      assert.doesNotMatch(remote.headers.get('content-security-policy') ?? '', /\bwss?:/);
       assert.match(remote.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
       process.env.OPENTV_DSH_PORT = '3085 https://outside.invalid';
       const invalid = await fetch(url + '/?hostChrome=1');
@@ -404,6 +420,68 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         `Chunk ${file} is ${(info.size / 1024).toFixed(1)} kB (exceeds 500 kB limit)`,
       );
     }
+  });
+
+  it('renders external HTTPS image and video nodes under the Studio CSP (OPEND-7498)', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-csp-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, writeRuntimeState: false,
+    });
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    const { project, canvas } = await handle.store.createProject({ name: 'Neon Rain' });
+    const imageUrl = 'https://libtv-res.liblib.art/still.webp';
+    const videoUrl = 'https://files.tapnow.media/scene.webm';
+    for (const [kind, src, x] of [['image', imageUrl, 180], ['video', videoUrl, 610]] as const) {
+      await handle.store.addNode(project.id, canvas.id, {
+        type: kind, position: { x, y: 160 },
+        data: {
+          label: kind === 'image' ? 'Neon Rain · Still' : 'Neon Rain · Scene', status: 'completed',
+          outputAssets: [{ id: kind, kind, name: kind, url: src, relativePath: '', createdAt: project.createdAt }],
+        },
+      });
+    }
+    // Use local stills and VP8 so the test needs neither Git LFS nor proprietary browser codecs.
+    const example = path.join(REPO_ROOT, 'examples/short-drama-neon-rain');
+    const image = await readFile(path.join(example, 'thumb-1.webp'));
+    const clip = path.join(dir, 'scene.webm');
+    execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+      '-v', 'error', '-loop', '1', '-framerate', '4', '-i', path.join(example, 'thumb-2.webp'),
+      '-t', '2', '-vf', 'scale=360:-2', '-c:v', 'libvpx', clip,
+    ]);
+    const video = await readFile(clip);
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 900 });
+    const violations: string[] = [];
+    page.on('console', msg => {
+      if (/content security policy/i.test(msg.text())) violations.push(msg.text());
+    });
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      // Deliberately omit CORS headers. Ordinary image and video display must still work.
+      if (request.url() === imageUrl) return void request.respond({ contentType: 'image/webp', body: image });
+      if (request.url() === videoUrl) return void request.respond({ contentType: 'video/webm', body: video });
+      if (request.url().startsWith('https:')) return void request.abort();
+      void request.continue();
+    });
+    const response = await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
+    assert.ok(response?.headers()['content-security-policy']);
+    await page.waitForFunction((still, scene) => {
+      const image = document.querySelector<HTMLImageElement>('.otv-original-preview img');
+      const video = document.querySelector<HTMLVideoElement>('.otv-video-stage video');
+      return image?.currentSrc === still && image.naturalWidth > 0 &&
+        video?.currentSrc === scene && video.videoWidth > 0 && video.readyState >= 2 && video.paused;
+    }, { timeout: 7000 }, imageUrl, videoUrl);
+    await page.locator('.otv-original-preview:not([inert]) .otv-video-stage video').click();
+    await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.paused === false);
+    assert.deepEqual(violations, []);
   });
 
   it('loads Studio inside DSH but refuses other frame ancestors', async t => {
@@ -1288,6 +1366,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       webDistDir: WEB_DIST_DIR, enableWatcher: false, writeRuntimeState: false,
     });
     const { project, canvas } = await handle.store.createProject({ name: 'Tooltips' });
+    await handle.store.addNode(project.id, canvas.id, { type: 'text', data: { label: 'Draft' } });
     const { url } = await handle.listen(0, '127.0.0.1');
     const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
@@ -14,6 +14,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
 import {
+  observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
   subscribeOpenSkydivePrefs,
   writeOpenSkydivePrefs,
@@ -76,18 +77,22 @@ export function OpenSkydiveSettingsSection() {
 
   useEffect(() => subscribeOpenSkydivePrefs(setPrefs), []);
 
+  const visibleSignal = useRef<AbortSignal | null>(null);
   const fetchStatus = useCallback(async () => {
+    const signal = visibleSignal.current;
+    if (!signal || signal.aborted || document.hidden) return;
     try {
       const qs = `?locale=${encodeURIComponent(locale)}`;
       const [statusRes, localRes] = await Promise.all([
-        fetch(`/api/voice-companion/status${qs}`),
-        fetch(`/api/voice-companion/local-models${qs}`),
+        fetch(`/api/voice-companion/status${qs}`, { signal }),
+        fetch(`/api/voice-companion/local-models${qs}`, { signal }),
       ]);
       if (statusRes.ok) {
         const data = (await statusRes.json()) as {
           visionModels?: VisionModelOption[];
           defaultVisionModel?: string;
         };
+        if (signal.aborted) return;
         if (Array.isArray(data.visionModels)) {
           setVisionModels(data.visionModels);
         }
@@ -102,13 +107,14 @@ export function OpenSkydiveSettingsSection() {
       }
       if (localRes.ok) {
         const ldata = (await localRes.json()) as { models: LocalModelEntry[]; totalInstalledMb: number };
+        if (signal.aborted) return;
         setLocalModels(ldata.models || []);
         setTotalMb(ldata.totalInstalledMb || 0);
       }
     } catch {
       // Ignore transient poll errors.
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [locale]);
 
@@ -145,8 +151,11 @@ export function OpenSkydiveSettingsSection() {
   }, [host]);
 
   useEffect(() => {
-    void fetchStatus();
-    void refreshPermissions();
+    return observeOpenSkydiveVisibility((signal) => {
+      visibleSignal.current = signal;
+      void fetchStatus();
+      void refreshPermissions();
+    });
   }, [fetchStatus, refreshPermissions, providers, accountStatus?.signedIn]);
 
   // Poll native TCC permissions every 1.5s while this settings page is open so toggles update immediately.
@@ -563,8 +572,8 @@ export function OpenSkydiveSettingsSection() {
                   <>
                     {' '}
                     {isZh
-                      ? '（首次启动将自动在 ~/.config/deskdive/mlx-vlm/.venv 初始化本机 Python + mlx-vlm 环境，需 Apple Silicon Mac 与 Python 3）'
-                      : '(First start auto-provisions ~/.config/deskdive/mlx-vlm/.venv with mlx-vlm; requires Apple Silicon Mac + Python 3.)'}
+                      ? '（首次启动将自动在 ~/.opentv/openskydive/mlx-vlm/.venv 初始化本机 Python + mlx-vlm 环境，需 Apple Silicon Mac 与 Python 3）'
+                      : '(First start auto-provisions ~/.opentv/openskydive/mlx-vlm/.venv with mlx-vlm; requires Apple Silicon Mac + Python 3.)'}
                   </>
                 )}
               </div>

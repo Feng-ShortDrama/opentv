@@ -6,7 +6,7 @@ import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { isUiUrl, secureWindow } from './window-security.ts';
-import { app, session, safeStorage, autoUpdater, BrowserWindow, desktopCapturer, Notification, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, shell, systemPreferences, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
@@ -24,26 +24,20 @@ import { observeHome, splashUrl, startupTiming } from './startup.ts';
 import { startMemorySampler } from './memory-sampler.ts';
 import { cacheDirectory, pruneOldCaches } from './compile-cache.ts';
 import type { createUpdateTracking } from './updateTracking.ts';
+import type { UpdateBanner } from './updateBanner.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
+import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
-import type { PermissionPane } from './permissionGuide.ts';
+import type { PermissionIpcHost } from './permissionGuide.ts';
 
-type PermissionGuideModule = typeof import('./permissionGuide.ts');
-let permissionGuideMod: PermissionGuideModule | null = null;
-let permissionGuideLoading: Promise<PermissionGuideModule> | null = null;
-function loadPermissionGuide(): Promise<PermissionGuideModule> {
-  if (permissionGuideMod) return Promise.resolve(permissionGuideMod);
-  if (!permissionGuideLoading) {
-    permissionGuideLoading = import('./permissionGuide.ts').then(mod => {
-      permissionGuideMod = mod;
-      return mod;
-    });
-  }
-  return permissionGuideLoading;
-}
+// OpenSkydive permission code stays out of the startup bundle.
+type PermissionGuide = typeof import('./permissionGuide.ts');
+let permissionGuide: Promise<PermissionGuide> | undefined;
+let guideModule: PermissionGuide | undefined;
+const loadPermissionGuide = () => permissionGuide ??= import('./permissionGuide.ts').then(mod => guideModule = mod);
 
 // Keep the launch setting for sidecar restarts. Remove it before Electron
 // creates windows or the main process starts any other children.
@@ -179,9 +173,10 @@ const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
 let startupFailed = false;
 let shutdown: ReturnType<typeof createShutdown>;
+const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
 const diagnostics = startDiagnostics({
   tracker, logs, crashDumps, dist: srcDir, channel: isCandidate ? 'candidate-' + API_ENV : 'stable',
-  config: resolveDesktopConfigPath({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env }),
+  config: resolveDesktopConfigPath({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env }),
   locale: currentLocale, window: () => mainWindow, stopping: () => startupFailed || !!shutdown?.active,
   archive: client => sidecar.archive(client),
 });
@@ -227,7 +222,7 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
 });
 
 function readDesktopPreferences() {
-  return readPersistedDesktopPreferences({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env });
+  return readPersistedDesktopPreferences({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env });
 }
 
 // Match the renderer's first-run default before its preference sync is available.
@@ -451,6 +446,27 @@ function sendUpdateStatus() {
   }
 }
 
+// The in-app notice works without notification permission. Load it only once
+// an update is staged, and never while a minimum version is enforced.
+let updateBanner: UpdateBanner | undefined;
+let loadingBanner: Promise<void> | undefined;
+function syncUpdateBanner() {
+  const staged = updates?.staged;
+  const ready = staged && !updates.mandatory ? staged.target : undefined;
+  if (updateBanner || !ready) return updateBanner?.sync(ready);
+  loadingBanner ??= import('./updateBanner.ts').then(({ createUpdateBanner }) => {
+    updateBanner = createUpdateBanner({
+      send(state) {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('opentv:update-ready', state);
+      },
+      report: event => updateTracking?.report(event),
+      store: path.join(app.getPath('userData'), 'update-reminders.json'),
+    });
+    app.on('will-quit', updateBanner.dispose);
+  });
+  void loadingBanner.then(syncUpdateBanner, () => {});
+}
+
 function checkForUpdates() {
   if (shutdown.active) return;
   if (updates.manual) return updates.check('manual');
@@ -460,14 +476,15 @@ function checkForUpdates() {
 }
 
 function registerIpc(): void {
+  const fromMain = ({ sender, senderFrame: frame }: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => {
+    const win = mainWindow;
+    return win && !win.isDestroyed() && sidecarAppUrl && sender === win.webContents && frame &&
+      frame === win.webContents.mainFrame && isUiUrl(frame.url, sidecarAppUrl) ? win : undefined;
+  };
   function handle<Args extends unknown[]>(channel: string, run: (win: BrowserWindow, ...args: Args) => unknown) {
     ipcMain.handle(channel, (event, ...args: Args) => {
-      const win = mainWindow;
-      const frame = event.senderFrame;
-      if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
-          !frame || frame !== win.webContents.mainFrame) return;
-      if (!isUiUrl(frame.url, sidecarAppUrl)) return;
-      return run(win, ...args);
+      const win = fromMain(event);
+      if (win) return run(win, ...args);
     });
   }
 
@@ -501,6 +518,18 @@ function registerIpc(): void {
   });
 
   handle('opentv:check-for-updates', () => checkForUpdates());
+  handle('opentv:update-ready-state', () => updateBanner?.state() ?? null);
+  handle('opentv:update-ready-action', (_win, action: unknown, version: unknown, source: unknown) => {
+    if (!updateBanner || typeof version !== 'string' || shutdown.active) return;
+    if (action === 'shown') return updateBanner.shown(version);
+    if (action === 'later') return updateBanner.later(version);
+    const staged = updates.staged;
+    if (action === 'restart' && staged?.target === version &&
+        updateBanner.restart(version, source === 'settings' ? 'settings' : 'banner')) {
+      // The shared path saves the canvas and refuses to stop running jobs.
+      void restartAndInstall(staged.updater, version);
+    }
+  });
   handle('opentv:export-diagnostics', (_win, client: unknown) => diagnostics.exportArchive(client));
   handle('opentv:open-logs-dir', () => diagnostics.openLogs());
   handle('opentv:renderer-error', (_win, reason: unknown, fault: unknown) => diagnostics.rendererError(reason, fault));
@@ -563,63 +592,23 @@ function registerIpc(): void {
     if (strings() !== menuStrings) installMenu();
   });
 
-  // Native macOS permission status, real .app icon drag-and-drop, and floating System Settings drag guide.
-  // Allow either the verified app main frame or our own native floating permission guide window.
-  function handleOrGuide<Args extends unknown[]>(channel: string, run: (...args: Args) => unknown) {
-    ipcMain.handle(channel, (event, ...args: Args) => {
-      if (permissionGuideMod?.isPermissionGuideSender(event.sender)) {
-        return run(...args);
-      }
-      const win = mainWindow;
-      const frame = event.senderFrame;
-      if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
-          !frame || frame !== win.webContents.mainFrame) return;
-      if (!isUiUrl(frame.url, sidecarAppUrl)) return;
-      return run(...args);
-    });
+  // Permission guide IPC is validated and served by the lazily loaded guide module.
+  // The open guide window may use everything except the status read.
+  const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
+    fromMain(event) || name !== 'get-native-permissions' && guideModule?.isPermissionGuideSender(event.sender);
+  const guideHost: PermissionIpcHost = {
+    mainWindow: () => mainWindow,
+    fromMain,
+    preloadPath: path.join(srcDir, 'preload.cjs'),
+    iconPath: resolveDesktopIconPath,
+    focusMain: focusMainWindow,
+  };
+  for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app']) {
+    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name)
+      ? loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, name, event, args)) : undefined);
   }
-
-  handle('opentv:get-native-permissions', async () => {
-    const mod = await loadPermissionGuide();
-    return mod.readNativeMacPermissions(systemPreferences);
-  });
-  handleOrGuide('opentv:open-permission-guide', async (pane: PermissionPane = 'accessibility', locale?: string) => {
-    const mod = await loadPermissionGuide();
-    return mod.openPermissionGuideWindow({
-      pane: pane === 'screen' ? 'screen' : 'accessibility',
-      locale,
-      preloadPath: path.join(srcDir, 'preload.cjs'),
-      electronApi: { BrowserWindow, nativeImage, screen, shell, systemPreferences },
-      iconPath: resolveDesktopIconPath(),
-      onBothGranted: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          focusMainWindow(mainWindow);
-        }
-      },
-    });
-  });
-  handleOrGuide('opentv:close-permission-guide', () => {
-    permissionGuideMod?.closePermissionGuideWindow();
-  });
-  ipcMain.on?.('opentv:start-app-drag', (event) => {
-    const win = mainWindow;
-    const isMain = Boolean(
-      win && !win.isDestroyed() && sidecarAppUrl && event.sender === win.webContents &&
-      event.senderFrame && event.senderFrame === win.webContents.mainFrame && isUiUrl(event.senderFrame.url, sidecarAppUrl),
-    );
-    if (!isMain && !permissionGuideMod?.isPermissionGuideSender(event.sender)) return;
-    if (permissionGuideMod) {
-      permissionGuideMod.startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
-    } else {
-      void loadPermissionGuide().then(mod => {
-        mod.startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
-      });
-    }
-  });
-  handleOrGuide('opentv:relaunch-app', () => {
-    permissionGuideMod?.closePermissionGuideWindow();
-    app.relaunch();
-    app.exit(0);
+  ipcMain.on?.('opentv:start-app-drag', event => {
+    if (guideAllowed(event, 'start-app-drag')) void loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, 'start-app-drag', event, []));
   });
 
   handle(
@@ -809,26 +798,10 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   timing.mark('window_shown');
   secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
-    onPermissionRequest(permission, callback) {
-      if (platform === 'darwin' && permission === 'media') {
-        void systemPreferences
-          .askForMediaAccess('microphone')
-          .then((granted) => callback(granted))
-          .catch(() => callback(false));
-        return;
-      }
-      callback(true);
-    },
-    onDisplayMediaRequest(_request, callback) {
-      void desktopCapturer
-        .getSources({ types: ['window', 'screen'] })
-        .then((sources) => {
-          const selfWin = sources.find((s) => /OpenDesign TV|OpenTV/i.test(s.name));
-          const chosen = selfWin || sources[0];
-          callback(chosen ? { video: chosen } : {});
-        })
-        .catch(() => callback({}));
-    },
+    onPermissionRequest: (permission, callback) =>
+      void loadPermissionGuide().then(mod => mod.answerMediaPermission(permission, callback), () => callback(false)),
+    onDisplayMediaRequest: (_request, callback) =>
+      void loadPermissionGuide().then(mod => mod.pickDisplaySource(callback), () => callback({})),
   });
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
@@ -1016,6 +989,7 @@ function createUpdates() {
     packaged: app.isPackaged,
     channel: updateChannel,
     currentVersion: app.getVersion(),
+    changed: syncUpdateBanner,
     invalidated() {
       windowsUpdateToast = undefined;
       if (menuUpdateVersion) {
@@ -1143,7 +1117,7 @@ function createUpdates() {
         });
       }
       notification.once('show', shown);
-      notification.once('failed', failed);
+      notification.once('failed', (_event, error) => failed(error));
       notification.once('click', activate);
       notification.once('action', activate);
       notification.show();
@@ -1186,8 +1160,14 @@ void app.whenReady().then(async () => {
     flushCompileCache();
     void pruneOldCaches(cacheDir).catch(() => {});
   }
-  app.on('browser-window-focus', () => sidecar.refreshProjects());
-  powerMonitor.on('resume', () => sidecar.refreshProjects());
+  app.on('browser-window-focus', () => {
+    sidecar.refreshProjects();
+    updateBanner?.refresh();
+  });
+  powerMonitor.on('resume', () => {
+    sidecar.refreshProjects();
+    updateBanner?.refresh();
+  });
   const stopUpdates = updates.start(powerMonitor);
   app.on('will-quit', stopUpdates);
 }).catch(failStartup);

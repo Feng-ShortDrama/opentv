@@ -1,3 +1,4 @@
+import { AUTH_STAGES, LOGIN_ERRORS, type AuthStage, type LoginError } from '../shared/account-login.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
 import {
@@ -594,7 +595,8 @@ function readTelemetryPreferenceFileSync(configFilePath: string): {
   }
 }
 
-export class OpenTvTracker {
+// Desktop needs capture and lifecycle support, but never emits server business events.
+export class OpenTvTrackingClient {
   private readonly runtime: ResolvedTrackerRuntime;
   private readonly configDir: string;
   private readonly configFilePath?: string;
@@ -831,11 +833,41 @@ export class OpenTvTracker {
     }
   }
 
+  async flush(timeoutMs = 3000): Promise<FlushResult | null> {
+    if (!this.client) return null;
+    try {
+      return await this.client.flush({ timeoutMs });
+    } catch {
+      return null;
+    }
+  }
+
+  async shutdown(timeoutMs = 3000): Promise<void> {
+    this.closed = true;
+    const active = this.client;
+    this.client = null;
+    if (!active) return;
+    try {
+      await active.shutdown({ timeoutMs });
+    } catch {
+      try {
+        active.destroy();
+      } catch {
+        // Ignore teardown failures.
+      }
+    }
+  }
+}
+
+// Keep the event builders and their validation tables out of the desktop startup bundle.
+export class OpenTvTracker extends OpenTvTrackingClient {
   trackAccountSignInFinished(input: {
     hookId?: OpenTvHookId | string;
     entryId?: string;
     entryOccurredAt?: string;
-    outcome: 'success' | 'failure' | 'cancelled';
+    outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
+    authStage?: AuthStage;
+    exitCode?: number;
     durationMs: number;
     error?: unknown;
     ctx?: RequestTrackingContext;
@@ -856,8 +888,10 @@ export class OpenTvTracker {
         entry_occurred_at: entryOccurredAt,
         outcome: input.outcome,
         duration_ms: Math.max(0, Math.round(input.durationMs)),
+        ...(input.authStage && AUTH_STAGES.includes(input.authStage) ? { auth_stage: input.authStage } : {}),
+        ...(Number.isInteger(input.exitCode) ? { exit_code: input.exitCode } : {}),
         ...(input.outcome !== 'success' && input.error !== undefined
-          ? { error_category: classifyTrackingError(input.error) }
+          ? { error_category: LOGIN_ERRORS.includes(input.error as LoginError) ? input.error : classifyTrackingError(input.error) }
           : {}),
       },
       input.ctx,
@@ -1132,30 +1166,5 @@ export class OpenTvTracker {
         surface: input.ctx?.surface ?? 'external_mcp',
       },
     );
-  }
-
-  async flush(timeoutMs = 3000): Promise<FlushResult | null> {
-    if (!this.client) return null;
-    try {
-      return await this.client.flush({ timeoutMs });
-    } catch {
-      return null;
-    }
-  }
-
-  async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true;
-    const active = this.client;
-    this.client = null;
-    if (!active) return;
-    try {
-      await active.shutdown({ timeoutMs });
-    } catch {
-      try {
-        active.destroy();
-      } catch {
-        // Ignore teardown failures.
-      }
-    }
   }
 }

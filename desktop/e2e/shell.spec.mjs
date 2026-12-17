@@ -180,7 +180,9 @@ test('login fails offline, local canvas still saves and retry recovers without l
   });
   await page.goto(origin + '/settings/account');
   await button.click();
-  await expect(page.locator('.otv-toast-stack .otv-toast').first()).toBeVisible();
+  await expect(ui('login-notice')).toHaveAttribute('data-state', 'network_error');
+  await expect(ui('login-notice').getByRole('status')).toBeVisible();
+  await expect(ui('login-retry')).toBeEnabled();
   await expect(button).toBeEnabled();
   await page.goto(origin);
   await ui('new-canvas-card').click();

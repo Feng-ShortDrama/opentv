@@ -2,25 +2,27 @@
 // exact byte-level speed telemetry, deterministic HTTP Range multi-file resumable downloader,
 // and safe weight-only cleanup.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { lstat, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnManaged, stopChild } from './child-processes.ts';
+import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
-const DESKDIVE_DIR = path.join(os.homedir(), '.config', 'deskdive');
+const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
 const DEXTER_MODEL_DIR =
-  process.env.OPENTV_DEXTER_MODEL_DIR?.trim() || path.join(DESKDIVE_DIR, 'dexter', 'Dexter-1-0.8B');
+  process.env.OPENTV_DEXTER_MODEL_DIR?.trim() || path.join(OPENSKYDIVE_DIR, 'dexter', 'Dexter-1-0.8B');
 const MANIFEST_FILENAME = '.opendive-manifest.json';
 
 export const BUILTIN_LOCAL_VLM_MODEL_ID = 'qwen2.5-vl-7b';
 export const BUILTIN_LOCAL_VLM_PORT = 8086;
 export const BUILTIN_LOCAL_VLM_BASE_URL = `http://127.0.0.1:${BUILTIN_LOCAL_VLM_PORT}`;
 export const BUILTIN_LOCAL_VLM_CHAT_URL = `${BUILTIN_LOCAL_VLM_BASE_URL}/v1/chat/completions`;
-export const BUILTIN_LOCAL_VLM_DIR = path.join(DESKDIVE_DIR, 'mlx-vlm', 'qwen2.5-vl-7b-4bit');
-const BUILTIN_LOCAL_VLM_VENV_PY = path.join(DESKDIVE_DIR, 'mlx-vlm', '.venv', 'bin', 'python');
-const BUILTIN_LOCAL_VLM_SCRIPT_USER = path.join(DESKDIVE_DIR, 'mlx-vlm', 'server.py');
+export const BUILTIN_LOCAL_VLM_DIR = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', 'qwen2.5-vl-7b-4bit');
+const BUILTIN_LOCAL_VLM_VENV_PY = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', '.venv', 'bin', 'python');
+const BUILTIN_LOCAL_VLM_SCRIPT_USER = path.join(OPENSKYDIVE_DIR, 'mlx-vlm', 'server.py');
 const BUILTIN_LOCAL_VLM_SCRIPT_REPO = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   'scripts',
@@ -80,7 +82,7 @@ const MODEL_SPECS: ModelSpec[] = [
     format: 'ONNX fp32',
     expectedMb: 530,
     localPath: path.join(
-      DESKDIVE_DIR,
+      OPENSKYDIVE_DIR,
       'streaming-asr',
       'sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20',
     ),
@@ -97,7 +99,7 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'core',
     format: 'ONNX q8',
     expectedMb: 389,
-    localPath: path.join(DESKDIVE_DIR, 'turn-detector'),
+    localPath: path.join(OPENSKYDIVE_DIR, 'turn-detector'),
     weightSubpaths: ['onnx', 'tokenizer.json', 'tokenizer_config.json', 'languages.json', MANIFEST_FILENAME],
     healthUrl: 'http://127.0.0.1:8085/',
     deletable: true,
@@ -114,7 +116,7 @@ const MODEL_SPECS: ModelSpec[] = [
     format: 'ONNX int8',
     expectedMb: 230,
     localPath: path.join(
-      DESKDIVE_DIR,
+      OPENSKYDIVE_DIR,
       'sensevoice',
       'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17',
     ),
@@ -145,7 +147,7 @@ const MODEL_SPECS: ModelSpec[] = [
     tier: 'global',
     format: 'GGML q8',
     expectedMb: 141,
-    localPath: path.join(DESKDIVE_DIR, 'models', 'whisper-base-global'),
+    localPath: path.join(OPENSKYDIVE_DIR, 'models', 'whisper-base-global'),
     deletable: true,
     hfRepo: 'ggerganov/whisper.cpp',
     hfFile: 'ggml-base.bin',
@@ -448,8 +450,8 @@ export async function startLocalModelDownload(
     }
 
     const rev = spec.hfRevision || 'main';
-    const pyBin = existsSync(path.join(DESKDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python'))
-      ? path.join(DESKDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python')
+    const pyBin = existsSync(path.join(OPENSKYDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python'))
+      ? path.join(OPENSKYDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python')
       : 'python3';
 
     // Deterministic, zero-orphan, byte-level HTTP Range resumable downloader for BOTH single-file and multi-file repos.
@@ -526,10 +528,10 @@ export async function startLocalModelDownload(
       '  os.replace(part_path, final_path)',
     ].join('\n');
 
-    const proc = spawn(
+    const proc = spawnManaged(
       pyBin,
       ['-c', pyScript, mirror.endpoint, spec.hfRepo, rev, spec.localPath, spec.hfFile || '', MANIFEST_FILENAME],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
     );
 
     const now = Date.now();
@@ -581,11 +583,7 @@ export function cancelLocalModelDownload(id: string): { ok: boolean } {
   const cur = activeDownloads.get(id);
   if (cur) {
     cur.state = 'paused';
-    try {
-      cur.proc?.kill('SIGTERM');
-    } catch {
-      // Ignore already-exited process.
-    }
+    if (cur.proc) void stopChild(cur.proc);
   }
   return { ok: true };
 }
@@ -596,7 +594,7 @@ export async function deleteLocalModel(id: string): Promise<{ ok: boolean; error
   if (!spec || !spec.deletable) {
     return { ok: false, error: '该模型不可删除' };
   }
-  const allowedRoots = [path.resolve(DESKDIVE_DIR), path.resolve(DEXTER_MODEL_DIR)];
+  const allowedRoots = [path.resolve(OPENSKYDIVE_DIR), path.resolve(DEXTER_MODEL_DIR)];
   const resolved = path.resolve(spec.localPath);
   const insideAllowed = allowedRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
   if (!insideAllowed) {
@@ -642,17 +640,13 @@ const localVlmState: {
 
 function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawnManaged(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore already-exited process.
-      }
+      void stopChild(child);
       resolve({ ok: false, stderr: `${stderr}\ncommand timed out after ${timeoutMs}ms`.trim() });
     }, timeoutMs);
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -673,7 +667,7 @@ function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promis
   });
 }
 
-// Automatically provision ~/.config/deskdive/mlx-vlm/.venv with mlx-vlm when starting on a clean Mac.
+// Automatically provision <OpenSkydive home>/mlx-vlm/.venv with mlx-vlm when starting on a clean Mac.
 async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }> {
   if (existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
     const check = await runSubprocess(BUILTIN_LOCAL_VLM_VENV_PY, ['-c', 'import mlx_vlm'], 15_000);
@@ -840,7 +834,7 @@ export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: bo
   localVlmState.starting = true;
   localVlmState.lastError = undefined;
 
-  const proc = spawn(
+  const proc = spawnManaged(
     BUILTIN_LOCAL_VLM_VENV_PY,
     [
       scriptPath,
@@ -856,6 +850,7 @@ export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: bo
     {
       env: { ...process.env, HF_HUB_OFFLINE: '1', PYTHONUNBUFFERED: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     },
   );
   localVlmState.proc = proc;
@@ -898,15 +893,27 @@ export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: bo
 
 export function stopLocalVlmServer(): { ok: boolean } {
   if (localVlmState.proc) {
-    try {
-      localVlmState.proc.kill('SIGTERM');
-    } catch {
-      // Ignore already-exited process.
-    }
+    void stopChild(localVlmState.proc);
     localVlmState.proc = null;
   }
   localVlmState.starting = false;
   return { ok: true };
+}
+
+// Server shutdown: stop the local VLM server and any downloader together with
+// their process groups, independent of which request started them.
+export async function stopLocalModelProcesses(): Promise<void> {
+  const procs: ChildProcess[] = [];
+  for (const cur of activeDownloads.values()) {
+    if (cur.proc) {
+      cur.state = 'paused';
+      procs.push(cur.proc);
+    }
+  }
+  if (localVlmState.proc) procs.push(localVlmState.proc);
+  localVlmState.proc = null;
+  localVlmState.starting = false;
+  await Promise.all(procs.map(stopChild));
 }
 
 // Wait up to waitMs for the built-in local VLM to finish booting (auto-starts if weights are installed).

@@ -10,7 +10,7 @@ import { createPackage } from '@electron/asar';
 import { flipFuses, FuseV1Options, FuseVersion, getCurrentFuseWire } from '@electron/fuses';
 import { NtExecutable, NtExecutableResource } from 'resedit';
 import { readAsarHeader } from 'app-builder-lib/out/asar/asar.js';
-import { savePlistFile } from 'app-builder-lib/out/util/plist.js';
+import { parsePlistFile, savePlistFile } from 'app-builder-lib/out/util/plist.js';
 import { rendererPolicy } from '../../server/renderer-policy.ts';
 import { guardNavigation, secureWindow } from '../src/window-security.ts';
 import { attachSecretBridge } from '../src/secret-bridge.ts';
@@ -47,7 +47,8 @@ async function macFixture(dir, writeBinary) {
   const { header } = await readAsarHeader(join(resources, 'app.asar'));
   const hash = createHash('sha256').update(header).digest('hex');
   await savePlistFile(join(app, 'Contents', 'Info.plist'), {
-    NSCameraUsageDescription: 'unused', ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
+    NSCameraUsageDescription: 'unused', NSAppleEventsUsageDescription: 'unused', NSMicrophoneUsageDescription: 'voice', NSScreenCaptureUsageDescription: 'screen',
+    ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
   });
   await savePlistFile(join(version, 'Resources', 'Info.plist'), {
     CFBundleIdentifier: 'com.github.Electron.framework', CFBundleExecutable: 'Electron Framework', CFBundlePackageType: 'FMWK',
@@ -74,6 +75,10 @@ test('macOS hardening only repairs an ad-hoc framework signature that already ex
     assert.deepEqual(calls, [['codesign', '--display', framework],
       ...signed ? [['codesign', '--force', '--sign', '-', framework]] : []]);
     await security.verify(app, 'darwin');
+    const plist = await parsePlistFile(join(app, 'Contents', 'Info.plist'));
+    for (const key of ['NSCameraUsageDescription', 'NSAppleEventsUsageDescription']) assert.equal(key in plist, false, key);
+    assert.equal(plist.NSMicrophoneUsageDescription, 'voice');
+    assert.equal(plist.NSScreenCaptureUsageDescription, 'screen');
   }
 });
 
@@ -122,6 +127,7 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   const plist = join(mac, 'Contents', 'Info.plist');
   const metadata = {
     NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true },
+    NSMicrophoneUsageDescription: 'voice', NSScreenCaptureUsageDescription: 'screen',
     ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
   };
   await savePlistFile(plist, metadata);
@@ -137,6 +143,16 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   await security.checkIntegrity(mac, true);
   await savePlistFile(plist, { ...metadata, NSCameraUsageDescription: 'unused' });
   await assert.rejects(security.checkIntegrity(mac, true), /NSCameraUsageDescription/);
+  await savePlistFile(plist, { ...metadata, NSAppleEventsUsageDescription: 'unused' });
+  await assert.rejects(security.checkIntegrity(mac, true), /NSAppleEventsUsageDescription/);
+  // Voice control and screen capture terminate the app without their descriptions.
+  for (const key of ['NSMicrophoneUsageDescription', 'NSScreenCaptureUsageDescription']) {
+    const { [key]: _, ...missing } = metadata;
+    await savePlistFile(plist, missing);
+    await assert.rejects(security.checkIntegrity(mac, true), new RegExp(key));
+    await savePlistFile(plist, { ...metadata, [key]: ' ' });
+    await assert.rejects(security.checkIntegrity(mac, true), new RegExp(key));
+  }
   await savePlistFile(plist, { ...metadata, NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } });
   await assert.rejects(security.checkIntegrity(mac, true));
   await security.checkIntegrity(binary, false);
@@ -156,7 +172,7 @@ test('only the bootstrap script receives a hash, with narrowly scoped connection
   assert.match(policy, /object-src 'none'/);
 });
 
-test('both environments allow pricing icons and keep production link isolation', () => {
+test('both environments allow HTTPS media while restricting scripts, connections and production links', () => {
   for (const environment of ['prod', 'test']) {
     execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
@@ -164,12 +180,14 @@ test('both environments allow pricing icons and keep production link isolation',
       import { allowPopupTarget } from '${new URL('../src/window-security.ts', import.meta.url)}';
       const policy = rendererPolicy('').split('; ');
       const directive = name => policy.find(value => value.startsWith(name)).split(' ');
-      for (const origin of ['https://go.open-design.ai', 'https://r.open-design.ai']) {
-        assert.ok(directive('img-src').includes(origin));
-        if (process.env.OPENTV_API_ENV === 'test') {
-          assert.ok(!directive('connect-src').includes(origin));
-          assert.ok(!directive('media-src').includes(origin));
-        }
+      for (const name of ['img-src', 'media-src']) {
+        assert.deepEqual(directive(name), [name, "'self'", 'blob:', 'data:', 'https:']);
+      }
+      assert.deepEqual(directive('script-src'), ['script-src', "'self'"]);
+      assert.ok(!directive('connect-src').includes('https:'));
+      if (process.env.OPENTV_API_ENV === 'test') {
+        assert.ok(!directive('connect-src').includes('https://go.open-design.ai'));
+        assert.ok(!directive('connect-src').includes('https://r.open-design.ai'));
       }
       assert.equal(allowPopupTarget('https://auth.open-design.ai/start', 'http://localhost'),
         process.env.OPENTV_API_ENV === 'prod');
@@ -239,38 +257,85 @@ test('secureWindow media options gate media and display-capture strictly to the 
     setDisplayMediaRequestHandler(fn) { this.display = fn; },
   });
   const standard = session();
+  const mainFrame = { url: origin + '/home' };
   const webContents = Object.assign(new EventEmitter(), {
-    session: session(), setWindowOpenHandler() {},
+    session: session(), mainFrame, setWindowOpenHandler() {},
   });
   const delegated = [];
+  let picked = 0;
   secureWindow({ webContents }, () => origin, standard, async () => {}, {
     onPermissionRequest(permission, callback) {
       delegated.push(permission);
       callback(true);
     },
     onDisplayMediaRequest(_req, callback) {
+      picked++;
       callback({ video: { id: 'window:1' } });
     },
   });
+  const request = (sender, permission, details) => {
+    let granted;
+    standard.request(sender, permission, ok => { granted = ok; }, details);
+    return granted;
+  };
   for (const permission of ['media', 'display-capture']) {
-    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true }), true);
-    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: false }), false);
-    assert.equal(standard.check(webContents, permission, 'https://elsewhere.invalid', { isMainFrame: true }), false);
-    assert.equal(standard.check({}, permission, origin, { isMainFrame: true }), false);
-    let granted = false;
-    standard.request(webContents, permission, ok => { granted = ok; }, { isMainFrame: true, requestingUrl: origin });
-    assert.equal(granted, true);
-    let foreignGranted = true;
-    standard.request(webContents, permission, ok => { foreignGranted = ok; }, { isMainFrame: true, requestingUrl: 'https://elsewhere.invalid' });
-    assert.equal(foreignGranted, false);
+    const mediaTypes = permission === 'media' ? ['audio'] : ['video'];
+    const mediaType = permission === 'media' ? 'audio' : 'video';
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true, mediaType }), true);
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: false, mediaType }), false);
+    assert.equal(standard.check(webContents, permission, 'https://elsewhere.invalid', { isMainFrame: true, mediaType }), false);
+    assert.equal(standard.check({}, permission, origin, { isMainFrame: true, mediaType }), false);
+    assert.equal(request(webContents, permission, { isMainFrame: true, requestingUrl: origin, mediaTypes }), true);
+    assert.equal(request(webContents, permission,
+      { isMainFrame: true, requestingUrl: 'https://elsewhere.invalid', mediaTypes }), false);
+    assert.equal(request(webContents, permission, { isMainFrame: false, requestingUrl: origin, mediaTypes }), false);
+    assert.equal(request({}, permission, { isMainFrame: true, requestingUrl: origin, mediaTypes }), false);
   }
   assert.deepEqual(delegated, ['media', 'display-capture']);
-  let allowedDisplay = null;
-  standard.display({ frame: { url: origin } }, res => { allowedDisplay = res; });
-  assert.deepEqual(allowedDisplay, { video: { id: 'window:1' } });
-  let deniedDisplay = null;
-  standard.display({ frame: { url: 'https://elsewhere.invalid' } }, res => { deniedDisplay = res; });
-  assert.deepEqual(deniedDisplay, {});
+  // The microphone grant never extends to the camera.
+  assert.equal(standard.check(webContents, 'media', origin, { isMainFrame: true, mediaType: 'video' }), false);
+  for (const mediaTypes of [['video'], ['audio', 'video'], [], undefined]) {
+    assert.equal(request(webContents, 'media', { isMainFrame: true, requestingUrl: origin, mediaTypes }), false);
+  }
+  assert.deepEqual(delegated, ['media', 'display-capture']);
+
+  const display = frame => {
+    let result = null;
+    standard.display({ frame }, res => { result = res; });
+    return result;
+  };
+  assert.deepEqual(display(mainFrame), { video: { id: 'window:1' } });
+  // Foreign origins, same-origin subframes or other windows, and requests
+  // without a frame never reach the source picker.
+  assert.deepEqual(display({ url: 'https://elsewhere.invalid' }), {});
+  assert.deepEqual(display({ url: origin + '/home' }), {});
+  assert.deepEqual(display(null), {});
+  assert.deepEqual(display(undefined), {});
+  mainFrame.url = 'https://elsewhere.invalid/';
+  assert.deepEqual(display(mainFrame), {});
+  assert.equal(picked, 1);
+});
+
+test('without media options the window keeps denying media and display capture', () => {
+  const origin = 'http://127.0.0.1:45678';
+  const standard = {
+    setPermissionRequestHandler(fn) { this.request = fn; },
+    setPermissionCheckHandler(fn) { this.check = fn; },
+    setDevicePermissionHandler(fn) { this.device = fn; },
+    setDisplayMediaRequestHandler(fn) { this.display = fn; },
+  };
+  const webContents = Object.assign(new EventEmitter(), {
+    session: standard, mainFrame: { url: origin }, setWindowOpenHandler() {},
+  });
+  secureWindow({ webContents }, () => origin, standard, async () => {});
+  assert.equal(standard.display, undefined);
+  for (const permission of ['media', 'display-capture']) {
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true, mediaType: 'audio' }), false);
+    let granted = true;
+    standard.request(webContents, permission, ok => { granted = ok; },
+      { isMainFrame: true, requestingUrl: origin, mediaTypes: ['audio'] });
+    assert.equal(granted, false);
+  }
 });
 
 test('a locked keychain never echoes input or native exceptions to the child', async () => {

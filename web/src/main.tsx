@@ -4,6 +4,8 @@ import 'open-design-ui/fonts.css';
 import 'open-design-ui/styles.css';
 import './styles/tokens.css';
 import './styles/global.css';
+import './styles/toast.css';
+import './components/chrome/login-notice.css';
 import './components/billing/billing.css';
 import { App } from './App';
 import { getHost } from './host';

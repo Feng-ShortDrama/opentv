@@ -12,6 +12,7 @@ import { fingerprint, verifiedWeights } from '../scripts/local-h3/weights.mjs';
 import assert from 'node:assert/strict';
 import childProcess, { ChildProcess, execFile } from 'node:child_process';
 import { PassThrough } from 'node:stream';
+import syncFs from 'node:fs';
 import fs, { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
@@ -321,6 +322,71 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(verifiedWeights(dir, model), false);
   });
 
+  it('verifies v0.1.2 external model roots and linked cache files without downloading or writing through links', {
+    skip: process.platform === 'win32',
+  }, async t => {
+    const install = await makeTempDir('h3-legacy-');
+    const model = await fs.realpath(await makeTempDir('h3-ssd-'));
+    const alias = path.join(install, 'models', 'MiniMax-H3');
+    await mkdir(path.dirname(alias));
+    await fs.symlink(model, alias);
+    const name = 'FL2VA/transformer/model.safetensors';
+    t.mock.property(manifest, 'files', [{ path: name, size: bytes.length, sha256: artifact.sha256 }]);
+    const file = path.join(model, name);
+    const blob = path.join(model, 'blob');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(blob, bytes);
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected download'); });
+    const run = (offline = false) => prepareWeights(install, undefined, false, new AbortController().signal, () => {}, offline);
+    await fs.link(blob, file);
+    assert.equal(await run(), model);
+    assert.equal(verifiedWeights(install, model), true);
+    assert.equal(verifiedWeights(install, alias), true);
+    await rm(file);
+    await fs.symlink(blob, file);
+    assert.equal(await run(true), model);
+    assert.equal(verifiedWeights(install, model), true);
+    await delay(20);
+    await writeFile(blob, 'abcdefghij');
+    assert.equal(verifiedWeights(install, model), false);
+    await assert.rejects(run(), /Invalid/);
+    assert.equal(await readFile(blob, 'utf8'), 'abcdefghij');
+    await rm(file);
+    await fs.link(blob, file);
+    await assert.rejects(run(), /Invalid/);
+    await rm(file);
+    const outside = path.join(install, 'outside');
+    await writeFile(outside, bytes);
+    await fs.symlink(outside, file);
+    await assert.rejects(run(), /Unsafe/);
+    await rm(file);
+    await fs.link(outside, file + '.part');
+    await assert.rejects(run(), /Unsafe/);
+    await rm(file + '.part');
+    await fs.symlink(outside, file + '.part');
+    await assert.rejects(run(), /Unsafe/);
+    assert.deepEqual(await readFile(outside), bytes);
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+
+  it('does not recreate a missing offline mount or follow nested directory links', {
+    skip: process.platform === 'win32',
+  }, async () => {
+    const install = await makeTempDir('h3-missing-');
+    const model = path.join(install, 'missing');
+    const alias = path.join(install, 'models', 'MiniMax-H3');
+    await mkdir(path.dirname(alias));
+    await fs.symlink(model, alias);
+    const run = () => prepareWeights(install, undefined, false, new AbortController().signal, () => {});
+    await assert.rejects(run());
+    await assert.rejects(fs.stat(model), { code: 'ENOENT' });
+    await mkdir(model);
+    await assert.rejects(run(), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readdir(model), []);
+    await fs.symlink(install, path.join(model, 'FL2VA'));
+    await assert.rejects(run(), /Unsafe FL2VA directory/);
+  });
+
   it('serializes setup requests, cancels without registration and uses the active provider store', async t => {
     const home = await makeTempDir('h3 lifecycle-');
     t.mock.method(os, 'homedir', () => home);
@@ -374,11 +440,18 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     t.mock.property(freeVideo, 'sha256', artifact.sha256);
     t.mock.property(process, 'platform', 'win32');
     t.mock.property(process, 'arch', 'x64');
+    const network = {
+      HTTP_PROXY: 'http://proxy.invalid', https_proxy: 'http://proxy.invalid', ALL_PROXY: 'socks5://proxy.invalid',
+      no_proxy: 'localhost', SSL_CERT_FILE: 'company.pem', requests_ca_bundle: 'company.pem',
+    };
+    t.mock.property(process, 'env', {
+      ...process.env, ...network, OPENTV_TOKEN: 'private', NODE_OPTIONS: 'private', ELECTRON_RUN_AS_NODE: '1',
+    });
     let engine: ChildProcess | undefined;
     let launches = 0;
     let verified = 0;
     t.mock.method(globalThis, 'fetch', async () => engine ? Response.json({ devices: [] }) : new Response(null, { status: 503 }));
-    const spawn = t.mock.method(childProcess, 'spawn', (file: string) => {
+    const spawn = t.mock.method(childProcess, 'spawn', (file: string, _args: string[], options: childProcess.SpawnOptions) => {
       const child = Object.assign(new ChildProcess(), { pid: 100 + launches, stdout: new PassThrough(), stderr: new PassThrough() });
       if (file.endsWith('powershell.exe')) {
         verified++;
@@ -389,6 +462,8 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
         });
       } else {
         assert.equal(file, path.join(dir, 'FreeVideo.exe'));
+        for (const [key, value] of Object.entries(network)) assert.equal(options.env?.[key], value);
+        for (const key of ['OPENTV_TOKEN', 'NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE']) assert.equal(options.env?.[key], undefined);
         assert.equal(++launches, verified);
         engine = child;
         queueMicrotask(() => child.emit('spawn'));
@@ -969,13 +1044,76 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
   });
 
+  it('only trusts an intact v0.1.2 custom --install-dir when the bundled helper is present', {
+    skip: !process.getuid,
+  }, async t => {
+    const root = await makeTempDir('h3 custom-');
+    const cli = path.join(root, 'h3.c');
+    const bin = path.join(cli, 'h3');
+    await mkdir(cli);
+    await mkdir(path.join(root, 'models', 'MiniMax-H3'), { recursive: true });
+    await writeFile(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    t.mock.property(process, 'platform', 'darwin');
+    const exists = syncFs.existsSync;
+    const probe = t.mock.method(syncFs, 'existsSync', (file: string) => file === bundledH3 || exists(file));
+    syncBuiltinESMExports();
+    t.after(() => { probe.mock.restore(); syncBuiltinESMExports(); });
+
+    const connects = async (install = root) => {
+      const model = path.join(install, 'models', 'MiniMax-H3');
+      return (await testLocalVideoConnection({
+        id: 'local-minimax-h3', kind: 'local-video', name: 'H3', enabled: true, baseUrl: 'h3c://' + model,
+        notes: `engine=h3c; h3cBin=${path.join(install, 'h3.c', 'h3')}; h3cModelDir=${model}`,
+      })).ok;
+    };
+    assert.equal(await connects(), true);
+    await t.test('rejects a symlinked install root', async () => {
+      const alias = path.join(await makeTempDir('h3-alias-'), 'install');
+      await fs.symlink(root, alias);
+      assert.equal(await connects(alias), false);
+    });
+    for (const [name, file] of Object.entries({ root, cli, bin })) {
+      await t.test('rejects world-writable ' + name, async sub => {
+        const { mode } = await fs.lstat(file);
+        await chmod(file, mode | 0o002);
+        sub.after(() => chmod(file, mode));
+        assert.equal(await connects(), false);
+      });
+      await t.test('rejects foreign-owned ' + name, async sub => {
+        const original = syncFs.lstatSync;
+        const stat = sub.mock.method(syncFs, 'lstatSync', (target: string, options: syncFs.StatSyncOptions) => {
+          const info = original(target, options);
+          if (target === file && info) info.uid = process.getuid!() + 1;
+          return info;
+        });
+        syncBuiltinESMExports();
+        sub.after(() => { stat.mock.restore(); syncBuiltinESMExports(); });
+        assert.equal(await connects(), false);
+      });
+    }
+    assert.equal(await connects(), true);
+    await t.test('rejects a dangling receipt symlink', async () => {
+      await fs.symlink('missing', path.join(root, 'verified-fl2va.json'));
+      assert.equal(await connects(), false);
+    });
+  });
+
   it('Completes h3.c CLI adapter round-trip using a mock executable', {
     skip: process.platform === 'win32' && 'Uses POSIX executable fixtures',
-  }, async () => {
-
+  }, async t => {
     const tmp = await makeTempDir('opentv-h3c-mock-');
-    const mockModelDir = path.join(tmp, 'MiniMax-H3');
-    const mockBin = path.join(tmp, 'h3');
+    t.mock.method(os, 'homedir', () => tmp);
+    const install = path.join(tmp, '.opentv', 'local-h3');
+    const mockModelDir = path.join(install, 'models', 'MiniMax-H3');
+    const mockBin = path.join(install, 'h3.c', 'h3');
+    await mkdir(mockModelDir, { recursive: true });
+    await mkdir(path.dirname(mockBin));
+    // A signed desktop bundle is now present alongside a registered v0.1.2 install.
+    t.mock.property(process, 'platform', 'darwin');
+    const exists = syncFs.existsSync;
+    const probe = t.mock.method(syncFs, 'existsSync', (file: string) => file === bundledH3 || exists(file));
+    syncBuiltinESMExports();
+    t.after(() => { probe.mock.restore(); syncBuiltinESMExports(); });
 
     await writeFile(
       mockBin,
@@ -1013,6 +1151,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       notes: `engine=h3c; h3cBin=${mockBin}; h3cModelDir=${mockModelDir}`,
     };
 
+    assert.equal((await testLocalVideoConnection({ ...provider, notes: 'engine=h3c' })).ok, false);
     const connRes = await testLocalVideoConnection(provider);
     assert.equal(connRes.ok, true);
     assert.ok(connRes.message.includes('h3.c'));
@@ -1033,5 +1172,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
       assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
     }
+    await writeFile(path.join(install, 'verified-fl2va.json'), '{}');
+    assert.equal((await testLocalVideoConnection(provider)).ok, false, 'a stale receipt must not enable legacy fallback');
   });
 });

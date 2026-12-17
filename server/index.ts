@@ -9,7 +9,8 @@ import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket
 import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
-import { voiceCompanionRoutes } from './voice-companion.ts';
+import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts';
+import { stopLocalModelProcesses } from './local-models.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
@@ -2577,17 +2578,20 @@ export async function createServer(
       },
       onFinish: (record) => {
         tracker.trackAccountSignInFinished({
-          hookId: record.hookId,
-          entryId: record.entryId,
-          entryOccurredAt: record.entryOccurredAt,
-          outcome: record.outcome,
-          durationMs: record.durationMs,
-          ...(record.error !== undefined ? { error: record.error } : {}),
+          ...record,
           ctx,
         });
       },
     });
     return c.json({ account });
+  });
+
+  api.post('/account/login/cancel', async (c) => {
+    const body = await c.req.json<{ loginId?: unknown }>().catch(() => null);
+    const loginId = body?.loginId;
+    if (typeof loginId !== 'string' || !loginId.trim()) return c.json({ error: 'Missing login ID' }, 400);
+    await cancelPendingLogin(loginId);
+    return c.json({ ok: true });
   });
 
   api.post('/account/logout', async (c) => {
@@ -2956,7 +2960,7 @@ export async function createServer(
   });
 
   api.post('/agents/:id/inspect', async (c) => {
-    const agent = await inspectLocalAgent(c.req.param('id'));
+    const agent = await inspectLocalAgent(c.req.param('id'), { signal: c.req.raw.signal });
     return c.json({ agent: await withSwitchedModel(agent) });
   });
 
@@ -3659,7 +3663,6 @@ export async function createServer(
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
-  app.route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
     c.header('Cache-Control', 'no-store');
@@ -3667,6 +3670,8 @@ export async function createServer(
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
+  // Keep the transcribe handler after the API wildcard so the guard sees its registered route last.
+  app.route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
@@ -3817,9 +3822,12 @@ export async function createServer(
       throw err;
     }
     const trackingConfig = tracker.getBrowserRuntimeConfig();
-    const dshEmbed = c.req.query('hostChrome') === '1' && !options.canAccessProject && !hasPublicOrigin
+    const localStudio = !options.canAccessProject && !hasPublicOrigin
       && !!localRequestPort(c.req.raw, peerSocket(c));
-    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint, dshEmbed);
+    const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
+    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
+      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? STREAMING_ASR_WS_URL : undefined,
+    );
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
@@ -3935,7 +3943,7 @@ export async function createServer(
     eventsShutdown.abort();
     const closeWatcher = maintenance.drain().then(() => watcher.closeAll());
     cancelLocalH3(providers);
-    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
+    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }

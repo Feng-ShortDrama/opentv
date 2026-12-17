@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { readLocalEnvValues, resolveOpenTvConfigPath } from '../../server/config-path.ts';
-import { OpenTvTracker } from '../../server/tracking.ts';
+import { OpenTvTrackingClient } from '../../server/tracking.ts';
 
 // Never forward free-form prerelease/build labels from a manifest or local file.
 export function releaseVersion(value?: string) {
@@ -18,7 +18,7 @@ export function createDesktopTracker(appRoot: string, version: string, candidate
       path.join(path.dirname(appRoot), 'install-attribution.json'),
     ].find(file => existsSync(file));
   }
-  return new OpenTvTracker({
+  return new OpenTvTrackingClient({
     appVersion: releaseVersion(version) ?? 'unknown',
     configFilePath: resolveOpenTvConfigPath({ appRoot, candidateHome, env }),
     env,

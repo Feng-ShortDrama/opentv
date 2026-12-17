@@ -332,7 +332,7 @@ exec sleep 30
     t.mock.timers.tick(1);
     assert.equal(isLoginPending(), false);
     cancelPendingLogin();
-    assert.deepEqual(results, [{ outcome: 'failure', error: 'timeout' }]);
+    assert.deepEqual(results, [{ outcome: 'timeout', error: 'timeout' }]);
   });
 
   for (const transport of ['stdio', 'http'] as const) {

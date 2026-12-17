@@ -28,6 +28,7 @@ import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
+import { useStore } from 'zustand';
 import { useNavigate } from 'react-router';
 import type {
   AdaptAnalysis,
@@ -54,7 +55,9 @@ import type { AdaptProductionSettings } from '@shared/types';
 import { buildAdaptStoryboardPath } from '../../router/paths';
 import { useI18n } from '../../store/useI18n';
 import { extractFirstUrl, storyLimits, validateVideo } from './adapt-input';
-import { useAppStore } from '../../store/useAppStore';
+import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
+import { clearSourceDraft, sourceDraftStore, type SourceTab } from './source-draft';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { FEATURED_CANVAS_CASES, remixMetaLine } from '../../data/featuredCases';
 import { defaultProjectCover } from '../home/CardCover';
 import { PillRail } from '../home/PillRail';
@@ -72,7 +75,6 @@ import {
   fitsScene, modelOption, ProductionSettings, productionDefaults, requiresDirect, ScriptVideoModel, useProductionModels,
 } from './ProductionSettings';
 
-type SourceTab = 'link' | 'story' | 'sample' | 'upload';
 type WorkspaceStep = 1 | 2 | 3;
 /** Where opening a source lands: its breakdown page, the open adaptation's furthest step, or by run count. */
 type Landing = 'source' | 'latest' | 'auto';
@@ -829,7 +831,7 @@ function BreakdownPanel({ label, children }: { label: string; children: React.Re
 
 export function AdaptStudio() {
   const navigate = useNavigate();
-  const { home, remake: { studio: t } } = useI18n();
+  const { app, home, remake: { studio: t } } = useI18n();
   const locale = useAppStore(s => s.locale);
   const isZh = locale === 'zh-CN';
   const steps = [t.breakdown, t.cast, t.shoot];
@@ -847,13 +849,15 @@ export function AdaptStudio() {
   const [boot] = useState<BootTarget | null>(readBootTarget);
   const [restoring, setRestoring] = useState(Boolean(boot));
 
-  const [sourceTab, setSourceTab] = useState<SourceTab>('link');
+  const account = useAppStore(s => s.accountStatus);
+  const storage = useAppStore(s => s.preferences);
+  const draftStore = sourceDraftStore(storage, agentDraftScope(account), Boolean(homeDraftKey(account)));
+  const sourceDraft = useStore(draftStore);
+  const { sourceTab, storyTitle, storyText, videoUrl, sampleId } = sourceDraft;
+  const [confirmClear, setConfirmClear] = useState<typeof sourceDraft | null>(null);
   const [samples, setSamples] = useState<RemakeSample[]>([]);
   const [libraryChars, setLibraryChars] = useState<RemakeLibraryItem[]>([]);
-  const [selectedSampleId, setSelectedSampleId] = useState<string>('');
-  const [videoUrl, setVideoUrl] = useState('');
-  const [storyText, setStoryText] = useState('');
-  const [storyTitle, setStoryTitle] = useState('');
+  const selectedSampleId = samples.some(sample => sample.id === sampleId) ? sampleId : samples[0]?.id ?? '';
   const [videos, setVideos] = useState<{ id: string; file: File }[]>([]);
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const videoFile = videos.find(video => video.id === selectedVideoId)?.file;
@@ -979,7 +983,6 @@ export function AdaptStudio() {
       const list = await remakeApi.listSamples();
       if (request !== sampleRequest.current) return;
       setSamples(list);
-      setSelectedSampleId(list[0]?.id ?? '');
       setSampleState('ready');
     } catch {
       if (request === sampleRequest.current) setSampleState('error');
@@ -1270,9 +1273,12 @@ export function AdaptStudio() {
     sourceTab === 'story' ? storyLength >= min && storyLength <= max :
     sourceTab === 'upload' ? Boolean(videoFile) : Boolean(selectedSampleId)
   );
-  const changeSource = (tab: SourceTab) => {
-    setSourceTab(tab);
+  const editSource = (change: Partial<typeof sourceDraft>) => {
+    draftStore.setState(change);
     setAnalyzeError(null);
+  };
+  const changeSource = (tab: SourceTab) => {
+    editSource({ sourceTab: tab });
     setDropActive(false);
   };
 
@@ -1313,7 +1319,9 @@ export function AdaptStudio() {
       if (result.reused) {
         pushToast(t.reusedToast, 'info');
         // A reused source may already have adaptations; the full record brings them along.
-        if ((await openSession(res.id, { landing: 'source', silent: true })) !== 'failed') return;
+        const outcome = await openSession(res.id, { landing: 'source', silent: true });
+        if (outcome === 'opened') clearSourceDraft(draftStore, sourceDraft);
+        if (outcome !== 'failed') return;
       }
       sessionRequestRef.current += 1;
       setAnalysis(res);
@@ -1328,6 +1336,7 @@ export function AdaptStudio() {
       setSeenSuggestionTitles(res.suggestions.map((s) => `${s.genreTag}：${s.title}`));
       if (res.aspectRatio === '16:9' || res.aspectRatio === '9:16') setAspectRatio(res.aspectRatio);
       setActiveStep(1);
+      clearSourceDraft(draftStore, sourceDraft);
       if (!result.reused) {
         pushToast(formatCopy(t.success, { people: res.characters.length, ideas: res.suggestions.length }), 'success');
       }
@@ -1702,15 +1711,43 @@ export function AdaptStudio() {
 
   if (!analysis) {
     const hasHistory = historySessions.length > 0;
+    const hasDraft = sourceTab === 'story' ? Boolean(storyTitle || storyText)
+      : sourceTab === 'link' ? Boolean(videoUrl) : sourceTab === 'sample' && Boolean(sampleId);
+    const clearDraftButton = hasDraft && (
+      <Button type="button" size="sm" variant="ghost" disabled={busy}
+        data-testid="adapt-clear-draft" onClick={() => setConfirmClear(sourceDraft)}>
+        {t.clearDraft}
+      </Button>
+    );
+    const reuseSource = async () => {
+      if (reuseMatch && await openSession(reuseMatch.analysisId, { landing: 'source' }) === 'opened') {
+        clearSourceDraft(draftStore, sourceDraft);
+      }
+    };
     const sampleTitle = (sample: RemakeSample) => isZh ? sample.title : sample.titleEn;
     const selectSample = (id: string) => {
-      setSelectedSampleId(id);
-      changeSource('sample');
+      editSource({ sourceTab: 'sample', sampleId: id });
+      setDropActive(false);
       sampleTabRef.current?.focus({ preventScroll: true });
       rootRef.current?.scrollIntoView({ block: 'start' });
     };
     return (
       <div ref={rootRef} className="adp-root" data-view="hub" data-testid="adapt-hub">
+        <ConfirmDialog
+          open={confirmClear === sourceDraft}
+          title={t.clearDraft}
+          description={t.clearDraftHint}
+          confirmLabel={t.clearDraft}
+          cancelLabel={app.cancel}
+          closeLabel={app.close}
+          testId="adapt-clear-dialog"
+          onCancel={() => setConfirmClear(null)}
+          onConfirm={() => {
+            clearSourceDraft(draftStore, sourceDraft);
+            setAnalyzeError(null);
+            setConfirmClear(null);
+          }}
+        />
         <section className="adp-hub-hero" aria-labelledby="adp-hub-title">
           <div className="adp-poster-strip" aria-hidden="true">
             <div className="adp-poster-track" style={{ '--poster-count': POSTER_STILLS.length } as React.CSSProperties}>
@@ -1761,7 +1798,7 @@ export function AdaptStudio() {
                   value={storyTitle}
                   disabled={busy}
                   maxLength={256}
-                  onChange={(e) => { setStoryTitle(e.target.value); setAnalyzeError(null); }}
+                  onChange={(e) => editSource({ storyTitle: e.target.value })}
                   placeholder={t.optionalTitle}
                   aria-label={t.storyTitle}
                 />
@@ -1778,11 +1815,11 @@ export function AdaptStudio() {
                     inputMode="url"
                     disabled={busy}
                     value={videoUrl}
-                    onChange={(e) => { setVideoUrl(e.target.value); setAnalyzeError(null); }}
+                    onChange={(e) => editSource({ videoUrl: e.target.value })}
                     onKeyDown={(e) => {
                       if (e.key !== 'Enter' || e.nativeEvent.isComposing || busy) return;
                       e.preventDefault();
-                      if (reuseMatch) void openSession(reuseMatch.analysisId, { landing: 'source' });
+                      if (reuseMatch) void reuseSource();
                       else void handleAnalyze();
                     }}
                     placeholder={t.urlHint}
@@ -1794,8 +1831,7 @@ export function AdaptStudio() {
                   {videoUrl && (
                     <Button type="button" variant="ghost" size="sm" icon={<Close size={15} />}
                       aria-label={t.clearUrl} disabled={busy} onClick={() => {
-                        setVideoUrl('');
-                        setAnalyzeError(null);
+                        editSource({ videoUrl: '' });
                         videoUrlRef.current?.focus();
                       }} />
                   )}
@@ -1808,7 +1844,7 @@ export function AdaptStudio() {
                   className="adp-story-text"
                   value={storyText}
                   disabled={busy}
-                  onChange={(e) => { setStoryText(e.target.value); setAnalyzeError(null); }}
+                  onChange={(e) => editSource({ storyText: e.target.value })}
                   placeholder={t.storyHint}
                   aria-label={t.storyBody}
                   aria-describedby="adp-source-status"
@@ -1838,7 +1874,7 @@ export function AdaptStudio() {
                           data-selected={selected}
                           aria-pressed={selected}
                           disabled={busy}
-                          onClick={() => { setSelectedSampleId(s.id); setAnalyzeError(null); }}
+                          onClick={() => editSource({ sampleId: s.id })}
                         >
                           <SampleCover key={s.coverUrl} src={s.coverUrl} />
                           <span className="adp-sample-info">
@@ -1914,13 +1950,14 @@ export function AdaptStudio() {
                   description={formatCopy(t.reused, { title: reuseMatch.sourceTitle })}
                   action={
                     <span className="adp-row">
+                      {clearDraftButton}
                       <Button
                         type="button"
                         variant="primary"
                         size="sm"
                         loading={loadingHistoryId === reuseMatch.analysisId}
                         disabled={loadingHistoryId !== null}
-                        onClick={() => void openSession(reuseMatch.analysisId, { landing: 'source' })}
+                        onClick={() => void reuseSource()}
                         data-testid="adapt-reuse-btn"
                       >
                         {t.reuse}
@@ -1944,13 +1981,16 @@ export function AdaptStudio() {
 
               {!reuseMatch && (
                 <div className="adp-composer-foot">
-                  <span className="adp-note" id="adp-source-status" role="status"
-                    data-error={invalidLink || (sourceTab === 'story' && storyLength > max)}>
-                    {analyzing ? <>{analyzeStatus} <ElapsedTime /></>
-                      : invalidLink ? t.invalidUrl
-                      : sourceTab === 'story' ? storyHint
-                      : formatCopy(t.limit, { seconds: MAX_EPISODE_SEC })}
-                  </span>
+                  <div className="adp-row">
+                    <span className="adp-note" id="adp-source-status" role="status"
+                      data-error={invalidLink || (sourceTab === 'story' && storyLength > max)}>
+                      {analyzing ? <>{analyzeStatus} <ElapsedTime /></>
+                        : invalidLink ? t.invalidUrl
+                        : sourceTab === 'story' ? storyHint
+                        : formatCopy(t.limit, { seconds: MAX_EPISODE_SEC })}
+                    </span>
+                    {clearDraftButton}
+                  </div>
                   <Button
                     type="button"
                     variant="primary"
@@ -1980,10 +2020,8 @@ export function AdaptStudio() {
                       aria-pressed={selected}
                       disabled={busy}
                       onClick={() => {
-                        setStoryTitle(demo.title);
-                        setStoryText(demo.text);
+                        editSource({ storyTitle: demo.title, storyText: demo.text });
                         focusComposerExample(storyRef.current, !selected);
-                        setAnalyzeError(null);
                       }}
                     >
                       <span>{demo.label}</span>

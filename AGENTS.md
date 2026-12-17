@@ -19,6 +19,19 @@ Repository guidance for coding agents working in `nexu-io/opendesign-tv`.
   node --experimental-strip-types --test tests/tracert-tracking.test.ts tests/router-spa.test.ts tests/unit.test.ts tests/mcp-agent.test.ts
   ```
 
+## Harness
+
+Run `npm run verify` before committing. It checks changed JS/TS files against
+`oxlint-suppressions.json` and compares size and suppression counts with
+`origin/main`. New code must add no violations. Do not add suppressions unless
+the PR description explains why. CI blocks baseline growth even with a rationale.
+
+- `od/no-cjk-literal` — Add copy to the [translation dictionaries](web/src/i18n/) and render it through [`useI18n()`](web/src/store/useI18n.ts).
+- `od/no-locale-branch` — Use one key such as `t.app.home` for every locale and let [`getTranslations`](web/src/i18n/index.ts) select the dictionary.
+- `od/no-swallowed-catch` — Handle the error or throw a meaningful exception as in [`parseTestEndpoints`](shared/test-endpoints.ts).
+- `od/no-process-env` — Accept an environment argument from the caller as in [`toolchainDirs`](server/toolchain.ts).
+- `od/no-raw-fetch` — Add web requests to the [API client](web/src/api/client.ts) using [`apiFetch`](web/src/api/transport.ts).
+
 ## Tracert Tracking & Analytics
 
 When adding, modifying, or reviewing any analytics / telemetry event in OpenDesign TV, **always read [`docs/TRACKING.md`](docs/TRACKING.md) first** — it is the single source of truth for event names, properties, privacy boundaries, and verification.

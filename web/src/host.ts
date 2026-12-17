@@ -30,6 +30,8 @@ interface Preload {
   rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
+  subscribeUpdateReady?: (callback: (state: unknown) => void) => () => void;
+  updateReadyAction?: (action: UpdateReadyAction, version: string, source?: 'banner' | 'settings') => Promise<void>;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
@@ -66,6 +68,17 @@ export const appInfo = 'opentv.appInfo@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
 export const nativePermissions = 'opentv.nativePermissions@1';
+
+export type UpdateReadyAction = 'shown' | 'later' | 'restart';
+// A downloaded and verified desktop update. `dismissed` only hides the notice.
+export interface UpdateReadyState { version: string; dismissed: boolean }
+
+export function parseUpdateReady(value: unknown): UpdateReadyState | null {
+  if (!value || typeof value !== 'object') return null;
+  const { version, dismissed } = value as Record<string, unknown>;
+  return typeof version === 'string' && /^v?\d+\.\d+\.\d+[\w.+-]{0,48}$/.test(version) && typeof dismissed === 'boolean'
+    ? { version, dismissed } : null;
+}
 
 export interface ProductHost extends UniversalHostBridge {
   available: ShellSdk['available'];
@@ -144,12 +157,24 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
-  const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
+  const { checkForUpdates, subscribeUpdateChecking, subscribeUpdateReady, updateReadyAction } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
+    const methods: Record<string, Handler> = { checkForUpdates: async () => hostOk(await checkForUpdates()) };
+    if (typeof updateReadyAction === 'function') {
+      methods.readyAction = async ({ action, version, source }) => {
+        if ((action !== 'shown' && action !== 'later' && action !== 'restart') || typeof version !== 'string' ||
+            (source !== undefined && source !== 'banner' && source !== 'settings')) return invalid;
+        await updateReadyAction(action, version, source);
+        return hostOk(null);
+      };
+    }
     providers.push({
       id: appUpdates,
-      methods: { checkForUpdates: async () => hostOk(await checkForUpdates()) },
-      events: subscribeUpdateChecking ? ['checking'] : [],
+      methods,
+      events: [
+        ...(subscribeUpdateChecking ? ['checking'] : []),
+        ...(subscribeUpdateReady && updateReadyAction ? ['ready'] : []),
+      ],
     });
   }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
@@ -257,6 +282,9 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     subscribe(id, event, callback) {
       try {
         if (id === appUpdates && event === 'checking' && checkForUpdates) return subscribeUpdateChecking?.(callback) ?? noop;
+        if (id === appUpdates && event === 'ready' && checkForUpdates && updateReadyAction) {
+          return subscribeUpdateReady?.(state => callback(parseUpdateReady(state))) ?? noop;
+        }
         if (id === menu && event === 'action') return subscribeMenuActions?.(callback) ?? noop;
         return noop;
       } catch {

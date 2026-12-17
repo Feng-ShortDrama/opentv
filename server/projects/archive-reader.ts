@@ -14,7 +14,8 @@ export async function withArchive<T>(source: Buffer | string, read: (zip: ZipFil
   const size = typeof source === 'string' ? (await stat(source)).size : source.length;
   if (!size) throw new Error('Archive buffer is empty');
   if (size > MAX_ARCHIVE_BYTES) throw new Error('Archive exceeds maximum allowed size');
-  const options = { autoClose: false, strictFileNames: true };
+  // yauzl normalizes Windows separators before checking absolute paths and "..".
+  const options = { autoClose: false, strictFileNames: false };
   const zip = typeof source === 'string'
     ? await openPromise(source, options)
     : await fromBufferPromise(source, options);
@@ -35,6 +36,9 @@ export async function archiveEntries(zip: ZipFile) {
     if (zip.entriesRead > 50_000 || directoryBytes > MAX_METADATA_BYTES || expanded > 4 * 1024 ** 3) {
       throw new Error('Archive exceeds extraction limits');
     }
+    if (((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000) {
+      throw new Error('Unsafe path in archive: ' + entry.fileName);
+    }
     if (entry.fileName.endsWith('/') || /(?:^|\/)(?:thumbs\.db|desktop\.ini)$/i.test(entry.fileName) ||
         entry.fileName.split('/').some(p => p === '__MACOSX' || p === '.DS_Store')) continue;
     entries.push(entry);
@@ -45,12 +49,15 @@ export async function archiveEntries(zip: ZipFile) {
   for (const entry of entries) {
     if (!entry.fileName.startsWith(prefix)) throw new Error('Invalid OpenDesign TV archive: missing project.json');
     const name = entry.fileName.slice(prefix.length);
-    // yauzl rejects absolute paths, backslashes and traversal before decoding.
-    // Also reject NTFS streams, ambiguous aliases and special files.
-    if (files.has(name) || /[:\0]/.test(name) || name.split('/').some(p => !p || /[. ]$/.test(p)) ||
-        ((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000) {
+    // Old uploads could end in a dot. Allow it only on an asset leaf, keeping
+    // the original path for references but rejecting Windows aliases in either order.
+    const target = name.startsWith('assets/') && name.endsWith('.') ? name.slice(0, -1) : name;
+    if (files.has(target) || files.has(target + '.') || /[:\0]/.test(target) ||
+        target.split('/').some(p => !p || /[. ]$/.test(p))) {
       throw new Error('Unsafe path in archive: ' + name);
     }
+    // Only this project may populate its URL-keyed cache, never an imported bundle.
+    if (/^assets\/\.template-media(?:\/|$)/i.test(target)) continue;
     files.set(name, entry);
   }
   return files;

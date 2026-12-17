@@ -135,20 +135,24 @@ function buildDesktopLaunchArgs(opts: { projectId?: string; canvasId?: string; v
   return args;
 }
 
-function spawnDesktopDetached(
+export function spawnDesktopDetached(
   desktopAppPath: string,
   launchArgs: string[],
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   try {
+    // The CLI shim can run under Electron's Node mode. The GUI must not inherit it.
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
     if (platform === 'darwin' && desktopAppPath.endsWith('.app')) {
       const args = ['-a', desktopAppPath, ...(launchArgs.length > 0 ? ['--args', ...launchArgs] : [])];
-      const child = spawn('open', args, { detached: true, stdio: 'ignore' });
+      const child = spawn('open', args, { env, detached: true, stdio: 'ignore' });
       child.on('error', () => {});
       child.unref();
       return true;
     }
     const child = spawn(desktopAppPath, launchArgs, {
+      env,
       detached: true,
       stdio: 'ignore',
       windowsHide: false,

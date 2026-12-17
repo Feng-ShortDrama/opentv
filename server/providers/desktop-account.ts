@@ -2,12 +2,16 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
+import { resolveIsolatedDesktopHome } from '../config-path.ts';
 import { KeychainUnavailableError, sealVerified, type SecretBox } from './desktop-secrets.ts';
 import { preparePrivateDirectory, readConfigBytes, writePrivateConfig } from './private-config.ts';
 
 export function desktopAccountDir() {
+  if (desktopEnvironment?.candidate?.velaHome) return desktopEnvironment.candidate.velaHome;
+  const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
+  if (isolatedHome) return path.join(isolatedHome, 'desktop-account');
   const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME)?.trim() || os.homedir();
-  return desktopEnvironment?.candidate?.velaHome ?? path.join(home, '.opentv', API_ENV, 'desktop-account');
+  return path.join(home, '.opentv', API_ENV, 'desktop-account');
 }
 
 // The pinned Vela CLI has a file-only login handoff. Keep its working directory

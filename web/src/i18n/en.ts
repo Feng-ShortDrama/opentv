@@ -407,6 +407,7 @@ export const en = {
       urlHint: 'Paste a video link or share text from Douyin, Bilibili, YouTube or Xiaohongshu',
       invalidUrl: 'No valid link found. Include http:// or https:// in the address.',
       clearUrl: 'Clear link',
+      clearDraft: 'Clear draft', clearDraftHint: 'This cannot be undone. Drafts for other sources will be kept.',
       storyTitle: 'Story title', optionalTitle: 'Title (optional)', storyBody: 'Story text',
       storyHint: 'Paste a short story, script or plot outline',
       example: 'Example', minLength: 'At least {min} characters', remaining: '{count} entered · Add {remaining} more',

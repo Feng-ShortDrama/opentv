@@ -72,10 +72,8 @@ jobs:
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
-          # Exercise harness changes on PRs to main, keeping ordinary PRs fast.
           run_harness=false
-          if [[ "$EVENT_NAME" == "pull_request" && "$PR_BASE_REF" == "main" ]] &&
-            grep -qE '^(\.harness/|\.oxlintrc\.json$|oxlint-suppressions\.json$)' <<< "$changed"; then
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_BASE_REF" == "main" ]]; then
             run_harness=true
           fi
           echo "run_harness=$run_harness" >> "$GITHUB_OUTPUT"
@@ -265,9 +263,23 @@ jobs:
 
       - id: install
         if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
-        # Advisory-only install (docs-only PR into main, for harness) must not fail the job.
+        # An install needed only for harness must not fail a docs-only PR.
         continue-on-error: ${{ needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'false' && needs.scope.outputs.run_release == 'false' && needs.scope.outputs.run_templates == 'false' }}
         run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+
+      - name: Harness unavailable
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
+        run: |
+          echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
+          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
+
+      # Check the clean merge before builds or tests can write files. Its first
+      # parent is the target actually merged, even on a rerun with a stale event SHA.
+      - name: Check harness on changed files
+        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || needs.scope.outputs.base_ref }}
+        run: bash .github/scripts/check-harness.sh "$BASE"
 
       - name: Validate OpenTV templates index
         id: templates
@@ -379,54 +391,6 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
-
-      # ---- Advisory (never fails the job) ----
-      - name: Harness unavailable
-        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome != 'success' }}
-        run: |
-          echo "::warning::Harness unavailable. Dependency installation failed and verification did not run."
-          echo "Harness unavailable. Dependency installation failed and verification did not run." >> "$GITHUB_STEP_SUMMARY" || true
-
-      # Advisory only: never fails the job.
-      - name: Harness advice (advisory)
-        if: ${{ !cancelled() && needs.scope.outputs.run_harness == 'true' && steps.install.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 10
-        env:
-          BASE: ${{ needs.scope.outputs.base_ref }}
-        run: |
-          report="$RUNNER_TEMP/harness-advice.json"
-          status=0
-          node_modules/.bin/od-harness verify --ci --base "$BASE" --format json > "$report" 2> "$report.stderr" || status=$?
-
-          # Keep both output streams inert, even if the last line lacks a newline.
-          token=$(cat /proc/sys/kernel/random/uuid)
-          echo "::stop-commands::$token"
-          cat "$report" "$report.stderr" || true
-          printf '\n::%s::\n' "$token"
-
-          if (( status != 0 )); then
-            echo "::warning::Harness verification returned a nonzero exit code. See the log for details."
-            if summary="$(jq -er '
-              def nonempty: strings | select(length > 0);
-              def cell: gsub("[|`\r\n]"; " ") | "`\(.)`";
-              .diagnostics | select(length > 0)
-              | map({
-                  rule: ((.rule | nonempty) // (.kind | nonempty) // "unknown"),
-                  file: ((.file | nonempty) // "(repository)")
-                })
-              | (group_by(.rule, .file) | sort_by(-length)) as $groups
-              | "### Harness advice (\(length) findings)\n",
-                "| Rule | File | Count |", "| --- | --- | ---: |",
-                ($groups[:30][] | "| \(.[0].rule | cell) | \(.[0].file | cell) | \(length) |"),
-                (if ($groups | length) > 30 then "\nShowing the 30 largest groups. See the log for all findings." else empty end)
-            ' "$report")"; then
-              printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY" || true
-            else
-              echo "Harness report unavailable. See the log for details." >> "$GITHUB_STEP_SUMMARY" || true
-            fi
-          fi
-          exit 0
 
       - name: Upload core test log
         if: failure()

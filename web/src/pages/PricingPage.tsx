@@ -10,7 +10,8 @@ import { amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePric
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates } from '../components/billing/rates';
 import { repeatTiers as defaultRepeatTiers } from '../components/billing/bonus';
-import './pricing.css';
+import { LazyStyle } from '../components/common/LazyStyle';
+import pricingCss from './pricing.css?inline';
 
 export default function PricingPage() {
   const { t: baseCopy, locale, busy, checkout, wallet, signedIn, refresh, stale } = useBilling();
@@ -102,6 +103,7 @@ export default function PricingPage() {
   media.sort((a, b) => order(a.unit) - order(b.unit) || rank(a.name) - rank(b.name) ||
     a.provider.localeCompare(b.provider) || b.name.split(' ')[0].localeCompare(a.name.split(' ')[0]));
   return <section className="tv-pricing">
+    <LazyStyle id="pricing" css={pricingCss} />
     <div className="tv-title">
       <h1>{t.title}</h1>
       <div className="tv-wallet">

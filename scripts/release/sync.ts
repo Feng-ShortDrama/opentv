@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
-import { completeRelease, moveLatest, promotionTarget, rollbackTag, updateNotes, type Release } from './github.ts';
+import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, updateNotes, type Release } from './github.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { updatePointers } from './pointers.ts';
 import { latestKey, publish, r2Store } from './r2.ts';
@@ -20,7 +20,6 @@ const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDO
 const staged = partial(percentage);
 if (env.MIN_VERSION && staged) throw new Error('Set min_version only at full rollout');
 
-const repo = 'nexu-io/opendesign-tv';
 
 function listReleases() {
   const releases = execFileSync('gh', [
