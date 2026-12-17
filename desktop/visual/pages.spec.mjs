@@ -73,6 +73,11 @@ for (const [name, path, selector, theme] of [
     await page.goto(origin + path);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.locator(selector)).toBeVisible();
+    if (name === 'canvas') {
+      // The rail renders before either lazy workspace pane has loaded.
+      await expect(page.locator('.otv-empty-canvas-box')).toBeVisible();
+      await expect(page.getByTestId('agent-empty-state')).toBeVisible();
+    }
     if (name === 'about') {
       // The version mask must keep the same bounds across release channels.
       await page.addStyleTag({ content: '.otv-sc-about-hero .otv-sc-pill { width: 144px; }' });
