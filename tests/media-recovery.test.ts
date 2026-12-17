@@ -138,13 +138,16 @@ test('OPEND-7565: needs_reconciliation never extends the wait and stops it after
   assert.equal(mediaPollDelay(5000, timeout, 2500, UNCONFIRMED_VIDEO_TASK_POLLS - 1), 2500);
   assert.equal(mediaPollDelay(5000, timeout, undefined, UNCONFIRMED_VIDEO_TASK_POLLS), 0);
   assert.equal(mediaPollDelay(15 * minute, timeout, 15 * minute - 2500, UNCONFIRMED_VIDEO_TASK_POLLS), 0);
-  // A running poll after unconfirmed polls resets the confirmation; unconfirmed polls never count as live work.
+  // A running poll after unconfirmed polls resets the confirmation.
   let live = videoPollState({}, { status: 'running', phase: 'needs_reconciliation' }, 2500);
-  assert.deepEqual(live, { unconfirmedPolls: 1 });
+  assert.deepEqual(live, { lastRunningMs: 2500, unconfirmedPolls: 1 });
   live = videoPollState(live, { status: 'running', phase: 'needs_reconciliation' }, 5000);
-  assert.deepEqual(live, { unconfirmedPolls: 2 });
+  assert.deepEqual(live, { lastRunningMs: 5000, unconfirmedPolls: 2 });
   assert.deepEqual(videoPollState(live, { status: 'running' }, 7500), { lastRunningMs: 7500 });
   assert.deepEqual(videoPollState(live, { status: 'queued' }, 7500), {});
+  // Without a recoverable order the original running-based wait still applies past 10 minutes.
+  const late = videoPollState({}, { status: 'running', phase: 'needs_reconciliation' }, 11 * minute);
+  assert.equal(mediaPollDelay(11 * minute, timeout, late.lastRunningMs, 0), 15_000);
 });
 
 test('OPEND-7565: poll progress for receipts with progress, without progress, and needs_reconciliation', () => {

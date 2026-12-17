@@ -18,10 +18,11 @@ export const UNCONFIRMED_VIDEO_TASK_POLLS = 3;
 
 export interface VideoPollState { lastRunningMs?: number; unconfirmedPolls?: number }
 
-// Only explicit live work counts as running. An unconfirmed task never extends the wait.
+// Count consecutive unconfirmed polls. Callers with a recoverable order stop on them
+// (see mediaPollDelay); callers without one keep the original running-based wait.
 export function videoPollState(previous: VideoPollState, task: Record<string, unknown>, elapsedMs: number): VideoPollState {
-  if (isUnconfirmedVideoTask(task)) return { unconfirmedPolls: (previous.unconfirmedPolls ?? 0) + 1 };
-  return isActiveVideoTaskStatus(task.status) ? { lastRunningMs: elapsedMs } : {};
+  const unconfirmedPolls = isUnconfirmedVideoTask(task) ? (previous.unconfirmedPolls ?? 0) + 1 : undefined;
+  return { ...(isActiveVideoTaskStatus(task.status) ? { lastRunningMs: elapsedMs } : {}), ...(unconfirmedPolls ? { unconfirmedPolls } : {}) };
 }
 
 // Keep the original order when recovery finds it still pending. Record only

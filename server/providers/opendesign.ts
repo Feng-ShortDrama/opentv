@@ -2765,8 +2765,7 @@ async function pollOpenDesignTask(
   modality: 'image' | 'video' | 'audio' = 'image',
   onFailed?: () => Promise<void>,
   onProgress?: (progress: number, message?: string) => void,
-  videoTaskId?: string,
-  recoverable = false, // Stop early on an unconfirmed task only if the caller keeps a recoverable order.
+  videoTaskId?: string, recoverable = false, // Stop early on an unconfirmed task only with a recoverable order.
 ): Promise<Record<string, any>> {
   const startedAt = Date.now();
   let live: VideoPollState = {};
@@ -3250,6 +3249,7 @@ export async function generateOpenDesignVideo(opts: {
   onTerminalError?: (error: unknown) => void;
   onQueueState?: (state: VideoQueueStateEvent) => Promise<void> | void;
   onReceipt?: (receipt: VideoReceipt, spec: Partial<VideoSpec>) => Promise<void>;
+  recoverableOrder?: boolean; // The caller persists onReceipt as an order that can be recovered later.
   onProgress?: (progress: number, message?: string) => void;
   model: string;
   mode?: string;
@@ -3561,7 +3561,7 @@ export async function generateOpenDesignVideo(opts: {
         async () => opts.onReceipt?.({ ...receipt, status: 'failed' }, activeSpec!),
         opts.onProgress,
         submittedTaskId,
-        Boolean(opts.onReceipt),
+        Boolean(opts.recoverableOrder),
       );
     } catch (err) {
       if (err instanceof VideoPendingError) {
