@@ -67,7 +67,7 @@ const logs = platform === 'darwin'
   : path.join(profile, 'logs');
 // Recursive creation also prepares the profile on first launch.
 mkdirSync(crashDumps, { recursive: true, mode: 0o700 });
-try { mkdirSync(logs, { recursive: true, mode: 0o700 }); } catch { /* Logging is best effort. */ }
+try { mkdirSync(logs, { recursive: true, mode: 0o700 }); } catch { /* fail-open: logging is best effort. */ }
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setPath('crashDumps', crashDumps);
@@ -314,7 +314,7 @@ async function reportHome(win: BrowserWindow) {
   if (performanceTracker.isActive()) timing.home(performanceTracker, warmProfile);
 }
 
-let switchCandidate: (() => void) | undefined;
+let relaunchAfterStop: (() => void) | undefined;
 const recovery = desktopRecovery({
   diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
   locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
@@ -333,7 +333,7 @@ shutdown = createShutdown(
     health?.cancelLaunch();
     await recovery.stop();
     // No connector may still be writing to the outgoing candidate session.
-    switchCandidate?.();
+    relaunchAfterStop?.();
   },
   () => app.quit(),
   reason => {
@@ -356,6 +356,14 @@ void recovery.start().then(started => {
 }, () => {});
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
+function requestRelaunch(win: BrowserWindow | null, beforeRelaunch = () => {}) {
+  const proceed = () => {
+    relaunchAfterStop = () => { beforeRelaunch(); app.relaunch(); };
+    if (win && !win.isDestroyed()) win.hide();
+    void shutdown.quit();
+  };
+  if (!shutdown.active) return win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed();
+}
 
 async function confirmDiscard(win: BrowserWindow) {
   const t = strings();
@@ -547,15 +555,7 @@ function registerIpc(): void {
         buttons: t.switchButtons,
         defaultId: 0, cancelId: 0,
       });
-      if (response !== 1 || win !== mainWindow || shutdown.active) return;
-      await afterCanvasSave('quit', () => {
-        switchCandidate = () => {
-          candidate.saveSelection(next);
-          app.relaunch();
-        };
-        win.hide();
-        void shutdown.quit();
-      });
+      if (response === 1 && win === mainWindow) await requestRelaunch(win, () => candidate.saveSelection(next));
     });
   }
 
@@ -604,8 +604,8 @@ function registerIpc(): void {
     focusMain: focusMainWindow,
   };
   for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app']) {
-    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name)
-      ? loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, name, event, args)) : undefined);
+    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then(mod => name !== 'relaunch-app'
+      ? mod.handlePermissionIpc(guideHost, name, event, args) : (mod.closePermissionGuideWindow(), requestRelaunch(mainWindow))) : undefined);
   }
   ipcMain.on?.('opentv:start-app-drag', event => {
     if (guideAllowed(event, 'start-app-drag')) void loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, 'start-app-drag', event, []));
