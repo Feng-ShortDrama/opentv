@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
+import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import {
   clearAgentDiscoveryCache,
   discoverLocalAgents,
@@ -29,18 +30,6 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
 const POSIX_ONLY = { skip: process.platform === 'win32' };
 
-function resolveChromeBinary(): string | null {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/Chromium',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter((v): v is string => Boolean(v));
-  return candidates.find((p) => existsSync(p)) ?? null;
-}
-
 async function readSpawnLog(logPath: string): Promise<string[]> {
   try {
     const raw = await readFile(logPath, 'utf8');
@@ -49,6 +38,7 @@ async function readSpawnLog(logPath: string): Promise<string[]> {
       .map((line) => line.trim())
       .filter(Boolean);
   } catch {
+    // fail-open: spawn log does not exist until a child process writes to it
     return [];
   }
 }
@@ -77,22 +67,14 @@ describe('OPEND-7487: On-demand local Agent inspection (zero unsolicited CLI spa
     POSIX_ONLY,
     async (t) => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-static-'));
+      const fixture = manageOpenDesignFixture(t, root);
       const binDir = path.join(root, 'bin');
       const homeDir = path.join(root, 'isolated-home');
-      const configPath = path.join(homeDir, '.opentv', 'config.json');
-      const cachePath = path.join(homeDir, '.opentv', 'agent-discovery-cache.json');
+      const cachePath = path.join(root, 'agent-discovery-cache.json');
       const spawnLog = path.join(root, 'spawns.ndjson');
-      const originalEnv = process.env;
-
-      t.after(async () => {
-        await waitForAgentDiscoveryIdle();
-        process.env = originalEnv;
-        clearAgentDiscoveryCache();
-        await rm(root, { recursive: true, force: true });
-      });
 
       await mkdir(binDir, { recursive: true });
-      await mkdir(path.dirname(configPath), { recursive: true });
+      await mkdir(homeDir, { recursive: true });
 
       const traeBin = await writeSpyCli(
         binDir,
@@ -119,16 +101,13 @@ process.exit(0);
         `if (args[0] === '--version') { console.log('1.2.3'); process.exit(0); } process.exit(0);`,
       );
 
-      process.env = {
-        ...originalEnv,
+      fixture.setEnvironment({
         HOME: homeDir,
-        OPENTV_HOME: path.join(homeDir, '.opentv'),
-        OPENTV_CONFIG_PATH: configPath,
+        OPENTV_HOME: root,
         PATH: binDir,
         OPENTV_AGENT_MODELS: '0',
         OPENTV_TELEMETRY: '0',
-      };
-      clearAgentDiscoveryCache();
+      });
 
       await saveCustomAgent({
         id: 'my-custom',
@@ -240,22 +219,14 @@ process.exit(0);
     POSIX_ONLY,
     async (t) => {
       const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-inspect-'));
+      const fixture = manageOpenDesignFixture(t, root);
       const binDir = path.join(root, 'bin');
       const homeDir = path.join(root, 'isolated-home');
-      const configPath = path.join(homeDir, '.opentv', 'config.json');
       const spawnLog = path.join(root, 'spawns.ndjson');
       const authStateFile = path.join(root, 'codex-auth-state.txt');
-      const originalEnv = process.env;
-
-      t.after(async () => {
-        await waitForAgentDiscoveryIdle();
-        process.env = originalEnv;
-        clearAgentDiscoveryCache();
-        await rm(root, { recursive: true, force: true });
-      });
 
       await mkdir(binDir, { recursive: true });
-      await mkdir(path.dirname(configPath), { recursive: true });
+      await mkdir(homeDir, { recursive: true });
       await writeFile(authStateFile, 'missing', 'utf8');
 
       // Trae CLI must never be spawned during Codex / Gemini inspection
@@ -299,16 +270,13 @@ setTimeout(() => {
         `setInterval(() => {}, 10_000);`,
       );
 
-      process.env = {
-        ...originalEnv,
+      fixture.setEnvironment({
         HOME: homeDir,
-        OPENTV_HOME: path.join(homeDir, '.opentv'),
-        OPENTV_CONFIG_PATH: configPath,
+        OPENTV_HOME: root,
         PATH: binDir,
         OPENTV_AGENT_MODELS: '0',
         OPENTV_TELEMETRY: '0',
-      };
-      clearAgentDiscoveryCache();
+      });
 
       await discoverLocalAgents();
       assert.deepEqual(await readSpawnLog(spawnLog), []);
@@ -394,14 +362,14 @@ setTimeout(() => {
       }
 
       const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-7487-e2e-'));
+      const fixture = manageOpenDesignFixture(t, root);
       const binDir = path.join(root, 'bin');
       const homeDir = path.join(root, 'isolated-home');
-      const configPath = path.join(homeDir, '.opentv', 'config.json');
+      const configPath = path.join(root, 'config.json');
       const spawnLog = path.join(root, 'spawns.ndjson');
-      const originalEnv = process.env;
 
       await mkdir(binDir, { recursive: true });
-      await mkdir(path.dirname(configPath), { recursive: true });
+      await mkdir(homeDir, { recursive: true });
 
       await writeSpyCli(
         binDir,
@@ -428,16 +396,13 @@ process.exit(1);
 `,
       );
 
-      process.env = {
-        ...originalEnv,
+      fixture.setEnvironment({
         HOME: homeDir,
-        OPENTV_HOME: path.join(homeDir, '.opentv'),
-        OPENTV_CONFIG_PATH: configPath,
+        OPENTV_HOME: root,
         PATH: binDir,
         OPENTV_AGENT_MODELS: '0',
         OPENTV_TELEMETRY: '0',
-      };
-      clearAgentDiscoveryCache();
+      });
 
       const handle = await createServer({
         projectsDir: path.join(root, 'projects'),
@@ -448,6 +413,7 @@ process.exit(1);
         enableWatcher: false,
         tracking: { spmA: null },
       });
+      fixture.trackStudio(handle);
       const addr = await handle.listen(0, '127.0.0.1');
       const baseUrl = `http://127.0.0.1:${addr.port}`;
 
@@ -455,14 +421,6 @@ process.exit(1);
         executablePath: chrome,
         headless: true,
         args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-      });
-
-      t.after(async () => {
-        await handle.close();
-        await waitForAgentDiscoveryIdle();
-        process.env = originalEnv;
-        clearAgentDiscoveryCache();
-        await rm(root, { recursive: true, force: true });
       });
 
       const page = await browser.newPage();
@@ -566,7 +524,9 @@ process.exit(1);
         execSecurity: (args) => {
           mockCalls.push([...args]);
           if (args[0] === 'create-keychain') {
-            mkdir(path.dirname(args[3]), { recursive: true }).catch(() => undefined);
+            void mkdir(path.dirname(args[3]), { recursive: true }).catch(() => {
+              // fail-open: mock directory creation in unit test
+            });
           }
         },
       }),
@@ -588,8 +548,9 @@ process.exit(1);
       assert.equal(ensureMacOsIsolatedKeychain(darwinHome), true);
       assert.ok(existsSync(path.join(darwinHome, MACOS_KEYCHAIN_DB_REL)));
       assert.ok(existsSync(path.join(darwinHome, MACOS_KEYCHAIN_PREFERENCES_REL)));
+      const isolatedEnv = { HOME: darwinHome, PATH: '/usr/bin:/bin' };
       const isolatedDefault = execFileSync('/usr/bin/security', ['default-keychain', '-d', 'user'], {
-        env: { ...process.env, HOME: darwinHome },
+        env: isolatedEnv,
         encoding: 'utf8',
       }).trim();
       assert.ok(isolatedDefault.includes('od-session.keychain-db'), isolatedDefault);
@@ -597,7 +558,7 @@ process.exit(1);
         '/usr/bin/security',
         ['add-generic-password', '-U', '-a', 'trae', '-s', 'test-key-opend-7487', '-w', 'ok'],
         {
-          env: { ...process.env, HOME: darwinHome },
+          env: isolatedEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
         },
       );

@@ -43,6 +43,7 @@ export interface EnsureMacOsIsolatedKeychainOptions {
   platform?: NodeJS.Platform;
   securityBin?: string;
   hostHome?: string;
+  baseEnv?: NodeJS.ProcessEnv;
   execSecurity?: (args: readonly string[], env: NodeJS.ProcessEnv) => void;
 }
 
@@ -85,7 +86,7 @@ function resolveRealHostHome(): string {
     const infoHome = os.userInfo().homedir;
     if (infoHome) return infoHome;
   } catch {
-    // Fallback when userInfo is unavailable in minimal containers.
+    // fail-open: os.userInfo() may fail in minimal containers without passwd entries
   }
   return os.homedir();
 }
@@ -109,6 +110,7 @@ function hasPathEntry(targetPath: string): boolean {
     lstatSync(targetPath);
     return true;
   } catch {
+    // fail-open: keychain provisioning must never block launching an agent probe
     return false;
   }
 }
@@ -118,6 +120,7 @@ function readIsolatedKeychainPassword(markerPath: string): string | null {
     const value = readFileSync(markerPath, 'utf8').trim();
     return value.length > 0 ? value : null;
   } catch {
+    // fail-open: marker file does not exist before first keychain initialization
     return null;
   }
 }
@@ -159,7 +162,7 @@ export function ensureMacOsIsolatedKeychain(
   const keychainPath = path.join(normalizedHome, MACOS_KEYCHAIN_DB_REL);
   const markerPath = path.join(normalizedHome, MACOS_KEYCHAIN_MARKER_REL);
   const lockDir = path.join(normalizedHome, MACOS_KEYCHAIN_LOCK_REL);
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, HOME: normalizedHome };
+  const childEnv: NodeJS.ProcessEnv = { ...options.baseEnv, HOME: normalizedHome };
 
   try {
     if (!hasPathEntry(prefPath)) {
@@ -219,6 +222,7 @@ export function ensureMacOsIsolatedKeychain(
     }
     return true;
   } catch {
+    // fail-open: keychain provisioning must never block launching an agent probe
     return false;
   }
 }

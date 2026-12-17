@@ -566,13 +566,9 @@ async function resolveCompanionBin(primaryBin: string, companionName: string): P
 
 function spawnProbe(command: AgentInvocation, cwd?: string) {
   const env = buildExternalAgentEnv(process.env, undefined, command.spawnOptions?.env);
-  ensureMacOsIsolatedKeychain(env.HOME);
+  ensureMacOsIsolatedKeychain(env.HOME, { baseEnv: env });
   const child = spawn(command.bin, command.args, {
-    ...command.spawnOptions,
-    env,
-    cwd,
-    detached: process.platform !== 'win32',
-    windowsHide: true,
+    ...command.spawnOptions, env, cwd, detached: process.platform !== 'win32', windowsHide: true,
   });
   if (!child.pid) {
     child.once('error', () => {});
