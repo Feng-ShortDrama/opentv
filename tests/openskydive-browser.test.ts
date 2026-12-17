@@ -117,7 +117,7 @@ test('the first microphone shortcut still works with read-only preferences', bro
   assert.deepEqual(errors, []);
 });
 
-for (const cancel of ['shortcut', 'hide']) {
+for (const cancel of ['shortcut', 'hide', 'escape']) {
   test('cancel a pending microphone activation via ' + cancel, browserOptions, async t => {
     const requested = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -134,7 +134,10 @@ for (const cancel of ['shortcut', 'hide']) {
     await toggle();
     await requested.promise;
     if (cancel === 'hide') await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: true }));
-    else await toggle();
+    else if (cancel === 'escape') {
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+    } else await toggle();
     release.resolve();
     await page.waitForNetworkIdle();
     if (cancel === 'hide') {

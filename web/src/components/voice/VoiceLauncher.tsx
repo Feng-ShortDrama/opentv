@@ -62,6 +62,12 @@ export default function VoiceLauncher() {
     // Keep the shortcut cancellable while Suspense waits for the engine.
     if (mounted || prefs.hidden) return;
     const onKey = (event: KeyboardEvent) => {
+      // A pending mic has no session to stop. Cancel on the first Escape,
+      // even if the engine mounts before a second keydown.
+      if (requested === 'listen' && event.key === 'Escape' && !event.repeat && !event.defaultPrevented) {
+        setRequested('expand');
+        return;
+      }
       if (!matchesVoiceShortcut(event)) return;
       event.preventDefault();
       if (requested === 'listen') {

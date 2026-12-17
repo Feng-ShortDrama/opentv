@@ -41,7 +41,7 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
-type Route = { direct: boolean; proxy?: string; generation: number };
+type Route = { partial?: boolean; direct: boolean; proxy?: string; generation: number };
 type Routes = {
   http?: Route;
   https?: Route;
@@ -90,13 +90,15 @@ async function proxyEnvironment(
       manual: string | undefined, explicit: string | undefined, port: number) {
       const last = previous?.[protocol];
       if (last && last.generation > generation) return last;
-      if (generation > 1 && (route === undefined || (route === null && sample === undefined))) return last;
+      if (generation > 1 && route === undefined) return last;
       const direct = route === null && !explicit;
+      // An unanswered comparison affects only the provider, not the API.
+      const partial = direct && sample === undefined;
       // Only an OS exception explains two DIRECT results with a manual proxy.
       const proxy = direct && sample !== undefined
         ? sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, port) ? manual : undefined)
         : route ?? manual;
-      const decision = { direct, proxy, generation };
+      const decision = { direct, proxy: partial && last ? last.proxy : proxy, generation, partial };
       if (previous) previous[protocol] = decision;
       return decision;
     }
@@ -174,7 +176,7 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
     const result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, previous, current);
     // Re-send complete snapshots after transient delivery/installation errors.
     // The child compares them with the configuration it actually installed.
-    const complete = previous.http?.generation === current && previous.https?.generation === current;
+    const complete = [previous.http, previous.https].every(route => route?.generation === current && !route.partial);
     if (result && (complete || !latest || keys.some(key => result[key] !== latest?.[key]))) {
       latest = result;
       publish?.(result);

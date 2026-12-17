@@ -524,6 +524,8 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
           response.on('end', resolve);
         }).on('error', resolve));
       }
+      // This fixture restarts on the same port. Do not reuse a socket from the previous child.
+      res.setHeader('Connection', 'close');
       res.end(JSON.stringify({ ok: true, pid: process.pid, proxy: process.env.HTTPS_PROXY,
         waiting, lower: process.env.https_proxy, bypass: process.env.NO_PROXY }));
     }).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
@@ -622,6 +624,29 @@ for (const override of [false, true]) {
     });
   });
 }
+
+test('a confirmed API bypass survives a failed provider lookup after a proxy change', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let direct = false;
+  const network = prepareNetwork({}, async url => {
+    if (!direct) return 'PROXY provider.invalid:8080';
+    if (url.includes('api.openai.com')) throw new Error('temporary lookup failure');
+    return 'DIRECT';
+  }, { readSystem: noSettings });
+  const first = Promise.withResolvers<void>();
+  let snapshot: NodeJS.ProcessEnv = {};
+  network.connect(value => {
+    snapshot = value;
+    first.resolve();
+  });
+  await first.promise;
+  direct = true;
+  await network.refresh();
+  assert.ok(snapshot.NO_PROXY?.split(',').includes(new URL(endpoints.api).hostname));
+  assert.equal(snapshot.HTTPS_PROXY, 'http://provider.invalid:8080');
+  assert.equal(snapshot.HTTP_PROXY, 'http://provider.invalid:8080');
+});
 
 test('a failed split PAC comparison retains the last working provider route', {
   skip: !('setGlobalProxyFromEnv' in http),
