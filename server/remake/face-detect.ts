@@ -1,14 +1,13 @@
-import { execFile } from 'node:child_process';
+import { pruneCache } from '../storage-maintenance.ts';
+import { runCommand as exec } from '../child-processes.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { RemakeFaceBox, RemakeFaceDetectionStatus, RemakeRoleOccurrence } from '../../shared/remake-types.ts';
 import { probeRemakeInput, resolveMediaBinaries } from '../media/ffmpeg.ts';
 
-const exec = promisify(execFile);
 const source = String.raw`
 import Foundation
 import CoreGraphics
@@ -108,6 +107,7 @@ async function compile() {
     await writeFile(file, source);
     await exec('/usr/bin/swiftc', [file, '-o', output], { timeout: 120_000 });
     await rename(output, binary);
+    await pruneCache(binary, 'vision').catch(() => undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

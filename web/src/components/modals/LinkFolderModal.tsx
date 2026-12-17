@@ -1,7 +1,7 @@
 import { folder, getHost } from '../../host';
 import { useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
@@ -61,8 +61,8 @@ export function LinkFolderModal() {
     <div className="otv-modal-backdrop" onClick={closeModal} data-testid="link-folder-modal">
       <div className="otv-modal otv-modal-sm" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <RiFolderOpenLine size={16} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+            <RiFolderAddLine size={16} />
             <h2 className="otv-modal-title">{t.modals.linkFolderTitle}</h2>
           </div>
           <IconButton
@@ -76,12 +76,12 @@ export function LinkFolderModal() {
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-14)' }}>
             <div className="otv-form-stack">
-              <label className="otv-muted" style={{ fontSize: 12 }}>
+              <label className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
                 {locale === 'zh-CN' ? '本地文件夹绝对路径' : 'Absolute Folder Path'}
               </label>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 'var(--od-space-8)' }}>
                 <input
                   className="otv-input"
                   style={{ flex: 1 }}
@@ -99,7 +99,7 @@ export function LinkFolderModal() {
             </div>
 
             <div className="otv-form-stack">
-              <label className="otv-muted" style={{ fontSize: 12 }}>
+              <label className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
                 {locale === 'zh-CN' ? '项目显示名称（可选）' : 'Project Name (optional)'}
               </label>
               <input

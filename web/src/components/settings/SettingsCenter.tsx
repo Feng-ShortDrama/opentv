@@ -1,6 +1,7 @@
+import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
 import { API_ENV } from '@shared/api-environment';
-import { apiEnvironment, appUpdates, getHost } from '../../host';
+import { apiEnvironment, appUpdates, diagnostics, getHost } from '../../host';
 import { desktopAppVersion } from './desktopVersion';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
@@ -8,9 +9,9 @@ import { useScopedTimeout } from '../common/useScopedTimeout';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiFileVideoLine from 'open-design-ui/icons/file-video-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiLogoutBoxRLine from 'open-design-ui/icons/logout-box-r-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -31,6 +32,7 @@ import {
   subscribeTrackingStatus,
   trackUiClick,
 } from '../../tracking/tracert';
+import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
 import {
@@ -47,6 +49,7 @@ import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { LanguageSelect } from '../common/LanguageSelect';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { UsageView } from '../home/UsageView';
+import { LocalIntegrationCleanup } from './LocalIntegrationCleanup';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
@@ -76,6 +79,9 @@ export function SettingsCenter() {
   const defaults = useAppStore((s) => s.modelDefaults);
   const models = useAppStore((s) => s.models);
   const providers = useAppStore((s) => s.providers);
+  const accountLocked = accountStatus?.credentialError === 'KEYCHAIN_UNAVAILABLE';
+  const keychainLocked = accountLocked || providers.some(p => p.credentialError === 'KEYCHAIN_UNAVAILABLE');
+  const refreshProviders = useAppStore(s => s.refreshProviders);
   const mcpConfig = useAppStore((s) => s.mcpConfig);
   const userSettings = useAppStore((s) => s.userSettings);
 
@@ -98,6 +104,7 @@ export function SettingsCenter() {
 
   const [accountBusy, setAccountBusy] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const host = getHost();
   const [appVersion, setAppVersion] = useState<string>();
   useEffect(() => {
@@ -136,6 +143,36 @@ export function SettingsCenter() {
     setCopiedId(id);
     pushToast(isZh ? '已复制到剪贴板' : 'Copied to clipboard', 'success');
     schedule(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+  };
+
+  const downloadDiagnostics = async () => {
+    if (exportingDiagnostics) return;
+    setExportingDiagnostics(true);
+    try {
+      const snapshot = getClientDiagnosticsSnapshot({ locale, theme });
+      if (host.surface === 'desktop' && host.available(diagnostics)) {
+        const result = await host.invoke(diagnostics, 'export', { client: snapshot });
+        if (!result.ok) throw new Error('Export failed');
+        return;
+      }
+      const { blob, filename } = await api.exportDiagnosticsZip(snapshot);
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      pushToast(isZh ? `已导出诊断压缩包：${filename}` : `Exported diagnostic archive: ${filename}`, 'success');
+    } catch {
+      pushToast(isZh ? '导出诊断日志失败，请重试。' : 'Failed to export diagnostic archive. Please try again.', 'error');
+    } finally {
+      setExportingDiagnostics(false);
+    }
   };
 
   const modelsByModality = useMemo(
@@ -298,7 +335,7 @@ export function SettingsCenter() {
                   >
                     <span>{isZh ? '刷新' : 'Refresh'}</span>
                   </Button>
-                  {accountStatus?.signedIn ? (
+                  {accountStatus?.signedIn || accountLocked ? (
                     <Button
                       type="button"
                       variant="secondary"
@@ -486,7 +523,7 @@ export function SettingsCenter() {
                 </div>
               )}
 
-              {standalone && (
+              {standalone && (!accountStatus?.signedIn || pricing) && (
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
@@ -952,7 +989,7 @@ export function SettingsCenter() {
                   </summary>
                   <div
                     className="otv-sc-card-pad"
-                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}
+                    style={{ borderTop: '1px solid var(--otv-border-subtle)', flexDirection: 'row', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
                   >
                     {mcpConfig.tools.map((t) => (
                       <span key={t.name} className="otv-sc-pill" style={{ fontFamily: 'var(--otv-font-mono)' }}>
@@ -1033,7 +1070,10 @@ export function SettingsCenter() {
                   <span>{isZh ? '配置连接' : 'Set up connection'}</span>
                 </Button>
               </div>
+              {host.surface === 'desktop' && <LocalIntegrationCleanup isZh={isZh} />}
             </div>
+
+            <StoragePanel />
 
             {/* Follow-ups */}
             <div className="otv-sc-card">
@@ -1344,8 +1384,8 @@ export function SettingsCenter() {
                           ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
                           : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
                         : isZh
-                          ? '分享匿名功能使用统计以帮助改进体验。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous feature usage to help improve OpenDesign TV. Your projects, prompts, keys, and media are never sent.'}
+                          ? '分享匿名功能使用统计及脱敏的桌面错误报告。你的项目、提示词、密钥和素材绝不会被发送。'
+                          : 'Share anonymous usage statistics and redacted desktop error reports. Your projects, prompts, keys, and media are never sent.'}
                   </div>
                 </div>
                 <Button
@@ -1377,15 +1417,20 @@ export function SettingsCenter() {
                       : 'Download a redacted ZIP containing health, Agent discovery, and job logs for bug reports. API keys are stripped.'}
                   </div>
                 </div>
-                <a
-                  href={api.getDiagnosticsExportUrl()}
-                  download="opendesign-tv-diagnostics.zip"
-                  data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.sm)}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={exportingDiagnostics}
+                  onClick={() => { void downloadDiagnostics(); }}
                 >
                   <RiDownload2Line size={13} aria-hidden="true" />
-                  <span>{isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP'}</span>
-                </a>
+                  <span>
+                    {exportingDiagnostics
+                      ? (isZh ? '正在导出…' : 'Exporting…')
+                      : (isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP')}
+                  </span>
+                </Button>
               </div>
 
               <div className="otv-sc-row">
@@ -1403,7 +1448,7 @@ export function SettingsCenter() {
                       <div className="otv-sc-row-label">{isZh ? '视频导出' : 'Video export'}</div>
                     </div>
                     <span className={`otv-sc-pill otv-sc-pill--${health.ffmpegAvailable ? 'success' : 'warning'}`}>
-                      <RiCpuLine size={11} />
+                      <RiFileVideoLine size={11} />
                       <span>{health.ffmpegAvailable
                         ? (isZh ? 'FFmpeg 已就绪' : 'FFmpeg Ready')
                         : (isZh ? '缺少 FFmpeg' : 'FFmpeg missing')}</span>
@@ -1474,6 +1519,24 @@ export function SettingsCenter() {
                 <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
               </a>
 
+              {host.surface === 'desktop' && host.available(diagnostics) && (
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{isZh ? '桌面应用日志' : 'Desktop logs'}</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      const result = await host.invoke(diagnostics, 'openLogs');
+                      if (!result.ok) pushToast(isZh ? '无法打开日志文件夹。' : 'Unable to open the logs folder.', 'error');
+                    }}
+                  >
+                    {isZh ? '打开日志文件夹' : 'Open logs folder'}
+                  </Button>
+                </div>
+              )}
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div>
@@ -1481,15 +1544,20 @@ export function SettingsCenter() {
                     {isZh ? '提交问题时可附上脱敏后的诊断压缩包' : 'Attach a redacted diagnostics archive when reporting an issue.'}
                   </div>
                 </div>
-                <a
-                  href={api.getDiagnosticsExportUrl()}
-                  download="opendesign-tv-diagnostics.zip"
-                  data-odui-component="button"
-                  className={buttonClasses('secondary', buttonSizes.sm)}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={exportingDiagnostics}
+                  onClick={() => { void downloadDiagnostics(); }}
                 >
                   <RiDownload2Line size={13} aria-hidden="true" />
-                  <span>{isZh ? '导出 ZIP' : 'Export ZIP'}</span>
-                </a>
+                  <span>
+                    {exportingDiagnostics
+                      ? (isZh ? '正在导出…' : 'Exporting…')
+                      : (isZh ? '导出 ZIP' : 'Export ZIP')}
+                  </span>
+                </Button>
               </div>
             </div>
           </div>
@@ -1579,7 +1647,20 @@ export function SettingsCenter() {
       />
 
       {/* Main Content Area */}
-      <main className="otv-sc-main">{renderMainContent()}</main>
+      <main className="otv-sc-main">
+        {keychainLocked && (
+          <div className="otv-sc-row" role="alert">
+            <span>{isZh
+              ? '无法读取已保存的凭据。请解锁系统钥匙串，Linux 用户请先启用 GNOME Keyring 或 KWallet，然后重试。'
+              : 'Saved credentials are unavailable. Unlock your system keychain or enable GNOME Keyring or KWallet on Linux, then retry.'}</span>
+            <Button variant="secondary" size="sm" type="button"
+              onClick={() => void Promise.all([refreshProviders(), refreshAccount(true)])}>
+              <span>{isZh ? '重试' : 'Retry'}</span>
+            </Button>
+          </div>
+        )}
+        {renderMainContent()}
+      </main>
     </div>
   );
 }

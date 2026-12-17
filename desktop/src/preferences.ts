@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { API_ENV, type ApiEnvironment } from '../../shared/api-environment.ts';
+import type { ApiEnvironment } from '../../shared/api-environment.ts';
 import { resolveOpenTvConfigPath } from '../../server/config-path.ts';
-import { extractConfigUiPreferences, type UiThemeMode } from '../../shared/ui-preferences.ts';
+import { extractConfigUiPreferences, type PersistedUiPreferences, type UiThemeMode } from '../../shared/ui-preferences.ts';
 
 export function resolveDesktopConfigPath(options: {
   candidateHome?: string;
@@ -13,22 +13,22 @@ export function resolveDesktopConfigPath(options: {
   return resolveOpenTvConfigPath({ ...options, cwd: options.appRoot });
 }
 
-export function readPersistedDesktopTheme(options: {
+export function readPersistedDesktopPreferences(options: {
   configPath?: string;
   candidateHome?: string;
   apiEnv?: ApiEnvironment;
   env?: NodeJS.ProcessEnv;
   homedir?: string;
   appRoot?: string;
-} = {}): UiThemeMode | undefined {
+} = {}): PersistedUiPreferences {
   const target = options.configPath || resolveDesktopConfigPath(options);
   try {
     const raw = readFileSync(target, 'utf8');
     const parsed = JSON.parse(raw) as unknown;
-    return extractConfigUiPreferences(parsed).theme;
+    return extractConfigUiPreferences(parsed);
   } catch {
-    // fail-open: missing or corrupt config falls back to default startup theme
-    return undefined;
+    // Missing or corrupt config falls back to the renderer defaults.
+    return {};
   }
 }
 

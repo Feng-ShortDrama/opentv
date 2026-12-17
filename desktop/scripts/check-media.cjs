@@ -15,4 +15,7 @@ module.exports = ({ electronPlatformName, arch }) => {
   if (actual !== expected) throw new Error(`Found media for ${actual}. ${hint}`);
   const licenses = path.join(__dirname, '..', '.stage', 'THIRD_PARTY_LICENSES');
   if (!readFileSync(licenses, 'utf8').trim()) throw new Error('Empty THIRD_PARTY_LICENSES');
+  if (electronPlatformName === 'darwin') {
+    return import('./build-h3.mjs').then(({ stageH3 }) => stageH3(Arch[arch]));
+  }
 };

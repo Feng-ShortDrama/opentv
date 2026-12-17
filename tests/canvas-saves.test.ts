@@ -1,3 +1,4 @@
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -86,16 +87,10 @@ test('cancel keeps edits protected on navigation and unload until explicit disca
 async function loadCanvasStore(t: TestContext) {
   // Load the real store with the same aliases as the renderer. No HTTP listener,
   // account, provider or workflow is needed for these mutation boundaries.
-  const { createServer } = await import('vite');
-  const server = await createServer({
-    configFile: 'web/vite.config.ts',
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-  });
+  const server = await createTestViteModuleLoader(t);
   let session: { dispose: () => Promise<void> } | undefined;
   t.after(async () => {
     await session?.dispose();
-    await server.close();
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'window');
   });

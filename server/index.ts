@@ -1,6 +1,17 @@
+import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
+import { ChildProcessRegistry } from './child-processes.ts';
+import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
+import { fileValidator } from './file-cache.ts';
+import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
+import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
+import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
+import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
+import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
+import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
+import { rendererPolicy } from './renderer-policy.ts';
 import { createAdaptorServer } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -17,7 +28,14 @@ import { mcpArgs, REPO_ROOT } from './paths.ts';
 import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
-import { createDiagnosticsZip, healthVersion } from './diagnostics.ts';
+import {
+  classifyDiagnosticError,
+  createDiagnosticsZip,
+  diagnosticsDownloadFilename,
+  DiagnosticsRecorder,
+  healthVersion,
+  type DiagnosticSubsystems,
+} from './diagnostics.ts';
 import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
 import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
@@ -58,40 +76,40 @@ import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
-import { checkHttpMcpEndpoint, checkStdioMcpTransport } from './mcp/doctor.ts';
+import { installManagedCliShim, shouldSyncCliShimOnStartup } from './mcp/cli-shim.ts';
+import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
+  bootstrapDetectedMcpHosts,
   inspectMcpHostStatuses,
   McpSetupError,
   OPENTV_INSTALLER_APP_VERSION,
   resolveExternalNodeRuntime,
   setupMcpHost,
+  shouldAutoConnectMcpOnStartup,
   syncInstalledMcpHosts,
   uninstallMcpHost,
 } from './mcp/hosts.ts';
-import { getClientConfigs, handleMcpHttp } from './mcp/http.ts';
+import { startupMaintenance, announceDesktopReady } from './desktop-startup.ts';
 import {
   clearRuntimeStateIfOwned,
   DEFAULT_OPENTV_PORT,
   resolveRuntimeStatePath,
+  desktopProfileId,
   writeRuntimeState,
 } from './mcp/runtime-state.ts';
 import {
+  buildEditorSrt,
   buildSrtFromCues,
-  buildSrtFromShots,
   ffmpegMedia,
   getMediaToolStatus,
+  type MediaProbeResult,
   type StitchAudioInput,
   type StitchClipInput,
   type SubtitleCue,
 } from './media/ffmpeg.ts';
+import { assetThumbnail } from './media/thumbnails.ts';
 import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
 import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
-import {
-  buildScultaAsset,
-  getScultaStatus,
-  renderScultaGlbView,
-  SCULTA_PRESETS,
-} from './media/sculta.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { assetResponse, serializeAssets } from './asset-response.ts';
 import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
@@ -104,6 +122,7 @@ import {
   isCanonicalProjectId,
   mimeTypeFromFilename,
   ProjectStore,
+  type UserDataScope,
   clientProject,
 } from './projects/store.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
@@ -111,10 +130,9 @@ import { ProjectSchemaError } from './projects/schema.ts';
 import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
   runLocalH3Doctor,
   verifyLocalH3Engine,
 } from './providers/local-video.ts';
@@ -140,7 +158,6 @@ import {
   type SkillMediaType,
   type SkillOrigin,
 } from '../shared/skill-catalog.ts';
-import { listMcpResourceCatalogAsync } from './mcp/tools.ts';
 import {
   extractRequestTrackingContext,
   OpenTvTracker,
@@ -151,10 +168,8 @@ import {
   injectUiPreferencesIntoHtml,
   parseUiPreferenceSource,
 } from '../shared/ui-preferences.ts';
-import { registerRemakeRoutes } from './remake/routes.ts';
-import { RemakeService } from './remake/service.ts';
-import { AdaptService } from './remake/adapt.ts';
-import { HttpJobs, archiveDisposition, cleanAbandonedExports, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
+import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
+import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
@@ -186,6 +201,12 @@ export interface ServerOptions {
   // Standalone owns the entire local store. A hosted adapter must supply
   // authorization before sharing a backend between users.
   canAccessProject?: (request: Request, projectId: string) => boolean;
+  // Hosted browser origins, e.g. ['https://studio.example']. When omitted,
+  // the gateway must strip client forwarding headers and set its public authority.
+  trustedOrigins?: readonly string[];
+  // Resolve both IDs from an authenticated host session. Missing identity
+  // hides private libraries, including unowned standalone data.
+  getUserDataScope?: (request: Request) => UserDataScope | undefined;
   port?: number;
   host?: string;
   projectsDir?: string;
@@ -196,6 +217,7 @@ export interface ServerOptions {
   enableWatcher?: boolean;
   writeRuntimeState?: boolean;
   runtimeStatePath?: string;
+  runtimeConfig?: RuntimeConfigStore;
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
@@ -280,76 +302,6 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
   };
 }
 
-function isJsonRequest(req: Request): boolean {
-  const ct = req.headers.get('content-type') || '';
-  return ct.toLowerCase().includes('application/json');
-}
-
-function isLoopbackHostName(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
-}
-
-function isLoopbackRemoteAddress(address: unknown): boolean {
-  if (typeof address !== 'string') return false;
-  const normalized = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (normalized === '::1' || normalized === '127.0.0.1' || normalized === '::ffff:127.0.0.1') {
-    return true;
-  }
-  const ipv4 = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
-  const parts = ipv4.split('.');
-  return (
-    parts.length === 4 &&
-    parts[0] === '127' &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  );
-}
-
-function readPeerRemoteAddress(c: Context): string | undefined {
-  const env = c.env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined;
-  const addr = env?.incoming?.socket?.remoteAddress;
-  return typeof addr === 'string' ? addr : undefined;
-}
-
-function checkLoopbackMutationGuard(
-  c: Context,
-  requireJson: boolean,
-): { ok: true } | { ok: false; status: 403 | 415; error: string } {
-  const req = c.req.raw;
-  if (!isLoopbackRemoteAddress(readPeerRemoteAddress(c))) {
-    return { ok: false, status: 403, error: 'Forbidden: loopback peer address required' };
-  }
-  const hostHeader = req.headers.get('host')?.trim();
-  if (hostHeader) {
-    try {
-      const hostname = new URL(`http://${hostHeader}`).hostname;
-      if (!isLoopbackHostName(hostname)) {
-        return { ok: false, status: 403, error: 'Forbidden: non-loopback Host header' };
-      }
-    } catch {
-      return { ok: false, status: 403, error: 'Forbidden: invalid Host header' };
-    }
-  }
-  const originHeader = req.headers.get('origin')?.trim();
-  if (originHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      if (
-        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-        !isLoopbackHostName(parsed.hostname)
-      ) {
-        return { ok: false, status: 403, error: 'Forbidden: cross-origin mutation rejected' };
-      }
-    } catch {
-      return { ok: false, status: 403, error: 'Forbidden: invalid Origin header' };
-    }
-  }
-  if (requireJson && !isJsonRequest(req)) {
-    return { ok: false, status: 415, error: 'Content-Type must be application/json' };
-  }
-  return { ok: true };
-}
-
 function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
   width: number;
   height: number;
@@ -382,13 +334,16 @@ export async function createServer(
     options.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'),
   );
 
-  const store = new ProjectStore(options.projectsDir);
-  await store.ensureRoot();
+  const store = new ProjectStore(options.projectsDir, { hosted: !!options.canAccessProject });
+  const desktopApp = process.env.OPENTV_DESKTOP_APP === '1';
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
+  const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
+  const config = () => runtime?.current() ?? defaultRuntimeConfig;
   const skillStore =
     options.skillStore ??
     new SkillStore({
       ...options.skills,
+      ...(runtime && { hostedCatalogEnabled: () => runtime.current().featureFlags.hostedSkillsCatalogEnabled }),
       ...(options.canAccessProject ? { includeCustom: false } : {}),
     });
 
@@ -396,11 +351,6 @@ export async function createServer(
   store.onWrite = (projectId: string) => {
     watcher.markInternalWrite(projectId);
   };
-  if (options.enableWatcher !== false) {
-    await watcher.syncProjects(store).catch(() => undefined);
-    watcher.watchProjectsRoot(store);
-  }
-
   const providers = options.configPath
     ? new ProviderService(options.configPath)
     : getProviderService();
@@ -431,14 +381,17 @@ export async function createServer(
     }
   }
 
+  const diagnosticsRecorder = new DiagnosticsRecorder(150, desktopFailure);
+  const failure = (scope: 'job' | 'mcp' | 'template_sync' | 'pricing_sync' | 'remake') =>
+    (error: unknown) => diagnosticsRecorder.record({ scope, errorCategory: classifyDiagnosticError(error).category });
   const executor = new WorkflowExecutor(
     store,
     createWorkflowProviderAdapter(providers),
     options.jobLimits,
     tracker,
+    failure('job'),
   );
 
-  await cleanAbandonedExports(options.jobLimits?.tempRoot);
   const jobs = new HttpJobs(executor, options.jobLimits);
   let currentBaseUrl = `http://${host}:${configuredPort || DEFAULT_OPENTV_PORT}`;
   // The Studio CLI runs on the same machine as this server. Hosted clients
@@ -449,7 +402,24 @@ export async function createServer(
   };
   const shouldWriteRuntimeState =
     options.writeRuntimeState ?? process.env.OPENTV_WRITE_RUNTIME_STATE === '1';
+  const desktop = desktopSecrets && desktopApp
+    ? { profile: desktopProfileId(providers.configPath), instance: randomUUID() } : undefined;
   const runtimeStatePath = options.runtimeStatePath ?? resolveRuntimeStatePath();
+  let startupMcpReady: Promise<void> = Promise.resolve();
+  let failedMcpHosts: string[] = [];
+  let newMcpHosts: string[] = [];
+  const waitForStartupMcpReady = async (timeoutMs = 2_000): Promise<void> => {
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      startupMcpReady,
+      new Promise<void>((resolve) => {
+        waitTimer = setTimeout(resolve, timeoutMs);
+        waitTimer.unref?.();
+      }),
+    ]).finally(() => {
+      if (waitTimer) clearTimeout(waitTimer);
+    });
+  };
   const agentRuntime = new AgentRuntime({
     projectStore: store,
     providers,
@@ -462,27 +432,88 @@ export async function createServer(
   });
 
   const app = new Hono();
+  const children = new ChildProcessRegistry();
+  app.use('*', (_, next) => children.run(next));
+  // Also covers /api/opentv and the independently mounted billing and remake routes.
+  app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
   const api = new Hono();
+
+  // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
+  api.use('*', async (c, next) => {
+    const startedAt = Date.now();
+    await next();
+    const status = c.res.status;
+    if (status < 400) return;
+    let code: unknown;
+    let errorText: unknown;
+    const contentType = c.res.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      try {
+        const cloned = await c.res.clone().json() as Record<string, unknown>;
+        code = cloned?.code;
+        errorText = cloned?.error;
+      } catch {
+        // Ignore unparseable error payloads.
+      }
+    }
+    const classified = classifyDiagnosticError(
+      typeof errorText === 'string' ? `HTTP ${status} ${errorText}` : `HTTP ${status}`,
+    );
+    diagnosticsRecorder.record({
+      scope: 'http',
+      method: c.req.method,
+      route: c.req.path,
+      status,
+      durationMs: Date.now() - startedAt,
+      code,
+      errorCategory: classified.category,
+    });
+  });
+
   const agentModels = createAgentService({
     link: createLink(() => providers.getAgentLinkProfile()),
   });
-  await agentModels.recover().catch(() => console.warn('Agent configuration recovery pending'));
+  const maintenance = startupMaintenance(store, options.enableWatcher === false ? undefined : watcher,
+    options.jobLimits?.tempRoot, () => agentModels.recover());
+  // Embedded users of createServer can call app.request without ever listening.
+  if (!desktopApp) await maintenance.start();
+  api.use('/agent-models/*', async (_, next) => { await maintenance.recoverOnce(); await next(); });
   api.route('/agent-models', agentRoutes(agentModels));
 
   // Global error handler
   app.onError((err, c) => {
+    const recordServerError = (status: number, code?: unknown) => {
+      const classified = classifyDiagnosticError(err instanceof Error ? `HTTP ${status} ${err.message}` : `HTTP ${status}`);
+      diagnosticsRecorder.record({
+        scope: 'server_error',
+        method: c.req.method,
+        route: c.req.path,
+        status,
+        code,
+        errorName: err instanceof Error ? err.constructor?.name || err.name : 'Error',
+        errorCategory: classified.category,
+        stack: err instanceof Error ? err.stack : undefined,
+      });
+    };
+    if (err instanceof KeychainUnavailableError) {
+      return c.json({ error: err.message, code: err.code }, 503);
+    }
     if (err instanceof VideoRecoveryAccessError) {
+      recordServerError(err.status, 'video_recovery_access');
       return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
     }
     const failure = operationFailure(err);
     if (failure) {
       const { status, ...details } = failure;
+      recordServerError(status, (details as { code?: unknown }).code);
       return c.json({ error: err.message, ...details }, status);
     }
     if (err instanceof ProjectSchemaError) {
+      recordServerError(400, 'project_schema_error');
       return c.json({ error: err.message }, 400);
     }
     if (err instanceof McpSetupError) {
+      recordServerError(err.statusCode, err.code);
       return c.json(
         {
           error: err.message,
@@ -492,6 +523,7 @@ export async function createServer(
       );
     }
     if (err instanceof SkillStoreError) {
+      recordServerError(err.statusCode, err.code);
       return c.json(
         {
           error: err.message,
@@ -506,16 +538,23 @@ export async function createServer(
       : message.includes('Unsafe') || message.includes('Invalid') || message.includes('Cannot')
         ? 400
         : 500;
+    recordServerError(status);
     return c.json({ error: message }, status);
   });
 
   // ==================== HEALTH & SSE ====================
 
+  api.get('/update-readiness', (c) => c.json({
+    idle: jobs.idleForUpdate && !agentRuntime.hasActiveTurns,
+  }, 200, { 'Cache-Control': 'no-store' }));
+
   api.get('/health', async (c) => {
-    const media = await getMediaToolStatus();
+    if (desktop) c.header('X-OpenTV-Instance', desktop.instance);
+    const media = c.req.query('media') === '0' ? {} : await getMediaToolStatus();
     return c.json({
       ok: true,
       version: healthVersion(),
+      ...(process.env.OPENTV_DESKTOP_APP === '1' ? { pid: process.pid } : {}),
       projectsDir: store.projectsRoot,
       ...media,
     });
@@ -538,7 +577,19 @@ export async function createServer(
   const allowed = (c: Context, id: string) => options.canAccessProject?.(c.req.raw, id) ?? true;
   // File lookups normalize project IDs, whereas event and job filters compare them verbatim.
   const canReadProject = (c: Context, id: string) => isCanonicalProjectId(id) && allowed(c, id);
+  if (options.canAccessProject) {
+    app.use('*', (c, next) => store.withUserDataScope(options.getUserDataScope?.(c.req.raw), next));
+    // These entry points discover projects without a project ID in the route.
+    const scopeProjects = (c: Context, next: () => Promise<void>) =>
+      store.withProjectAccess(id => canReadProject(c, id), next);
+    api.on('GET', ['/projects', '/assets', '/analytics/usage', '/agent/tasks'], scopeProjects);
+    api.on('POST', ['/projects', '/projects/link', '/projects/import', '/projects/from-template'], scopeProjects);
+    app.use('/api/remake/*', scopeProjects);
+  }
   api.use('/projects/:id/*', async (c, next) => {
+    // Hono also matches creation endpoints as :id. Neither has an existing project.
+    if (c.req.method === 'POST' && ['import', 'from-template'].some(route =>
+      c.req.path === `${basePath(c)}/projects/${route}`)) return next();
     if (!canReadProject(c, c.req.param('id'))) return c.notFound();
     await next();
   });
@@ -547,7 +598,8 @@ export async function createServer(
   let eventsShutdown = new AbortController();
 
   api.get('/events', (c) => {
-    if (eventsShutdown.signal.aborted) return c.body(null, 204);
+    // A reconnect on an in-flight keep-alive socket can outlive server.close().
+    if (eventsShutdown.signal.aborted) return c.body(null, 204, { Connection: 'close' });
     const scope = c.req.query('projectId');
     if (scope && !allowed(c, scope)) return c.notFound();
     const prefix = basePath(c);
@@ -607,7 +659,7 @@ export async function createServer(
           } catch {
             cleanup();
           }
-        }, 15_000);
+        }, process.env.OPENTV_DESKTOP_APP === '1' ? 60_000 : 15_000);
 
         closeEventStreamOnAbort(c.req.raw.signal, eventsShutdown.signal, controller, cleanup);
       },
@@ -633,7 +685,7 @@ export async function createServer(
     return c.json({ projects: projects.map(clientProject), warnings: warnings.size ? [...warnings] : undefined });
   });
 
-  api.post('/projects', async (c) => {
+  api.post('/projects', c => store.withProjectCreation(async () => {
     const body = (await c.req.json().catch(() => ({}))) as {
       id?: string;
       name?: string;
@@ -697,7 +749,7 @@ export async function createServer(
     });
 
     return c.json({ ...result, project: clientProject(result.project) }, 201);
-  });
+  }));
 
   api.post('/projects/link', async (c) => {
     const body = (await c.req.json()) as {
@@ -733,38 +785,21 @@ export async function createServer(
     return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
-  api.post('/projects/import', (c, next) => bodyLimit({
-    maxSize: MAX_ARCHIVE_BYTES + (c.req.header('content-type')?.includes('multipart/form-data') ? 1024 * 1024 : 0),
-    onError: ctx => ctx.json({ error: 'Archive exceeds maximum allowed size' }, 413),
-  })(c, next), async (c) => {
-    const contentType = c.req.header('content-type') || '';
-    let buffer: Buffer;
-    let customName: string | undefined;
-
-    if (contentType.includes('multipart/form-data')) {
-      const form = await c.req.formData();
-      const fileEntry = form.get('file');
-      if (!fileEntry || typeof fileEntry === 'string') {
-        return c.json({ error: 'Missing ZIP file field "file"' }, 400);
-      }
-      if (fileEntry.size > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
-      buffer = Buffer.from(await fileEntry.arrayBuffer());
-      const nameEntry = form.get('name');
-      if (typeof nameEntry === 'string' && nameEntry.trim()) {
-        customName = nameEntry.trim();
-      }
-    } else {
-      buffer = Buffer.from(await c.req.arrayBuffer());
-      customName = c.req.query('name') || undefined;
+  api.post('/projects/import', async (c) => {
+    let upload;
+    try {
+      const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
+      upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
+    } catch (error) {
+      if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
+      return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
-
-    if (buffer.length > MAX_ARCHIVE_BYTES) return c.json({ error: 'Archive too large' }, 413);
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'import', message: '正在导入项目包' }, async ({ progress }) => {
-      const result = await importProjectZip(store, buffer, {
-        name: customName,
+    return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
+      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
+        name: upload.name, signal,
         onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
-      });
+      }));
       progress(90, '正在注册项目');
       if (options.enableWatcher !== false) {
         watcher.watchProject(result.project);
@@ -800,15 +835,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const project = await store.getProject(projectId);
     await store.readAssetIndex(project.rootDir);
-    const canvasRefs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of canvasRefs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(project, c.req.query('includeAllCanvases') === '1');
     const activeCanvas =
       canvases.find((cv) => cv.id === project.activeCanvasId) ?? canvases[0];
     return c.json({ project: clientProject(project), canvases, activeCanvas });
@@ -1010,15 +1037,7 @@ export async function createServer(
 
   api.get('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
-    const refs = await store.listCanvases(projectId);
-    const canvases: CanvasDocument[] = [];
-    for (const ref of refs) {
-      const doc = await store.getCanvas(projectId, ref.id).catch((error) => {
-        if (error instanceof ProjectSchemaError) throw error;
-        return null;
-      });
-      if (doc) canvases.push(doc);
-    }
+    const canvases = await store.readCanvases(await store.getProject(projectId), true);
     return c.json({ canvases });
   });
 
@@ -1247,7 +1266,7 @@ export async function createServer(
     let canvasId: string | undefined;
     let nodeId: string | undefined;
 
-    if (contentType.includes('multipart/form-data')) {
+    if (mediaType(c.req.raw) === 'multipart/form-data') {
       const form = await c.req.formData();
       const fileEntry = form.get('file');
       if (!fileEntry || typeof fileEntry === 'string') {
@@ -1270,7 +1289,7 @@ export async function createServer(
       if (transcodeField === '1' || transcodeField === 'true') {
         const extension = /\.(webm|mp4|mov)$/i.exec(filename)?.[0].toLowerCase();
         if (extension || mimeType?.startsWith('video/')) {
-          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension);
+          const mp4Buf = await ffmpegMedia.transcodeVideoBufferToMp4(buffer, extension, c.req.raw.signal);
           if (mp4Buf) {
             buffer = mp4Buf;
             filename = filename.replace(/\.(webm|mov)$/i, '.mp4');
@@ -1282,7 +1301,7 @@ export async function createServer(
           }
         }
       }
-    } else if (contentType.includes('application/json')) {
+    } else if (mediaType(c.req.raw) === 'application/json') {
       const body = (await c.req.json()) as {
         filename?: string;
         name?: string;
@@ -1327,8 +1346,9 @@ export async function createServer(
       return c.json({ error: 'Uploaded file exceeds 50 MB limit' }, 413);
     }
 
-    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async () => {
+    return jobs.run(c, { kind: 'asset-upload', projectId, canvasId, nodeId, message: '正在保存素材' }, async ({ signal }) => {
       let asset = await store.saveAssetBuffer(projectId, {
+        signal,
         buffer,
         filename,
         kind: kind ?? inferAssetKindFromFilename(filename),
@@ -1344,7 +1364,7 @@ export async function createServer(
       if ((asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'image') && !isSvg) {
         try {
           const absPath = await store.resolveAssetAbsolutePath(projectId, asset.relativePath);
-          const probe = await ffmpegMedia.probeMedia(absPath);
+          const probe = await ffmpegMedia.probeMedia(absPath, signal);
           if (probe.width > 0 || probe.height > 0 || probe.durationSec > 0) {
             asset = await store.registerExistingAsset(projectId, asset.relativePath, {
               ...asset,
@@ -1395,6 +1415,8 @@ export async function createServer(
     return c.json({ status }, 200, { 'Cache-Control': 'no-store' });
   });
 
+  api.get('/projects/:id/assets/thumb', c => assetThumbnail(store, c.req.param('id'), c.req.raw));
+
   api.get('/projects/:id/assets/file', async (c) => {
     const projectId = c.req.param('id');
     const relPath = c.req.query('path') || '';
@@ -1421,11 +1443,13 @@ export async function createServer(
       return c.json({ error: 'Not a regular file' }, 404);
     }
 
+    const validator = fileValidator(c.req.raw, info, 'private, no-cache');
+    if (validator.response) return validator.response;
     const fileSize = info.size;
     const contentType = mimeTypeFromFilename(absPath);
     const rangeHeader = c.req.header('range');
 
-    if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    if (c.req.method === 'GET' && validator.rangeAllowed && rangeHeader?.startsWith('bytes=')) {
       const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
       let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
       let end = endRaw ? Number.parseInt(endRaw, 10) : fileSize - 1;
@@ -1449,8 +1473,7 @@ export async function createServer(
       }
       end = Math.min(end, fileSize - 1);
       const chunkSize = end - start + 1;
-      const nodeStream = createReadStream(absPath, { start, end });
-      const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+      const webStream = Readable.toWeb(createReadStream(absPath, { start, end }), { strategy: { highWaterMark: 2 } }) as ReadableStream;
       return new Response(webStream, {
         status: 206,
         headers: {
@@ -1458,20 +1481,22 @@ export async function createServer(
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Content-Length': String(chunkSize),
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache',
+          ...validator.headers,
         },
       });
     }
 
-    const nodeStream = createReadStream(absPath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    // Hono dispatches HEAD to this GET handler. Do not open an unread media stream.
+    const webStream = c.req.method === 'HEAD'
+      ? null
+      : Readable.toWeb(createReadStream(absPath), { strategy: { highWaterMark: 2 } }) as ReadableStream;
     return new Response(webStream, {
       status: 200,
       headers: {
         'Content-Type': contentType,
         'Content-Length': String(fileSize),
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache',
+        ...validator.headers,
       },
     });
   });
@@ -1573,7 +1598,7 @@ export async function createServer(
     return assetResponse(c, result);
   });
 
-  async function checkRun(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
+  async function checkRun(c: Context, projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
     if (!revision || typeof revision !== 'string') throw new NodeValidationError('Check the canvas revision again.');
     const { models, warnings } = await providers.listModelsWithWarnings({ refresh: true });
     const canvas = await store.getCanvas(projectId, canvasId);
@@ -1582,13 +1607,13 @@ export async function createServer(
       (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
       throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
     }
-    const review = await reviewRun(store, projectId, canvasId, scope, revision, models);
+    const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id));
     return { review, models };
   }
 
-  async function checkedSelection(projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>,
+  async function checkedSelection(c: Context, projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>,
     revision: unknown, confirmation: RunConfirmation) {
-    const { review, models } = await checkRun(projectId, canvasId, scope, revision);
+    const { review, models } = await checkRun(c, projectId, canvasId, scope, revision);
     const canvas = await store.getCanvas(projectId, canvasId);
     if (canvas.revision !== revision) throw new NodeValidationError('The canvas changed. Review it again.');
     return confirmRun(review, confirmation, canvas, models, await store.getProject(projectId));
@@ -1599,7 +1624,7 @@ export async function createServer(
     let scope;
     try { scope = parseWorkflowScope(body); }
     catch { return c.json({ error: 'Invalid run scope' }, 400); }
-    const { review } = await checkRun(c.req.param('id'), c.req.param('cid'), scope, body.expectedRevision);
+    const { review } = await checkRun(c, c.req.param('id'), c.req.param('cid'), scope, body.expectedRevision);
     return c.json(review);
   });
 
@@ -1618,7 +1643,7 @@ export async function createServer(
     const { idempotencyKey: _ignoredKey, expectedRevision, expectedVideoSpecs, confirmation, confirmedVideoOrderId, ...overrides } = rawBody;
     if (confirmation !== undefined) {
       if (Object.keys(overrides).length) throw new NodeValidationError('Review overrides separately.');
-      const checked = await checkedSelection(projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
+      const checked = await checkedSelection(c, projectId, canvasId, { nodeIds: [nodeId] }, expectedRevision, confirmation as RunConfirmation);
       Object.assign(overrides, checked.overrides.get(nodeId));
     }
     if (expectedRevision !== undefined && typeof expectedRevision !== 'string') {
@@ -1669,6 +1694,7 @@ export async function createServer(
       index,
       expectedRevision,
       selectionSeq,
+      id => canReadProject(c, id),
     );
     return c.json(result);
   });
@@ -1696,7 +1722,7 @@ export async function createServer(
       return c.json({ error: 'Invalid expectedRevision' }, 400);
     }
     const checked = body.confirmation !== undefined
-      ? await checkedSelection(projectId, canvasId, scope, body.expectedRevision, body.confirmation)
+      ? await checkedSelection(c, projectId, canvasId, scope, body.expectedRevision, body.confirmation)
       : undefined;
     const idempotencyKey =
       c.req.header('idempotency-key')?.trim() || body.idempotencyKey?.trim() || undefined;
@@ -1745,6 +1771,7 @@ export async function createServer(
       const stitchStartedMs = Date.now();
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
+      const sourceProbes = new Map<string, MediaProbeResult>();
       let resolvedSrt = body.subtitlesSrt;
       try {
       const project = await store.getProject(projectId);
@@ -1755,6 +1782,7 @@ export async function createServer(
       let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
       const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
+      let storyboardShots: Parameters<typeof buildEditorSrt>[0] = [];
 
       if (timeline) {
         const videoTimelineClips = [...timeline.clips]
@@ -1831,10 +1859,7 @@ export async function createServer(
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
         if (useEditorCaptions && body.generateSrt !== false
           && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
-          resolvedSrt = buildSrtFromShots(
-            resolved.shots,
-            absClips.map((c) => c.durationSec ?? 5),
-          );
+          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes);
         }
       } else {
         const hasExplicitClips = Array.isArray(body.clipPaths);
@@ -1896,6 +1921,15 @@ export async function createServer(
           }
         });
         const allCanvasShots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
+        if (!body.nodeId && (body.generateSrt || body.burnSubtitles) && allCanvasShots.length) {
+          // Match bound shots in export order. Keep silent slots so later cues start on their clip.
+          const bound = new Map(allCanvasShots.filter(shot => shot.videoNodeId).map(shot => [shot.videoNodeId, shot]));
+          storyboardShots = clipRelPaths.map((rel, index) => {
+            const shot = bound.get(videoNodeByPath.get(rel));
+            const positional = allCanvasShots[index];
+            return shot ?? (positional && !positional.videoNodeId ? positional : {});
+          });
+        }
         const audioNodeIdToClipIndex = new Map<string, number>();
         for (let sIdx = 0; sIdx < allCanvasShots.length; sIdx++) {
           const shot = allCanvasShots[sIdx];
@@ -1945,8 +1979,10 @@ export async function createServer(
                 }),
               );
 
+        // The legacy path-list API has no source ID. Only standalone callers
+        // can supply absolute paths outside the current project's assets.
         for (const rel of clipRelPaths) {
-          const abs = path.isAbsolute(rel)
+          const abs = !options.canAccessProject && path.isAbsolute(rel)
             ? rel
             : await store.resolveAssetAbsolutePath(projectId, rel);
           absClips.push({ path: abs });
@@ -1959,7 +1995,7 @@ export async function createServer(
           volume?: number;
         }> = [];
         for (const entry of audioRelPaths) {
-          const abs = path.isAbsolute(entry.path)
+          const abs = !options.canAccessProject && path.isAbsolute(entry.path)
             ? entry.path
             : await store.resolveAssetAbsolutePath(projectId, entry.path);
           rawAudios.push({
@@ -2023,12 +2059,8 @@ export async function createServer(
       if (!resolvedSrt && subtitleCues?.length) {
         resolvedSrt = buildSrtFromCues(subtitleCues);
       }
-      // Only a whole-canvas stitch may discover subtitles outside the selected editor or timeline.
-      if (!body.nodeId && !timeline && !resolvedSrt && (body.generateSrt || body.burnSubtitles)) {
-        const shots = canvas.nodes.flatMap((n) => n.data.scriptShots ?? []);
-        if (shots.length > 0) {
-          resolvedSrt = buildSrtFromShots(shots);
-        }
+      if (!resolvedSrt && storyboardShots.length) {
+        resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal, sourceProbes);
       }
 
       const jobId = submittedId ?? `stitch-${randomUUID()}`;
@@ -2048,6 +2080,7 @@ export async function createServer(
           signal,
           onProgress: percent => progress(percent, '正在合成视频…', percent < 95),
           clips: absClips,
+          sourceProbes,
           audioTracks: absAudios,
           outputPath: absOutputPath,
           width: dims.width,
@@ -2308,6 +2341,7 @@ export async function createServer(
     const { templates, syncError } = await templateStore.captureListTemplatesSync(() =>
       templateStore.listTemplates(category, { locale, refresh }),
     );
+    if (syncError) failure('template_sync')(syncError);
     return c.json(
       refresh && syncError ? { templates, syncError } : { templates },
       200,
@@ -2322,6 +2356,7 @@ export async function createServer(
 
   api.post('/templates/refresh', async (c) => {
     const status = await templateStore.refreshCatalog();
+    if (status.lastError) failure('template_sync')(status.lastError);
     return c.json(status);
   });
 
@@ -2353,14 +2388,14 @@ export async function createServer(
     };
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'template-project', message: '正在载入模板', cancellable: true }, async ({ signal, progress }) => {
-      const result = await templateStore.instantiateProject(
+      const result = await store.withProjectCreation(() => templateStore.instantiateProject(
         store,
         body.templateId,
         {
           name: body.name, locale: body.locale, providers, signal,
           onPersist: () => progress(70, '正在保存模板', false),
         },
-      );
+      ));
       if (options.enableWatcher !== false) {
         watcher.watchProject(result.project);
       }
@@ -2479,7 +2514,7 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const body = c.req.raw.body ? await c.req.json<ProviderTestInput>().catch(() => null) : {};
+    const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
       (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
@@ -2571,11 +2606,13 @@ export async function createServer(
   // ==================== SCULTA 3D ENGINE ====================
 
   api.get('/3d/sculta/status', async (c) => {
+    const { getScultaStatus } = await import('./media/sculta.ts');
     const status = await getScultaStatus();
     return c.json(status);
   });
 
-  api.get('/3d/sculta/presets', (c) => {
+  api.get('/3d/sculta/presets', async (c) => {
+    const { SCULTA_PRESETS } = await import('./media/sculta.ts');
     return c.json({ presets: SCULTA_PRESETS });
   });
 
@@ -2597,6 +2634,7 @@ export async function createServer(
     return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       const startedAt = Date.now();
       try {
+        const { buildScultaAsset } = await import('./media/sculta.ts');
         const result = await buildScultaAsset(store, projectId, {
           signal,
           onPersist: () => progress(90, '正在保存素材', false),
@@ -2655,6 +2693,7 @@ export async function createServer(
     return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
       const startedAt = Date.now();
       try {
+        const { renderScultaGlbView } = await import('./media/sculta.ts');
         const result = await renderScultaGlbView(store, projectId, {
           signal,
           onPersist: () => progress(90, '正在保存素材', false),
@@ -2707,8 +2746,6 @@ export async function createServer(
     const body = (await c.req.json().catch(() => ({}))) as {
       baseUrl?: string;
       engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c';
-      h3cBin?: string;
-      h3cModelDir?: string;
     };
     const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
     const engine =
@@ -2720,15 +2757,9 @@ export async function createServer(
     if (engine === 'h3c' && !(await verifyLocalH3Engine(report))) {
       return c.json({ error: '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
     }
-    const baseUrl =
-      body.baseUrl?.trim() ||
-      report.activeEndpoint ||
-      (engine === 'h3c'
-        ? `h3c://${body.h3cBin || 'h3'}`
-        : DEFAULT_LOCAL_H3_URL);
-    const noteParts = [`engine=${engine}`];
-    if (body.h3cBin?.trim()) noteParts.push(`h3cBin=${body.h3cBin.trim()}`);
-    if (body.h3cModelDir?.trim()) noteParts.push(`h3cModelDir=${body.h3cModelDir.trim()}`);
+    const baseUrl = engine === 'h3c'
+      ? report.services.find((item) => item.engine === 'h3c')?.endpoint
+      : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
 
     const provider = await providers.upsertProvider({
       id: 'local-minimax-h3',
@@ -2738,23 +2769,25 @@ export async function createServer(
       baseUrl,
       defaultVideoModel: 'local/minimax-h3-fl2va',
       defaultImageModel: 'local/minimax-h3-image',
-      notes: noteParts.join('; '),
+      notes: `engine=${engine}`,
     });
     return c.json({ provider, report });
   });
 
   api.post('/local-h3/start', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      mirror?: 'default' | 'cn';
-      engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
-      port?: number;
-    };
-    const result = await launchLocalH3StartScript(REPO_ROOT, body);
-    return c.json(result);
+    try {
+      const raw = await c.req.text();
+      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
+    } catch {
+      return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
+    }
   });
 
+  api.post('/local-h3/stop', async c => c.json({ stopped: await stopLocalH3(providers) }));
+  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3(providers) }));
+
   api.get('/local-h3/logs', async (c) => {
-    const status = await getLocalH3LaunchStatus();
+    const status = getLocalH3LaunchStatus(providers);
     return c.json(status);
   });
 
@@ -2811,6 +2844,7 @@ export async function createServer(
     );
     if (body.telemetryEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
+      desktopConsentChanged();
     }
     if (body.customAgentModels) {
       clearAgentDiscoveryCache();
@@ -2818,22 +2852,67 @@ export async function createServer(
     return c.json({ settings });
   });
 
-  api.get('/diagnostics/export', async (c) => {
-    const [media, agents] = await Promise.all([
+  async function handleDiagnosticsExport(c: Context, clientPayload?: unknown) {
+    const [media, agents, sculta, catalogStatus] = await Promise.all([
       getMediaToolStatus(),
       discoverLocalAgents({ refresh: false }),
+      import('./media/sculta.ts').then(m => m.getScultaStatus()).catch(() => null),
+      templateStore.getCatalogStatus().catch(() => null),
     ]);
     const visible = executor.listJobs().filter(job =>
       job.kind !== 'import' && job.kind !== 'template-project' && allowed(c, job.projectId));
-    const buf = await createDiagnosticsZip(providers, media, agents, visible);
+    const subsystems: DiagnosticSubsystems = {
+      ...(sculta ? { scultaAvailable: sculta.available, scultaMode: sculta.mode } : {}),
+      ...(catalogStatus
+        ? {
+            templatesSource:
+              catalogStatus.mode === 'off'
+                ? 'local'
+                : catalogStatus.usingSnapshot
+                  ? 'cache'
+                  : catalogStatus.prismCount > 0
+                    ? 'prism'
+                    : 'bundled',
+            templatesCount: catalogStatus.prismCount || catalogStatus.repositoryCount,
+            templatesSyncOk: !catalogStatus.lastError,
+          }
+        : {}),
+      ...(process.platform === 'darwin'
+        ? { appTranslocated: process.env.OPENTV_APP_TRANSLOCATED === '1' || process.execPath.includes('/AppTranslocation/') }
+        : {}),
+    };
+    const buf = await createDiagnosticsZip(providers, media, agents, visible, {
+      events: diagnosticsRecorder.list(),
+      subsystems,
+      client: clientPayload,
+    });
+    const filename = diagnosticsDownloadFilename();
     return new Response(new Uint8Array(buf), {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': 'attachment; filename="opendesign-tv-diagnostics.zip"',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Access-Control-Expose-Headers': 'Content-Disposition',
         'Cache-Control': 'no-store',
       },
     });
-  });
+  }
+
+  api.get('/diagnostics/export', async (c) => handleDiagnosticsExport(c));
+
+  api.post(
+    '/diagnostics/export',
+    bodyLimit({ maxSize: 64 * 1024 }),
+    async (c) => {
+      let clientPayload: unknown;
+      try {
+        const body = await c.req.json() as { client?: unknown };
+        clientPayload = body?.client;
+      } catch {
+        clientPayload = undefined;
+      }
+      return handleDiagnosticsExport(c, clientPayload);
+    },
+  );
 
   // ==================== LOCAL AGENTS & SESSIONS ====================
 
@@ -3137,7 +3216,8 @@ export async function createServer(
     const initial = await agentRuntime.getSession(projectId, sessionId);
     if (!initial) return c.json({ error: 'Session not found' }, 404);
 
-    if (eventsShutdown.signal.aborted) return c.body(null, 204);
+    // A reconnect on an in-flight keep-alive socket can outlive server.close().
+    if (eventsShutdown.signal.aborted) return c.body(null, 204, { Connection: 'close' });
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -3211,13 +3291,6 @@ export async function createServer(
 
   // ==================== SKILL MARKETPLACE ====================
 
-  const guardSkillMutation = (c: Context, requireJson: boolean, standaloneOnly = false) => {
-    if (standaloneOnly && options.canAccessProject) {
-      return { ok: false as const, status: 403 as const, error: 'Forbidden in hosted mode' };
-    }
-    return checkLoopbackMutationGuard(c, requireJson);
-  };
-
   api.get('/skills', async (c) => {
     const q = c.req.query('q') || undefined;
     const rawCat = c.req.query('category');
@@ -3251,15 +3324,11 @@ export async function createServer(
   });
 
   api.post('/skills/sync', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const result = await skillStore.listCatalog({ refresh: true });
     return c.json(result);
   });
 
   api.post('/skills/import', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const body = (await c.req.json().catch(() => ({}))) as {
       sourceDir?: string;
       id?: string;
@@ -3283,8 +3352,6 @@ export async function createServer(
   });
 
   api.post('/skills/install', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();
@@ -3312,6 +3379,8 @@ export async function createServer(
     if (body.host !== undefined && typeof body.host !== 'string') {
       return c.json({ error: 'host must be a string' }, 400);
     }
+    // Let startup finish any already-planned bundled copies before replacing an installation.
+    await startupMcpReady;
     const result = await skillStore.installSkillsToHost({
       skillIds,
       host: body.host ?? 'agents',
@@ -3373,8 +3442,6 @@ export async function createServer(
   });
 
   api.patch('/skills/:id', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
     if (typeof body.enabled !== 'boolean') {
@@ -3385,13 +3452,13 @@ export async function createServer(
   });
 
   api.post('/skills/:id/install', async (c) => {
-    const guard = guardSkillMutation(c, true, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
       force?: boolean;
     };
+    // Let startup finish any already-planned bundled copies before replacing an installation.
+    await startupMcpReady;
     const result = await skillStore.installSkillsToHost({
       skillIds: id === 'all' ? undefined : [id],
       host: body.host ?? 'agents',
@@ -3401,15 +3468,16 @@ export async function createServer(
   });
 
   api.delete('/skills/:id', async (c) => {
-    const guard = guardSkillMutation(c, false, true);
-    if (!guard.ok) return c.json({ error: guard.error }, guard.status);
     const id = c.req.param('id');
     await skillStore.deleteCustomSkill(id);
     return c.json({ ok: true });
   });
 
   api.get('/mcp/config', async (c) => {
+    await waitForStartupMcpReady();
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
+    const { listMcpResourceCatalogAsync } = await import('./mcp/tools.ts');
+    const { getClientConfigs } = await import('./mcp/http.ts');
     const resources = await listMcpResourceCatalogAsync(skillStore);
     const baseConfig = getClientConfigs(origin, REPO_ROOT, resources);
     const statusReport = await inspectMcpHostStatuses({
@@ -3424,7 +3492,12 @@ export async function createServer(
       availableSkills: statusReport.availableSkills,
       appVersion: statusReport.appVersion,
       lastSyncedAt: statusReport.lastSyncedAt,
+      lastAutoConnectAt: statusReport.lastAutoConnectAt,
+      autoConnectedHosts: statusReport.autoConnectedHosts,
+      dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
+      failedHosts: failedMcpHosts,
+      newHosts: newMcpHosts.splice(0),
       clients: baseConfig.clients.map((client) => ({
         ...client,
         connection: statusReport.hosts[client.hostId],
@@ -3432,10 +3505,21 @@ export async function createServer(
     });
   });
 
+  // Only our own MCP probes need desktop catalog verification. Keep these
+  // settings out of external agent environments and persisted host entries.
+  const probeStdio = (transport: StdioMcpTransportConfig) => {
+    const packaged = process.env.OPENTV_DESKTOP_APP === '1' && process.env.OPENTV_DESKTOP_PACKAGED === '1';
+    const env = {
+      ...(packaged && { OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' }),
+      ...(process.env.OPENTV_SKILLS_SOURCE && { OPENTV_SKILLS_SOURCE: process.env.OPENTV_SKILLS_SOURCE }),
+      ...transport.env,
+    };
+    return checkStdioMcpTransport({ ...transport, env }, {
+      hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled,
+    });
+  };
+
   api.post('/mcp/check', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
       mode?: 'both' | 'http' | 'stdio';
@@ -3454,7 +3538,7 @@ export async function createServer(
       mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint),
       mode === 'http'
         ? Promise.resolve(null)
-        : checkStdioMcpTransport({
+        : probeStdio({
             type: 'stdio',
             command: nodeRuntime.command,
             args: mcpArgs(),
@@ -3477,9 +3561,6 @@ export async function createServer(
   });
 
   api.post('/mcp/setup', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const origin = resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
@@ -3491,7 +3572,7 @@ export async function createServer(
       verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
@@ -3512,56 +3593,75 @@ export async function createServer(
       verification =
         result.transport === 'http'
           ? await checkHttpMcpEndpoint(result.endpoint)
-          : await checkStdioMcpTransport(result.transportConfig as any);
+          : await probeStdio(result.transportConfig as any);
     }
     return c.json({ setup: result, verification });
   });
 
   api.post('/mcp/uninstall', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
-    }
     const body = (await c.req.json().catch(() => ({}))) as {
       host?: string;
       removeSkills?: boolean;
       force?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode)' }, 400);
+      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
     }
+    await startupMcpReady;
     const uninstall = await uninstallMcpHost({
       host: body.host,
       repoRoot: REPO_ROOT,
       removeSkills: body.removeSkills ?? true,
       force: body.force ?? false,
     });
+    failedMcpHosts = failedMcpHosts.filter(host => host !== uninstall.host);
+    newMcpHosts = newMcpHosts.filter(host => host !== uninstall.host);
     return c.json({ ok: true, uninstall });
   });
 
-  api.post('/mcp/sync', async (c) => {
-    if (!isJsonRequest(c.req.raw)) {
-      return c.json({ error: 'Content-Type must be application/json' }, 415);
+  api.post('/mcp/cleanup', async (c) => {
+    if (process.env.OPENTV_DESKTOP_APP !== '1' || (await c.req.json<{ confirm?: boolean }>().catch(() => null))?.confirm !== true) {
+      return c.json({ error: 'Desktop cleanup confirmation required.' }, 403);
     }
+    await startupMcpReady;
+    const result = await cleanupLocalIntegrations();
+    failedMcpHosts = result.failedHosts;
+    newMcpHosts = [];
+    return c.json(result);
+  });
+
+  api.post('/mcp/sync', async (c) => {
     const sync = await syncInstalledMcpHosts({
       repoRoot: REPO_ROOT,
       projectsDir: store.projectsRoot,
       appVersion: OPENTV_INSTALLER_APP_VERSION,
     });
+    failedMcpHosts = sync.failedHosts ?? [];
     return c.json({ ok: true, sync });
   });
 
   registerProductCovers(api, webDistDir);
+  app.get(standaloneApiPrefix + '/runtime-config', async c => {
+    c.header('Cache-Control', 'no-store');
+    if (c.req.query('wake') === '1') await runtime?.refresh();
+    return c.json(config());
+  });
+  app.use(standaloneApiPrefix + '/billing/*', async (c, next) => {
+    const unavailable = () => c.json({ error: 'wallet_unavailable' }, 503, { 'Cache-Control': 'no-store' });
+    if (!config().featureFlags.pricingPageEnabled) return unavailable();
+    await next();
+    // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
+    if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
+  });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
     c.header('Cache-Control', 'no-store');
-    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale') }));
+    return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale'), onFailure: failure('pricing_sync') }));
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
 
-  const remakeService = new RemakeService(store, providers, tracker);
-  const adaptService = new AdaptService(store, providers, remakeService, { tracker });
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
       const project = await store.getProject(projectId).catch(() => null);
@@ -3569,9 +3669,14 @@ export async function createServer(
     }
   };
 
+  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject }, failure('remake'));
   app.all('/mcp', async (c) => {
+    const { handleMcpHttp } = await import('./mcp/http.ts');
+    const { adaptService } = await remake();
     return handleMcpHttp(c.req.raw, {
-      canAccessProject: id => canReadProject(c, id),
+      onFailure: failure('mcp'),
+      peer: peerSocket(c),
+      canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
       store,
       executor,
@@ -3585,19 +3690,13 @@ export async function createServer(
     });
   });
 
-  registerRemakeRoutes(app, {
-    store,
-    providers,
-    remakeService,
-    adaptService,
-    tracker,
-    onProjectCreated: watchCreatedProject,
-  });
+  mountLazyRemake(app, remake);
 
   registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================
 
+  let packagedHtml: string | undefined;
   app.get('*', async (c) => {
     const reqPath = c.req.path;
     if (
@@ -3641,15 +3740,13 @@ export async function createServer(
                   },
                 });
               }
-              const bytes = await readFile(candidate);
-              return new Response(new Uint8Array(bytes), {
-                status: 200,
-                headers: {
-                  'Content-Type': mime,
-                  'Cache-Control': safeRel.startsWith('assets/')
-                    ? 'public, max-age=31536000, immutable'
-                    : 'no-cache',
-                },
+              const validator = fileValidator(c.req.raw, info, safeRel.startsWith('assets/')
+                ? 'public, max-age=31536000, immutable' : 'no-cache');
+              if (validator.response) return validator.response;
+              const stream = c.req.method === 'HEAD' ? null
+                : Readable.toWeb(createReadStream(candidate), { strategy: { highWaterMark: 2 } }) as ReadableStream;
+              return new Response(stream, {
+                headers: { ...validator.headers, 'Content-Type': mime, 'Content-Length': String(info.size) },
               });
             }
           } catch (err) {
@@ -3670,6 +3767,7 @@ export async function createServer(
 
     const noStoreHtmlHeaders = {
       'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': rendererPolicy(''),
       'Cache-Control': 'no-store, no-cache, must-revalidate',
     };
     const escapedDistDir = webDistDir
@@ -3691,7 +3789,8 @@ export async function createServer(
 
     let html: string;
     try {
-      html = await readFile(indexPath, 'utf8');
+      html = packagedHtml ?? await readFile(indexPath, 'utf8');
+      if (process.env.OPENTV_DESKTOP_PACKAGED === '1') packagedHtml = html;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
@@ -3705,12 +3804,18 @@ export async function createServer(
       }
       throw err;
     }
+    const trackingConfig = tracker.getBrowserRuntimeConfig();
+    const dshEmbed = c.req.query('hostChrome') === '1' && !options.canAccessProject && !hasPublicOrigin
+      && !!localRequestPort(c.req.raw, peerSocket(c));
+    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint, dshEmbed);
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
+    // Bootstrap the same public snapshot before the first route or promo can mount.
+    if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
-    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), tracker.getBrowserRuntimeConfig());
+    html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), trackingConfig);
     return new Response(html, {
       status: 200,
       headers: noStoreHtmlHeaders,
@@ -3747,7 +3852,9 @@ export async function createServer(
       server.once('listening', onListening);
       server.listen(targetPort, targetHost);
     });
+    runtime?.start();
     if (shouldWriteRuntimeState) {
+      const desktopAppPath = process.env.OPENTV_DESKTOP_APP_PATH?.trim() || undefined;
       await writeRuntimeState(
         {
           pid: process.pid,
@@ -3758,25 +3865,65 @@ export async function createServer(
           projectsDir: store.projectsRoot,
           version: OPENTV_INSTALLER_APP_VERSION,
           startedAt: new Date().toISOString(),
+          desktop,
           managedBy: process.env.OPENTV_DESKTOP_APP === '1' ? 'desktop-sidecar' : 'server',
+          ...(desktopAppPath ? { desktopAppPath } : {}),
         },
         runtimeStatePath,
       ).catch(() => undefined);
-      void syncInstalledMcpHosts({
+      const mcpStartupOptions = {
         repoRoot: REPO_ROOT,
         projectsDir: store.projectsRoot,
         appVersion: OPENTV_INSTALLER_APP_VERSION,
-      }).catch(() => undefined);
+      };
+      startupMcpReady = (async () => {
+        if (shouldAutoConnectMcpOnStartup()) {
+          await bootstrapDetectedMcpHosts({
+            ...mcpStartupOptions,
+            endpoint: localMcpUrl(targetHost, actualPort),
+          }).then(result => {
+            newMcpHosts = result.connectedHosts;
+            failedMcpHosts = result.failedHosts ?? [];
+          }).catch((error) => {
+            console.warn(
+              '[opentv-mcp] Startup auto-connect skipped:',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
+        await syncInstalledMcpHosts(mcpStartupOptions).then(result => {
+          failedMcpHosts.push(...result.failedHosts ?? []);
+        }).catch((error) => {
+          console.warn(
+            '[opentv-mcp] Startup host sync skipped:',
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+        if (shouldSyncCliShimOnStartup({ repoRoot: REPO_ROOT })) {
+          await installManagedCliShim({
+            repoRoot: REPO_ROOT,
+            projectsDir: store.projectsRoot,
+            desktopAppPath,
+          }).catch((error) => {
+            console.warn(
+              '[opentv-cli] Startup CLI shim sync skipped:',
+              error instanceof Error ? error.message : String(error),
+            );
+          });
+        }
+      })();
     }
+    if (desktopApp) void maintenance.start().catch(() => console.warn('Startup maintenance incomplete'));
     return { port: actualPort, url: currentBaseUrl };
   };
 
+  const stopMonitor = process.env.OPENTV_DESKTOP_APP === '1' ? monitorDesktopStalls(diagnosticsRecorder) : undefined;
   const close = async (): Promise<void> => {
+    stopMonitor?.();
     eventsShutdown.abort();
-    await agentRuntime.close();
-    cancelPendingLogin();
-    watcher.closeAll();
-    await jobs.close();
+    const closeWatcher = maintenance.drain().then(() => watcher.closeAll());
+    cancelLocalH3(providers);
+    await Promise.all([closeWatcher, cancelPendingLogin(), runtime?.close(), children.close(), jobs.close(), agentRuntime.close(), waitForStartupMcpReady()]);
     if (shouldWriteRuntimeState) {
       await clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
     }
@@ -3824,26 +3971,31 @@ export async function startServer(
 
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
-  startServer()
+  monitorDesktopFaults();
+  const starting = startServer();
+  const desktopShutdown = process.env.OPENTV_DESKTOP_APP === '1'
+    ? watchDesktopParent(async () => (await starting).close(), () => {
+      void starting.then(handle => handle.watcher.refresh(), () => {});
+    }) : undefined;
+  starting
     .then((handle) => {
       console.log(`OpenTV server listening on ${handle.url}`);
       let closing = false;
-      const shutdown = async () => {
+      const shutdown = desktopShutdown ?? (async () => {
         if (closing) return;
         closing = true;
         await handle.close();
         process.exit(0);
-      };
-      if (process.env.OPENTV_DESKTOP_APP === '1' && process.connected) {
-        process.on('message', message => {
-          if (message === 'opentv:shutdown') void shutdown();
-        });
-        process.once('disconnect', shutdown);
+      });
+      if (desktopShutdown && process.connected) {
+        process.on('message', message => { void desktopRequest(handle.port, message); });
       }
+      if (desktopShutdown) announceDesktopReady(handle.url, desktopShutdown);
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     })
-    .catch((err) => {
+    .catch(async (err) => {
+      await desktopFault('startup_failed', err);
       console.error('Failed to start OpenTV server:', err);
       process.exit(1);
     });

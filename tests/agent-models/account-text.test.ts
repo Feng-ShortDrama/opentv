@@ -11,7 +11,8 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import puppeteer, { type Page } from 'puppeteer-core';
+import { launchBrowser } from '../helpers/browser.ts';
+import { type Page } from 'puppeteer-core';
 import { createServer as createStudio } from '../../server/index.ts';
 import { apiUrl } from '../../web/src/api/transport.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-presets.ts';
@@ -543,7 +544,7 @@ test('browser login selects Link for the agent and canvas and both billing error
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const releaseChat = Promise.withResolvers<void>();
   const releaseTurn = Promise.withResolvers<void>();
   // Register before fixture cleanup. A delayed autosave can still be writing
@@ -748,7 +749,7 @@ test('browser login selects Link for the agent and canvas and both billing error
 
 async function accountPickerFixture(t: TestContext, initiallySignedIn: boolean, media: string[] = []) {
   const executablePath = chromePath;
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store } = await fixture(t);
   const studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
@@ -880,7 +881,7 @@ test('keyless signed-out pickers retain native text models and recover from a st
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store } = await fixture(t);
   const studio = await createStudio({
     projectsDir: store.projectsRoot, configPath: providers.configPath,
@@ -1002,7 +1003,7 @@ test('model picker keeps search visible and restores the selected model in a lon
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { home, providers, store, signIn, state } = await fixture(t);
   state.models.unshift(...Array.from({ length: 59 }, (_, i) => ({ id: 'before-' + i })));
   state.models.push({ ...firstModel, id: 'restricted', name: 'Restricted', default: false, enabled: false });
@@ -1025,8 +1026,8 @@ test('model picker keeps search visible and restores the selected model in a lon
   await page.waitForSelector('[data-testid="home-composer-input"]');
   assert.equal(await page.$('.otv-row1-start button'), null);
   await page.hover('[data-testid="home-composer-launch"]:disabled');
-  await page.waitForSelector('[role="tooltip"]:popover-open');
-  assert.match(await page.$eval('[role="tooltip"]', el => el.textContent!), /立即创作|Start Creating/);
+  const launchTip = await page.waitForSelector('[role="tooltip"]:popover-open');
+  assert.match(await launchTip!.evaluate(el => el.textContent!), /立即创作|Start Creating/);
   await page.focus('[data-testid="home-composer-input"]');
   await page.keyboard.press('Tab');
   await page.waitForFunction(() => /导入本地文件|Import local files/.test(
@@ -1515,8 +1516,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   if (!executablePath || !existsSync(executablePath) || !existsSync('web/dist/index.html')) {
     return t.skip('Requires npm run build and CHROME_PATH');
   }
-  const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'] });
-  t.after(async () => { await browser.close(); });
+  const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const { state, home, signIn, providers, store, project, canvas } = await fixture(t);
   state.models = Array.from({ length: 16 }, (_, i) => i ? { id: 'other-' + i } : firstModel);
   state.media = [magi];

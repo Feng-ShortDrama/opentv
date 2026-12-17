@@ -1,3 +1,4 @@
+import { managedTemplateCache, pruneCache } from '../storage-maintenance.ts';
 import { API_ENV, endpoints, isProductionHost } from '../../shared/api-environment.ts';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -78,7 +79,7 @@ function sha256Hex(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-async function readBoundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
+export async function readBoundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} from ${response.url || 'remote endpoint'}`);
   }
@@ -470,11 +471,14 @@ export class PrismTemplateCatalog {
 
     const cachedFile = this.bundleCachePath(bundleSha256);
     if (existsSync(cachedFile)) {
-      const existing = await readFile(cachedFile);
-      if (sha256Hex(existing) === bundleSha256 && (!bundleBytes || existing.length === bundleBytes)) {
+      const existing = await readFile(cachedFile).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null; // A concurrent cache cleanup won the race.
+      });
+      if (existing && sha256Hex(existing) === bundleSha256 && (!bundleBytes || existing.length === bundleBytes)) {
         return existing;
       }
-      await rm(cachedFile, { force: true }).catch(() => undefined);
+      if (existing) await rm(cachedFile, { force: true }).catch(() => undefined);
     }
 
     const trusted = API_ENV === 'test'
@@ -502,12 +506,16 @@ export class PrismTemplateCatalog {
       );
     }
 
-    await mkdir(path.dirname(cachedFile), { recursive: true });
+    await mkdir(path.dirname(cachedFile), { recursive: true, mode: 0o700 });
     const tmp = `${cachedFile}.tmp-${process.pid}-${Date.now()}`;
     await writeFile(tmp, bytes);
     await rename(tmp, cachedFile).catch(async () => {
       await rm(tmp, { force: true }).catch(() => undefined);
     });
+    // Custom caches can be shared with other tools. Only expire our own.
+    if (managedTemplateCache(os.homedir(), API_ENV) === this.cacheDir) {
+      await pruneCache(cachedFile, 'templates').catch(() => undefined);
+    }
     return bytes;
   }
 }

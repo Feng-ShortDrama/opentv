@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
+import { FileCache } from '../file-cache.ts';
 import { pipeline } from 'node:stream/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import {
@@ -19,6 +20,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import type { ProjectAccess } from './source-access.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
 import { canvasPortMode } from '../../shared/canvas-ports.ts';
@@ -44,6 +46,7 @@ import type {
   ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { removeAssetThumbnails } from '../media/thumbnails.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import {
   probeImageBufferDimensions,
@@ -306,6 +309,7 @@ export interface CreateProjectInput {
 }
 
 export interface SaveAssetBufferOptions {
+  signal?: AbortSignal;
   buffer: Buffer;
   filename: string;
   kind?: AssetKind;
@@ -415,12 +419,64 @@ export function clientProject(project: ProjectMetadata) {
   };
 }
 
+export interface UserDataScope {
+  accountId: string;
+  workspaceId: string;
+}
+
 export class ProjectStore {
   readonly projectsRoot: string;
   onWrite?: (projectId: string) => void;
   private readonly projectLocks = new Map<string, Promise<unknown>>();
 
-  constructor(projectsRoot?: string) {
+  // Lists and nested services (remake, adaptation, MCP) share one store.
+  // Keep the caller's predicate local to this request, including async work.
+  private readonly readAccess = new AsyncLocalStorage<ProjectAccess>();
+
+  withProjectAccess<T>(allowed: ProjectAccess, run: () => T): T {
+    const parent = this.readAccess.getStore();
+    return this.readAccess.run(parent ? id => parent(id) && allowed(id) : allowed, run);
+  }
+
+  readonly hosted: boolean;
+  private readonly userData = new AsyncLocalStorage<string | null>();
+
+  // Only the host may supply this identity. A project permission alone cannot
+  // establish ownership of personal drafts, portraits or material presets.
+  withUserDataScope<T>(scope: UserDataScope | undefined, run: () => T): T {
+    const key = scope?.accountId?.trim() && scope.workspaceId?.trim()
+      ? createHash('sha256').update(JSON.stringify([scope.accountId, scope.workspaceId])).digest('hex')
+      : null;
+    return this.userData.run(key ? path.join(this.projectsRoot, '.users', key) : null, run);
+  }
+
+  get userDataRoot(): string | undefined {
+    const root = this.userData.getStore();
+    if (root === undefined && !this.hosted) return this.projectsRoot;
+    return root ?? undefined;
+  }
+
+  // Hosts register new projects after success. Allow only directories we
+  // exclusively reserved in this initializer, and revoke even in detached work.
+  private readonly creating = new AsyncLocalStorage<Map<string, string>>();
+
+  async withProjectCreation<T>(initialize: () => Promise<T>): Promise<T> {
+    const allowed = this.readAccess.getStore();
+    if (!allowed || this.creating.getStore()) return initialize();
+    const roots = new Map<string, string>();
+    try {
+      return await this.creating.run(roots, () =>
+        this.readAccess.run(id => roots.has(id) || allowed(id), initialize));
+    } catch (error) {
+      for (const rootDir of roots.values()) await rm(rootDir, { recursive: true, force: true });
+      throw error;
+    } finally {
+      roots.clear();
+    }
+  }
+
+  constructor(projectsRoot?: string, options: { hosted?: boolean } = {}) {
+    this.hosted = options.hosted ?? false;
     this.projectsRoot = path.resolve(
       projectsRoot ??
         process.env.OPENTV_PROJECTS_DIR ??
@@ -488,8 +544,9 @@ export class ProjectStore {
     return path.join(this.projectsRoot, '.linked-projects.json');
   }
 
-  private get userMaterialsPath(): string {
-    return path.join(this.projectsRoot, '.user-materials.json');
+  private get userMaterialsPath() {
+    const root = this.userDataRoot;
+    return root && path.join(root, '.user-materials.json');
   }
 
   async ensureRoot(): Promise<void> {
@@ -506,9 +563,6 @@ export class ProjectStore {
   }
 
   private async readLinkedRecords(): Promise<LinkedProjectRecord[]> {
-    if (!existsSync(this.linkedRegistryPath)) {
-      return [];
-    }
     try {
       const records = await readJsonFile<LinkedProjectRecord[]>(this.linkedRegistryPath);
       return Array.isArray(records) ? records : [];
@@ -533,23 +587,27 @@ export class ProjectStore {
     await this.ensureRoot();
     // A disconnected external folder still owns its registered ID.
     const linkedIds = new Set((await this.readLinkedRecords()).map(record => record.id));
-    let id = archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
+    const roots = this.creating.getStore();
+    let id = !roots && archiveId && sanitizeId(archiveId) === archiveId ? archiveId : '';
     for (;;) {
       if (id && !linkedIds.has(id)) {
         const rootDir = path.join(this.projectsRoot, id);
         try {
           // Claim the directory exclusively, including for concurrent imports of the same ZIP.
           await mkdir(rootDir);
+          roots?.set(id, rootDir);
           return { id, rootDir };
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         }
       }
-      id = `proj-${randomUUID().slice(0, 8)}`;
+      id = `proj-${roots ? randomUUID() : randomUUID().slice(0, 8)}`;
     }
   }
 
   async resolveProjectRoot(projectId: string): Promise<string> {
+    const allowed = this.readAccess.getStore();
+    if (allowed && !allowed(projectId)) throw new Error(`Project not found: ${projectId}`);
     const id = sanitizeId(projectId);
     const managedPath = path.join(this.projectsRoot, id);
     if (existsSync(path.join(managedPath, 'project.json'))) {
@@ -563,22 +621,25 @@ export class ProjectStore {
     throw new Error(`Project not found: ${projectId}`);
   }
 
+  private metadata = new FileCache<ProjectMetadata>(512);
+  private indexes = new FileCache<Record<string, AssetItem>>(64);
+
   async listProjects(onSchemaError?: (message: string) => void): Promise<ProjectMetadata[]> {
     await this.ensureRoot();
     const entries = await readdir(this.projectsRoot, { withFileTypes: true });
     const projects: ProjectMetadata[] = [];
     const seenIds = new Set<string>();
+    const allowed = this.readAccess.getStore();
 
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) {
         continue;
       }
+      if (allowed && !allowed(entry.name)) continue;
       const metaPath = path.join(this.projectsRoot, entry.name, 'project.json');
-      if (!existsSync(metaPath)) {
-        continue;
-      }
       try {
-        const meta = await readProjectFile('project', metaPath);
+        const meta = await this.metadata.read(metaPath, () => readProjectFile('project', metaPath));
+        if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = path.join(this.projectsRoot, entry.name);
         projects.push(meta);
         seenIds.add(meta.id);
@@ -589,11 +650,11 @@ export class ProjectStore {
 
     const linked = await this.readLinkedRecords();
     for (const record of linked) {
-      if (seenIds.has(record.id)) continue;
+      if (seenIds.has(record.id) || (allowed && !allowed(record.id))) continue;
       const metaPath = path.join(record.rootDir, 'project.json');
-      if (!existsSync(metaPath)) continue;
       try {
-        const meta = await readProjectFile('project', metaPath);
+        const meta = await this.metadata.read(metaPath, () => readProjectFile('project', metaPath));
+        if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = record.rootDir;
         meta.linkedExternal = true;
         projects.push(meta);
@@ -621,9 +682,10 @@ export class ProjectStore {
     input: CreateProjectInput,
   ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
     await this.ensureRoot();
-    const id = input.id ? sanitizeId(input.id) : `proj-${randomUUID().slice(0, 8)}`;
-    const rootDir = path.join(this.projectsRoot, id);
-    if (existsSync(path.join(rootDir, 'project.json'))) {
+    const reserved = this.creating.getStore() ? await this.reserveImportRoot('') : undefined;
+    const id = reserved?.id ?? (input.id ? sanitizeId(input.id) : `proj-${randomUUID().slice(0, 8)}`);
+    const rootDir = reserved?.rootDir ?? path.join(this.projectsRoot, id);
+    if (!reserved && existsSync(path.join(rootDir, 'project.json'))) {
       throw new Error(`Project already exists: ${id}`);
     }
 
@@ -763,6 +825,8 @@ export class ProjectStore {
       aspectRatio?: AspectRatio;
     } = {},
   ): Promise<{ project: ProjectMetadata; canvas: CanvasDocument }> {
+    // A local folder has no trusted project ID to authorize before opening it.
+    if (this.readAccess.getStore()) throw new Error('Project not found');
     const resolvedDir = path.resolve(absPath);
     if (!path.isAbsolute(absPath)) {
       throw new Error('linkFolder requires an absolute directory path');
@@ -909,6 +973,27 @@ export class ProjectStore {
 
   async getCanvas(projectId: string, canvasId?: string): Promise<CanvasDocument> {
     const project = await this.getProject(projectId);
+    return this.readCanvas(project, canvasId);
+  }
+
+  async readCanvases(project: ProjectMetadata, includeAll: boolean): Promise<CanvasDocument[]> {
+    const refs = [...project.canvases].sort((a, b) => a.order - b.order);
+    const active = refs.findIndex(ref => ref.id === project.activeCanvasId);
+    if (!includeAll && active > 0) refs.unshift(...refs.splice(active, 1));
+    const canvases: CanvasDocument[] = [];
+    for (const ref of refs) {
+      try {
+        canvases.push(await this.readCanvas(project, ref.id));
+        if (!includeAll) break;
+      } catch (error) {
+        if (error instanceof ProjectSchemaError) throw error;
+        // Preserve fallback to the first readable canvas for incomplete projects.
+      }
+    }
+    return canvases;
+  }
+
+  async readCanvas(project: ProjectMetadata, canvasId?: string): Promise<CanvasDocument> {
     const targetId = canvasId ?? project.activeCanvasId ?? project.canvases[0]?.id;
     const ref = project.canvases.find((c) => c.id === targetId);
     if (!ref) {
@@ -1375,10 +1460,12 @@ export class ProjectStore {
 
   async readAssetIndex(projectRoot: string): Promise<Record<string, AssetItem>> {
     const indexPath = path.join(projectRoot, 'assets-index.json');
-    if (!existsSync(indexPath)) {
-      return {};
+    try {
+      return await this.indexes.read(indexPath, () => readProjectFile('assets', indexPath));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw error;
     }
-    return readProjectFile('assets', indexPath);
   }
 
   /** Serialize index edits for one project. Return false to skip an unchanged write. */
@@ -1428,7 +1515,13 @@ export class ProjectStore {
     projectId: string,
     filter: { kind?: AssetKind; category?: AssetCategory } = {},
   ): Promise<AssetItem[]> {
-    const project = await this.getProject(projectId);
+    return this.readProjectAssets(await this.getProject(projectId), filter);
+  }
+
+  private async readProjectAssets(
+    project: ProjectMetadata,
+    filter: { kind?: AssetKind; category?: AssetCategory },
+  ): Promise<AssetItem[]> {
     const assetsDir = path.join(project.rootDir, 'assets');
     const diskFiles: Array<{ relativePath: string; sizeBytes: number; mtimeIso: string }> = [];
     await this.walkAssetFiles(assetsDir, project.rootDir, diskFiles);
@@ -1566,13 +1659,16 @@ export class ProjectStore {
     }
     const projects = await this.listProjects();
     const all: AssetItem[] = [];
-    for (const p of projects) {
-      try {
-        const assets = await this.listProjectAssets(p.id, filter);
-        all.push(...assets);
-      } catch (error) {
-        if (!(error instanceof ProjectSchemaError)) throw error;
-      }
+    for (let i = 0; i < projects.length; i += 4) {
+      const batch = await Promise.all(projects.slice(i, i + 4).map(async project => {
+        try {
+          return await this.readProjectAssets(project, filter);
+        } catch (error) {
+          if (!(error instanceof ProjectSchemaError)) throw error;
+          return [];
+        }
+      }));
+      for (const assets of batch) all.push(...assets);
     }
     all.sort(
       (a, b) =>
@@ -1654,7 +1750,7 @@ export class ProjectStore {
       index[item.relativePath] = item;
     });
 
-    await this.ensureProjectCover(project, kind, relativePath, absPath);
+    await this.ensureProjectCover(project, kind, relativePath, absPath, opts.signal);
 
     return item;
   }
@@ -1664,6 +1760,7 @@ export class ProjectStore {
     kind: AssetKind,
     relativePath: string,
     absPath: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (project.coverAssetPath) return;
     if (kind !== 'image' && kind !== 'video') return;
@@ -1678,7 +1775,7 @@ export class ProjectStore {
       const posterRel = `assets/thumbnails/cover-${rawStem}.jpg`;
       const posterAbs = path.join(latest.rootDir, posterRel);
       this.notifyWrite(latest.id);
-      const ok = await extractVideoPosterFrame(absPath, posterAbs);
+      const ok = await extractVideoPosterFrame(absPath, posterAbs, signal);
       if (ok) {
         await this.updateProject(latest.id, { coverAssetPath: posterRel });
       }
@@ -1781,7 +1878,7 @@ export class ProjectStore {
       index[item.relativePath] = item;
     });
 
-    await this.ensureProjectCover(project, kind, relativePath, absPath);
+    await this.ensureProjectCover(project, kind, relativePath, absPath, opened?.signal ?? opts.signal);
 
     return item;
   }
@@ -1941,6 +2038,7 @@ export class ProjectStore {
     await this.updateAssetIndex(project, async (index) => {
       this.notifyWrite(project.id);
       await rm(absPath, { force: true });
+      await removeAssetThumbnails(project.rootDir, normalizedRel);
       delete index[normalizedRel];
     });
   }
@@ -2011,7 +2109,7 @@ export class ProjectStore {
 
   async listMaterials(category?: MaterialCategory): Promise<MaterialPreset[]> {
     let userPresets: MaterialPreset[] = [];
-    if (existsSync(this.userMaterialsPath)) {
+    if (this.userMaterialsPath && existsSync(this.userMaterialsPath)) {
       try {
         const parsed = await readJsonFile<MaterialPreset[]>(this.userMaterialsPath);
         if (Array.isArray(parsed)) userPresets = parsed;
@@ -2026,7 +2124,7 @@ export class ProjectStore {
   async createUserMaterial(
     input: Omit<MaterialPreset, 'id' | 'source'>,
   ): Promise<MaterialPreset> {
-    await this.ensureRoot();
+    if (!this.userMaterialsPath) throw new Error('Material library not found');
     let existing: MaterialPreset[] = [];
     if (existsSync(this.userMaterialsPath)) {
       try {
@@ -2045,7 +2143,7 @@ export class ProjectStore {
   }
 
   async deleteUserMaterial(id: string): Promise<void> {
-    if (!existsSync(this.userMaterialsPath)) return;
+    if (!this.userMaterialsPath || !existsSync(this.userMaterialsPath)) return;
     const existing = await readJsonFile<MaterialPreset[]>(this.userMaterialsPath);
     await writeJsonAtomic(
       this.userMaterialsPath,

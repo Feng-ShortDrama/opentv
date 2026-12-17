@@ -2,6 +2,7 @@ import path from 'node:path';
 import { DEFAULT_MCP_URL } from '../shared/ports.ts';
 import { checkHttpMcpEndpoint, checkStdioMcpTransport } from '../server/mcp/doctor.ts';
 import {
+  bootstrapDetectedMcpHosts,
   setupMcpHost,
   SUPPORTED_MCP_HOSTS,
   syncInstalledMcpHosts,
@@ -40,12 +41,13 @@ function printHelp(): void {
       '  --config-file <path>   Override target host config file path',
       '  --skills-dir <dir>     Override Skills install directory',
       '  --no-skills            Skip copying OpenDesign TV built-in SKILL.md files',
-      '  --use-cli              Prefer host CLI (e.g. `codex mcp add`) over direct file update',
+      '  --use-cli              Deprecated. Host configuration always uses transactional writes.',
       '  --no-check             Skip post-setup real MCP handshake probe',
       '  --dry-run              Preview planned changes without writing files',
       '  --force                Overwrite an existing non-owned `opentv` MCP entry',
       '  --uninstall            Cleanly remove OpenDesign TV MCP entry (and unshared skills) for --host',
       '  --sync                 Refresh managed launcher, runtime paths, and skills for all installed hosts',
+      '  --auto                 Auto-detect installed local Agents and safely connect MCP + skills',
       '  -h, --help             Show this help message',
     ].join('\n'),
   );
@@ -73,6 +75,7 @@ function parseArgs(argv: string[]) {
     force: boolean;
     uninstall: boolean;
     sync: boolean;
+    auto: boolean;
     help: boolean;
   } = {
     host: 'codex',
@@ -84,6 +87,7 @@ function parseArgs(argv: string[]) {
     force: false,
     uninstall: false,
     sync: false,
+    auto: false,
     help: false,
   };
 
@@ -203,6 +207,9 @@ function parseArgs(argv: string[]) {
       case '--sync':
         opts.sync = true;
         break;
+      case '--auto':
+        opts.auto = true;
+        break;
       default:
         throw new Error(`Unknown option: ${arg}`);
     }
@@ -215,6 +222,21 @@ async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     printHelp();
+    return;
+  }
+
+  if (opts.auto) {
+    const bootstrap = await bootstrapDetectedMcpHosts({
+      home: opts.home,
+      projectsDir: opts.projectsDir,
+      endpoint: opts.endpoint,
+      installSkills: opts.installSkills,
+      dryRun: opts.dryRun,
+    });
+    console.log(JSON.stringify({ bootstrap }, null, 2));
+    if (bootstrap.failedHosts?.length) {
+      process.exitCode = 1;
+    }
     return;
   }
 

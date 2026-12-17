@@ -12,6 +12,10 @@ patterns adapted from OpenDesign / OpenGame (Apache-2.0):
   - https://github.com/nexu-io/open-design
   - https://github.com/nexu-io/opengame
 
+The signed configuration reader includes the canonical JSON serializer and
+adapts the verifier and store from OpenMotion (Apache-2.0):
+  - https://github.com/nexu-io/openmotion/tree/77490055247ea9da97e675603e7ab4223aaab595/packages/signed-config
+
 ================================================================================
 Third-Party Dependencies Summary
 ================================================================================

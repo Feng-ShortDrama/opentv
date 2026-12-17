@@ -36,7 +36,7 @@ export function windowsSigning(env, run = spawnSync) {
 
     // ssign signs in place with SHA-256. Its diagnostics can contain login URLs
     // or server responses, so never forward its output or exception details.
-    const result = run(SSIGN_PATH, ['--timestamp-url', 'http://time.certum.pl', '--name', 'OpenTV', path], {
+    const result = run(SSIGN_PATH, ['--timestamp-url', 'http://time.certum.pl', '--name', 'OpenDesign TV', path], {
       env: { ...env, CERTUM_EMAIL, CERTUM_OTP, XDG_RUNTIME_DIR: join(env.RUNNER_TEMP, SSIGN_SESSION) },
       stdio: 'ignore', timeout: 180_000,
     });

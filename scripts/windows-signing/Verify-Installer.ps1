@@ -28,6 +28,7 @@ function Test-SignedFile([string]$Path, [string]$RelativePath) {
         throw "Missing or unexpected Certum timestamp authority on $Path"
     }
     $script:thumbprint = $cert.Thumbprint
+    if (!$RelativePath) { $script:publisher = $cert.GetNameInfo('SimpleName', $false) }
     Write-Host "Verified Certum signature and timestamp on $Path"
 }
 
@@ -38,6 +39,19 @@ Test-SignedFile $installer[0].FullName
 $root = Join-Path $env:RUNNER_TEMP 'OpenTV-install'
 $install = Start-Process $installer[0].FullName -ArgumentList "/S /currentuser /D=$root" -Wait -PassThru
 if ($install.ExitCode -ne 0) { throw "NSIS installation failed (exit $($install.ExitCode))." }
+
+$updateConfig = Join-Path $root 'resources/app-update.yml'
+node desktop/scripts/verify-windows-publisher.mjs $updateConfig $publisher
+if ($LASTEXITCODE -ne 0) { throw 'Installed update publisher does not match the installer signer.' }
+
+# Match this installation by its uninstaller, even if another version is present.
+$uninstaller = Join-Path $root 'Uninstall OpenTV.exe'
+$entries = @(Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    Where-Object { $_.UninstallString -eq ('"{0}" /currentuser' -f $uninstaller) })
+if ($entries.Count -ne 1 -or $entries[0].Publisher -cne $publisher) {
+    throw 'Missing uninstall entry or unexpected registered Publisher.'
+}
+
 foreach ($file in 'OpenTV.exe', 'Uninstall OpenTV.exe', 'resources/app-server/media/ffmpeg.exe',
                   'resources/app-server/media/ffprobe.exe', 'resources/app-server/connector/vela.exe') {
     if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing installed $file" }

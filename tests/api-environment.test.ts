@@ -34,7 +34,7 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
       HOME: home, PATH: process.env.PATH, TMPDIR: os.tmpdir(),
       OPENTV_API_ENV: build === 'source' ? expected : 'test',
       OPENTV_VELA_BIN: path.join(home, 'mock-vela'),
-      AMR_HOME: path.join(home, build === 'source' ? 'dev' : '.amr'),
+      AMR_HOME: path.join(home, build === 'source' ? 'dev' : build === 'test-feed' ? 'test-feed' : '.amr'),
       VELA_PROFILE: 'test', OPEN_DESIGN_AMR_PROFILE: 'test',
       VELA_API_URL: 'https://wrong.invalid', VELA_LINK_URL: 'https://wrong.invalid',
     },
@@ -42,6 +42,7 @@ test('candidate restarts isolate Vela, workspace, catalogs and charge requests i
   });
 
   run('release', 'prod');
+  run('test-feed', 'prod');
   run('candidate', 'test', 'prod');
   run('candidate', 'prod', 'test');
   run('candidate', 'test');

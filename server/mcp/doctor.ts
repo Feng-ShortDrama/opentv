@@ -1,3 +1,5 @@
+import { agentInvocation } from '../agents/invocation.ts';
+import { buildExternalAgentEnv } from '../agents/environment.ts';
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -132,7 +134,7 @@ export function validateStdioTransport(
 
 export async function checkStdioMcpTransport(
   config: StdioMcpTransportConfig | { enabled?: boolean; transport?: StdioMcpTransportConfig },
-  options: { timeoutMs?: number; minTools?: number } = {},
+  options: { timeoutMs?: number; minTools?: number; hostedSkillsCatalogEnabled?: boolean } = {},
 ): Promise<McpCheckResult> {
   const startedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? 15_000;
@@ -153,16 +155,17 @@ export async function checkStdioMcpTransport(
   }
 
   const target = [transport.command, ...transport.args].join(' ');
-  const inheritedEnv: Record<string, string | undefined> = { ...process.env };
-  // Never leak the parent Desktop sidecar's ELECTRON_RUN_AS_NODE=1 into external stdio probes
-  // unless the transport config itself explicitly declares it.
-  if (!transport.env || !Object.hasOwn(transport.env, 'ELECTRON_RUN_AS_NODE')) {
-    delete inheritedEnv.ELECTRON_RUN_AS_NODE;
-  }
-  const env: Record<string, string | undefined> = {
-    ...inheritedEnv,
-    ...(transport.env ?? {}),
+  const command = await agentInvocation(transport.command, transport.args).catch(() => null);
+  if (!command) return {
+    ok: false, transport: 'stdio', target, latencyMs: Date.now() - startedAt,
+    code: 'MCP_CONFIG_INVALID', error: 'Unsupported or unreadable stdio launcher.',
   };
+  const env = buildExternalAgentEnv(process.env, undefined, {
+    ...transport.env,
+    ...command.spawnOptions?.env,
+    // Apply the live restriction only to this probe, never persist it in host configuration.
+    ...(options.hostedSkillsCatalogEnabled === false && { OPENTV_SKILLS_SOURCE: 'repository' }),
+  });
 
   return await new Promise<McpCheckResult>((resolve) => {
     let settled = false;
@@ -171,7 +174,7 @@ export async function checkStdioMcpTransport(
     const nonJsonLines: string[] = [];
     const responses = new Map<number, any>();
 
-    const child = spawn(transport.command, transport.args, {
+    const child = spawn(command.bin, command.args, {
       cwd: transport.cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],

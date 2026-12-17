@@ -7,8 +7,8 @@ import { desktopAppVersion } from '../web/src/components/settings/desktopVersion
 import { settingsNavFor } from '../web/src/i18n/settings-nav.ts';
 import { connectShell } from '@opendesignai/shell-sdk';
 import {
-  appInfo, appUpdates, bindHost, createStandaloneHost, external, folder, getHost, localPath, menu,
-  nativeCanvasFlush, nativeTheme, projectShortcuts, titleBar, windowControls,
+  appInfo, appUpdates, bindHost, createStandaloneHost, diagnostics, external, folder, getHost, menu,
+  nativeCanvasFlush, nativeLocale, nativeTheme, projectShortcuts, titleBar, windowControls,
 } from '../web/src/host.ts';
 
 test('web exposes no desktop capabilities, even with a misleading UA', async () => {
@@ -30,9 +30,9 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
     __OPENTV_DESKTOP__: {
       platform: 'darwin', insetLeft: 76,
       selectFolder: async () => '/chosen',
+      setLocale: async locale => { calls.push(locale); },
       setTheme: async theme => { calls.push(theme); },
       openExternal: async url => { calls.push(url); return { ok: false, error: 'denied' }; },
-      openPath: async path => { calls.push(path); return { ok: true }; },
       getAppInfo: async () => ({ isPackaged: true }),
       windowClose: async () => { calls.push('close'); },
     },
@@ -40,7 +40,7 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
   });
   assert.equal(host.surface, 'desktop');
   const sdk = await connectShell(host);
-  for (const id of [folder, nativeCanvasFlush, nativeTheme, external, titleBar, appInfo, localPath, windowControls] as const) {
+  for (const id of [folder, nativeCanvasFlush, nativeLocale, nativeTheme, external, titleBar, appInfo, windowControls] as const) {
     assert.ok(host.available(id) && sdk.available(id));
   }
   assert.equal(sdk.available('opentv.folder@2'), false);
@@ -50,13 +50,18 @@ test('standalone capabilities negotiate with shell-sdk and delegate to Electron'
   const invalid = await host.invoke(nativeTheme, 'setTheme', { theme: 'system' });
   assert.ok(!invalid.ok && invalid.error.code === 'INVALID_PARAMS');
   await host.invoke(nativeTheme, 'setTheme', { theme: 'dark' });
+  const badLanguage = await host.invoke(nativeLocale, 'setLocale', { locale: 'invalid' });
+  assert.ok(!badLanguage.ok && badLanguage.error.code === 'INVALID_PARAMS');
+  await host.invoke(nativeLocale, 'setLocale', { locale: 'zh-CN' });
+  await host.invoke(nativeLocale, 'setLocale', { locale: 'system' });
   assert.deepEqual(await host.invoke(external, 'openExternal', { url: 'example:open' }),
     { ok: true, data: { ok: false, error: 'denied' } });
-  await host.invoke(localPath, 'openPath', { path: '/chosen' });
+  const removed = await host.invoke('opentv.path@1', 'openPath', { path: '/outside' });
+  assert.ok(!removed.ok && removed.error.code === 'UNSUPPORTED');
   await host.invoke(windowControls, 'windowClose');
   const missing = await host.invoke(windowControls, 'windowMinimize');
   assert.ok(!missing.ok && missing.error.code === 'UNSUPPORTED');
-  assert.deepEqual(calls, ['dark', 'example:open', '/chosen', 'close']);
+  assert.deepEqual(calls, ['dark', 'zh-CN', 'system', 'example:open', 'close']);
 });
 
 test('About reads the running Electron version and falls back when app info is unavailable', async () => {
@@ -188,4 +193,17 @@ test('only the host adapter can inspect preload globals or browser platform hint
     assert.doesNotMatch(source,
       /__OPENTV_DESKTOP__|opentvDesktop|userAgent|navigator\s*(?:\??\.|(?:\?\.)?\[)\s*['"]?platform/i, file);
   }
+});
+
+test('Windows Settings can open only the native logs directory through the diagnostics bridge', async () => {
+  assert.equal(createStandaloneHost().available(diagnostics), false);
+  const opened: unknown[][] = [];
+  const host = createStandaloneHost({ __OPENTV_DESKTOP__: {
+    platform: 'win32', exportDiagnostics: async () => {}, rendererError: async () => {},
+    openLogsDir: async (...args) => { opened.push(args); },
+  } });
+  assert.ok((await host.invoke(diagnostics, 'openLogs', { path: 'ignored' })).ok);
+  assert.deepEqual(opened, [[]]);
+  const settings = await readFile(new URL('../web/src/components/settings/SettingsCenter.tsx', import.meta.url), 'utf8');
+  assert.match(settings, /host\.invoke\(diagnostics, 'openLogs'\)/);
 });

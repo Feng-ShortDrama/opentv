@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -46,7 +46,7 @@ describe('CanvasSubBar Responsive Layout & Overflow Menu', () => {
       tracking: { spmA: null },
     });
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],

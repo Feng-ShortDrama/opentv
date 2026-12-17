@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ApiEnvironment } from '../../shared/api-environment.ts';
@@ -30,10 +30,14 @@ function saveSelection(next: ApiEnvironment) {
   if (next !== 'prod' && next !== 'test') throw new Error('Unknown API environment');
   // Never re-open old credentials, even if a late login finishes during shutdown.
   mkdirSync(root, { recursive: true, mode: 0o700 });
+  // The sidecar has stopped. Retire this session, including any interrupted
+  // Vela handoffs. Never follow a linked parent into a shared account.
+  for (const dir of [path.dirname(root), root, home, path.join(home, 'vela')]) {
+    const entry = lstatSync(dir, { throwIfNoEntry: false });
+    if (entry && !entry.isDirectory()) throw new Error('Invalid candidate account directory');
+  }
   const tmp = preference + '.' + randomUUID();
   writeFileSync(tmp, next + ' ' + randomUUID(), { mode: 0o600 });
-  // Remove only the outgoing candidate's private Vela file. Shared CLI and
-  // release credentials live outside this directory.
-  rmSync(path.join(__OPENTV_DESKTOP_ENV__.candidate.velaHome, 'config.json'), { force: true });
+  rmSync(__OPENTV_DESKTOP_ENV__.candidate.velaHome, { recursive: true, force: true, maxRetries: 5 });
   renameSync(tmp, preference);
 }

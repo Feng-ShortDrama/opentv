@@ -293,7 +293,7 @@
   height: 22px;
   padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
+  background: var(--otv-surface-1);
   color: var(--otv-text-2);
   font-size: var(--od-text-xs);
   font-weight: 500;
@@ -301,9 +301,13 @@
   flex-shrink: 0;
 }
 
+.otv-sb-take-pill.otv-sb-take-pill:hover {
+  background: var(--otv-nav-hover);
+}
+
 .otv-sb-take-pill.otv-sb-take-pill.active {
-  background: var(--otv-accent-soft);
-  color: var(--otv-accent-text);
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
 }
 
 .otv-sb-detail-actions {
@@ -397,12 +401,12 @@
 }
 
 .otv-sb-filter-pill.otv-sb-filter-pill:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-sb-filter-pill.otv-sb-filter-pill.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
 }
 
@@ -426,11 +430,11 @@
 }
 
 .otv-sb-audio-row:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-sb-audio-row.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   box-shadow: inset 0 0 0 1.5px var(--otv-border);
 }
 
@@ -532,11 +536,11 @@
 }
 
 .otv-sb-tile:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-sb-tile.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   box-shadow: inset 0 0 0 1.5px var(--otv-focus);
 }
 
@@ -578,7 +582,7 @@
 }
 
 .otv-sb-thumb-box img,
-.otv-sb-video-thumb-box video {
+.otv-sb-video-thumb-box img {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -625,11 +629,11 @@
 }
 
 .otv-sb-video-card:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-sb-video-card.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   box-shadow: inset 0 0 0 1.5px var(--otv-focus);
 }
 
@@ -735,6 +739,7 @@
 }
 
 .otv-sb-visual-video {
+  object-fit: contain;
   width: 100%;
   max-height: 440px;
   display: block;
@@ -955,7 +960,7 @@
 }
 
 .otv-sb-menu-item.otv-sb-menu-item:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-sb-menu-item.otv-sb-menu-item.danger {

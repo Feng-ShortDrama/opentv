@@ -6,8 +6,9 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
-import puppeteer, { type HTTPRequest } from 'puppeteer-core';
-import { createServer } from '../server/index.ts';
+import { launchBrowser } from './helpers/browser.ts';
+import { type HTTPRequest } from 'puppeteer-core';
+import { createServer } from './fixtures/server.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
@@ -218,7 +219,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
       tracking: { spmA: null },
     });
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chromePath,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
@@ -483,7 +484,7 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     await seedPrivateChats(project);
     const downloadPath = await mkdtemp(path.join(tmpRoot, 'download-'));
     const client = await page.createCDPSession();
-    await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath, browserContextId: page.browserContext().id });
     // OPEND-7230: a stale asset index must not let a partial backup through.
     const original = path.join(project.rootDir, asset.relativePath);
     const moved = path.join(tmpRoot, 'moved.png');

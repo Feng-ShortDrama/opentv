@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use, useEffect, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { isSubtitlePath } from '@shared/asset-urls';
@@ -8,8 +9,8 @@ import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
+import { ModelAssetIcon } from '@/components/common/ToolIcons';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -22,6 +23,7 @@ import { useI18n } from '../../store/useI18n';
 import { LazyStyle } from '../common/LazyStyle';
 import assetsViewCss from './assets-view.css?inline';
 
+const PAGE_SIZE = 24;
 const WAVE_HEIGHTS = [12, 22, 16, 30, 20, 34, 18, 28, 14, 26, 20, 32, 16, 24, 12];
 
 export function AssetsView() {
@@ -33,11 +35,26 @@ export function AssetsView() {
 
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'script'>('all');
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
   const [preview] = useState(() => Dialog.createHandle<AssetItem>());
   const portal = use(PortalContainer);
 
   useEffect(() => {
     void refreshAllAssets();
+    const handleFocus = () => {
+      void refreshAllAssets();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAllAssets();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [refreshAllAssets]);
 
   const visibleAssets = allAssets.filter((a) => {
@@ -73,6 +90,10 @@ export function AssetsView() {
     );
   });
 
+  const pages = Math.ceil(filtered.length / PAGE_SIZE);
+  const current = Math.max(0, Math.min(page, pages - 1));
+  const pageItems = filtered.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE);
+
   const badgeLabel = ({ kind, category, relativePath }: AssetItem) => {
     if (isSubtitlePath(relativePath)) return t.assets.subtitles;
     if (kind === 'video' && category === 'final') return t.assets.final;
@@ -86,7 +107,7 @@ export function AssetsView() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }} data-testid="assets-view">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="assets-view">
       <LazyStyle id="otv-assets-view" css={assetsViewCss} />
       <div className="otv-page-header">
         <div>
@@ -97,15 +118,6 @@ export function AssetsView() {
               : 'Browse all locally generated images, clips, audio stems, and stitched finals'}
           </div>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          icon={<RiRefreshLine size={14} aria-hidden="true" />}
-          onClick={() => void refreshAllAssets()}
-        >
-          <span>{t.app.refresh}</span>
-        </Button>
       </div>
 
       <div className="otv-filter-bar">
@@ -113,7 +125,7 @@ export function AssetsView() {
           variant="pill"
           size="sm"
           value={kindFilter}
-          onValueChange={(value) => setKindFilter(value as typeof kindFilter)}
+          onValueChange={(value) => { setKindFilter(value as typeof kindFilter); setPage(0); }}
           className="otv-od-tabs-scroll"
         >
           <TabsList aria-label={t.app.assets}>
@@ -141,13 +153,24 @@ export function AssetsView() {
             type="text"
             placeholder={t.app.search}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(0); }}
           />
         </div>
       </div>
 
+      {pages > 1 && (
+        <div className="otv-form-row">
+          <Button size="sm" variant="secondary" disabled={current === 0} onClick={() => setPage(current - 1)}>
+            {locale === 'zh-CN' ? '上一页' : 'Previous'}
+          </Button>
+          <span aria-live="polite">{current + 1} / {pages}</span>
+          <Button size="sm" variant="secondary" disabled={current === pages - 1} onClick={() => setPage(current + 1)}>
+            {locale === 'zh-CN' ? '下一页' : 'Next'}
+          </Button>
+        </div>
+      )}
       {filtered.length === 0 ? (
-        <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
+        <div className="otv-card otv-card-pad" style={{ padding: 'var(--od-space-48)', alignItems: 'center', gap: 'var(--od-space-10)' }}>
           <RiImageLine size={24} className="otv-subtle" />
           <p className="otv-muted" style={{ margin: 0 }}>
             {query.trim() || kindFilter !== 'all' ? t.assets.noMatches : t.assets.empty}
@@ -155,8 +178,9 @@ export function AssetsView() {
         </div>
       ) : (
         <div className="otv-grid-4">
-          {filtered.map((asset) => {
+          {pageItems.map((asset) => {
             const mediaUrl = api.getAssetFileUrl(asset.projectId, asset);
+            const FileIcon = asset.kind === 'model3d' ? ModelAssetIcon : RiFileTextLine;
             return (
               <div key={`${asset.projectId}:${asset.relativePath}`} className="otv-card otv-asset-card">
                 <div className="otv-media-stage">
@@ -167,9 +191,7 @@ export function AssetsView() {
                       className="otv-asset-preview"
                       aria-label={`${t.assets.preview} ${asset.name}`}
                     >
-                      {asset.kind === 'image'
-                        ? <img src={mediaUrl} alt={asset.name} />
-                        : <video src={mediaUrl} muted playsInline preload="metadata" />}
+                      <MediaThumbnail src={mediaUrl} kind={asset.kind} alt={asset.name} />
                     </Dialog.Trigger>
                   )}
                   {asset.kind === 'audio' && (
@@ -179,12 +201,12 @@ export function AssetsView() {
                           <span key={idx} style={{ height: h }} />
                         ))}
                       </div>
-                      <audio src={mediaUrl} controls />
+                      <audio src={mediaUrl} controls preload="none" />
                     </div>
                   )}
                   {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (
                     <div className="otv-script-stage">
-                      <RiFileTextLine size={20} className="otv-muted" />
+                      <FileIcon size={20} className="otv-muted" />
                       <div className="otv-script-lines" aria-hidden="true">
                         <span style={{ width: '82%' }} />
                         <span style={{ width: '64%' }} />
@@ -198,7 +220,7 @@ export function AssetsView() {
                     {asset.kind === 'video' && <RiFilmLine size={11} />}
                     {asset.kind === 'audio' && <RiMusic2Line size={11} />}
                     {asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio' && (
-                      <RiFileTextLine size={11} />
+                      <FileIcon size={11} />
                     )}
                     <span>{badgeLabel(asset)}</span>
                   </span>
@@ -208,7 +230,7 @@ export function AssetsView() {
                   <div
                     style={{
                       fontWeight: 600,
-                      fontSize: 12.5,
+                      fontSize: 'var(--od-text-md)',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -217,11 +239,11 @@ export function AssetsView() {
                   >
                     {asset.name}
                   </div>
-                  <div className="otv-form-row" style={{ gap: 6 }}>
+                  <div className="otv-form-row" style={{ gap: 'var(--od-space-6)' }}>
                     <span
                       className="otv-subtle"
                       style={{
-                        fontSize: 11.5,
+                        fontSize: 'var(--od-text-xs)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',

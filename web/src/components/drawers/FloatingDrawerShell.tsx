@@ -122,6 +122,7 @@ export const FloatingDrawerShell: React.FC<FloatingDrawerShellProps> = ({
               aria-label={expandTitle}
               title={expandTitle}
               aria-pressed={drawerExpanded}
+              className="otv-editor-toggle"
               data-testid="drawer-expand-btn"
               icon={
                 drawerExpanded ? (
@@ -137,7 +138,7 @@ export const FloatingDrawerShell: React.FC<FloatingDrawerShellProps> = ({
             type="button"
             variant="ghost"
             size="xs"
-            className={cn('otv-drawer-pin-btn', drawerPinned && 'active')}
+            className="otv-editor-toggle"
             aria-label={pinTitle}
             title={pinTitle}
             aria-pressed={drawerPinned}

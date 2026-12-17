@@ -102,8 +102,12 @@
   background: transparent;
 }
 
+.otv-d3d-seg-btn:hover {
+  background: var(--otv-nav-hover);
+}
+
 .otv-d3d-seg-btn.active {
-  background: var(--otv-elevated);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
   font-weight: 600;
   box-shadow: var(--otv-shadow-sm);
@@ -146,13 +150,13 @@
 }
 
 .otv-d3d-rail-btn:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-d3d-rail-btn.active {
-  background: var(--otv-cyan-soft);
-  color: var(--otv-cyan);
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
 }
 
 .otv-d3d-rail-icon {
@@ -226,8 +230,8 @@
   height: 32px;
   padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-2);
 }
 
@@ -272,11 +276,11 @@
 }
 
 .otv-d3d-tree-row:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-d3d-tree-row.active {
-  background: var(--otv-cyan-soft);
+  background: var(--otv-nav-selected);
 }
 
 .otv-d3d-tree-select {
@@ -311,6 +315,10 @@
   flex-shrink: 0;
 }
 
+.otv-d3d-grid-2 .otv-editor-toggle {
+  background-color: var(--otv-inset);
+}
+
 .otv-d3d-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -339,11 +347,11 @@
 }
 
 .otv-d3d-item-card:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 
 .otv-d3d-item-card.active {
-  background: var(--otv-cyan-soft);
+  background: var(--otv-nav-selected);
   border-color: var(--otv-cyan);
 }
 
@@ -504,7 +512,7 @@
 }
 
 .otv-d3d-axis-btn:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
@@ -659,13 +667,13 @@
 }
 
 .otv-d3d-tool-pill-btn:hover {
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-d3d-tool-pill-btn.active {
-  background: var(--otv-cyan-soft);
-  color: var(--otv-cyan);
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
 }
 
 .otv-d3d-prompt-bar {
@@ -676,7 +684,7 @@
   height: 42px;
   padding: 0 var(--od-space-8) 0 var(--od-space-12);
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-1);
+  background: var(--otv-composer-bg);
   border: 1px solid var(--otv-border);
   box-shadow: var(--otv-shadow-lg);
 }
@@ -729,8 +737,8 @@
   height: 32px;
   padding: 0 var(--od-space-10);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
   color: var(--otv-text-1);
   font-size: var(--od-text-sm);
   outline: none;
@@ -753,8 +761,8 @@
   height: 30px;
   padding: 0 var(--od-space-6);
   border-radius: var(--otv-radius-sm);
-  background: var(--otv-inset);
-  border: 1px solid transparent;
+  background: var(--otv-composer-bg);
+  border: 1px solid var(--otv-border);
 }
 
 .otv-d3d-xyz-cell:focus-within {
@@ -817,9 +825,13 @@
   background: var(--otv-inset);
 }
 
+.otv-d3d-swatch-btn:hover {
+  background: var(--otv-nav-hover);
+}
+
 .otv-d3d-swatch-btn.active {
   border-color: var(--otv-focus);
-  background: var(--otv-hover);
+  background: var(--otv-nav-selected);
 }
 
 .otv-d3d-empty-inspector {

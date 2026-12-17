@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
@@ -117,7 +117,7 @@ export function ProjectsView() {
             variant="secondary"
             size="sm"
             aria-description={t.home.linkFolder}
-            icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
+            icon={<RiFolderAddLine size={14} aria-hidden="true" />}
             onClick={() => {
               trackUiClick('project_import', 'link_folder', { page: 'projects' });
               openModal('link-folder');
@@ -142,7 +142,7 @@ export function ProjectsView() {
           <input
             ref={fileRef}
             type="file"
-            accept=".zip,.opendesign-tv.zip,.opentv.zip"
+            accept=".zip,.opendesign-tv.zip,.opentv.zip,.odtv"
             style={{ display: 'none' }}
             onChange={async (e) => {
               const f = e.target.files?.[0];
@@ -217,7 +217,7 @@ export function ProjectsView() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="otv-card otv-card-pad" style={{ padding: 48, alignItems: 'center', gap: 10 }}>
+        <div className="otv-card otv-card-pad" style={{ padding: 'var(--od-space-48)', alignItems: 'center', gap: 'var(--od-space-10)' }}>
           <RiClapperboardLine size={24} className="otv-subtle" />
           <p className="otv-muted" style={{ margin: 0 }}>{projects.length ? t.home.noMatches : t.home.noProjects}</p>
         </div>

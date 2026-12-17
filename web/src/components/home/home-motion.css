@@ -1,8 +1,4 @@
 @media (hover: hover) and (pointer: fine) {
-  .otv-home-sidebar .otv-nav-item:hover:not(.active, :active, :disabled, [aria-expanded='true']) {
-    background-color: color-mix(in srgb, var(--otv-text-2) 8%, transparent);
-  }
-
   .otv-home-shell .otv-composer-card::before {
     content: '';
     position: absolute;
@@ -18,22 +14,13 @@
   }
 }
 
-.otv-home-sidebar .otv-nav-item[aria-expanded='true'] {
-  background-color: var(--otv-surface-2);
-}
-
 .otv-home-sidebar .otv-nav-item:not(:disabled):active {
-  background-color: var(--otv-hover);
+  background-color: var(--otv-nav-selected);
   transition-duration: 70ms;
 }
 
 .otv-home-shell .otv-composer-card:focus-within {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--otv-focus) 12%, transparent), var(--otv-shadow-sm);
-}
-
-.otv-home-shell .otv-composer-query-pill.active {
-  background: color-mix(in srgb, var(--otv-focus) 15%, var(--otv-surface-2));
-  color: var(--otv-text-1);
 }
 
 .otv-home-view .otv-featured-tabs {

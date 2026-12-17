@@ -83,6 +83,7 @@ export type NodeValidationReasonCode =
   | 'audio_sfx_missing_prompt'
   | 'audio_bgm_missing_prompt'
   | 'editor_missing_media'
+  | 'media_input_cross_project'
   | 'media_input_missing'
   | 'media_input_empty'
   | 'media_input_corrupt';
@@ -232,6 +233,10 @@ const VALIDATION_MESSAGES: Record<
     zh: '剪辑器节点缺少上游视频或图片片段。',
     en: 'Editor node requires at least one upstream video or image clip.',
   },
+  media_input_cross_project: {
+    zh: '这个工具只能使用当前项目的素材。请在 OpenDesign TV 中将跨项目引用的素材复制到当前项目，改用副本后重试。',
+    en: 'This tool cannot use media from another project. In OpenDesign TV, copy the media into the current project, select the copy and try again.',
+  },
   media_input_missing: {
     zh: '上游输入素材文件不存在或已被移走，请重新上传或替换有效素材后重试。',
     en: 'An upstream input media file is missing on disk. Re-upload or replace it before running.',
@@ -250,9 +255,14 @@ export function formatMediaInputDiagnostics(
   diagnostics: readonly MediaInputDiagnostic[],
   locale: NodeValidationLocale = 'zh-CN',
 ): {
-  code: 'media_input_missing' | 'media_input_empty' | 'media_input_corrupt';
+  code: 'media_input_cross_project' | 'media_input_missing' | 'media_input_empty' | 'media_input_corrupt';
   message: string;
 } {
+  if (diagnostics.some(item => item.reason === 'cross_project')) {
+    const code = 'media_input_cross_project';
+    const { zh, en } = VALIDATION_MESSAGES[code];
+    return { code, message: zh + ' ' + en };
+  }
   const kindLabelZh: Record<MediaInputKind, string> = {
     image: '图片',
     video: '视频',

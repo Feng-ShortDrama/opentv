@@ -97,7 +97,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const standalone = useAppStore(s => s.standalone);
 
   const wallet = useDisplayedWallet();
-  const showWallet = canOpenPricingPage(standalone, hostChrome);
+  const showWallet = pricing && canOpenPricingPage(standalone, hostChrome);
   const pricingLabel = showWallet ? pricingLabels[locale] : t.app.memberCenter;
 
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -204,7 +204,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
 
         <div className="otv-sidebar-footer" style={{ position: 'relative' }}>
-          {showWallet ? (
+          {(!standalone || pricing) && (showWallet ? (
             <NavLink
               to={homeTabToPath('pricing')}
               className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
@@ -235,7 +235,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <span className="otv-member-micro-pill">{accountStatus?.signedIn ? 'CLOUD' : '1/10'}</span>
               )}
             </Button>
-          )}
+          ))}
 
           {!accountStatus?.signedIn && (
             <Button
@@ -284,7 +284,15 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
-                    <SidebarUsage balance={showWallet ? (wallet ? wallet.balanceCents / 100 : undefined) : accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
+                    <SidebarUsage
+                      balance={
+                        accountStatus?.signedIn
+                          ? showWallet && wallet
+                            ? wallet.balanceCents / 100
+                            : accountStatus.billing?.balanceUsd
+                          : undefined
+                      }
+                    />
                   </Button>
                 }
               />

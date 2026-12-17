@@ -4,11 +4,12 @@ import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiArrowUpSLine from 'open-design-ui/icons/arrow-up-s-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiComputerLine from 'open-design-ui/icons/computer-line';
+import RiCrosshairLine from 'open-design-ui/icons/crosshair-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
 import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
 import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiRadarLine from 'open-design-ui/icons/radar-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiTerminalBoxLine from 'open-design-ui/icons/terminal-box-line';
 import { resolveAgentBrandId } from '@shared/brand-icons';
@@ -217,7 +218,7 @@ export function LocalAgentsSection() {
       <div className="otv-sc-list-col">
         <div className="otv-sc-list-top">
           <div className="otv-sc-connected-row">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
               <RiComputerLine size={14} />
               <span>{isZh ? '已连接电脑' : 'Connected Computers'}</span>
             </span>
@@ -271,7 +272,7 @@ export function LocalAgentsSection() {
               size="xs"
               title={isZh ? '重新扫描' : 'Rescan'}
               aria-label={isZh ? '重新扫描' : 'Rescan'}
-              icon={<RiRefreshLine size={12} aria-hidden="true" />}
+              icon={<RiRadarLine size={12} aria-hidden="true" />}
               onClick={() => void handleRefresh()}
             />
           </div>
@@ -476,7 +477,7 @@ export function LocalAgentsSection() {
                         variant="secondary"
                         size="sm"
                         loading={refreshing}
-                        icon={refreshing ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
+                        icon={refreshing ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
                         onClick={() => void handleRefresh()}
                       >
                         <span>{isZh ? '重新检测' : 'Check again'}</span>
@@ -524,7 +525,7 @@ export function LocalAgentsSection() {
               </div>
 
               {/* 3 · Agent model */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-10)' }}>
                 <div className="otv-sc-section-bar">
                   <h3 className="otv-sc-section-title">
                     {isZh ? '3 · Agent 模型' : '3 · Agent model'}
@@ -536,7 +537,7 @@ export function LocalAgentsSection() {
                       size="sm"
                       loading={inspecting}
                       disabled={inspecting || !activeAgent.installed}
-                      icon={inspecting ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
+                      icon={inspecting ? undefined : <RiCrosshairLine size={13} aria-hidden="true" />}
                       onClick={() => void handleInspectActive()}
                     >
                       <span>{isZh ? '探测当前' : 'Inspect'}</span>
@@ -546,7 +547,7 @@ export function LocalAgentsSection() {
                       variant="secondary"
                       size="sm"
                       loading={refreshing}
-                      icon={refreshing ? undefined : <RiRefreshLine size={13} aria-hidden="true" />}
+                      icon={refreshing ? undefined : <RiRadarLine size={13} aria-hidden="true" />}
                       onClick={() => void handleRefresh()}
                     >
                       <span>{isZh ? '扫描全部' : 'Rescan all'}</span>

@@ -1,11 +1,11 @@
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getEventListeners } from 'node:events';
 import { test, type TestContext } from 'node:test';
-import { createServer as createVite } from 'vite';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 
 const origin = 'http://localhost';
 const release = 'sha256:' + 'a'.repeat(64);
@@ -13,12 +13,7 @@ const manifest = { name: 'opentv' };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 async function clientFixture(t: TestContext) {
-  const vite = await createVite({
-    configFile: 'web/vite.config.ts',
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-  });
-  t.after(() => vite.close());
+  const vite = await createTestViteModuleLoader(t);
   const { api } = await vite.ssrLoadModule('/src/api/client.ts');
   const { mountApi, apiFetch, apiUrl } = await vite.ssrLoadModule('/src/api/transport.ts');
   const { subscribeEvents, openApiEvents } = await vite.ssrLoadModule('/src/api/sse.ts');

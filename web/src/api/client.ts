@@ -61,6 +61,10 @@ import {
   getTrackingAttributionHeaders,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
+import {
+  recordClientDiagnosticError,
+  type ClientDiagnosticsPayload,
+} from '../diagnostics/clientDiagnostics';
 
 export interface AgentTurnInput {
   singleReference?: string;
@@ -115,6 +119,8 @@ export interface McpHostStatusSummary {
   availableSkills: string[];
   skillsUpToDate: boolean;
   launcherUpToDate: boolean;
+  autoConnected?: boolean;
+  dismissed?: boolean;
   updatedAt?: string;
   reason?: string;
 }
@@ -129,7 +135,7 @@ export interface McpClientConfig {
   id: string;
   hostId?: string;
   name: string;
-  format: 'json' | 'toml';
+  format: 'json' | 'toml' | 'yaml';
   configText: string;
   stdioConfigText?: string;
   httpConfigText?: string;
@@ -175,6 +181,11 @@ export interface McpConfigResponse {
   appVersion?: string;
   availableSkills?: string[];
   lastSyncedAt?: string;
+  lastAutoConnectAt?: string;
+  autoConnectedHosts?: string[];
+  failedHosts?: string[];
+  newHosts?: string[];
+  dismissedHosts?: string[];
   hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
   tools?: McpToolCatalogItem[];
@@ -244,6 +255,7 @@ export interface McpSyncResponse {
     reason?: string;
     launcherUpdated: boolean;
     updatedHosts: string[];
+    failedHosts?: string[];
     updatedSkills: string[];
     skippedSkills: string[];
   };
@@ -280,10 +292,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const error = parsed && typeof parsed === 'object' && 'error' in parsed ? parsed.error : undefined;
+    const topCode = parsed && typeof parsed === 'object' && 'code' in parsed ? (parsed as { code?: unknown }).code : undefined;
     const detail = error && typeof error === 'object' ? error as { message?: unknown; code?: unknown } : undefined;
     const msg = [error, detail?.message, detail?.code].find(
       (item): item is string => typeof item === 'string' && !!item.trim(),
     ) ?? `HTTP ${res.status}`;
+    recordClientDiagnosticError({
+      kind: 'api_error',
+      status: res.status,
+      code: topCode ?? detail?.code,
+    });
     throw new ApiError(msg, res.status, parsed);
   }
 
@@ -543,6 +561,15 @@ export const api = {
 
   getAssetFileUrl(projectId: string | null | undefined, asset: Parameters<typeof buildAssetUrl>[1]) {
     return buildAssetUrl(projectId, asset, apiUrl());
+  },
+
+  async assetFileExists(projectId: string, relativePath: string, signal?: AbortSignal): Promise<boolean> {
+    const url = buildAssetUrl(projectId, { relativePath }, apiUrl());
+    if (!url) return false;
+    const response = await apiFetch(url, { method: 'HEAD', cache: 'no-store', signal });
+    if (response.status === 403 || response.status === 404) return false;
+    if (!response.ok) throw new ApiError('Could not check media', response.status);
+    return true;
   },
 
   async reviewRun(projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string): Promise<RunReview> {
@@ -977,6 +1004,25 @@ export const api = {
     return apiUrl('/diagnostics/export');
   },
 
+  async exportDiagnosticsZip(client?: ClientDiagnosticsPayload): Promise<{ blob: Blob; filename: string }> {
+    const surface = detectClientSurface();
+    const res = await apiFetch('/diagnostics/export', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
+      },
+      body: JSON.stringify(client ? { client } : {}),
+    });
+    if (!res.ok) {
+      throw new ApiError(`HTTP ${res.status}`, res.status);
+    }
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename = match?.[1] || 'opendesign-tv-diagnostics.zip';
+    return { blob: await res.blob(), filename };
+  },
+
   async listAgentSessions(projectId: string, canvasId?: string): Promise<AgentSession[]> {
     const qs = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : '';
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions${qs}`);
@@ -1274,7 +1320,12 @@ export const api = {
     );
   },
 
+  async cancelLocalH3(): Promise<{ cancelled: boolean }> {
+    return request('/local-h3/cancel', { method: 'POST', body: '{}' });
+  },
+
   async startLocalH3(input?: {
+    modelFolder?: string;
     mirror?: 'default' | 'cn';
     engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
     port?: number;
@@ -1297,11 +1348,17 @@ export const api = {
     });
   },
 
+  async stopLocalH3(): Promise<{ stopped: boolean }> {
+    return request('/local-h3/stop', { method: 'POST' });
+  },
+
   async getLocalH3Logs(): Promise<{
+    managed: boolean;
     running: boolean;
     pid?: number;
     exitCode: number | null;
-    failureReason?: 'disk' | 'sdk' | 'build';
+    cancellable?: boolean;
+    failureReason?: 'disk' | 'cancelled';
     command?: string;
     logPath: string;
     startedAt?: string;
@@ -1341,6 +1398,13 @@ export const api = {
     return request<McpUninstallResponse>('/mcp/uninstall', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  async cleanupLocalIntegrations() {
+    return request<{ ok: boolean; failedHosts: string[] }>('/mcp/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
     });
   },
 

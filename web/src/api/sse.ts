@@ -1,6 +1,7 @@
+import { connectJobEvents, notifyJobProgress } from './job-poll';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { apiFetch, apiUrl, canOpenEvents, isApiMounted, watchApiSession } from './transport';
-import type { AppEvent } from '@shared/types';
+import type { AppEvent, WorkflowJob } from '@shared/types';
 
 type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
 
@@ -61,6 +62,7 @@ export function subscribeEvents(
   let closed = false;
   let reconnectTimer: number | null = null;
   let failures = 0;
+  let releaseJobs: (() => void) | undefined;
 
   const connect = () => {
     if (closed || source || (options?.pauseWhenHidden && document.hidden)) return;
@@ -73,6 +75,10 @@ export function subscribeEvents(
         const parsed = JSON.parse(raw) as AppEvent;
         if (parsed && parsed.type) {
           failures = 0;
+          if (parsed.type === 'connected' && projectId) releaseJobs ??= connectJobEvents(projectId);
+          if (parsed.type === 'job:progress' && parsed.payload?.job) {
+            notifyJobProgress(parsed.payload.job as WorkflowJob);
+          }
           onEvent(parsed);
         }
       } catch {
@@ -109,8 +115,7 @@ export function subscribeEvents(
 
     source.addEventListener('error', () => {
       if (closed || current !== source) return;
-      source?.close();
-      source = null;
+      disconnect();
       if (!closed && reconnectTimer === null) {
         let delay = 2500;
         if (isApiMounted()) {
@@ -128,6 +133,8 @@ export function subscribeEvents(
   };
 
   const disconnect = () => {
+    releaseJobs?.();
+    releaseJobs = undefined;
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -142,11 +149,14 @@ export function subscribeEvents(
     if (document.hidden) disconnect();
     else if (reconnectTimer === null) connect();
   };
-  const unwatch = watchApiSession((event) => {
-    if (event === 'dispose') return cleanup();
+  const reconnect = () => {
     disconnect();
     failures = 0;
     connect();
+  };
+  const unwatch = watchApiSession((event) => {
+    if (event === 'dispose') return cleanup();
+    reconnect();
   });
   if (!unwatch) return () => {};
   function cleanup() {
@@ -155,10 +165,12 @@ export function subscribeEvents(
     unwatch?.();
     disconnect();
     if (options?.pauseWhenHidden) document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('opentv:service-recovered', reconnect);
     window.removeEventListener('pagehide', cleanup);
   }
   // A cancelled beforeunload must keep the current editor subscribed.
   if (options?.pauseWhenHidden) document.addEventListener('visibilitychange', onVisibility);
+  if (!isApiMounted()) window.addEventListener('opentv:service-recovered', reconnect);
   window.addEventListener('pagehide', cleanup);
 
   connect();

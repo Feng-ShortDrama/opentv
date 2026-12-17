@@ -3,6 +3,7 @@ import type { AssetRef, CanvasDocument, StoryEntity } from './types.ts';
 export type MediaInputKind = 'image' | 'video' | 'audio';
 
 export type MediaInputInvalidReason =
+  | 'cross_project'
   | 'missing'
   | 'empty'
   | 'corrupt'

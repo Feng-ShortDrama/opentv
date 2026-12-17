@@ -120,6 +120,8 @@ describe('shared/asset-drop', () => {
     assert.ok(HOME_IMPORT_ACCEPT.includes('.opentv.zip'));
     assert.equal(isZipArchiveFile('demo.opendesign-tv.zip'), true);
     assert.equal(isZipArchiveFile('demo.opentv.zip'), true);
+    assert.ok(HOME_IMPORT_ACCEPT.includes('.odtv'));
+    assert.equal(isZipArchiveFile('demo.ODTV'), true);
     assert.equal(isZipArchiveFile('bundle.zip'), true);
     assert.equal(isZipArchiveFile('hero.png'), false);
 

@@ -19,13 +19,14 @@ export function resolveMcpAdaptService(deps: McpDeps): AdaptService {
 }
 
 async function getScopedAnalysisId(deps: McpDeps): Promise<string | null> {
-  if (!deps.projectScope) return null;
-  const project = await deps.projectStore.getProject(deps.projectScope.id);
+  const projectId = deps.projectScope?.id ?? deps.turn?.binding.projectId;
+  if (projectId === undefined) return null;
+  const project = await deps.projectStore.getProject(projectId);
   return project.adaptationMeta?.sourceAnalysisId ?? null;
 }
 
 function assertUnscopedForAdaptationMutation(deps: McpDeps, action: string): void {
-  if (deps.projectScope) {
+  if (deps.projectScope || deps.turn) {
     throw new Error(`${action} is not permitted in project-scoped mode.`);
   }
 }
@@ -101,11 +102,9 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
       readOnlyHint: true,
       handler: async (_args, deps) => {
         const adapt = resolveMcpAdaptService(deps);
-        let sources = await adapt.listSessions();
-        if (deps.projectScope) {
-          const allowedId = await getScopedAnalysisId(deps);
-          sources = allowedId ? sources.filter((s) => s.analysisId === allowedId) : [];
-        }
+        const allowedId = await getScopedAnalysisId(deps);
+        if ((deps.projectScope || deps.turn) && !allowedId) return { sources: [], totalCount: 0 };
+        const sources = await adapt.listSessions(allowedId ?? undefined);
         return { sources, totalCount: sources.length };
       },
     },
@@ -121,7 +120,7 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
       readOnlyHint: true,
       handler: async (args, deps) => {
         const analysisId = String(args.analysisId);
-        if (deps.projectScope) {
+        if (deps.projectScope || deps.turn) {
           const allowedId = await getScopedAnalysisId(deps);
           if (!allowedId || allowedId !== analysisId) {
             throw new Error('Cross-project adaptation source access is not permitted in project-scoped mode.');

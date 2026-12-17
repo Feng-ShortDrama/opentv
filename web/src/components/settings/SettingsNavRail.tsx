@@ -2,9 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
 import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
 import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
+import { SettingsSearch } from './SettingsSearch';
 import RiComputerLine from 'open-design-ui/icons/computer-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
@@ -12,6 +11,7 @@ import RiPlugLine from 'open-design-ui/icons/plug-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiShieldLine from 'open-design-ui/icons/shield-line';
+import RiSlideshow3Line from 'open-design-ui/icons/slideshow-3-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
@@ -44,7 +44,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     id: 'modelsConnections',
     items: [
       { id: 'providers', testId: 'settings-nav-models', icon: RiArchiveStackLine },
-      { id: 'local-h3', testId: 'settings-nav-local-h3', icon: RiCpuLine },
+      { id: 'local-h3', testId: 'settings-nav-local-h3', icon: RiSlideshow3Line },
       { id: 'defaults', testId: 'settings-nav-defaults', icon: RiStackLine },
       { id: 'local', testId: 'settings-nav-agents', icon: RiComputerLine },
       { id: 'mcp', testId: 'settings-nav-mcp', icon: RiPlugLine },
@@ -118,41 +118,13 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
         <span>{t.nav.goBack}</span>
       </Button>
 
-      <div
-        className={`otv-sc-search-wrap${navSearch.length > 0 ? ' otv-sc-search-wrap--has-value' : ''}`}
-      >
-        <RiSearchLine size={13} className="otv-sc-search-icon" aria-hidden="true" />
-        <input
-          ref={navSearchInputRef}
-          type="text"
-          className="otv-sc-search-input"
-          data-testid="settings-nav-search-input"
-          aria-label={t.searchPlaceholder}
-          value={navSearch}
-          onChange={(e) => setNavSearch(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && !e.nativeEvent.isComposing && navSearch.length > 0) {
-              e.preventDefault();
-              e.stopPropagation();
-              setNavSearch('');
-            }
-          }}
-          placeholder={t.searchPlaceholder}
-        />
-        {navSearch.length > 0 && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="otv-sc-search-clear"
-            data-testid="settings-nav-search-clear"
-            aria-label={t.clearSearch}
-            title={t.clearSearch}
-            icon={<RiCloseLine size={13} aria-hidden="true" />}
-            onClick={clearNavSearch}
-          />
-        )}
-      </div>
+      <SettingsSearch
+        inputRef={navSearchInputRef}
+        placeholder={t.searchPlaceholder}
+        value={navSearch}
+        onChange={setNavSearch}
+        testId="settings-nav-search"
+      />
 
       {filteredGroups.length > 0 ? (
         <Menu

@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
@@ -10,6 +9,7 @@ import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import { ModelAssetIcon } from '@/components/common/ToolIcons';
 import type { AssetKind } from '@shared/types';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -54,7 +54,7 @@ export function FileKindIcon({
     case 'archive':
       return <RiFileZipLine size={size} aria-hidden="true" />;
     case 'model3d':
-      return <RiBox3Line size={size} aria-hidden="true" />;
+      return <ModelAssetIcon size={size} />;
     default:
       return <RiFileLine size={size} aria-hidden="true" />;
   }

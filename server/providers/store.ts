@@ -14,10 +14,12 @@ import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoMode
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
 import { defaultAgentId, normalizeAgentId } from '../../shared/agent-selection.ts';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
-import { renameWithRetry } from '../rename-with-retry.ts';
+import { readConfigBytes, writePrivateConfig } from './private-config.ts';
+import { desktopSecrets, hasEncryptedKey, KeychainUnavailableError, lockedProvider, openProvider, sealProvider, type SecretBox } from './desktop-secrets.ts';
+import { withProviderConfigLock } from './config-lock.ts';
 import { readLocalEnvValues, resolveOpenTvConfigPath } from '../config-path.ts';
 import {
   atlasUpscalerForNode,
@@ -567,7 +569,7 @@ function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEn
 }
 
 function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
-  if (provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
+  if (provider.credentialError || provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
     (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
   return { ...provider, apiKey: fallback.apiKey };
 }
@@ -790,7 +792,10 @@ export class ProviderService {
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
-  constructor(configPath?: string) {
+  private readonly secrets?: SecretBox;
+
+  constructor(configPath?: string, secrets = desktopSecrets) {
+    this.secrets = secrets;
     loadLocalEnvOnce();
     this.configPath = configPath || getOpenTvConfigPath();
   }
@@ -804,8 +809,9 @@ export class ProviderService {
 
   private async readConfigFileState(): Promise<{ config: OpenTvConfigFile; unreadable: boolean }> {
     try {
-      const raw = await readFile(this.configPath, 'utf8');
-      const parsed = JSON.parse(raw) as unknown;
+      const raw = await readConfigBytes(this.configPath);
+      if (!raw) return { config: {}, unreadable: false };
+      const parsed = JSON.parse(raw.toString('utf8')) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return { config: {}, unreadable: true };
       }
@@ -826,22 +832,20 @@ export class ProviderService {
   private async writeConfigFile(
     mutator: (current: OpenTvConfigFile, state: { unreadable: boolean }) => OpenTvConfigFile | null,
   ): Promise<OpenTvConfigFile> {
-    const run = this.writeQueue.then(async () => {
+    const run = this.writeQueue.then(() => withProviderConfigLock(this.configPath, async (assertLocked) => {
       const { config: current, unreadable } = await this.readConfigFileState();
       const next = mutator(current, { unreadable });
       if (!next) return current;
-      await mkdir(path.dirname(this.configPath), { recursive: true });
-      const tmp = `${this.configPath}.${process.pid}.${Date.now()}.tmp`;
-      try {
-        await writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-        await renameWithRetry(tmp, this.configPath);
-        this.clearModelCatalogCache();
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => undefined);
-        throw error;
-      }
+      const box = this.secrets;
+      if (box && unreadable) throw new Error('Cannot safely overwrite unreadable desktop settings.');
+      // Settings-only updates preserve both pending legacy records and ciphertext verbatim.
+      const persisted = box && next.providers !== current.providers && Array.isArray(next.providers)
+        ? { ...next, providers: await Promise.all(next.providers.map(provider => sealProvider(provider, box))) }
+        : next;
+      await writePrivateConfig(this.configPath, JSON.stringify(persisted, null, 2), false, assertLocked);
+      this.clearModelCatalogCache();
       return next;
-    });
+    }));
     this.writeQueue = run.then(
       () => undefined,
       () => undefined,
@@ -849,15 +853,30 @@ export class ProviderService {
     return run;
   }
 
-  private async loadInternalProviders(): Promise<ProviderConfig[]> {
+  private async loadInternalProviders(allowPartial = false): Promise<ProviderConfig[]> {
     loadLocalEnvOnce();
-    const cfg = await this.readConfigFile();
+    let cfg = await this.readConfigFile();
+    if (this.secrets && Array.isArray(cfg.providers) && cfg.providers.some(p => p?.apiKey)) {
+      // Re-read inside the normal write queue so migration cannot restore a deleted key.
+      try {
+        cfg = await this.writeConfigFile(current =>
+          Array.isArray(current.providers) && current.providers.some(p => p?.apiKey)
+            ? { ...current, providers: [...current.providers] } : null);
+      } catch (error) {
+        if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
+        cfg.providers = cfg.providers?.map(p => p?.apiKey ? lockedProvider(p) : p);
+      }
+    }
     const defaults = buildDefaultProviders();
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
     if (!stored.length) return defaults;
 
     const byId = new Map<string, ProviderConfig>();
-    for (const provider of stored) {
+    const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets).catch(error => {
+      if (!allowPartial || !(error instanceof KeychainUnavailableError)) throw error;
+      return lockedProvider(p);
+    })));
+    for (const provider of opened) {
       if (provider && typeof provider.id === 'string') byId.set(provider.id, provider);
     }
     for (const def of defaults) {
@@ -868,7 +887,7 @@ export class ProviderService {
   }
 
   async listProviders(): Promise<ProviderConfig[]> {
-    const providers = await this.loadInternalProviders();
+    const providers = await this.loadInternalProviders(true);
     return providers.map(sanitizeProviderForClient);
   }
 
@@ -1083,12 +1102,16 @@ export class ProviderService {
     if (!id) throw new Error('Provider id is required');
 
     let updatedRecord: ProviderConfig | null = null;
-    await this.writeConfigFile((cfg) => {
+    await this.writeConfigFile((cfg, { unreadable }) => {
+      if (id === 'local-minimax-h3' && unreadable) throw new Error('Cannot register H3 in an unreadable configuration');
       const defaults = buildDefaultProviders();
       const fallback = defaults.find(provider => provider.id === id);
       const existingList = writableProviders(cfg, defaults);
       const idx = existingList.findIndex((p) => p.id === id);
       const stored = existingList[idx];
+      if (hasEncryptedKey(stored) && !this.secrets) {
+        throw new Error('Edit protected API keys in OpenTV Desktop or use a separate CLI configuration.');
+      }
       const prev = stored ? withDefaultKey(stored, fallback) : fallback;
       if (input.createOnly && prev) {
         throw new Error('Cannot add a duplicate provider. Choose a different name. 供应商已存在，请换一个名称。');
@@ -1113,7 +1136,7 @@ export class ProviderService {
                   : 'openai-compatible');
 
       const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
-      if (prev?.apiKey?.trim() && input.apiKey === undefined &&
+      if ((prev?.apiKey?.trim() || hasEncryptedKey(stored)) && prev && input.apiKey === undefined &&
         (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
         throw new MissingProviderCredentialsError(
           'Re-enter the API Key for the new Base URL or provider type. 更改地址或供应商类型后，请重新填写 API Key。',
@@ -1138,20 +1161,26 @@ export class ProviderService {
         updatedAt: new Date().toISOString(),
       };
 
-      if (idx >= 0) existingList[idx] = next;
+      if (hasEncryptedKey(stored) && input.apiKey === undefined) {
+        existingList[idx] = { ...stored, ...next };
+      } else if (idx >= 0) existingList[idx] = next;
       else existingList.push(next);
 
-      updatedRecord = withDefaultKey(next, fallback);
+      updatedRecord = existingList[idx] ?? next;
       return { ...cfg, providers: existingList };
     });
 
-    return sanitizeProviderForClient(updatedRecord!);
+    return sanitizeProviderForClient(withDefaultKey(await openProvider(updatedRecord!, this.secrets),
+      buildDefaultProviders().find(provider => provider.id === id)));
   }
 
   async deleteProvider(id: string): Promise<boolean> {
     let removed = false;
     await this.writeConfigFile((cfg) => {
       const existingList = writableProviders(cfg, buildDefaultProviders());
+      if (!this.secrets && existingList.some(p => p.id === id && hasEncryptedKey(p))) {
+        throw new Error('Delete protected providers in OpenTV Desktop.');
+      }
       const filtered = existingList.filter((p) => p.id !== id);
       removed = filtered.length !== existingList.length;
       return { ...cfg, providers: filtered };
@@ -1165,8 +1194,12 @@ export class ProviderService {
 
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
     const scope = await this.getOpenDesignScopeOptions();
-    const status = await getOpenDesignAccountStatus(refresh, scope);
-    const providers = await this.loadInternalProviders();
+    const status = await getOpenDesignAccountStatus(refresh, scope).catch((error): AccountStatus => {
+      if (!(error instanceof KeychainUnavailableError)) throw error;
+      return { mode: 'byok', signedIn: false, connectorInstalled: false, checkedAt: new Date().toISOString(),
+        credentialError: error.code, error: error.message };
+    });
+    const providers = await this.loadInternalProviders(true);
     const hasByokKey = providers.some(isByokProviderReady);
     const mode: AccountStatus['mode'] = status.signedIn && hasByokKey ? 'hybrid' : status.signedIn ? 'opendesign' : 'byok';
     if (!refresh && hasWorkflowAccount()) return { ...status, mode };
@@ -1227,7 +1260,7 @@ export class ProviderService {
     clearOpenDesignCaches();
     const nextScope: GetAccountStatusOptions = await this.getOpenDesignScopeOptions();
     const updated = await getOpenDesignAccountStatus(true, nextScope);
-    const providers = await this.loadInternalProviders();
+    const providers = await this.loadInternalProviders(true);
     const hasByokKey = providers.some(isByokProviderReady);
     return {
       ...updated,
@@ -1239,7 +1272,7 @@ export class ProviderService {
     this.clearModelCatalogCache();
     const scope = await this.getOpenDesignScopeOptions();
     const status = await startOpenDesignLogin({ ...options, accountScope: scope });
-    const providers = await this.loadInternalProviders();
+    const providers = await this.loadInternalProviders(true);
     const hasByokKey = providers.some(isByokProviderReady);
     return {
       ...status,
@@ -1454,10 +1487,14 @@ export class ProviderService {
 
     const epoch = this.modelCatalogEpoch;
     const promise = (async () => {
-      const providers = await this.loadInternalProviders();
-      const enabledProviders = providers.filter((p) => p.enabled && (!opts.providerId || p.id === opts.providerId));
-      const result = await this.collectModelsWithWarnings(enabledProviders, opts);
-      if (this.modelCatalogEpoch === epoch) {
+      const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
+      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts);
+      for (const provider of providers) {
+        if (provider.credentialError) result.warnings.push({
+          providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
+        });
+      }
+      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
         this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result });
       }
       return result;
@@ -1532,8 +1569,12 @@ export class ProviderService {
         };
         if (p.kind === 'opendesign-account') {
           const scope = await this.getOpenDesignScopeOptions();
-          const status = await getOpenDesignAccountStatus(false, scope);
-          if (!status.signedIn) return [];
+          const status = await getOpenDesignAccountStatus(false, scope).catch(error => {
+            if (!(error instanceof KeychainUnavailableError)) throw error;
+            warnings.push({ providerId: p.id, code: error.code, message: error.message });
+            return null;
+          });
+          if (!status?.signedIn) return [];
           const result = await listOpenDesignModelsWithWarnings(opts.refresh, opts.modality, scope, opts.signal);
           warnings.push(...result.warnings);
           return annotateProviderModels(p, result.models);

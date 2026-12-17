@@ -373,9 +373,9 @@
   gap: var(--od-space-10);
   height: 44px;
   padding: 0 var(--od-space-14);
-  border: 1px solid var(--od-border);
+  border: 1px solid var(--otv-border);
   border-radius: var(--od-radius-lg);
-  background: var(--otv-inset);
+  background: var(--otv-composer-bg);
   color: var(--od-dim);
   transition: border-color var(--od-duration-fast) var(--od-ease-out);
 }
@@ -456,15 +456,15 @@
 
 .rmk-chip:hover:not(:disabled) {
   border-color: var(--od-border-strong);
-  background: var(--od-hover);
+  background: var(--otv-nav-hover);
   color: var(--od-strong);
 }
 
 .rmk-chip[aria-pressed='true'],
 .rmk-chip[aria-pressed='true']:hover:not(:disabled) {
-  border-color: var(--od-action);
-  background: var(--od-action);
-  color: var(--od-on-action);
+  border-color: var(--otv-border);
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
 }
 
 .rmk-chip:disabled {
@@ -647,12 +647,13 @@
 }
 
 .rmk-mode:hover {
+  background: var(--otv-nav-hover);
   border-color: var(--od-border-strong);
 }
 
 .rmk-mode[aria-checked='true'] {
   border-color: var(--od-strong);
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
 }
 
 .rmk-mode-icon {
@@ -872,7 +873,7 @@
 
 .rmk-recent-item:hover {
   border-color: var(--od-border);
-  background: var(--od-hover);
+  background: var(--otv-nav-hover);
 }
 
 .rmk-recent-thumb {
@@ -1577,12 +1578,12 @@
 }
 
 .rmk-shot:hover {
-  background: var(--od-hover);
+  background: var(--otv-nav-hover);
 }
 
 .rmk-shot[aria-current='true'] {
   border-color: var(--od-strong);
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
 }
 
 .rmk-pair {
@@ -1689,8 +1690,12 @@
   border-top: 0;
 }
 
+.rmk-table-row:hover {
+  background: var(--otv-nav-hover);
+}
+
 .rmk-table-row[aria-current='true'] {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
 }
 
 .rmk-table-pick {

@@ -20,6 +20,7 @@ import { pickClosestDuration } from '../shared/model-capabilities.ts';
 import type { ImageGenerationRequest, ProviderService } from '../server/providers/store.ts';
 import { registerRemakeRoutes } from '../server/remake/routes.ts';
 import { downloadVideo, MAX_UPLOAD_BYTES, resolvePublicUrl } from '../server/remake/url-ingest.ts';
+import { cyberChangan, neonRain } from '../web/src/data/standaloneExamplePreviews.ts';
 
 const exec = promisify(execFile);
 const dir = await mkdtemp(path.join(os.tmpdir(), 'remake-tests-'));
@@ -444,6 +445,16 @@ test('mutations require a loopback host, local origin and a valid JSON or upload
   assert.deepEqual(await f.store.listProjects(), []);
 });
 
+test('standalone home streams the remake videos and uses compressed posters', async context => {
+  const { service } = await fixture(context);
+  for (const [id, preview] of [['sample-neon-rain', neonRain], ['sample-cyber-changan', cyberChangan]] as const) {
+    assert.equal(preview.video, service.listSamples().find(sample => sample.id === id)?.videoUrl);
+    const poster = await readFile(new URL(preview.poster));
+    assert.equal(poster.toString('ascii', 8, 12), 'WEBP');
+    assert.ok(poster.length < 200_000);
+  }
+});
+
 test('desktop ships only the cover and analysis video resolved for each built-in sample', async context => {
   const { app, service } = await fixture(context);
   const samples = service.listSamples();
@@ -453,15 +464,15 @@ test('desktop ships only the cover and analysis video resolved for each built-in
     for (const kind of ['cover', 'video'] as const) {
       const { absPath } = service.resolveSampleMediaPath(sample.id, kind);
       const relative = path.relative(path.join(REPO_ROOT, 'examples'), absPath).split(path.sep).join('/');
-      assert.match(relative, kind === 'cover' ? /^[\w-]+\/thumb-1\.png$/ : /^[\w-]+\/final\.mp4$/);
+      assert.match(relative, kind === 'cover' ? /^[\w-]+\/thumb-1\.webp$/ : /^[\w-]+\/final\.mp4$/);
       files.push(relative);
       const response = await app.request(kind === 'cover' ? sample.coverUrl : sample.videoUrl, {
         headers: { range: 'bytes=0-15' },
       });
       assert.equal(response.status, 206, relative);
-      assert.equal(response.headers.get('content-type'), kind === 'cover' ? 'image/png' : 'video/mp4');
+      assert.equal(response.headers.get('content-type'), kind === 'cover' ? 'image/webp' : 'video/mp4');
       const header = Buffer.from(await response.arrayBuffer());
-      if (kind === 'cover') assert.equal(header.toString('hex', 0, 8), '89504e470d0a1a0a');
+      if (kind === 'cover') assert.equal(header.toString('ascii', 8, 12), 'WEBP');
       else assert.equal(header.toString('ascii', 4, 8), 'ftyp');
     }
   }
@@ -525,6 +536,25 @@ test('detected cuts bound evenly subdivided long takes', async () => {
   const { shots } = await detectRemakeShots(file);
   assert.deepEqual(shots.map(s => s.endSec), [2, 6, 10, 14, 16]);
   assert.ok(shots.every(s => s.durationSec <= 5.5));
+});
+
+test('a session poll during the final canvas commit sees the completed remake job', async t => {
+  const f = await fixture(t);
+  const { projectId } = await f.create({ endSec: '2' });
+  let duringCommit: Promise<RemakeSession> | undefined;
+  t.after(eventBus.subscribe(event => {
+    if (event.type === 'canvas:updated' && event.projectId === projectId) {
+      duringCommit ??= f.service.getSession(projectId);
+    }
+  }));
+
+  const { job } = await f.request('sessions/' + projectId + '/keyframes', {}, 202);
+  const final = await f.wait(projectId, 'completed');
+  assert.ok(duringCommit);
+  const polled = await duringCommit;
+  assert.equal(polled.job?.id, job.id);
+  assert.equal(polled.job?.status, 'completed');
+  assert.equal(polled.revision, final.revision);
 });
 
 test('unchanged edits and reruns reuse paid media, audio edits only replace speech', async t => {

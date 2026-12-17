@@ -22,7 +22,7 @@
 }
 
 .otv-ledger-row--interactive:hover {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-hover);
 }
 
 .otv-ledger-chevron {

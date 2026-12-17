@@ -1,10 +1,9 @@
-import type { ChildProcess } from 'node:child_process';
-import { channel } from 'node:diagnostics_channel';
 import { rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
-import puppeteer, { type LaunchOptions } from 'puppeteer-core';
+import type { LaunchOptions } from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { clearAgentDiscoveryCache, waitForAgentDiscoveryIdle } from '../server/agents/discovery.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 
@@ -53,28 +52,9 @@ export function manageOpenDesignFixture(t: TestContext, home: string) {
       cleanup.push(() => studio.close());
     },
     async launchBrowser(options: LaunchOptions) {
-      const controller = new AbortController();
-      const spawned = channel('child_process');
-      let closed: Promise<void> | undefined;
-      const onSpawn = (message: unknown) => {
-        const child = (message as { process: ChildProcess }).process;
-        child.once('spawn', () => {
-          if (child.spawnfile !== options.executablePath) return;
-          closed = new Promise(resolve => child.once('close', () => resolve()));
-        });
-      };
-      cleanup.push(async () => {
-        controller.abort();
-        await closed;
-      });
-      spawned.subscribe(onSpawn);
-      try {
-        const browser = await puppeteer.launch({ ...options, signal: controller.signal });
-        cleanup.push(() => browser.close());
-        return browser;
-      } finally {
-        spawned.unsubscribe(onSpawn);
-      }
+      const browser = await launchBrowser(t, options);
+      cleanup.push(browser.close);
+      return browser;
     },
   };
 }

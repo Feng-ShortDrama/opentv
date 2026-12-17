@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import puppeteer, { type Page } from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
+import { type Page } from 'puppeteer-core';
 import { createServer } from '../server/index.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import { AGENT_WIDTH_STORAGE_KEY } from '../web/src/utils/workspaceLayoutPrefs.ts';
@@ -102,8 +103,7 @@ test('canvas errors, notifications and navigation leave adjacent controls clear'
     await rm(root, { recursive: true, force: true });
   });
   const { url } = await server.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
-  context.after(() => browser.close());
+  const browser = await launchBrowser(context, { executablePath, headless: true, args: ['--no-sandbox'] });
   const failures: string[] = [];
   const noAnchors = '.otv-row2,.otv-drawer-header,.otv-quick-edit{anchor-name:none!important}';
   for (const theme of ['dark', 'light']) {

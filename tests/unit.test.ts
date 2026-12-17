@@ -15,10 +15,15 @@ import {
   resolveModelAlias,
 } from '../shared/model-presets.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
-import { createDiagnosticsZip, healthVersion } from '../server/diagnostics.ts';
+import {
+  classifyDiagnosticError,
+  createDiagnosticsZip,
+  DiagnosticsRecorder,
+  healthVersion,
+} from '../server/diagnostics.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { pollJob } from '../web/src/api/job-poll.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   getMediaToolStatus,
@@ -158,9 +163,15 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
     assert.equal(health.version, BUILD_VERSION);
     assert.equal(health.ffmpegPath, '~');
     assert.equal(health.ffprobePath, '~');
-    assert.deepEqual(await read('agents.json'), [{ id: 'custom', installed: true, supportsMcp: true, bin: '~' }]);
+    assert.equal(health.surface, 'standalone');
+    assert.equal(health.apiEnv, 'prod');
+    assert.equal(typeof health.cpuCount, 'number');
+    assert.equal(typeof health.totalMemoryGB, 'number');
+    assert.deepEqual(await read('agents.json'), [
+      { id: 'custom', installed: true, supportsMcp: true, bin: '~', hasDiscoveryError: true },
+    ]);
     assert.deepEqual(await read('account-redacted.json'), { signedIn: true, mode: 'hybrid', connectorInstalled: true });
-    assert.deepEqual(await read('jobs.json'), [{ kind: 'node', status: 'error' }]);
+    assert.deepEqual(await read('jobs.json'), [{ kind: 'node', status: 'error', errorCategory: 'unknown_error' }]);
     assert.equal((await read('settings.json')).defaultResolution, undefined);
     const summaries = await read('providers-redacted.json');
     assert.deepEqual(summaries.slice(0, ids.length), providers.map(p => ({
@@ -169,6 +180,239 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
     assert.deepEqual(summaries[ids.length], {
       kind: 'unknown', enabled: false, hasApiKey: false, hasBaseUrl: false,
     });
+  });
+
+  it('captures structured error categories, recent server events, subsystems, and sanitized client diagnostics without leaking private data', async (t) => {
+    const root = await makeTempDir('opentv-diagnostics-rich-');
+    const configPath = path.join(root, 'config.json');
+    await writeFile(configPath, JSON.stringify({ providers: [], settings: {} }));
+    const service = new ProviderService(configPath);
+    t.mock.method(service, 'getAccountStatus', async () => ({
+      signedIn: true,
+      mode: 'opendesign',
+      connectorInstalled: true,
+      connectorVersion: '1.4.2',
+      reauthRequired: true,
+      workspaceType: 'team',
+      workspaces: [{ id: 'ws-private', name: 'Secret Team', type: 'team' }],
+      billingSyncWarning: 'private-warning https://secret.example/billing',
+      error: 'private-account-error Bearer sk-secret',
+    }));
+
+    const recorder = new DiagnosticsRecorder(10);
+    recorder.record({
+      scope: 'http',
+      method: 'POST',
+      route: '/api/projects/proj_secret_123/nodes/node_abc/run?token=private-tok',
+      status: 402,
+      durationMs: 128.6,
+      code: 'insufficient_balance',
+      errorCategory: 'insufficient_balance',
+    });
+    recorder.record({
+      scope: 'server_error',
+      method: 'POST',
+      route: '/api/projects/proj_secret_123/export',
+      status: 500,
+      code: 'https://private-url.invalid',
+      errorName: 'CustomPrivateError',
+      errorCategory: 'upstream_error',
+      stack: 'Error: private-secret\n    at exportProject (/Users/private-user/repo/server/projects/archive.ts:496:11)',
+    });
+
+    assert.deepEqual(classifyDiagnosticError('HTTP 409 request_state_unknown for private-job'), {
+      category: 'conflict_or_unknown_state',
+      httpStatus: 409,
+    });
+    assert.deepEqual(classifyDiagnosticError('FFmpeg exited with code 1 on /Users/private/a.mp4'), {
+      category: 'media_error',
+      httpStatus: undefined,
+    });
+
+    const buffer = await createDiagnosticsZip(
+      service,
+      { ffmpegAvailable: true, ffprobeAvailable: true },
+      [{
+        id: 'codex',
+        label: 'Codex',
+        bin: 'codex',
+        installed: true,
+        auth: 'ready',
+        supportsMcp: true,
+        models: [],
+        version: 'v0.12.3',
+      }],
+      [{
+        id: 'job-private',
+        projectId: 'proj-private',
+        canvasId: 'canvas-private',
+        kind: 'node',
+        status: 'error',
+        progress: 50,
+        startedAt: '2026-12-16T12:00:00.000Z',
+        finishedAt: '2026-12-16T12:00:04.250Z',
+        queueReason: 'video_slot',
+        error: 'HTTP 402 Insufficient balance for https://private.example/pay',
+      }],
+      {
+        events: recorder.list(),
+        subsystems: {
+          scultaAvailable: true,
+          scultaMode: 'native',
+          templatesSource: 'prism',
+          templatesCount: 12,
+          templatesSyncOk: true,
+          appTranslocated: false,
+        },
+        client: {
+          routeTemplate: '/projects/proj_secret_123/canvas/canvas_secret_9?secret=1',
+          locale: 'zh-CN',
+          theme: 'dark',
+          online: true,
+          viewport: { width: 1440, height: 900, dpr: 2 },
+          errors: [
+            {
+              ts: '2026-12-16T12:01:00.000Z',
+              kind: 'api_error',
+              routeTemplate: '/projects/proj_secret_123/canvas/canvas_secret_9',
+              errorName: 'ApiError',
+              status: 402,
+              code: 'insufficient_balance',
+            },
+            {
+              ts: 'private-bad-ts',
+              kind: 'window_error',
+              errorName: 'private-error',
+            },
+          ],
+        },
+        env: { OPENTV_DESKTOP_APP: '1', OPENTV_APP_VERSION: '0.1.2', OPENTV_API_ENV: 'test' },
+      },
+    );
+
+    const zip = await JSZip.loadAsync(buffer);
+    assert.deepEqual(Object.keys(zip.files).sort(), [
+      'account-redacted.json', 'agents.json', 'client.json', 'health.json',
+      'jobs.json', 'providers-redacted.json', 'recent-events.json', 'settings.json',
+    ]);
+    for (const name of Object.keys(zip.files)) {
+      assert.doesNotMatch(
+        await zip.file(name)!.async('string'),
+        /private|Secret Team|ws-private|sk-secret|Bearer|https?:\/\//i,
+        `Unexpected private data in ${name}`,
+      );
+    }
+
+    const read = async (name: string) => JSON.parse(await zip.file(name)!.async('string'));
+    const health = await read('health.json');
+    assert.equal(health.version, '0.1.2');
+    assert.equal(health.surface, 'desktop');
+    assert.equal(health.apiEnv, 'test');
+    assert.deepEqual(health.subsystems, {
+      scultaAvailable: true,
+      scultaMode: 'native',
+      templatesSource: 'prism',
+      templatesCount: 12,
+      templatesSyncOk: true,
+      appTranslocated: false,
+    });
+
+    assert.deepEqual(await read('account-redacted.json'), {
+      signedIn: true,
+      mode: 'opendesign',
+      connectorInstalled: true,
+      connectorVersion: '1.4.2',
+      reauthRequired: true,
+      workspaceType: 'team',
+      workspaceCount: 1,
+      hasBillingSyncWarning: true,
+      hasAccountError: true,
+    });
+
+    assert.deepEqual(await read('jobs.json'), [{
+      kind: 'node',
+      status: 'error',
+      startedAt: '2026-12-16T12:00:00.000Z',
+      finishedAt: '2026-12-16T12:00:04.250Z',
+      durationMs: 4250,
+      queueReason: 'video_slot',
+      errorCategory: 'insufficient_balance',
+      errorHttpStatus: 402,
+    }]);
+
+    const events = await read('recent-events.json');
+    assert.equal(events.length, 2);
+    assert.equal(events[0].route, '/api/projects/:id/nodes/:id/run');
+    assert.equal(events[0].status, 402);
+    assert.equal(events[0].code, 'insufficient_balance');
+    assert.equal(events[1].code, undefined);
+    assert.equal(events[1].errorName, 'Error');
+    assert.equal(events[1].frame, 'server/projects/archive.ts:496');
+
+    const client = await read('client.json');
+    assert.equal(client.routeTemplate, '/projects/:id/canvas/:id');
+    assert.equal(client.errors.length, 1);
+    assert.equal(client.errors[0].status, 402);
+    assert.equal(client.errors[0].routeTemplate, '/projects/:id/canvas/:id');
+  });
+
+  it('serves timestamped diagnostics ZIP via GET and POST /api/diagnostics/export including captured HTTP 4xx events', async () => {
+    const root = await makeTempDir('opentv-diag-http-');
+    const handle = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir: path.join(root, 'projects'),
+      configPath: path.join(root, 'config.json'),
+      templatesPath: path.join(root, 'templates.json'),
+      enableWatcher: false,
+      tracking: { spmA: null },
+    });
+    try {
+      // Trigger a real 404 on a private project ID to verify route sanitization and event capture.
+      const missingRes = await handle.app.request('/api/projects/secret-proj-xyz/canvases');
+      assert.equal(missingRes.status, 404);
+
+      const postRes = await handle.app.request('/api/diagnostics/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client: {
+            routeTemplate: '/projects/secret-proj-xyz/canvas/secret-canvas-1',
+            locale: 'zh-CN',
+            theme: 'dark',
+            online: true,
+            errors: [
+              {
+                ts: '2026-12-16T12:10:00.000Z',
+                kind: 'api_error',
+                routeTemplate: '/projects/secret-proj-xyz/canvas/secret-canvas-1',
+                status: 404,
+              },
+            ],
+          },
+        }),
+      });
+      assert.equal(postRes.status, 200);
+      const disp = postRes.headers.get('content-disposition') ?? '';
+      assert.match(disp, /^attachment; filename="opendesign-tv-diagnostics-\d{8}-\d{6}\.zip"$/);
+      const zip = await JSZip.loadAsync(Buffer.from(await postRes.arrayBuffer()));
+      const events = JSON.parse(await zip.file('recent-events.json')!.async('string')) as Array<Record<string, unknown>>;
+      assert.ok(events.some(e => e.scope === 'http' && e.status === 404 && e.route === '/api/projects/:id/canvases'));
+      const client = JSON.parse(await zip.file('client.json')!.async('string')) as { routeTemplate: string };
+      assert.equal(client.routeTemplate, '/projects/:id/canvas/:id');
+      for (const entry of Object.values(zip.files)) {
+        assert.doesNotMatch(await entry.async('string'), /secret-proj-xyz|secret-canvas-1/);
+      }
+
+      const getRes = await handle.app.request('/api/diagnostics/export');
+      assert.equal(getRes.status, 200);
+      assert.match(
+        getRes.headers.get('content-disposition') ?? '',
+        /^attachment; filename="opendesign-tv-diagnostics-\d{8}-\d{6}\.zip"$/,
+      );
+    } finally {
+      await handle.close();
+    }
   });
 
   it('exports diagnostics safely with malformed provider fields and unavailable home lookup', async (t) => {
@@ -239,7 +483,7 @@ describe('OpenDesign TV Stage B Unit Tests', () => {
     });
     const response = await handle.app.request(
       `/api/projects/${project.id}/canvases/${canvas.id}/nodes/image/run?wait=1`,
-      { method: 'POST' },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
     );
     assert.equal(response.status, 400);
     assert.equal((await response.json()).code, 'missing_provider_credentials');

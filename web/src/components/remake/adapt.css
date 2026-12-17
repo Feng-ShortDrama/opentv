@@ -406,7 +406,7 @@
 }
 
 .adp-composer-card:has(.adp-samples):focus-within {
-  border-color: transparent;
+  border-color: var(--otv-border);
   box-shadow: none;
 }
 
@@ -424,17 +424,24 @@
   gap: var(--od-space-12);
   min-width: 0;
   padding: var(--od-space-8);
-  border: 0;
+  border: 1px solid var(--otv-border-subtle);
   border-radius: var(--od-radius-lg);
-  background: var(--od-card);
+  background: var(--otv-surface-1);
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--od-duration-fast) var(--od-ease-out);
+  transition: background-color var(--od-duration-fast) var(--od-ease-out),
+    border-color var(--od-duration-fast) var(--od-ease-out);
 }
 
 .adp-sample:hover {
-  background: var(--od-hover);
+  background: var(--otv-nav-hover);
+  border-color: var(--otv-border);
+}
+
+.adp-sample[aria-pressed='true'] {
+  background: var(--otv-nav-selected);
+  border-color: var(--otv-border);
 }
 
 .adp-sample:focus-visible {
@@ -1291,9 +1298,9 @@
   width: 172px;
   height: 28px;
   padding: 0 var(--od-space-10);
-  border: 1px solid var(--od-border);
+  border: 1px solid var(--otv-border);
   border-radius: var(--od-radius-md);
-  background: transparent;
+  background: var(--otv-composer-bg);
   color: var(--od-strong);
   font: inherit;
   font-size: var(--od-text-sm);
@@ -1338,6 +1345,7 @@
 }
 
 .adp-sug:hover {
+  background: var(--otv-nav-hover);
   transform: translateY(-2px);
   border-color: var(--od-border-strong);
   box-shadow: var(--od-shadow-md);
@@ -1345,6 +1353,7 @@
 
 /* 1px border plus a half-pixel ring reads as the 1.5px selected stroke without shifting the layout. */
 .adp-sug[data-selected='true'] {
+  background: var(--otv-nav-selected);
   border-color: var(--od-strong);
   box-shadow: 0 0 0 0.5px var(--od-strong);
 }
@@ -1567,8 +1576,8 @@
     box-shadow var(--od-duration-fast) var(--od-ease-out);
 }
 
-.adp-run:enabled:hover {
-  background: var(--od-hover);
+.adp-run:enabled:hover:not([data-selected='true']) {
+  background: var(--otv-nav-hover);
 }
 
 .adp-run:disabled {
@@ -1577,6 +1586,7 @@
 
 .adp-run[data-selected='true'] {
   box-shadow: inset 0 0 0 var(--od-space-2) var(--od-strong);
+  background: var(--otv-nav-selected);
 }
 
 .adp-run-head {
@@ -2027,10 +2037,12 @@
 }
 
 .adp-shot:hover {
+  background: var(--otv-nav-hover);
   border-color: var(--od-border-strong);
 }
 
 .adp-shot[data-active='true'] {
+  background: var(--otv-nav-selected);
   border-color: var(--od-strong);
   box-shadow: 0 0 0 0.5px var(--od-strong);
 }

@@ -3,16 +3,57 @@ name: Sync desktop release
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      staging_percentage:
+        type: string
+      mac_percentage:
+        type: string
+      windows_percentage:
+        type: string
+      require_sync:
+        type: boolean
+        default: true
+      dry_run:
+        type: boolean
+        default: true
+      notify:
+        type: boolean
+        default: false
+    secrets:
+      CLOUDFLARE_R2_RELEASES_AK:
+        required: false
+      CLOUDFLARE_R2_RELEASES_SK:
+        required: false
+      FEISHU_DESKTOP_NOTIFY_WEBHOOK:
+        required: false
+      FEISHU_DESKTOP_NOTIFY_SECRET:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
         description: Published GitHub tag, or current R2 tag for feeds_only (leave empty for rollback)
         type: string
+      from_version:
+        description: Required current latest.json version for rollback
+        type: string
+      min_version:
+        description: Minimum supported version at full promotion (clear to remove)
+        type: string
+      mac_percentage:
+        description: macOS percentage (0-100, supply both OS fields instead of common percentage)
+        type: string
+      windows_percentage:
+        description: Windows percentage (0-100)
+        type: string
       staging_percentage:
         description: Updater rollout percentage (1-100). Leave empty for full availability.
         type: string
       feeds_only:
-        description: Change only the two root feeds for the current R2 tag, without downloading installers
+        description: Adjust active rollout or promote both feeds and all download links at 100%
         default: false
         type: boolean
       rollback_to:
@@ -27,10 +68,6 @@ on:
         description: Verify downloads and preview channel files and the card without publishing or notifying
         default: true
         type: boolean
-      prune_github:
-        description: Publish installer checksums in the notes and remove updater assets after verified R2 sync
-        default: true
-        type: boolean
       notify:
         description: Also send the Feishu card for this manual sync
         default: false
@@ -42,7 +79,7 @@ permissions:
 # CopyObject cannot conditionally replace a destination. Serialize all writers,
 # including backfills, without cancelling queued releases or blocking previews.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.run_id || 'opentv-desktop-r2-publish' }}
+  group: ${{ inputs.dry_run && github.run_id || 'opentv-desktop-r2-publish' }}
   queue: max
 
 jobs:
@@ -51,8 +88,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-      PRUNE_GITHUB: ${{ vars.DESKTOP_RELEASE_PRUNE != 'false' && (github.event_name == 'release' || inputs.prune_github) }}
+      DRY_RUN: ${{ inputs.dry_run || false }}
+      REQUIRE_SYNC: ${{ inputs.require_sync || github.event_name == 'release' }}
+      FROM_VERSION: ${{ inputs.from_version }}
+      MIN_VERSION: ${{ inputs.min_version }}
+      MAC_PERCENTAGE: ${{ inputs.mac_percentage }}
+      WINDOWS_PERCENTAGE: ${{ inputs.windows_percentage }}
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PUBLIC_ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
       STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
@@ -64,7 +105,7 @@ jobs:
       # Backfills can target tags that predate the sync scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && github.sha || 'main' }}
+          ref: ${{ inputs.dry_run && github.sha || 'main' }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -89,6 +130,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
@@ -97,15 +139,21 @@ jobs:
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
         run: node scripts/release/sync.ts ${{ env.POINTERS_ONLY == 'true' && 'pointers' || 'upload' }}
 
-      - name: Keep only installers on GitHub
-        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && env.PRUNE_GITHUB == 'true' && steps.upload.outputs.synced == 'true'
+      - name: Require confirmation of automatic R2 sync
+        if: env.DRY_RUN == 'false' && env.REQUIRE_SYNC == 'true' && steps.upload.outputs.synced != 'true'
+        run: |
+          echo "::error::R2 sync was not confirmed. Retry release-sync.yml for this tag before notifying."
+          exit 1
+
+      - name: Refresh installer checksums without deleting GitHub assets
+        if: env.DRY_RUN == 'false' && env.POINTERS_ONLY != 'true' && steps.upload.outputs.synced == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SYNCED: ${{ steps.upload.outputs.synced }}
-        run: node scripts/release/sync.ts prune
+        run: node scripts/release/sync.ts notes
 
       - name: Preview unsigned Feishu card
-        if: "!cancelled() && steps.prepare.outcome == 'success'"
+        if: "!cancelled() && (steps.prepare.outcome == 'success' || steps.upload.outputs.synced == 'true')"
         id: card
         env:
           SYNCED: ${{ steps.upload.outputs.synced }}
@@ -121,8 +169,9 @@ jobs:
           if-no-files-found: error
 
       - name: Notify Feishu if configured
-        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify) && env.POINTERS_ONLY != 'true' && env.STAGING_PERCENTAGE == '' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
+          FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
           SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}

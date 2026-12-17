@@ -41,7 +41,8 @@ import { downloadUrl } from '../server/workflows/http-jobs.ts';
 import { eventBus } from '../server/events.ts';
 import { ffmpegMedia, type StitchOptions } from '../server/media/ffmpeg.ts';
 import type { WorkflowJob } from '../shared/types.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
+import { healthVersion } from '../server/diagnostics.ts';
 import {
   buildCursorMcpDeeplink,
   buildVsCodeMcpDeeplink,
@@ -55,12 +56,15 @@ import {
   redactSecrets,
 } from '../server/mcp/doctor.ts';
 import {
+  bootstrapDetectedMcpHosts,
+  detectInstalledMcpHosts,
   inspectMcpHostStatuses,
   isMacAppTranslocated,
   isOwnedEntry,
   removeCodexTomlSection,
   resolveExternalNodeRuntime,
   setupMcpHost,
+  shouldAutoConnectMcpOnStartup,
   syncInstalledMcpHosts,
   uninstallMcpHost,
   upsertCodexTomlSection,
@@ -446,6 +450,8 @@ esac
           ...process.env,
           OPENTV_PROJECTS_DIR: projectsDir,
           OPENTV_CONFIG_PATH: path.join(cfgDir, 'config.json'),
+          OPENTV_DESKTOP_APP: '1',
+          OPENTV_APP_VERSION: '8.7.6',
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       },
@@ -500,7 +506,7 @@ esac
         capabilities: {},
         clientInfo: { name: 'opentv-verifier', version: '1.0.0' },
       });
-      assert.ok(initRes.result?.serverInfo?.name, 'Expected serverInfo.name');
+      assert.deepEqual(initRes.result?.serverInfo, { name: 'opentv', version: '8.7.6' });
 
       child.stdin.write(
         JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n',
@@ -611,7 +617,7 @@ esac
       enableWatcher: false,
     });
     const { url } = await handle.listen(0);
-    const post = { method: 'POST' };
+    const post = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
     const submit = async (route: string, init: RequestInit = post) => {
       const response = await fetch(url + route, init);
       assert.equal(response.status, 202);
@@ -701,7 +707,7 @@ esac
       });
       const result = await poll<{ entities: { name: string }[] }>(url, await submit(extract));
       assert.equal(result.entities[0].name, 'Ada');
-      const upload = await submit(base + '/assets?filename=note.txt', { ...post, body: 'test' });
+      const upload = await submit(base + '/assets?filename=note.txt', { ...post, headers: { 'Content-Type': 'application/octet-stream' }, body: 'test' });
       const { asset } = await poll<{ asset: { relativePath: string } }>(url, upload);
       const copy = await submit(base + '/assets/copy', {
         ...post, body: JSON.stringify({ sourceProjectId: project.id, relativePath: asset.relativePath }),
@@ -733,10 +739,10 @@ esac
       form.append('file', zip, 'bundle.zip');
       const imported = await poll<{ project: { id: string } }>(
         url,
-        await submit('/api/projects/import', { ...post, body: form }),
+        await submit('/api/projects/import', { method: 'POST', body: form }),
       );
       assert.notEqual(imported.project.id, project.id);
-      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, body: zip });
+      const sync = await fetch(url + '/api/projects/import?wait=1', { ...post, headers: { 'Content-Type': 'application/zip' }, body: zip });
       assert.equal(sync.status, 201);
       assert.ok((await sync.json() as { project: unknown }).project);
       assert.equal((await fetch(url + '/api/jobs/missing/download')).status, 404);
@@ -766,7 +772,7 @@ esac
           const response = await handle.app.request(standaloneApiPrefix + path, init);
           assert.equal(response.status, init.method === 'POST' ? 202 : 200);
           return response.json();
-        }, route, { method: 'POST', body: JSON.stringify(body) }), error => {
+        }, route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), error => {
           assert.ok(error instanceof ApiError);
           assert.equal(error.status, 400);
           assert.deepEqual(error.body, { status: 400, code: 'node_validation_error', reason: 'editor_missing_media' });
@@ -824,11 +830,13 @@ esac
     const { url } = await handle.listen(0);
     try {
       assert.equal(existsSync(stale), false);
+      const readiness = async () => (await fetch(url + '/api/update-readiness')).json();
+      assert.deepEqual(await readiness(), { idle: true });
       const { project, canvas } = await handle.store.createProject({ name: 'Limits' });
       const base = `/api/projects/${project.id}`;
-      const post = { method: 'POST' };
+      const post = { method: 'POST', headers: { 'Content-Type': 'application/json' } };
       const oversize = await handle.app.request('/api/projects/import', {
-        ...post, headers: { 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
+        ...post, headers: { 'Content-Type': 'application/zip', 'Content-Length': String(512 * 1024 ** 2 + 1) }, body: 'x',
       });
       assert.equal(oversize.status, 413);
       const { node } = await handle.store.addNode(project.id, canvas.id, {
@@ -847,6 +855,7 @@ esac
       });
       const { job } = await run.json() as { job: WorkflowJob };
       const signal = await signalSeen.promise;
+      assert.deepEqual(await readiness(), { idle: false });
       assert.equal((await fetch(url + base + '/export', post)).status, 429);
       assert.equal(handle.executor.cancelJob(job.id), true);
       assert.equal(signal.aborted, true);
@@ -870,6 +879,7 @@ esac
       assert.equal(handle.executor.getJob(first.id), undefined);
       await new Promise(resolve => setTimeout(resolve, 850));
       assert.equal(handle.executor.listJobs().length, 0);
+      assert.deepEqual(await readiness(), { idle: true });
       assert.equal((await readdir(root)).some(name => name.startsWith('opentv-export-')), false);
     } finally {
       await handle.close();
@@ -955,7 +965,7 @@ esac
         const response = await handle.app.request(standaloneApiPrefix + path, init);
         return response.json();
       }, `/projects/${project.id}/canvases/${canvas.id}/stitch`, {
-        method: 'POST', body: JSON.stringify({ clipPaths: [image.relativePath] }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clipPaths: [image.relativePath] }),
       }), JobCancelledError);
       assert.equal(files.length, 2);
       assert.ok(files.every(file => !existsSync(file)));
@@ -988,7 +998,7 @@ esac
         [base + '/3d/sculta/render', { glbRelativePath: 'missing.glb' }],
       ] as const) {
         const response = await handle.app.request(path, {
-          method: 'POST', body: JSON.stringify(body),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
         assert.equal(response.status, 202);
         const { job } = await response.json() as { job: WorkflowJob };
@@ -1000,7 +1010,7 @@ esac
         modelId: 'fake', providerId: 'mock', estimatedCostUsd: 0, toolCalls: [], content: '[]',
       });
       const { url } = await handle.listen(0);
-      const res = await fetch(url + base + '/extract-entities', { method: 'POST' });
+      const res = await fetch(url + base + '/extract-entities', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
       const { job } = await res.json() as { job: WorkflowJob };
       await poll(url, job);
       assert.equal(accepted, false);
@@ -1042,6 +1052,7 @@ esac
       assert.equal(healthRes.status, 200);
       const health = (await healthRes.json()) as {
         ok: boolean;
+        version: string;
         ffmpegAvailable?: boolean;
         ffprobeAvailable?: boolean;
       };
@@ -1071,13 +1082,16 @@ esac
           id: 1,
           method: 'initialize',
           params: {
-            protocolVersion: '2025-03-26',
+            protocolVersion: '2025-06-18',
             capabilities: {},
             clientInfo: { name: 'http-verifier', version: '1.0' },
           },
         }),
       });
       assert.equal(mcpInit.status, 200);
+      const { result } = await mcpInit.json();
+      assert.equal(result.protocolVersion, '2025-06-18');
+      assert.deepEqual(result.serverInfo, { name: 'opentv', version: health.version });
       const sessionId = mcpInit.headers.get('mcp-session-id');
       assert.ok(sessionId, 'Expected Mcp-Session-Id header');
 
@@ -1452,7 +1466,7 @@ esac
 
       const asyncStitch = await fetch(
         `${baseUrl}/api/projects/${projOut.project.id}/canvases/${projOut.canvas.id}/stitch`,
-        { method: 'POST', body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clipPaths: [uploadedClip.asset.relativePath] }) },
       );
       assert.equal(asyncStitch.status, 202);
       const { jobId } = await asyncStitch.json() as { jobId: string };
@@ -1943,6 +1957,7 @@ esac
       assert.notEqual(docCall.isError, true);
       const doc = docCall.structuredContent!;
       assert.equal(doc.ok, true);
+      assert.equal(doc.server.version, healthVersion());
       assert.equal(doc.mcp.toolCount, cfg.tools.length);
       assert.equal(doc.mcp.resourceCount, cfg.resources.length);
       assert.ok(doc.mcp.resourceCount >= 6);
@@ -2233,12 +2248,12 @@ esac
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Origin: 'http://127.0.0.1:5173',
+          Origin: url,
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
       });
       assert.equal(loopbackPost.status, 200);
-      assert.equal(loopbackPost.headers.get('access-control-allow-origin'), 'http://127.0.0.1:5173');
+      assert.equal(loopbackPost.headers.get('access-control-allow-origin'), url);
       assert.equal(loopbackPost.headers.get('vary'), 'Origin');
 
       const badHostResp = await handleMcpHttp(
@@ -3866,6 +3881,399 @@ if (args.at(-1).includes('FAIL')) {
   });
 });
 
+describe('Desktop first-launch MCP auto-connect', () => {
+  it('auto-connects detected local MCP hosts on first desktop launch with opt-out, conflict, and skill safety', async (t) => {
+    const makeLocalTempDir = async (prefix: string) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      return dir;
+    };
+
+    // 1. Startup gate matrix: packaged prod desktop only, respects opt-out, dev/candidate & CI/test isolation
+    assert.equal(shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1' }, { isCandidate: false }), true);
+    assert.equal(shouldAutoConnectMcpOnStartup({ OPENTV_AUTO_CONNECT_MCP: '1' }, { isCandidate: true }), true);
+    assert.equal(shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1', OPENTV_DEV_MODE: '1' }), false);
+    assert.equal(shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1' }, { isCandidate: true }), false);
+    assert.equal(shouldAutoConnectMcpOnStartup({}), false);
+    assert.equal(
+      shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1', OPENTV_AUTO_CONNECT_MCP: '0' }),
+      false,
+    );
+    assert.equal(shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1', CI: 'true' }), false);
+    assert.equal(
+      shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1', NODE_ENV: 'test' }),
+      false,
+    );
+    assert.equal(
+      shouldAutoConnectMcpOnStartup({ OPENTV_DESKTOP_APP: '1', NODE_TEST_CONTEXT: 'child-v8' }),
+      false,
+    );
+
+    const tmpRoot = await makeLocalTempDir('opentv-autoconnect-');
+    const home = path.join(tmpRoot, 'opentv-home');
+    const projectsDir = path.join(tmpRoot, 'projects');
+    const fakeUserHome = path.join(tmpRoot, 'user-home');
+    const fakeAppsDir = path.join(tmpRoot, 'Applications');
+    const fakeBinDir = path.join(tmpRoot, 'bin');
+    await mkdir(fakeUserHome, { recursive: true });
+    await mkdir(fakeAppsDir, { recursive: true });
+    await mkdir(fakeBinDir, { recursive: true });
+
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: fakeUserHome,
+      USERPROFILE: fakeUserHome,
+      PATH: '',
+      OPENTV_HOME: home,
+      OPENTV_AUTO_CONNECT_MCP: undefined,
+      OPENTV_APP_TRANSLOCATED: undefined,
+      CODEX_HOME: undefined,
+      CLAUDE_CONFIG_DIR: undefined,
+      CLAUDE_DESKTOP_CONFIG_DIR: undefined,
+      CLAUDE_DESKTOP_CONFIG_FILE: undefined,
+      AGY_CONFIG_DIR: undefined,
+      CURSOR_CONFIG_DIR: undefined,
+      // The runner may set an XDG directory independent of this fixture's HOME.
+      XDG_CONFIG_HOME: undefined,
+      OPENCODE_CONFIG: undefined,
+      OPENCODE_CONFIG_DIR: undefined,
+      HERMES_HOME: undefined,
+      HERMES_DATA_DIR_SUFFIX: undefined,
+    };
+
+    // Empty home detects zero hosts (especially verifying claude does NOT falsely match $HOME)
+    assert.deepEqual(
+      detectInstalledMcpHosts({ env: isolatedEnv, platform: 'darwin', applicationsDirs: [fakeAppsDir] }),
+      [],
+    );
+    assert.deepEqual(
+      detectInstalledMcpHosts({
+        env: { ...isolatedEnv, CLAUDE_DESKTOP_CONFIG_FILE: path.join(fakeUserHome, 'missing.json') },
+        platform: 'darwin',
+        applicationsDirs: [fakeAppsDir],
+      }),
+      [],
+    );
+
+    // 2. Seed realistic machine state:
+    // - codex: installed with existing sibling server
+    // - agy: installed with 0-byte mcp_config.json
+    // - claude: installed with unmanaged external opentv entry (must NOT overwrite)
+    // - cursor: installed via Cursor.app but with corrupt mcp.json (isolated failure)
+    // - claude-desktop & opencode: NOT installed (must NOT create phantom directories)
+    await mkdir(path.join(fakeUserHome, '.codex'), { recursive: true });
+    await writeFile(
+      path.join(fakeUserHome, '.codex', 'config.toml'),
+      '[mcp_servers.other]\nurl = "http://127.0.0.1:9999/mcp"\n',
+      'utf8',
+    );
+    await mkdir(path.join(fakeUserHome, '.gemini', 'config'), { recursive: true });
+    await writeFile(path.join(fakeUserHome, '.gemini', 'config', 'mcp_config.json'), '', 'utf8');
+    await mkdir(path.join(fakeUserHome, '.claude'), { recursive: true });
+    const foreignClaudeBody = JSON.stringify(
+      { mcpServers: { opentv: { command: '/usr/local/bin/custom-opentv', args: [] } } },
+      null,
+      2,
+    );
+    await writeFile(path.join(fakeUserHome, '.claude.json'), foreignClaudeBody, 'utf8');
+    await mkdir(path.join(fakeAppsDir, 'Cursor.app'), { recursive: true });
+    await mkdir(path.join(fakeUserHome, '.cursor'), { recursive: true });
+    await writeFile(path.join(fakeUserHome, '.cursor', 'mcp.json'), '{ broken json', 'utf8');
+
+    // Pre-existing unmanaged user skill in ~/.agents/skills/opentv-director must NOT abort auto-connect
+    const sharedSkillsDir = path.join(fakeUserHome, '.agents', 'skills');
+    const unmanagedSkillDir = path.join(sharedSkillsDir, 'opentv-director');
+    await mkdir(unmanagedSkillDir, { recursive: true });
+    await writeFile(path.join(unmanagedSkillDir, 'SKILL.md'), '# User Custom Director Skill\n', 'utf8');
+
+    // App Translocation & explicit disable are clean no-ops with zero writes
+    const translocatedRes = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      platform: 'darwin',
+      applicationsDirs: [fakeAppsDir],
+      env: { ...isolatedEnv, OPENTV_APP_TRANSLOCATED: '1' },
+    });
+    assert.equal(translocatedRes.bootstrapped, false);
+    assert.equal(translocatedRes.skippedTranslocated, true);
+    assert.equal(existsSync(path.join(home, 'install-state.json')), false);
+
+    const disabledRes = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      platform: 'darwin',
+      applicationsDirs: [fakeAppsDir],
+      env: { ...isolatedEnv, OPENTV_AUTO_CONNECT_MCP: '0' },
+    });
+    assert.equal(disabledRes.bootstrapped, false);
+    assert.equal(disabledRes.reason, 'disabled');
+    assert.equal(existsSync(path.join(home, 'install-state.json')), false);
+
+    // Linux AppImage ephemeral mount guard is a clean no-op with zero writes
+    const appImageRes = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      platform: 'linux',
+      execPath: '/tmp/.mount_OpenTV123/opentv',
+      env: { ...isolatedEnv, APPIMAGE: '/home/user/OpenTV.AppImage' },
+    });
+    assert.equal(appImageRes.bootstrapped, false);
+    assert.equal(appImageRes.skippedEphemeralMount, true);
+    assert.equal(appImageRes.reason, 'ephemeral_appimage');
+    assert.equal(existsSync(path.join(home, 'install-state.json')), false);
+
+    // Dry-run previews planned connections without writing launcher, state, or host configs
+    const dryBoot = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.1.1',
+      dryRun: true,
+      platform: 'darwin',
+      applicationsDirs: [fakeAppsDir],
+      env: isolatedEnv,
+    });
+    assert.equal(dryBoot.bootstrapped, false);
+    assert.equal(dryBoot.dryRun, true);
+    assert.deepEqual(dryBoot.connectedHosts, ['codex', 'agy']);
+    assert.deepEqual(dryBoot.skippedConflictHosts, ['claude']);
+    assert.deepEqual(dryBoot.failedHosts, ['cursor']);
+    assert.equal(existsSync(path.join(home, 'install-state.json')), false);
+    assert.equal(existsSync(path.join(home, 'run-mcp.mjs')), false);
+
+    // 3. First launch bootstrap
+    const firstBoot = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.1.1',
+      platform: 'darwin',
+      applicationsDirs: [fakeAppsDir],
+      env: isolatedEnv,
+    });
+    assert.equal(firstBoot.bootstrapped, true);
+    assert.deepEqual(firstBoot.detectedHosts, ['codex', 'claude', 'agy', 'cursor']);
+    assert.deepEqual(firstBoot.connectedHosts, ['codex', 'agy']);
+    assert.deepEqual(firstBoot.skippedConflictHosts, ['claude']);
+    assert.deepEqual(firstBoot.failedHosts, ['cursor']);
+    assert.ok(firstBoot.skippedSkills.includes('opentv-director'));
+    assert.ok(firstBoot.updatedSkills.includes('opentv-short-drama'));
+
+    // Unmanaged skill & external conflict & corrupt config remained untouched
+    assert.equal(
+      await readFile(path.join(unmanagedSkillDir, 'SKILL.md'), 'utf8'),
+      '# User Custom Director Skill\n',
+    );
+    assert.equal(await readFile(path.join(fakeUserHome, '.claude.json'), 'utf8'), foreignClaudeBody);
+    assert.equal(await readFile(path.join(fakeUserHome, '.cursor', 'mcp.json'), 'utf8'), '{ broken json');
+
+    // Connected hosts have valid entries preserving sibling servers
+    const codexToml = await readFile(path.join(fakeUserHome, '.codex', 'config.toml'), 'utf8');
+    assert.ok(codexToml.includes('[mcp_servers.other]'));
+    assert.ok(codexToml.includes('[mcp_servers.opentv]'));
+    const agyJson = JSON.parse(
+      await readFile(path.join(fakeUserHome, '.gemini', 'config', 'mcp_config.json'), 'utf8'),
+    ) as { mcpServers: { opentv?: { args?: string[]; timeoutSeconds?: number } } };
+    assert.ok(agyJson.mcpServers.opentv?.args?.[0]?.endsWith('run-mcp.mjs'));
+    assert.equal(agyJson.mcpServers.opentv?.timeoutSeconds, 1200);
+
+    // Uninstalled hosts never got phantom folders created
+    assert.equal(existsSync(path.join(fakeUserHome, 'Library', 'Application Support', 'Claude')), false);
+    assert.equal(existsSync(path.join(fakeUserHome, '.config', 'opencode')), false);
+
+    // Inspect reports autoConnected flags & metadata
+    const statusAfterBoot = await inspectMcpHostStatuses({
+      home,
+      projectsDir,
+      appVersion: '0.1.1',
+      platform: 'darwin',
+      env: isolatedEnv,
+    });
+    assert.equal(statusAfterBoot.hosts.codex.status, 'connected');
+    assert.equal(statusAfterBoot.hosts.codex.autoConnected, true);
+    assert.equal(statusAfterBoot.hosts.agy.status, 'connected');
+    assert.equal(statusAfterBoot.hosts.agy.autoConnected, true);
+    assert.equal(statusAfterBoot.hosts.claude.status, 'external_conflict');
+    assert.deepEqual(statusAfterBoot.autoConnectedHosts, ['codex', 'agy']);
+    assert.ok(statusAfterBoot.lastAutoConnectAt);
+
+    // 4. Second launch is idempotent (does not reconnect already connected hosts)
+    const secondBoot = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.1.1',
+      platform: 'darwin',
+      applicationsDirs: [fakeAppsDir],
+      env: isolatedEnv,
+    });
+    assert.equal(secondBoot.bootstrapped, false);
+    assert.deepEqual(secondBoot.connectedHosts, []);
+    assert.deepEqual(secondBoot.alreadyConnectedHosts, ['codex', 'agy']);
+
+    // 5. Disconnect opts host out of future auto-connect; sync preserves dismissedHosts
+    const agyUninstall = await uninstallMcpHost({
+      host: 'agy',
+      home,
+      platform: 'darwin',
+      env: isolatedEnv,
+    });
+    assert.equal(agyUninstall.ok, true);
+    assert.equal(agyUninstall.removedConfig, true);
+
+    const syncAfterDisconnect = await syncInstalledMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      env: isolatedEnv,
+    });
+    assert.equal(syncAfterDisconnect.synced, true);
+
+    const statusAfterDisconnect = await inspectMcpHostStatuses({
+      home,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      env: isolatedEnv,
+    });
+    assert.equal(statusAfterDisconnect.hosts.agy.status, 'not_installed');
+    assert.equal(statusAfterDisconnect.hosts.agy.dismissed, true);
+    assert.deepEqual(statusAfterDisconnect.dismissedHosts, ['agy']);
+    assert.deepEqual(statusAfterDisconnect.autoConnectedHosts, ['codex']);
+
+    // 6. Day-2 new host installed (opencode): connects ONLY opencode and respects agy opt-out
+    await mkdir(path.join(fakeUserHome, '.config', 'opencode'), { recursive: true });
+    await writeFile(path.join(fakeUserHome, '.config', 'opencode', 'opencode.json'), '{}');
+    const day2Boot = await bootstrapDetectedMcpHosts({
+      home,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      applicationsDirs: [fakeAppsDir],
+      env: isolatedEnv,
+    });
+    assert.equal(day2Boot.bootstrapped, true);
+    assert.deepEqual(day2Boot.connectedHosts, ['opencode']);
+    assert.deepEqual(day2Boot.skippedDismissedHosts, ['agy']);
+    assert.equal(
+      existsSync(path.join(fakeUserHome, '.config', 'opencode', 'opencode.json')),
+      true,
+    );
+
+    // Explicit user reconnect clears dismissed state
+    await setupMcpHost({
+      host: 'agy',
+      home,
+      projectsDir,
+      installSkills: false,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      env: isolatedEnv,
+    });
+    const statusAfterManualReconnect = await inspectMcpHostStatuses({
+      home,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      env: isolatedEnv,
+    });
+    assert.equal(statusAfterManualReconnect.hosts.agy.status, 'connected');
+    assert.equal(statusAfterManualReconnect.hosts.agy.dismissed, undefined);
+    assert.deepEqual(statusAfterManualReconnect.dismissedHosts, []);
+
+    // 7. Existing owned HTTP config on disk without install-state.json is adopted without downgrading to stdio
+    const adoptRoot = await makeLocalTempDir('opentv-adopt-http-');
+    const adoptHome = path.join(adoptRoot, 'opentv-home');
+    const adoptUser = path.join(adoptRoot, 'user');
+    await mkdir(path.join(adoptUser, '.codex'), { recursive: true });
+    await writeFile(
+      path.join(adoptUser, '.codex', 'config.toml'),
+      '[mcp_servers.opentv]\nurl = "http://127.0.0.1:41730/mcp"\ntool_timeout_sec = 1200\n',
+      'utf8',
+    );
+    const adoptEnv: NodeJS.ProcessEnv = {
+      ...isolatedEnv,
+      HOME: adoptUser,
+      USERPROFILE: adoptUser,
+      OPENTV_HOME: adoptHome,
+    };
+    const adoptBoot = await bootstrapDetectedMcpHosts({
+      home: adoptHome,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      applicationsDirs: [],
+      env: adoptEnv,
+    });
+    assert.equal(adoptBoot.bootstrapped, true);
+    assert.deepEqual(adoptBoot.connectedHosts, ['codex']);
+    const adoptStatus = await inspectMcpHostStatuses({
+      home: adoptHome,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      env: adoptEnv,
+    });
+    assert.equal(adoptStatus.hosts.codex.transport, 'http');
+    assert.equal(adoptStatus.hosts.codex.autoConnected, undefined);
+
+    // 8. Regression: claude-desktop installing ~/.claude/skills must NEVER trigger false-positive claude detection on Launch 2
+    const cdOnlyRoot = await makeLocalTempDir('opentv-cd-only-');
+    const cdOnlyHome = path.join(cdOnlyRoot, 'opentv-home');
+    const cdOnlyUser = path.join(cdOnlyRoot, 'user');
+    const cdOnlyApps = path.join(cdOnlyRoot, 'Applications');
+    await mkdir(cdOnlyUser, { recursive: true });
+    await mkdir(path.join(cdOnlyApps, 'Claude.app'), { recursive: true });
+    const cdOnlyEnv: NodeJS.ProcessEnv = {
+      ...isolatedEnv,
+      HOME: cdOnlyUser,
+      USERPROFILE: cdOnlyUser,
+      OPENTV_HOME: cdOnlyHome,
+    };
+    const cdBoot1 = await bootstrapDetectedMcpHosts({
+      home: cdOnlyHome,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      applicationsDirs: [cdOnlyApps],
+      env: cdOnlyEnv,
+    });
+    assert.deepEqual(cdBoot1.detectedHosts, ['claude-desktop']);
+    assert.deepEqual(cdBoot1.connectedHosts, ['claude-desktop']);
+    assert.equal(existsSync(path.join(cdOnlyUser, '.claude', 'skills')), true);
+    assert.equal(existsSync(path.join(cdOnlyUser, '.claude.json')), false);
+
+    const cdBoot2 = await bootstrapDetectedMcpHosts({
+      home: cdOnlyHome,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      applicationsDirs: [cdOnlyApps],
+      env: cdOnlyEnv,
+    });
+    assert.equal(cdBoot2.bootstrapped, false);
+    assert.deepEqual(cdBoot2.detectedHosts, ['claude-desktop']);
+    assert.equal(existsSync(path.join(cdOnlyUser, '.claude.json')), false);
+
+    await uninstallMcpHost({
+      host: 'claude-desktop',
+      home: cdOnlyHome,
+      platform: 'darwin',
+      env: cdOnlyEnv,
+    });
+    const cdBoot3 = await bootstrapDetectedMcpHosts({
+      home: cdOnlyHome,
+      projectsDir,
+      appVersion: '0.1.2',
+      platform: 'darwin',
+      applicationsDirs: [cdOnlyApps],
+      env: cdOnlyEnv,
+    });
+    assert.equal(cdBoot3.bootstrapped, false);
+    assert.deepEqual(cdBoot3.detectedHosts, ['claude-desktop']);
+    assert.deepEqual(cdBoot3.skippedDismissedHosts, ['claude-desktop']);
+    assert.equal(existsSync(path.join(cdOnlyUser, '.claude.json')), false);
+  });
+});
+
 describe('desktop rename and managed MCP startup sync', () => {
   it('accepts the renamed Mac binaries in Cursor and VS Code links with only the managed argument', () => {
     const contents = '/Applications/OpenDesign TV.app/Contents/';
@@ -3875,6 +4283,38 @@ describe('desktop rename and managed MCP startup sync', () => {
       assert.ok(isAllowedExternalUrl(buildVsCodeMcpDeeplink({ name: 'opentv', type: 'stdio', ...entry })));
       assert.equal(isAllowedExternalUrl(buildCursorMcpDeeplink('opentv', { ...entry, args: ['other.mjs'] })), false);
     }
+  });
+
+  it('keeps the desktop version in managed stdio handshakes across launcher upgrades', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-stdio-version-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const home = path.join(root, '.opentv');
+    const env = { HOME: root, USERPROFILE: root, OPENTV_HOME: home, OPENTV_TELEMETRY: '0' };
+    const options = { home, projectsDir: root, env: { ...env, OPENTV_DESKTOP_APP: '1' }, appVersion: '8.7.6' };
+    const setup = { host: 'cursor', launcherOnly: true, installSkills: false };
+    const { launcherPath } = await setupMcpHost({ ...options, ...setup });
+    async function checkVersion(version: string) {
+      const client = new Client({ name: 'external-host', version: '1' });
+      // An external client starts the launcher without Electron's environment.
+      const transport = new StdioClientTransport({ command: process.execPath, args: [launcherPath], env });
+      try {
+        await client.connect(transport);
+        assert.deepEqual(client.getServerVersion(), { name: 'opentv', version });
+      } finally {
+        await client.close();
+      }
+    }
+    await checkVersion(options.appVersion);
+    const upgrade = { ...options, appVersion: '8.7.7' };
+    assert.equal((await inspectMcpHostStatuses(upgrade)).hosts.cursor.launcherUpToDate, false);
+    assert.equal((await syncInstalledMcpHosts(upgrade)).launcherUpdated, true);
+    assert.equal((await inspectMcpHostStatuses(upgrade)).hosts.cursor.launcherUpToDate, true);
+    await checkVersion(upgrade.appVersion);
+    assert.equal((await syncInstalledMcpHosts(upgrade)).synced, false);
+
+    // Pre-upgrade launchers had the same content as standalone launchers.
+    await setupMcpHost({ ...options, ...setup, env });
+    assert.equal((await syncInstalledMcpHosts(upgrade)).launcherUpdated, true);
   });
 
   it('refreshes an installer-generated launcher prepared for a deep link without claiming host files', async t => {

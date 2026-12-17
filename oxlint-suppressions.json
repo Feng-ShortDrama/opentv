@@ -12,16 +12,13 @@
   },
   "desktop/src/sidecar.ts": {
     "od/no-process-env": {
-      "count": 11
+      "count": 7
     },
     "od/no-swallowed-catch": {
       "count": 2
     }
   },
   "desktop/src/updates.ts": {
-    "od/no-process-env": {
-      "count": 1
-    },
     "od/no-swallowed-catch": {
       "count": 3
     }
@@ -105,7 +102,7 @@
       "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 32
+      "count": 31
     },
     "od/no-process-env": {
       "count": 3
@@ -311,12 +308,6 @@
     }
   },
   "server/index.ts": {
-    "no-unused-vars": {
-      "count": 1
-    },
-    "od/no-api-path-literal": {
-      "count": 2
-    },
     "od/no-cjk-literal": {
       "count": 9
     },
@@ -466,7 +457,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 4
+      "count": 2
     }
   },
   "server/projects/watcher.ts": {
@@ -496,7 +487,7 @@
       "count": 5
     },
     "od/no-swallowed-catch": {
-      "count": 6
+      "count": 5
     }
   },
   "server/providers/error-body.ts": {
@@ -587,7 +578,7 @@
       "count": 5
     },
     "od/no-swallowed-catch": {
-      "count": 5
+      "count": 4
     }
   },
   "server/workflows/executor.ts": {
@@ -617,24 +608,14 @@
       "count": 1
     }
   },
-  "shared/asset-urls.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    }
-  },
   "shared/canvas-ports.ts": {
     "od/no-cjk-literal": {
-      "count": 115
+      "count": 14
     }
   },
   "shared/external-urls.ts": {
     "od/no-swallowed-catch": {
       "count": 3
-    }
-  },
-  "shared/link-billing.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "shared/material-presets.ts": {
@@ -822,9 +803,6 @@
     }
   },
   "web/src/api/sse.ts": {
-    "od/no-api-path-literal": {
-      "count": 1
-    },
     "od/no-swallowed-catch": {
       "count": 1
     }
@@ -835,9 +813,6 @@
     },
     "od/no-locale-branch": {
       "count": 19
-    },
-    "od/no-raw-storage": {
-      "count": 4
     },
     "od/no-swallowed-catch": {
       "count": 4
@@ -912,18 +887,18 @@
   },
   "web/src/components/canvas/CanvasBottomBar.tsx": {
     "od/no-cjk-literal": {
-      "count": 32
+      "count": 30
     },
     "od/no-locale-branch": {
-      "count": 32
+      "count": 30
     }
   },
   "web/src/components/canvas/CanvasContextMenu.tsx": {
     "od/no-cjk-literal": {
-      "count": 22
+      "count": 20
     },
     "od/no-locale-branch": {
-      "count": 15
+      "count": 14
     }
   },
   "web/src/components/canvas/CanvasScrollbars.tsx": {
@@ -938,9 +913,6 @@
     "od/no-locale-branch": {
       "count": 10
     },
-    "od/no-window-bus": {
-      "count": 6
-    },
     "react-hooks/exhaustive-deps": {
       "count": 16
     }
@@ -953,11 +925,6 @@
       "count": 2
     }
   },
-  "web/src/components/canvas/MediaLightbox.tsx": {
-    "od/no-window-bus": {
-      "count": 2
-    }
-  },
   "web/src/components/canvas/MultiSelectBar.tsx": {
     "od/no-cjk-literal": {
       "count": 18
@@ -967,9 +934,6 @@
     }
   },
   "web/src/components/canvas/NodeParamDock.tsx": {
-    "no-dupe-else-if": {
-      "count": 4
-    },
     "od/no-cjk-literal": {
       "count": 89
     },
@@ -978,9 +942,6 @@
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
-    },
-    "unicorn/no-useless-fallback-in-spread": {
-      "count": 1
     }
   },
   "web/src/components/canvas/PromptMentionEditor.tsx": {
@@ -990,7 +951,7 @@
   },
   "web/src/components/canvas/QuickConnectMenu.tsx": {
     "od/no-cjk-literal": {
-      "count": 5
+      "count": 3
     },
     "od/no-locale-branch": {
       "count": 3
@@ -1051,10 +1012,10 @@
   },
   "web/src/components/canvas/nodes/NodeFrame.tsx": {
     "od/no-cjk-literal": {
-      "count": 15
+      "count": 12
     },
     "od/no-locale-branch": {
-      "count": 15
+      "count": 13
     }
   },
   "web/src/components/canvas/nodes/ScriptNode.tsx": {
@@ -1067,19 +1028,10 @@
   },
   "web/src/components/canvas/nodes/Stage3DNode.tsx": {
     "od/no-cjk-literal": {
-      "count": 94
+      "count": 26
     },
     "od/no-locale-branch": {
-      "count": 86
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    },
-    "react-hooks/exhaustive-deps": {
-      "count": 1
-    },
-    "unicorn/no-useless-fallback-in-spread": {
-      "count": 1
+      "count": 18
     }
   },
   "web/src/components/canvas/nodes/TextNode.tsx": {
@@ -1103,18 +1055,10 @@
   },
   "web/src/components/chrome/CanvasSubBar.tsx": {
     "od/no-cjk-literal": {
-      "count": 21
+      "count": 19
     },
     "od/no-locale-branch": {
-      "count": 20
-    }
-  },
-  "web/src/components/chrome/ProjectSwitcher.tsx": {
-    "od/no-cjk-literal": {
-      "count": 2
-    },
-    "od/no-locale-branch": {
-      "count": 2
+      "count": 18
     }
   },
   "web/src/components/chrome/ProjectTabBar.tsx": {
@@ -1122,12 +1066,6 @@
       "count": 1
     },
     "od/no-locale-branch": {
-      "count": 1
-    },
-    "od/no-raw-fetch": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -1140,22 +1078,16 @@
     "od/no-cjk-literal": {
       "count": 11
     },
-    "od/no-error-message-match": {
-      "count": 3
-    },
     "od/no-locale-branch": {
       "count": 11
-    },
-    "react/no-did-update-set-state": {
-      "count": 1
     }
   },
   "web/src/components/drawers/AddNodeDrawer.tsx": {
     "od/no-cjk-literal": {
-      "count": 20
+      "count": 19
     },
     "od/no-locale-branch": {
-      "count": 4
+      "count": 3
     },
     "od/no-window-bus": {
       "count": 1
@@ -1187,13 +1119,10 @@
   },
   "web/src/components/drawers/MaterialSquareDrawer.tsx": {
     "od/no-cjk-literal": {
-      "count": 27
+      "count": 25
     },
     "od/no-locale-branch": {
-      "count": 27
-    },
-    "unicorn/no-useless-fallback-in-spread": {
-      "count": 1
+      "count": 25
     }
   },
   "web/src/components/drawers/NodeListDrawer.tsx": {
@@ -1212,7 +1141,7 @@
   },
   "web/src/components/home/AssetsView.tsx": {
     "od/no-cjk-literal": {
-      "count": 7
+      "count": 6
     },
     "od/no-locale-branch": {
       "count": 3
@@ -1232,9 +1161,6 @@
     },
     "od/no-locale-branch": {
       "count": 4
-    },
-    "od/no-raw-fetch": {
-      "count": 1
     }
   },
   "web/src/components/home/HomeShell.tsx": {
@@ -1243,9 +1169,6 @@
     },
     "od/no-locale-branch": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/home/HomeView.tsx": {
@@ -1269,10 +1192,10 @@
   },
   "web/src/components/home/PluginsView.tsx": {
     "od/no-cjk-literal": {
-      "count": 23
+      "count": 22
     },
     "od/no-locale-branch": {
-      "count": 9
+      "count": 8
     }
   },
   "web/src/components/home/ProjectsView.tsx": {
@@ -1320,10 +1243,10 @@
   },
   "web/src/components/modals/PricingModal.tsx": {
     "od/no-cjk-literal": {
-      "count": 38
+      "count": 32
     },
     "od/no-locale-branch": {
-      "count": 38
+      "count": 32
     }
   },
   "web/src/components/modals/ProviderSetupModal.tsx": {
@@ -1379,7 +1302,7 @@
   },
   "web/src/components/settings/LocalH3Card.tsx": {
     "od/no-cjk-literal": {
-      "count": 55
+      "count": 51
     },
     "od/no-locale-branch": {
       "count": 41
@@ -1409,7 +1332,7 @@
   },
   "web/src/components/settings/SettingsCenter.tsx": {
     "od/no-cjk-literal": {
-      "count": 183
+      "count": 173
     },
     "od/no-locale-branch": {
       "count": 139
@@ -1423,7 +1346,7 @@
       "count": 53
     },
     "react-hooks/exhaustive-deps": {
-      "count": 6
+      "count": 3
     }
   },
   "web/src/data/featuredCases.ts": {
@@ -1471,10 +1394,7 @@
       "count": 19
     },
     "od/no-locale-branch": {
-      "count": 13
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
+      "count": 12
     }
   },
   "web/src/store/useAppStore.ts": {
@@ -1485,22 +1405,16 @@
       "count": 17
     },
     "od/no-raw-storage": {
-      "count": 13
+      "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 40
+      "count": 39
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1
     }
   },
   "web/src/tracking/tracert.ts": {
-    "od/no-api-path-literal": {
-      "count": 3
-    },
-    "od/no-raw-fetch": {
-      "count": 1
-    },
     "od/no-raw-storage": {
       "count": 2
     },
@@ -1508,12 +1422,12 @@
       "count": 18
     },
     "unicorn/no-useless-fallback-in-spread": {
-      "count": 2
+      "count": 1
     }
   },
   "web/src/utils/monetization.ts": {
     "od/no-error-message-match": {
-      "count": 5
+      "count": 4
     }
   },
   "web/src/utils/nodeVisuals.ts": {
