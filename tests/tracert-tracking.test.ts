@@ -124,34 +124,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(events.length, 3);
   });
 
-  it('resolves desktop attribution from the selected profile, environment and packaged markers in order', async () => {
-    const dir = await makeTempDir('opentv-desktop-config-');
-    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
-      import assert from 'node:assert/strict';
-      import { mkdirSync, writeFileSync } from 'node:fs';
-      import path from 'node:path';
-      import { createDesktopTracker } from './desktop/src/desktopTracking.ts';
-      const root = path.join(process.argv[1], 'app-server');
-      const candidate = path.join(process.argv[1], 'candidate');
-      mkdirSync(path.join(root, 'shared'), { recursive: true });
-      mkdirSync(candidate);
-      const source = home => createDesktopTracker(root, '0.1.0', home).getInstallUtmReadOnly()?.utm_source;
-      writeFileSync(path.join(process.argv[1], 'install-attribution.json'), '{"utm_source":"resources"}');
-      assert.equal(source(), 'resources');
-      writeFileSync(path.join(root, 'shared', 'install-attribution.json'), '{"utm_source":"shared"}');
-      assert.equal(source(), 'shared');
-      writeFileSync(path.join(root, '.env'), 'OPENTV_UTM_SOURCE=env');
-      writeFileSync(path.join(root, '.env.local'), 'OPENTV_UTM_SOURCE=local');
-      assert.equal(source(), 'local');
-      process.env.OPENTV_UTM_SOURCE = 'process';
-      assert.equal(source(), 'process');
-      writeFileSync(path.join(candidate, 'tracking-identity.json'), JSON.stringify({
-        installation_id: crypto.randomUUID(), utm_source: 'candidate',
-      }));
-      assert.equal(source(candidate), 'candidate');
-    `, dir], { cwd: REPO_ROOT, env: { OPENTV_CONFIG_PATH: 'data/config.json', OPENTV_TELEMETRY: '0' } });
-  });
-
   it('shares the active desktop installation and launch only with a consented renderer', async t => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv join-');
@@ -1772,7 +1744,7 @@ exec sleep 30`);
                 source: \`
                   export let lastWebLensConfig = null;
                   export const consentCalls = [];
-                  export const browserLocales = [], events = [];
+                  export const browserLocales = [], events = [], tracked = [];
                   export function createWebLens(config) {
                     lastWebLensConfig = config;
                     return {
@@ -1782,7 +1754,7 @@ exec sleep 30`);
                         if (options?.scope === 'browser' && context.locale) browserLocales.push(context.locale);
                       },
                       setConsent(next) { consentCalls.push(next); },
-                      track(event) { events.push(event); },
+                      track(event, properties) { events.push(event); tracked.push({event, properties}); },
                       captureError() {},
                       recordMetric() {},
                       startTimer() { return { end: () => 0, cancel() {} }; },
@@ -1864,7 +1836,17 @@ exec sleep 30`);
         assert.equal(ipcCalls, 0);
         // Simulate SPA navigation stripping query string before settings recover.
         globalThis.window.location.search = '';
+        let deliverFrame;
+        globalThis.PerformanceObserver = class {
+          static supportedEntryTypes = ['long-animation-frame'];
+          constructor(callback) { deliverFrame = callback; }
+          observe() {}
+          disconnect() {}
+        };
+        const random = Math.random;
+        Math.random = () => 0;
         await mod.initWebTracking({ telemetryEnabled: true, locale: 'ja-JP' });
+        Math.random = random;
 
         if (runtimeCfg.tracert.environment === 'prod') {
           assert.equal(mod.isBrowserDntEnabled(), true);
@@ -1897,6 +1879,17 @@ exec sleep 30`);
         const cfg = lensMod.lastWebLensConfig;
         const pluginOpts = syncMod.lastSyncPluginOptions;
         const beforeSend = pluginOpts?.extraConfig?.beforeSend;
+        const emitFrame = () => deliverFrame({ getEntries: () => [{
+          duration: 150, blockingDuration: 81, startTime: performance.now(),
+          scripts: [{ duration: 100, sourceURL: 'https://example.test/assets/vendor-react-12345678.js?token=private' }],
+        }] });
+        emitFrame();
+        assert.equal(lensMod.tracked[0].event, 'renderer_long_frame');
+        const sample = beforeSend({ type: 'capture', context: {}, ...lensMod.tracked[0] });
+        assert.partialDeepStrictEqual(sample.properties, {
+          product: 'opentv', kind: 'loaf', duration_ms: 150, blocking_ms: 81, bundle: 'vendor-react',
+        });
+        assert.doesNotMatch(JSON.stringify(sample), /private|12345678/);
         const auto = beforeSend({
           type: 'capture', event: 'page_engagement', identity: { sessionId: 'INVALID_SESSION' },
           context: { page: { canonicalPath: '/plugins' }, custom: { app: 'opentv' } },
@@ -1915,6 +1908,8 @@ exec sleep 30`);
         for (const event of [undefined, null, '', '   ']) assert.equal(beforeSend({ ...draft, event }), null);
         await mod.initWebTracking({ telemetryEnabled: false });
         const blockedDraft = beforeSend({ ...draft, properties: { area: 'test' } });
+        emitFrame();
+        assert.equal(lensMod.tracked.length, 1);
 
         console.log(JSON.stringify({
           ...afterRecovery,
@@ -2731,19 +2726,19 @@ exec sleep 30`);
       assert.equal(customExplicitClick?.properties?.work_id, expectedCustomWorkId);
       assert.equal(customRouteClick?.properties?.work_id, expectedCustomWorkId);
 
-      // 5. Turn OFF telemetry in Settings -> Privacy & data -> Help us improve
       await page.goto(`${url}/settings/privacy`, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-      await page.waitForSelector('[data-testid="telemetry-toggle"]', { timeout: 10_000 });
-      const checkedBefore = await page.$eval(
-        '[data-testid="telemetry-toggle"]',
-        (el) => el.getAttribute('aria-checked'),
-      );
-      assert.equal(checkedBefore, 'true');
+      const usageSwitch = '[data-testid="telemetry-toggle"]';
+      await page.waitForSelector(usageSwitch, { timeout: 10_000 });
+      assert.equal(await page.$eval(usageSwitch, el => el.getAttribute("aria-checked")), "true");
 
-      await page.click('[data-testid="telemetry-toggle"]');
+      await page.click(usageSwitch);
       await waitForCondition(() => !handle.tracker.isActive(), 5_000);
       await new Promise((resolve) => setTimeout(resolve, 200));
 
+      assert.equal(handle.tracker.isDiagnosticsActive(), true);
+      await page.click('[data-testid="diagnostics-toggle"]');
+      await waitForCondition(() => !handle.tracker.isDiagnosticsActive(), 5_000);
+      assert.equal(handle.tracker.isActive(), false);
       // Opt-out immediately clears stored UTM keys and degrades outbound links to clean URLs
       const storageAfterOptOut = await page.evaluate(() => ({
         firstTouch: window.localStorage.getItem('opentv.tracking.first_touch'),

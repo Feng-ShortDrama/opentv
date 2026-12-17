@@ -1,7 +1,8 @@
 import { lstatSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import { dumps, type gpuSnapshot } from './diagnostics.ts';
+import type { gpuSnapshot } from './gpu-snapshot.ts';
+import { dumps } from './diagnostics.ts';
 import { logFiles, maxBytes, redactDesktopText } from './logger.ts';
 
 async function tail(file: string, limit: number) {
@@ -17,10 +18,12 @@ async function tail(file: string, limit: number) {
 
 const serverFiles = ['health', 'settings', 'providers-redacted', 'agents', 'account-redacted', 'jobs', 'recent-events', 'client'];
 
-export async function createDesktopArchive(options: {
+export interface ArchiveOptions {
   shipIt?: string; logs: string; crashDumps: string; includeMemory: boolean; incidentId: string; channel: string;
   version: string; gpu?: ReturnType<typeof gpuSnapshot>; marker?: object; sidecar?: Buffer;
-}) {
+}
+
+export async function createDesktopArchive(options: ArchiveOptions) {
   // ZIP support is only needed after the user chooses an export destination.
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();

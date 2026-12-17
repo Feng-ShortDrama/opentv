@@ -2770,7 +2770,7 @@ export async function createServer(
       }
     }
     const settings = await providers.updateUserSettings(body, { uiPreferenceSource: parseUiPreferenceSource(source) });
-    if (body.telemetryEnabled !== undefined) {
+    if (body.telemetryEnabled !== undefined || body.diagnosticsEnabled !== undefined) {
       tracker.setTelemetryEnabled(Boolean(settings.telemetryEnabled));
       desktopConsentChanged();
     }

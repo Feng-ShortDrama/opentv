@@ -1,5 +1,6 @@
 import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
+import { telemetryConsent } from '../../shared/telemetry-consent.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import {
   extractConfigUiPreferences,
@@ -938,11 +939,6 @@ export class ProviderService {
   private buildUserSettingsFromConfig(cfg: OpenTvConfigFile, unreadable: boolean): UserSettingsConfig {
     const s = cfg.settings ?? {};
     const uiPrefs = unreadable ? {} : extractConfigUiPreferences(cfg);
-    const telemetryEnabled = unreadable
-      ? false
-      : typeof s.telemetryEnabled === 'boolean'
-        ? s.telemetryEnabled
-        : true;
     return {
       defaultAgent: normalizeDefaultAgent(s.defaultAgent),
       defaultModels: {
@@ -954,7 +950,7 @@ export class ProviderService {
       permissionMode: validPermissionMode(s.permissionMode) ?? 'auto',
       followUpBehavior: s.followUpBehavior ?? 'steer',
       autoGenerateMultimodal: s.autoGenerateMultimodal ?? true,
-      telemetryEnabled,
+      ...telemetryConsent(cfg.settings, unreadable),
       defaultAspectRatio: s.defaultAspectRatio ?? '16:9',
       defaultResolution: s.defaultResolution ?? '720p',
       customAgentModels: s.customAgentModels ?? {},
@@ -991,7 +987,7 @@ export class ProviderService {
   }
 
   async updateUserSettings(
-    patch: Partial<UserSettingsConfig>,
+    patch: Partial<UserSettingsConfig> & { usageOnly?: boolean },
     options: { uiPreferenceSource?: UiPreferenceWriteSource } = {},
   ): Promise<UserSettingsConfig> {
     const uiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
@@ -1003,7 +999,7 @@ export class ProviderService {
     }
     const hasNonUiPatchFields = [
       patch.defaultAgent, patch.defaultModels, patch.permissionMode, patch.followUpBehavior,
-      patch.autoGenerateMultimodal, patch.telemetryEnabled, patch.defaultAspectRatio,
+      patch.autoGenerateMultimodal, patch.telemetryEnabled, patch.diagnosticsEnabled, patch.defaultAspectRatio,
       patch.defaultResolution, patch.customAgentModels,
     ].some(value => value !== undefined);
     let nextSettings: UserSettingsConfig | undefined;
@@ -1043,11 +1039,7 @@ export class ProviderService {
         nextSources[key] = uiPreferenceSource;
       }
 
-      const fallbackTelemetryEnabled = unreadable
-        ? false
-        : typeof prev.telemetryEnabled === 'boolean'
-          ? prev.telemetryEnabled
-          : true;
+      const prior = telemetryConsent(cfg.settings, unreadable);
       const merged: UserSettingsConfig = {
         defaultAgent: normalizeDefaultAgent(patch.defaultAgent ?? prev.defaultAgent),
         defaultModels: {
@@ -1062,8 +1054,13 @@ export class ProviderService {
           patch.autoGenerateMultimodal !== undefined
             ? patch.autoGenerateMultimodal
             : (prev.autoGenerateMultimodal ?? true),
-        telemetryEnabled:
-          patch.telemetryEnabled !== undefined ? patch.telemetryEnabled : fallbackTelemetryEnabled,
+        ...telemetryConsent({
+          telemetryEnabled: patch.telemetryEnabled === undefined ? prior.telemetryEnabled : patch.telemetryEnabled,
+          // A legacy client can still revoke both channels in a single PATCH.
+          diagnosticsEnabled: patch.diagnosticsEnabled === undefined
+            ? prior.diagnosticsEnabled && (patch.telemetryEnabled !== false || patch.usageOnly === true)
+            : patch.diagnosticsEnabled,
+        }),
         defaultAspectRatio: patch.defaultAspectRatio ?? prev.defaultAspectRatio ?? '16:9',
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:
@@ -1080,6 +1077,8 @@ export class ProviderService {
       if (patchUiPrefs.locale && uiPreferenceSource === 'explicit') delete nextConfig.desktopLocaleDefault;
       if (Object.keys(cleanedSources).length > 0) nextConfig.uiPreferenceSources = cleanedSources;
       else delete nextConfig.uiPreferenceSources;
+      if (cfg.settings?.telemetryEnabled !== true || cfg.settings.diagnosticsEnabled !== true ||
+          !merged.telemetryEnabled || !merged.diagnosticsEnabled) delete nextConfig.nativeCrashReportsEnabled;
       return nextConfig;
     });
     return nextSettings ?? this.getUserSettings();

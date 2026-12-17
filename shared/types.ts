@@ -1,6 +1,7 @@
 import type { AssetRef } from './asset-types.ts';
 import type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
 export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
+import type { TelemetryPreferences } from './telemetry-consent.ts';
 import type {
   AgentApproval,
   AgentChoiceCard,
@@ -811,7 +812,7 @@ export interface LocalAgentInfo {
   icon?: string;
 }
 
-export interface UserSettingsConfig {
+export interface UserSettingsConfig extends TelemetryPreferences {
   defaultAgent?: {
     agentId: string;
     modelId?: string;
@@ -826,7 +827,6 @@ export interface UserSettingsConfig {
   followUpBehavior?: 'steer' | 'queue';
   permissionMode?: AgentPermissionMode;
   autoGenerateMultimodal?: boolean;
-  telemetryEnabled?: boolean;
   defaultAspectRatio?: AspectRatio;
   defaultResolution?: '720p' | '1080p';
   customAgentModels?: Record<string, string[]>;

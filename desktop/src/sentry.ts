@@ -2,7 +2,7 @@ import { BRAND } from '../../shared/brand.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { release as kernelRelease } from 'node:os';
 import path from 'node:path';
-import type { gpuSnapshot } from './diagnostics.ts';
+import type { gpuSnapshot } from './gpu-snapshot.ts';
 import type { Fault } from '../../shared/desktop-fault.ts';
 import { persist, readRecord, sessionHealth } from './sentry-session.ts';
 
@@ -138,6 +138,8 @@ export function createReporter(options: {
       const timestamp = Date.now() / 1000;
       send('event', {
         event_id, timestamp, release, environment: channel, platform: 'javascript', level: fatal ? 'fatal' : 'error',
+        // Stackless stalls from different processes must not collapse into a single issue.
+        fingerprint: !fatal && (reason === 'event_loop_stall' || reason === 'unresponsive') ? [role, reason] : undefined,
         tags: { process_role: role, incident_id: incidentId, release_channel: channel,
           host_platform: process.platform, host_arch: process.arch, shell_version: options.version },
         contexts: {

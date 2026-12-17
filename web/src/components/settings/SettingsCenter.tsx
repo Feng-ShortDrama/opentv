@@ -1,5 +1,6 @@
 import { OPENTV_GITHUB_REPOSITORY } from '../../utils/githubRepository';
 import { BRAND } from '@shared/brand';
+import { TelemetrySettings } from './TelemetrySettings';
 import { UpdateStatusLine } from '../updates/UpdateStatusLine';
 import { StoragePanel } from './StoragePanel';
 import { BUILD_VERSION } from '@shared/app-version';
@@ -10,7 +11,7 @@ import { CommunityChat } from '../common/CommunityChat';
 import { ConfirmBillingWorkspace } from '../common/ConfirmBillingWorkspace';
 import { WorkspaceBillingActions } from '../common/WorkspaceBillingActions';
 import { useScopedTimeout } from '../common/useScopedTimeout';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
@@ -31,7 +32,9 @@ import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { getTrackingRuntimeStatus, subscribeTrackingStatus, trackUiClick } from '../../tracking/tracert';
+import {
+  trackUiClick,
+} from '../../tracking/tracert';
 import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
@@ -148,12 +151,6 @@ export function SettingsCenter() {
   const schedule = useScopedTimeout();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeMcpClient, setActiveMcpClient] = useState<string>('claude');
-  const trackingStatus = useSyncExternalStore(
-    subscribeTrackingStatus,
-    getTrackingRuntimeStatus,
-    getTrackingRuntimeStatus,
-  );
-
   const copyText = (text: string, id: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedId(id);
@@ -1374,8 +1371,6 @@ export function SettingsCenter() {
     }
 
     if (section === 'privacy') {
-      const telemetryLocked = trackingStatus.locked || trackingStatus.dntBlocked;
-      const telemetryChecked = !telemetryLocked && Boolean(userSettings.telemetryEnabled);
       return (
         <div className="otv-sc-page">
           <div className="otv-sc-page-inner">
@@ -1388,42 +1383,7 @@ export function SettingsCenter() {
               </p>
             </div>
 
-            <div className="otv-sc-card">
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? `帮助改进 ${BRAND.displayName}` : 'Help us improve'}</div>
-                  <div className="otv-sc-row-desc">
-                    {trackingStatus.locked
-                      ? isZh
-                        ? '已通过环境变量（OPENTV_TELEMETRY=0 或 DO_NOT_TRACK=1）强制关闭匿名统计。'
-                        : 'Anonymous usage telemetry is disabled by environment policy (OPENTV_TELEMETRY=0 or DO_NOT_TRACK=1).'
-                      : trackingStatus.dntBlocked
-                        ? isZh
-                          ? '检测到浏览器已开启 Do Not Track，匿名统计已自动暂停。'
-                          : 'Browser Do Not Track is enabled, so anonymous telemetry is paused.'
-                        : isZh
-                          ? '分享匿名功能使用统计及脱敏的桌面错误报告。你的项目、提示词、密钥和素材绝不会被发送。'
-                          : 'Share anonymous usage statistics and redacted desktop error reports. Your projects, prompts, keys, and media are never sent.'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="plain"
-                  role="switch"
-                  aria-checked={telemetryChecked}
-                  aria-label={isZh ? `帮助改进 ${BRAND.displayName}` : 'Help us improve'}
-                  disabled={telemetryLocked}
-                  data-testid="telemetry-toggle"
-                  className="otv-sc-switch"
-                  onClick={() => {
-                    if (telemetryLocked) return;
-                    void updateUserSettings({ telemetryEnabled: !userSettings.telemetryEnabled });
-                  }}
-                >
-                  <span className="otv-sc-switch-thumb" />
-                </Button>
-              </div>
-            </div>
+            <TelemetrySettings />
 
             <div className="otv-sc-card">
               <div className="otv-sc-row">

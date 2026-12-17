@@ -1026,7 +1026,7 @@ describe('desktop update entry points', () => {
     const rethrows = [];
     if (startup.dom) mocks['node:os'] = { ...os, homedir: () => home, tmpdir: () => home };
     if (startup.dom) mocks['./cursorOverlay.ts'] = { updateSystemCursorOverlay(payload) { assert.equal(payload.action, 'hide'); } };
-    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'nativeWindow', 'updateDialogs', 'main']) {
+    for (const entry of ['preload', 'observability', 'permissionGuide', 'saveMedia', 'nativeWindow', 'diagnostic-export', 'updateDialogs', 'main']) {
       const url = new URL('../src/' + entry + '.ts', import.meta.url);
       const require = createRequire(url);
       const { code } = transformSync(await readFile(url, 'utf8'), {
@@ -1181,10 +1181,10 @@ describe('desktop update entry points', () => {
         url: 'https://recovery.invalid/export', preventDefault() {},
       });
     }
-    assert.equal(saves, 1);
     for (let i = 0; i < 100; i++) {
       const bytes = await readFile(filePath).catch(() => undefined);
       if (bytes?.length) {
+        assert.equal(saves, 1);
         const zip = await JSZip.loadAsync(bytes);
         const manifest = JSON.parse(await zip.file('manifest.json').async('string'));
         assert.equal(manifest.incidentId, marker.incidentId);

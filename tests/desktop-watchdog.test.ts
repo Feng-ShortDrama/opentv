@@ -39,7 +39,7 @@ test('the watchdog shuts down without IPC, including before startup finishes', a
 });
 
 test('desktop stalls record only the duration and bounded code, and stop on close', t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1 });
   const recorder = new DiagnosticsRecorder();
   const histogram = {
     max: 2e9, enable: () => true, disable: () => true,
@@ -54,6 +54,7 @@ test('desktop stalls record only the duration and bounded code, and stop on clos
   stop();
   histogram.max = 4e9;
   t.mock.timers.tick(30_000);
+  assert.equal(recorder.list()[0].ts, new Date(30_001).toISOString());
   assert.deepEqual(recorder.list(), [{
     ts: recorder.list()[0].ts, scope: 'server_error', code: 'event_loop_stall', durationMs: 2501, errorCategory: 'timeout',
   }]);
