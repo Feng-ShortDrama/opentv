@@ -71,22 +71,23 @@
 
 .otv-skills-pill-btn {
   height: var(--od-space-32);
-  padding: 0 var(--od-space-14);
+  padding: 0 var(--od-space-12);
   border-radius: var(--otv-radius-pill);
   font-size: var(--od-text-sm);
   font-weight: var(--od-weight-medium);
-  color: var(--otv-text-3);
+  color: var(--otv-text-2);
+  background: transparent;
   white-space: nowrap;
   transition: color 140ms ease, background-color 140ms ease;
 }
 
-.otv-skills-pill-btn:hover {
+.otv-skills-pill-btn:hover,
+.otv-skills-pill-btn[data-active='true'] {
+  background: var(--otv-surface-2);
   color: var(--otv-text-1);
 }
 
 .otv-skills-pill-btn[data-active='true'] {
-  background: var(--otv-text-1);
-  color: var(--otv-text-inverse);
   font-weight: var(--od-weight-semibold);
 }
 
