@@ -9,7 +9,6 @@ import { formatStorage, storageGroups, storageText, type StorageCommand, type St
 import { archivedLogFiles, sidecarRotations } from './logger.ts';
 import { storageLayout, type initializeStorage, type Paths } from './storageLayout.ts';
 import type { NativeLocale } from './i18n.ts';
-import type { MessageBoxOptions } from 'electron';
 
 function managed(group: StorageGroup, relative: string, index: number) {
   switch (group) {
@@ -166,7 +165,10 @@ interface StorageHost {
   trusted: () => boolean;
   currentLocale: () => NativeLocale;
   openPath: (dir: string) => Promise<string>;
-  showMessageBox: (options: MessageBoxOptions) => Promise<{ response: number }>;
+  showMessageBox: (options: {
+    title: string; type: 'info'; message: string; detail: string;
+    buttons: string[]; defaultId: number; cancelId: number;
+  }) => Promise<{ response: number }>;
 }
 
 export async function manageStorage(storage: Storage, command: StorageCommand, group: StorageGroup,

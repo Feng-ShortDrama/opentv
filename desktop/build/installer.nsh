@@ -112,7 +112,8 @@
     !insertmacro resolveVolume "$INSTDIR" $0 $R0
     !insertmacro resolveVolume "$TEMP" $1 $R1
     SetShellVarContext current
-    !insertmacro resolveVolume "$LOCALAPPDATA" $2 $R2
+    # The updater's own directory may be an NTFS mount below LocalAppData.
+    !insertmacro resolveVolume "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}" $2 $R2
     ${If} $installMode == "all"
       SetShellVarContext all
     ${EndIf}
