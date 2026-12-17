@@ -968,3 +968,50 @@ test('unsupported PAC entries on refresh do not imply DIRECT', {
   assert.equal(received.at(-1)?.HTTPS_PROXY, undefined);
   assert.ok(received.at(-1)?.NO_PROXY?.split(',').includes(new URL(endpoints.api).hostname));
 });
+
+test('BYOK catalog transport follows desktop IPC from a fixed proxy to PAC and back to DIRECT', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async t => {
+  const hits: string[] = [];
+  const proxy = (name: string) => {
+    const server = http.createServer();
+    server.on('connect', (_request, socket) => {
+      hits.push(name);
+      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+    });
+    return listen(t, server);
+  };
+  const first = 'http://' + await proxy('fixed');
+  const second = 'http://' + await proxy('pac');
+  const network = new URL('../server/desktop-proxy.ts', import.meta.url);
+  const compatible = new URL('../server/providers/compatible.ts', import.meta.url);
+  await run(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { EventEmitter } from 'node:events';
+    import { installDesktopNetwork } from '${network.href}';
+    import { configureCompatibleProxy, testCompatibleConnection } from '${compatible.href}';
+    const env = process.env;
+    const parent = Object.assign(new EventEmitter(), { env, platform: process.platform, connected: true });
+    installDesktopNetwork(parent);
+    configureCompatibleProxy(env);
+    const routes = [];
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+      routes.push(!!init.dispatcher);
+      if (!init.dispatcher) return Promise.reject(new Error('DIRECT'));
+      return fetch(url, init);
+    };
+    const probe = () => testCompatibleConnection({ baseUrl: 'https://catalog.example.invalid/v1' });
+    const refresh = HTTPS_PROXY => parent.emit('message', { type: 'opentv:proxy', HTTPS_PROXY, NO_PROXY: 'localhost' });
+    await probe();
+    refresh('${second}');
+    await probe();
+    refresh(undefined);
+    await probe();
+    assert.deepEqual(routes, [true, true, false]);
+  `], { env: {
+    ...cleanEnv, OPENTV_DESKTOP_APP: '1', OPENTV_INSTALL_ENV_PROXY: '1',
+    HTTPS_PROXY: first, NO_PROXY: 'localhost',
+  }, timeout: 15000 });
+  assert.deepEqual(hits, ['fixed', 'pac']);
+});

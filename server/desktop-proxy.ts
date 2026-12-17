@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import http from 'node:http';
 import { localStartupRead, waitForProxyOrAbort } from '../shared/desktop-startup.ts';
+import { configureCompatibleProxy } from './providers/compatible-proxy.ts';
 import { installDesktopExtraCa } from './desktop-extra-ca.ts';
 
 const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const;
@@ -52,6 +53,7 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
         restore?.();
         apply(next);
         restore = install();
+        configureCompatibleProxy(env);
       } catch {
         warn();
         apply(previous);
