@@ -14,7 +14,8 @@ export function modelDirectory(installDir) {
 
 // Only a read source may be linked. Resolve it again on every receipt check.
 export function weightSource(directory, name) {
-  const source = realpathSync(path.join(directory, name));
+  // Match fs.promises.realpath in prepareWeights, including Windows 8.3 expansion.
+  const source = realpathSync.native(path.join(directory, name));
   const relative = path.relative(directory, source);
   if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
     throw new Error('Unsafe FL2VA file link');
@@ -49,7 +50,7 @@ export function checkInventory(directory) {
 export function verifiedWeights(installDir, directory) {
   try {
     const receipt = JSON.parse(readFileSync(receiptPath(installDir), 'utf8'));
-    const root = realpathSync(directory);
+    const root = realpathSync.native(directory);
     if (receipt.revision !== manifest.revision || (directory !== receipt.directory && root !== receipt.directory)) return false;
     checkInventory(root);
     return manifest.files.every((item) =>
