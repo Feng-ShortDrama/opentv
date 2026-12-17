@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { closePackagedApp } from './close.mjs';
+import { closePackagedApp, quitDiagnostics } from './close.mjs';
 import { COMPILE_TIMEOUT, run, windowBinary, windowSource, windowTool } from './window.mjs';
 
 function fakeApp() {
@@ -84,8 +84,12 @@ test('a slow compile does not count against the quit deadline', async t => {
       app.emit('exit', 0, null);
     });
   }, () => sleep(150));
-  await closePackagedApp(app, undefined, 50, '/Apps/OpenTV', { platform: 'darwin', root, exec });
+  const messages = [];
+  await closePackagedApp(app, undefined, 50, '/Apps/OpenTV', { platform: 'darwin', root, exec, log: m => messages.push(m) });
   assert.deepEqual(app.signals, []);
+  assert.match(messages[0], /^closePackagedApp 4242: window helper ready in \d+ ms$/);
+  assert.match(messages[1], /quit request delivered in \d+ ms$/);
+  assert.match(messages[2], /exited \d+ ms after Close$/);
   assert.deepEqual(calls.map(([file, , timeout]) => [file === 'xcrun' ? file : 'helper', timeout]),
     [['xcrun', COMPILE_TIMEOUT], ['helper', 50]]);
   assert.equal(calls[1][0], windowBinary(root));
@@ -97,10 +101,38 @@ test('a compile or Close failure kills the app before surfacing the error', asyn
     const app = fakeApp();
     const fail = async () => { throw new Error(failing + ' failed'); };
     const exec = failing === 'xcrun' ? fail : fakeExec([], fail);
-    await assert.rejects(closePackagedApp(app, undefined, 1000, '/Apps/OpenTV', { platform: 'darwin', root, exec }),
-      new RegExp(failing + ' failed'));
+    const messages = [];
+    await assert.rejects(closePackagedApp(app, undefined, 1000, '/Apps/OpenTV',
+      { platform: 'darwin', root, exec, log: m => messages.push(m) }), new RegExp(failing + ' failed'));
     assert.deepEqual(app.signals, ['SIGKILL']);
+    if (failing === 'helper') assert.match(messages.at(-1), /quit request failed after \d+ ms: helper failed\n.*\nPID PPID/);
     assert.equal(app.listenerCount('exit'), 0);
+  }
+});
+
+test('an app that ignores Close is killed after the deadline with its state and logs reported', async t => {
+  const root = scratch(t);
+  const logs = join(root, 'Logs');
+  mkdirSync(join(logs, 'OpenTV Test'), { recursive: true });
+  writeFileSync(join(logs, 'OpenTV Test', 'main.log'), 'older\nbefore-quit waiting for sidecar\n');
+  const app = fakeApp();
+  const messages = [];
+  await closePackagedApp(app, undefined, 50, '/Apps/OpenTV',
+    { platform: 'darwin', root, exec: fakeExec([]), logs, log: m => messages.push(m) });
+  assert.deepEqual(app.signals, ['SIGKILL']);
+  const report = messages.find(m => m.includes('still running 50 ms after Close'));
+  assert.match(report, /PID PPID STAT/);
+  assert.match(report, /main\.log\nolder\nbefore-quit waiting for sidecar/);
+  assert.ok(!messages.some(m => m.includes('exited')));
+});
+
+test('quit diagnostics list the app and its child processes', () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+  try {
+    const report = quitDiagnostics(process.pid);
+    assert.match(report, new RegExp('^' + child.pid + ' ' + process.pid + ' ', 'm'));
+  } finally {
+    child.kill();
   }
 });
 

@@ -6,7 +6,13 @@ let pid = pid_t(CommandLine.arguments[1])!
 let expected = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
 guard let app = NSRunningApplication(processIdentifier: pid),
       app.executableURL?.resolvingSymlinksInPath().path == expected.path else { exit(1) }
-if CommandLine.arguments[3] == "Close" { exit(app.terminate() ? 0 : 2) }
+if CommandLine.arguments[3] == "Close" {
+  // Progress on stderr shows whether a timeout was the quit request or the app.
+  FileHandle.standardError.write("sending quit request\n".data(using: .utf8)!)
+  let sent = app.terminate()
+  FileHandle.standardError.write("quit request returned \(sent)\n".data(using: .utf8)!)
+  exit(sent ? 0 : 2)
+}
 guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                 kCGNullWindowID) as? [[String: Any]],
       windows.contains(where: {
