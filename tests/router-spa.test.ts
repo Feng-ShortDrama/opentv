@@ -458,13 +458,14 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     });
     const response = await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id));
     assert.ok(response?.headers()['content-security-policy']);
-    await page.locator('.otv-original-preview:not([inert]) .otv-video-stage img').click();
     await page.waitForFunction((still, scene) => {
       const image = document.querySelector<HTMLImageElement>('.otv-original-preview img');
       const video = document.querySelector<HTMLVideoElement>('.otv-video-stage video');
       return image?.currentSrc === still && image.naturalWidth > 0 &&
-        video?.currentSrc === scene && video.videoWidth > 0 && video.readyState >= 2;
+        video?.currentSrc === scene && video.videoWidth > 0 && video.readyState >= 2 && video.paused;
     }, { timeout: 7000 }, imageUrl, videoUrl);
+    await page.locator('.otv-original-preview:not([inert]) .otv-video-stage video').click();
+    await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.paused === false);
     assert.deepEqual(violations, []);
   });
 
