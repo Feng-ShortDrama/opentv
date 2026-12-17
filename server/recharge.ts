@@ -169,8 +169,11 @@ export function rechargeRoutes(
     );
     if (!response.ok) {
       if (response.status === 404) return c.json({ error: 'not_found' }, 404);
-      if (response.status === 409 && readStringField(response.errorData, 'error') === 'account_changed') {
-        return c.json({ error: 'account_changed' }, 409);
+      if (response.status === 409) {
+        if (readStringField(response.errorData, 'error') === 'account_changed') {
+          return c.json({ error: 'account_changed' }, 409);
+        }
+        return c.json({ error: 'wallet_unavailable' }, 502);
       }
       if (response.networkError) {
         throw Object.assign(new Error('Recharge status unavailable'), { status: signal.aborted ? 504 : 502 });
@@ -249,8 +252,11 @@ export function rechargeRoutes(
           return c.json({ error: 'wallet_unavailable' }, 502);
         }
       } else if (cancelRes.status !== 404) {
-        if (cancelRes.status === 409 && readStringField(cancelRes.errorData, 'error') === 'account_changed') {
-          return c.json({ error: 'account_changed' }, 409);
+        if (cancelRes.status === 409) {
+          if (readStringField(cancelRes.errorData, 'error') === 'account_changed') {
+            return c.json({ error: 'account_changed' }, 409);
+          }
+          return c.json({ error: 'order_conflict' }, 409);
         }
         if (cancelRes.networkError) {
           throw Object.assign(new Error('Cancel unavailable'), { status: cancelSignal.aborted ? 504 : 502 });

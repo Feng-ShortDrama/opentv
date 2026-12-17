@@ -242,4 +242,10 @@ test('forced refresh aborts an in-flight balance check and completes with fresh 
   assert.equal(signals[0].aborted, true);
   assert.equal(signals.length, 2);
   assert.deepEqual(completed, [2]);
+
+  // Forced refresh also runs while the tab is temporarily hidden (e.g. closing a reserved web popup tab).
+  doc.visibilityState = 'hidden';
+  await polling.refresh({ force: true });
+  assert.equal(signals.length, 3);
+  assert.deepEqual(completed, [2, 3]);
 });

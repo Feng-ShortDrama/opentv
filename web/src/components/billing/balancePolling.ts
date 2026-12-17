@@ -25,7 +25,7 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
   }
 
   async function poll(force = false) {
-    if (disposed || document.visibilityState !== 'visible') return;
+    if (disposed || (!force && document.visibilityState !== 'visible')) return;
     if (request) {
       if (!force) return;
       request.abort();
@@ -56,7 +56,9 @@ export function createBalancePolling({ refresh: readBalance, hasPendingOrder, on
           checkoutActive = false;
           onCheckoutTimeout?.();
         }
-        timer = window.setTimeout(refresh, checks.length ? checks[0] - now : POLL_INTERVAL);
+        if (document.visibilityState === 'visible') {
+          timer = window.setTimeout(refresh, checks.length ? checks[0] - now : POLL_INTERVAL);
+        }
       }
     }
   }

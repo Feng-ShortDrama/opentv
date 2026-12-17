@@ -285,7 +285,7 @@ test('synchronously cancels previousOperationId when switching amounts and abort
     assert.equal(calls.length, 4); // current, snapshot, cancel, create
   }
 
-  // 3. Cancel failure (503) stops before creating a duplicate order
+  // 3. Cancel failure (503) stops before creating a duplicate order; unknown cancel 409 maps to order_conflict
   f.cancel.status = 503;
   f.cancel.body = { error: 'unavailable' };
   const cancelFailed = await f.open(100, 'A', {
@@ -293,6 +293,16 @@ test('synchronously cancels previousOperationId when switching amounts and abort
     previousOperationId: OP_ID_1,
   });
   assert.equal(cancelFailed.status, 503);
+  assert.equal(f.requests.splice(0).length, 3);
+
+  f.cancel.status = 409;
+  f.cancel.body = { error: 'operation_locked' };
+  const cancelConflict = await f.open(100, 'A', {
+    clientOperationId: CLIENT_OP_2,
+    previousOperationId: OP_ID_1,
+  });
+  assert.equal(cancelConflict.status, 409);
+  assert.deepEqual(await cancelConflict.json(), { error: 'order_conflict' });
   assert.equal(f.requests.splice(0).length, 3);
 });
 
@@ -348,12 +358,18 @@ test('polls GET /recharge/:operationId with UUID validation, scope check, and us
   assert.equal(pollCalls[0].headers.get('x-expected-app-user-id'), 'user-owner-1');
   assert.equal(pollCalls[0].headers.get('x-opentv-account-scope'), null);
 
-  // 404 propagates as 404 not_found
+  // 404 propagates as 404 not_found; non-account 409 maps to 502 instead of locking page as workspaceChanged
   f.statusQuery.status = 404;
   f.statusQuery.body = { error: 'not_found' };
   const missing = await f.pollStatus(OP_ID_1);
   assert.equal(missing.status, 404);
   assert.deepEqual(await missing.json(), { error: 'not_found' });
+
+  f.statusQuery.status = 409;
+  f.statusQuery.body = { error: 'unexpected_conflict' };
+  const pollConflict = await f.pollStatus(OP_ID_1);
+  assert.equal(pollConflict.status, 502);
+  assert.deepEqual(await pollConflict.json(), { error: 'wallet_unavailable' });
 
   // Scope mismatch rejected with 409
   const wrongScope = await f.pollStatus(OP_ID_1, { 'X-OpenTV-Account-Scope': 'stale-scope' });

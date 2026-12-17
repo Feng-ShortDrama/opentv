@@ -234,8 +234,8 @@ test('Pricing opens direct Stripe Checkout through the real sidecar, polls statu
   await otherTab.bringToFront();
   await page.bringToFront();
   await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$60'));
-  assert.ok(pollRequests.includes(opUuid(2)));
   await page.waitForSelector('.otv-toast[data-variant="success"]');
+  assert.ok(pollRequests.includes(opUuid(2)));
 
   // Switching to $100 when previous order just completed returns already_paid -> refreshes balance without opening Stripe.
   await page.evaluate(() => { delete document.documentElement.dataset.opened; });
@@ -744,7 +744,7 @@ test('Pricing preserves idempotency across failed amount switches, clears cancel
   page.setDefaultTimeout(8000);
   await page.setRequestInterception(true);
   const posts: Array<Record<string, unknown>> = [];
-  let mode: 'ok_20' | 'fail_503' | 'order_conflict' | 'fail_502' | 'ok_next' = 'ok_20';
+  let mode: 'ok_20' | 'fail_503' | 'order_conflict' | 'transient_502' | 'fail_502' | 'ok_next' = 'ok_20';
   const OP_20 = '11111111-2222-4333-8444-555555555520';
   const OP_NEXT = '11111111-2222-4333-8444-555555555521';
   page.on('request', req => {
@@ -768,6 +768,7 @@ test('Pricing preserves idempotency across failed amount switches, clears cancel
       }
       if (mode === 'fail_503') return void respond({ error: 'wallet_unavailable' }, 503);
       if (mode === 'order_conflict') return void respond({ error: 'order_conflict' }, 409);
+      if (mode === 'transient_502') return void respond({ error: 'wallet_unavailable' }, 502);
       if (mode === 'fail_502') return void respond({ error: 'invalid_checkout_url' }, 502);
       return void respond({ mode: 'direct', operationId: OP_NEXT, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_next' });
     }
@@ -821,17 +822,22 @@ test('Pricing preserves idempotency across failed amount switches, clears cancel
   assert.ok(await page.$('.tv-packs article:nth-child(1) .tv-pay:not(:disabled)'));
   const cidConflict = posts[4].clientOperationId;
 
-  // 5. 502 must clear stale activeOrder so the subsequent click uses a fresh clientOperationId.
-  mode = 'fail_502';
+  // 5. Transient 502 (wallet_unavailable) preserves clientOperationId on retry, while terminal 502 (invalid_checkout_url) clears it.
+  mode = 'transient_502';
   await page.click('.tv-packs article:nth-child(1) .tv-pay');
   await page.waitForSelector('.tv-packs article:nth-child(1) .tv-checkout-error');
-  const cid502 = posts[5].clientOperationId;
-  assert.notEqual(cid502, cidConflict);
+  const cidTransient502 = posts[5].clientOperationId;
+  assert.notEqual(cidTransient502, cidConflict);
+  mode = 'fail_502';
+  await page.click('.tv-packs article:nth-child(1) .tv-pay');
+  await page.waitForFunction(() => document.querySelectorAll('.tv-packs article:nth-child(1) .tv-checkout-error').length === 1);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(posts[6].clientOperationId, cidTransient502);
   mode = 'ok_next';
   await page.evaluate(() => { delete document.documentElement.dataset.opened; });
   await page.click('.tv-packs article:nth-child(1) .tv-pay');
   await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_next');
-  assert.notEqual(posts[6].clientOperationId, cid502);
+  assert.notEqual(posts[7].clientOperationId, cidTransient502);
 
   // Part B: Cancelled async login must clear pendingRecharge so a later unrelated login never hijacks into checkout.
   const asyncPage = await browser.newPage();

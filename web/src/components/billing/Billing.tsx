@@ -495,7 +495,14 @@ function useWallet() {
           return 'selectionInvalid';
         }
         if (res.status === 502) {
-          activeOrderRef.current = null;
+          const payload: unknown = await res.json().catch(() => null);
+          const badResponseCode =
+            payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+              ? payload.error
+              : undefined;
+          if (badResponseCode === 'invalid_checkout_url' || badResponseCode === 'invalid_intent') {
+            activeOrderRef.current = null;
+          }
           return 'unavailable';
         }
         if (res.status === 429) return 'rateLimited';
