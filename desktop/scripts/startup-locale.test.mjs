@@ -22,7 +22,7 @@ export function testStartupLocale(desktopFixture) {
     test(scenario, async t => {
       const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config, systemLocale });
       assert.ok(decodeURIComponent(f.splashes[0]).includes(nativeStrings[expected].starting));
-      assert.deepEqual([...f.window.arguments], ['--opentv-startup-locale=' + expected]);
+      assert.deepEqual([...f.window.arguments], ['--opentv-startup-locale=' + expected, ...(config ? [] : ['--opentv-resume-locale'])]);
       const file = path.join(f.home, 'config.json');
       if (config) assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), config);
       else assert.equal(existsSync(file), false);
@@ -46,6 +46,11 @@ export function testStartupLocale(desktopFixture) {
       assert.deepEqual([...f.window.arguments], ['--opentv-startup-locale=zh-CN']);
     });
   }
+
+  test('fresh window arguments preserve the pin on a same-process renderer reload', async t => {
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null });
+    assert.deepEqual([...f.window.arguments], ['--opentv-startup-locale=en-US', '--opentv-resume-locale']);
+  });
 
   test('first launch keeps its concrete language after an interrupted startup and OS change', async t => {
     const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null });

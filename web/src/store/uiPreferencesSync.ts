@@ -166,6 +166,13 @@ export function createUiPreferencesSync(options: {
       localValue: localSerialized,
       syncedValue: initialSynced[key],
     });
+    // An unsynced manual choice can match the inferred default. Confirm it
+    // before recording a sync marker so another origin cannot displace it.
+    if (desktop && key === 'locale' && bootstrappedUi.sources.locale === 'migrated' &&
+        localSerialized && localSerialized === serverSerialized && initialSynced.locale !== localSerialized) {
+      initialLegacyBackfill.locale = parsedLocal as LanguagePreference;
+      return parsedLocal as NonNullable<PersistedUiPreferences[K]>;
+    }
     if (resolved.origin === 'server' && resolved.value !== undefined) {
       try {
         preferences.set(storageKey, resolved.value);

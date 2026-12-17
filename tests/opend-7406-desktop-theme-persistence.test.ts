@@ -353,7 +353,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     });
   }
 
-  it('preserves a manual legacy choice discovered after upgrade on a temporary port', async t => {
+  async function checkLegacyPort(t: TestContext, manual: string) {
     const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
     const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
     const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-port-'));
@@ -363,7 +363,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     const original = api.updateSettings;
     t.after(() => { api.updateSettings = original; });
     api.updateSettings = service.updateUserSettings.bind(service);
-    const start = async (store: Map<string, string>, expected: string) => {
+    const start = async (store: Map<string, string>, expected: string, expectWrite = false) => {
       const { values, sources } = await service.getBootstrappedUiPreferences();
       bootstrapDocument({ ...values }, sources);
       const preferences = localPreferences({
@@ -390,7 +390,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       sync.reconcileSettings(await service.getUserSettings(), {
         applyPatch: assert.fail, applyTheme: assert.fail, applyLocale: assert.fail,
       });
-      if (values.locale !== expected) await waitForCondition(() => persisted.includes(expected), 'expected cross-port write');
+      if (expectWrite || values.locale !== expected) await waitForCondition(() => persisted.includes(expected), 'expected cross-port write');
       assert.equal(readPersistedDesktopPreferences({ configPath: file }).locale, expected);
       assert.equal(preferences.get('locale'), expected);
       unbind();
@@ -398,10 +398,14 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     const temporary = new Map<string, string>();
     await start(temporary, 'zh-CN');
     await service.updateUserSettings({ theme: 'dark' });
-    await start(new Map([['opentv.locale', 'ja-JP']]), 'ja-JP');
-    await start(temporary, 'ja-JP');
-    await start(new Map([['opentv.locale', 'en-US']]), 'ja-JP');
-  });
+    await start(new Map([['opentv.locale', manual]]), manual, true);
+    assert.equal((await service.getBootstrappedUiPreferences()).sources.locale, 'explicit');
+    await start(temporary, manual);
+    await start(new Map([['opentv.locale', 'en-US']]), manual);
+  }
+
+  it('preserves a manual legacy choice discovered after upgrade on a temporary port', t => checkLegacyPort(t, 'ja-JP'));
+  it('confirms an unsynced legacy choice matching the inferred default', t => checkLegacyPort(t, 'zh-CN'));
 
   it('does not promote a rediscovered legacy language over a newer manual choice', async t => {
     const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);

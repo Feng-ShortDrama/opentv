@@ -46,7 +46,9 @@ export function desktopLocaleFallback(profile: string, config: string, apiEnv: A
   }
   const existing = warm || existsSync(config) || existsSync(path.join(profile, 'Local Storage')) ||
     existsSync(path.join(profile, 'Partitions', 'opentv-candidate-' + apiEnv, 'Local Storage'));
-  return { locale: existing ? 'zh-CN' : 'system', resume: false } as const;
+  // The same window can reload after incidental storage writes but before
+  // the first settings PATCH. Its launch arguments must still carry the pin.
+  return { locale: existing ? 'zh-CN' : 'system', resume: !existing } as const;
 }
 
 // Electron exposes getLocale only after ready. Pin a fresh choice even if
