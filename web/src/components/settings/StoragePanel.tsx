@@ -15,7 +15,8 @@ export function StoragePanel() {
   async function manage(command: StorageCommand, group?: StorageGroup) {
     setBusy(true);
     setFailure(undefined);
-    const message = group === 'updates' ? t.updateFailure : t.failure;
+    const message = group !== 'updates' ? t.failure
+      : command === 'reveal' ? t.openUpdateFailure : t.updateFailure;
     try {
       const result = await host.invoke<StorageRow[]>(storage, 'manage', { command, group });
       if (!result.ok) setFailure(message);
