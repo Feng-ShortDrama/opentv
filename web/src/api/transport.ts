@@ -2,6 +2,7 @@ import { BRAND } from '../../../shared/brand.ts';
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
+import { localStartupRead } from '../../../shared/desktop-startup.ts';
 import { abortJobRequests } from './job-poll.ts';
 
 interface ApiMount {
@@ -89,10 +90,26 @@ async function reportFailure(host: HostedApi, failure: AuthFailure): Promise<voi
   host.streams.forEach(listener => listener('reset'));
 }
 
+const standaloneFetch = (url: string, init?: RequestInit) => fetch(url, init);
+let pendingProxy: Promise<void> | undefined;
+let waitForProxy = typeof document !== 'undefined' && document.documentElement?.dataset?.proxyPending !== undefined;
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
   const url = apiUrl(path);
-  if (host === undefined) return fetch(url, init);
+  if (host === undefined) {
+    // Pending background reads could otherwise occupy every Chromium HTTP/1
+    // connection before the project, its JS chunks or the orb can load.
+    if (waitForProxy && (!init?.method || init.method === 'GET') &&
+        !localStartupRead(url.slice(standaloneApiPrefix.length).split('?')[0])) {
+      pendingProxy ??= standaloneFetch(apiUrl('/health?media=0&waitForProxy=1'), { cache: 'no-store' })
+        .then(response => response.body?.cancel())
+        .catch(() => { /* fail-open: the server still gates every remote operation */ })
+        .finally(() => { waitForProxy = false; });
+      await pendingProxy;
+    }
+    return standaloneFetch(url, init);
+  }
   if (host === null) throw new DOMException(`${BRAND.displayName} API unmounted`, 'AbortError');
   const signal = init?.signal ? AbortSignal.any([host.requests.signal, init.signal]) : host.requests.signal;
   signal.throwIfAborted();

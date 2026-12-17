@@ -175,7 +175,7 @@ export function RootLayout() {
       setTheme(initialTheme, { persist: false });
     }
 
-    void bootstrap().then(async () => {
+    void bootstrap(initialParams?.get('projectId') ? 'local' : undefined).then(async () => {
       if (disposed) return;
       const pid = initialParams?.get('projectId');
       const cid = initialParams?.get('canvasId') ?? undefined;

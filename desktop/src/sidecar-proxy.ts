@@ -169,7 +169,10 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
     const current = ++generation;
     if (ready) await ready;
     const result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, previous, current);
-    if (result && (!latest || keys.some(key => result[key] !== latest?.[key]))) {
+    // Re-send complete snapshots after transient delivery/installation errors.
+    // The child compares them with the configuration it actually installed.
+    const complete = previous.http?.generation === current && previous.https?.generation === current;
+    if (result && (complete || !latest || keys.some(key => result[key] !== latest?.[key]))) {
       latest = result;
       publish?.(result);
     }

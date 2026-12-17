@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import http from 'node:http';
+import { localStartupRead } from '../shared/desktop-startup.ts';
 import { installDesktopExtraCa } from './desktop-extra-ca.ts';
 
 const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const;
@@ -94,19 +95,23 @@ export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>) {
   // a network failure or spawn a child with the wrong proxy environment.
   if (initialProxy) {
     void initialProxy.then(() => { initialProxy = undefined; });
-    const local = new Set(['/health', '/projects', '/settings', '/providers', '/tracking/config', '/events', '/update-readiness']);
     app.use('*', async (c, next) => {
       const path = c.req.path;
       if (initialProxy && (path.startsWith(standaloneApiPrefix + '/') || path === '/mcp')) {
         const route = path.slice(standaloneApiPrefix.length);
-        const read = c.req.method === 'GET' && (local.has(route) || (route === '/runtime-config' && c.req.query('wake') !== '1'));
+        const read = c.req.method === 'GET' && c.req.query('waitForProxy') !== '1' && (localStartupRead(route) ||
+          (route === '/runtime-config' && c.req.query('wake') !== '1'));
         if (!read) await initialProxy;
       }
       await next();
     });
   }
-  return (signal: AbortSignal, start: () => void) => {
+  function afterProxy(signal: AbortSignal, start: () => void) {
     if (!initialProxy) return start();
     void initialProxy.then(() => { if (!signal.aborted) start(); });
-  };
+  }
+  function markPending(html: string) {
+    return initialProxy ? html.replace('<html ', '<html data-proxy-pending ') : html;
+  }
+  return { afterProxy, markPending };
 }

@@ -441,7 +441,7 @@ export async function createServer(
     () => !extractRequestTrackingContext(c.req.raw).dnt && tracker.isActive(), next)));
   // Also covers /api/opentv and the independently mounted billing and remake routes.
   app.use(standaloneApiPrefix + '/*', guardApiRequests(!!options.canAccessProject, options.trustedOrigins));
-  const afterProxy = deferDesktopNetwork(app, options.initialProxy);
+  const { afterProxy, markPending } = deferDesktopNetwork(app, options.initialProxy);
   const api = new Hono();
 
   // Capture sanitized HTTP 4xx/5xx telemetry into the in-memory diagnostics ring buffer.
@@ -3736,7 +3736,7 @@ export async function createServer(
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
     // Bootstrap the same public snapshot before the first route or promo can mount.
     if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
-    html = injectUiPreferencesIntoHtml(html, uiPreferencesBootstrap);
+    html = injectUiPreferencesIntoHtml(markPending(html), uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(withApiEnvironment(html), trackingConfig);
     return new Response(html, {
       status: 200,

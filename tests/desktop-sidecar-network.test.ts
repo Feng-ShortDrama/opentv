@@ -817,3 +817,21 @@ test('a lost proxy handshake eventually releases startup and still accepts late 
   parent.emit('message', { type: 'opentv:proxy', NO_PROXY: 'localhost', HTTPS_PROXY: 'http://late.invalid' });
   assert.equal(env.HTTPS_PROXY, 'http://late.invalid');
 });
+
+test('a later refresh resends a snapshot lost during delivery or agent installation', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let route = 'DIRECT';
+  const network = prepareNetwork({}, async () => route, { readSystem: noSettings });
+  const first = Promise.withResolvers<void>();
+  let attempts = 0;
+  network.connect(value => {
+    if (value.HTTPS_PROXY) attempts++;
+    else first.resolve();
+  });
+  await first.promise;
+  route = 'PROXY retry.invalid:8080';
+  await network.refresh();
+  await network.refresh();
+  assert.equal(attempts, 2);
+});
