@@ -746,11 +746,10 @@ describe('desktop update entry points', () => {
     const { readiness = [], responses = [], channel = 'stable', testApi = false } = startup;
     const handlers = new Map();
     const dialogs = [];
-    const actions = [];
+    const actions = [], proxyCalls = [];
     const healthEvents = [];
     const launches = [];
     const splashes = [];
-    const proxyCalls = [];
     const electronReady = Promise.withResolvers();
     let starts = 0;
     const navigations = [];
@@ -965,8 +964,7 @@ describe('desktop update entry points', () => {
       './sidecar.ts': { DesktopSidecarManager: class {
         origin = 'http://localhost';
         constructor(options) {
-          sidecarDir = options.projectsDir;
-          sidecarDiagnostics = options.diagnostics;
+          ({ projectsDir: sidecarDir, diagnostics: sidecarDiagnostics } = options);
           this.resolveProxy = url => options.proxyOptions.ready.then(() => options.resolveProxy(url));
           startup.onFocus?.(options.onFocusStudio);
         }
