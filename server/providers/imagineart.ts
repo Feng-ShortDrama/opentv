@@ -109,7 +109,13 @@ export async function generateImagineArtMedia(opts: {
     const missing = ['image_url', 'audio_url'].filter((key) => !input[key]);
     if (missing.length) throw new Error(`ImagineArt model "${modelId}" requires input(s): ${missing.join(', ')}`);
   } else {
-    input = { prompt: opts.prompt, ...(candidate.aspect_ratio ? { aspect_ratio: candidate.aspect_ratio } : {}) };
+    // No catalog schema cached yet (cold start): send the basics plus the
+    // reference image the caller supplied, rather than dropping it silently.
+    input = {
+      prompt: opts.prompt,
+      ...(candidate.aspect_ratio ? { aspect_ratio: candidate.aspect_ratio } : {}),
+      ...(candidate.image_url ? { image_url: candidate.image_url } : {}),
+    };
   }
 
   const submitRes = await fetch(`${base(opts.baseUrl)}/${opts.modality}/generate`, {

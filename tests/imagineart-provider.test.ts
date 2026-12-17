@@ -56,6 +56,28 @@ describe('ImagineArt provider', () => {
     assert.deepEqual(submit?.body, { model: 'imagineart-2.0', input: { prompt: 'a cat', aspect_ratio: '16:9' } });
   });
 
+  it('keeps the reference image when no catalog schema is cached', async () => {
+    const calls: Array<{ url: string; body?: any }> = [];
+    globalThis.fetch = (async (url: any, init: any) => {
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      calls.push({ url: String(url), body });
+      if (String(url).endsWith('/image/generate')) {
+        return jsonResponse({ status: 'success', data: { id: 'gen-2', status: 'pending' } }, 202);
+      }
+      return jsonResponse({ status: 'success', data: { id: 'gen-2', status: 'completed', images: [{ url: 'https://cdn.example/b.png' }] } });
+    }) as typeof fetch;
+    const result = await generateImagineArtMedia({
+      apiKey: 'test-key', model: 'imagineart:partner-edit-1', modality: 'image',
+      prompt: 'make it blue', image: 'https://cdn.example/ref.png', pollMs: 1,
+    });
+    assert.deepEqual(result.urls, ['https://cdn.example/b.png']);
+    const submit = calls.find((c) => c.url.endsWith('/image/generate'));
+    assert.deepEqual(submit?.body, {
+      model: 'partner-edit-1',
+      input: { prompt: 'make it blue', image_url: 'https://cdn.example/ref.png' },
+    });
+  });
+
   it('names missing required inputs for the avatar video model', async () => {
     globalThis.fetch = (async () => jsonResponse({
       data: [{ id: 'imagineart-frame-1.0', type: 'video', inputs: [{ name: 'image_url', required: true }, { name: 'audio_url', required: true }, { name: 'resolution', required: true }, { name: 'prompt' }] }],
