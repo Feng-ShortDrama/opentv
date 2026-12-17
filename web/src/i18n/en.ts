@@ -1,12 +1,14 @@
 import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
+import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn } from './openskydive.ts';
 
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask,
   editorSave: enEditorSave,
+  stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
@@ -213,9 +215,7 @@ export const en = {
   workspace: {
     portraitHint: 'Reference images with realistic faces may be restricted.',
     editRejectedInput: 'Edit inputs',
-    cameraRecorded: 'Recorded 3D blocking move and auto-wired AI V2V Restyle (HappyWan) node — click Generate to restyle',
-    cameraRecordingFailed: 'Failed to record 3D camera move',
-    cameraTranscodeFailed: 'Saved the original recording. MP4 conversion failed, so AI restyling may not accept this video.',
+    ...enStageRecording,
     matchFirstFrame: 'Match first frame',
     firstFrameRatioHint: 'The output aspect ratio matches the first frame.',
     matchSourceVideo: 'Match source',

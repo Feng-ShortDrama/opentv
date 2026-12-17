@@ -1,12 +1,14 @@
 import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
+import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh } from './openskydive.ts';
 
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
   exportTask: zhExportTask,
   editorSave: zhEditorSave,
+  stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
@@ -213,9 +215,7 @@ export const zh = {
   workspace: {
     portraitHint: '含写实人脸的参考图可能受到限制。',
     editRejectedInput: '修改输入',
-    cameraRecorded: '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成',
-    cameraRecordingFailed: '录制 3D 运镜白模失败',
-    cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
+    ...zhStageRecording,
     matchFirstFrame: '跟随首帧',
     firstFrameRatioHint: '输出比例跟随首帧图片。',
     matchSourceVideo: '跟随原片',
