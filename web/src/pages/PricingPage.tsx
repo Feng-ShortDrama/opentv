@@ -3,10 +3,11 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import snapshot from '../components/billing/go-pricing.json';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
-import { amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
+import { type CheckoutIssue, amounts as defaultAmounts, preview, usd, useBilling, useOffers, usePricingCms } from '../components/billing/Billing';
 import { localizedSpec, estimateUnit } from '../i18n/pricing';
 import { rates } from '../components/billing/rates';
 import { repeatTiers as defaultRepeatTiers } from '../components/billing/bonus';
@@ -42,7 +43,7 @@ function ModelInfo({ slug, label, preset, children }: {
 }
 
 export default function PricingPage() {
-  const { t: baseCopy, locale, busy, checkout, wallet, signedIn, refresh, stale } = useBilling();
+  const { t: baseCopy, locale, busy, pending, checkout, signIn, wallet, signedIn, refresh, refreshing, stale, issue } = useBilling();
   const cmsConfig = usePricingCms(locale);
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
@@ -56,7 +57,44 @@ export default function PricingPage() {
   const custom = editedAmount ?? String(minCustomUsd);
   const minimumLabel = t.min.replace('{minimum}', usd(minCustomUsd));
   const amount = Number(custom);
-  const forbidden = wallet?.canRecharge === false;
+  const forbidden = wallet?.canRecharge === false || issue === 'forbidden';
+  const warning = issue ?? (forbidden ? 'forbidden' : undefined);
+  const [failure, setFailure] = useState<{ source: number | 'custom' | 'login'; reason: CheckoutIssue }>();
+  const accountNotice = useRef<HTMLDivElement>(null);
+  const errorNotice = useRef<HTMLDivElement>(null);
+  const submitted = useRef(false);
+  useEffect(() => {
+    setFailure(undefined);
+  }, [warning, signedIn, wallet?.workspaceId]);
+  useEffect(() => {
+    if (busy) return;
+    if (warning && submitted.current) accountNotice.current?.scrollIntoView({ block: 'nearest' });
+    submitted.current = false;
+  }, [busy, warning]);
+  useEffect(() => {
+    if (!failure) return;
+    errorNotice.current?.scrollIntoView({ block: 'nearest' });
+    const timer = window.setTimeout(() => setFailure(undefined), 5000);
+    return () => window.clearTimeout(timer);
+  }, [failure]);
+
+  async function startCheckout(source: number | 'custom', bonus?: number) {
+    setFailure(undefined);
+    submitted.current = true;
+    const reason = source === 'custom'
+      ? await checkout(amount, 'custom', bonus)
+      : await checkout(source, 'preset', bonus);
+    if (reason) setFailure({ source, reason });
+  }
+
+  function feedback(source: number | 'custom') {
+    if (warning || failure?.source !== source) return null;
+    return <div className="tv-checkout-error" ref={errorNotice} role="alert">
+      <span>{t[failure.reason]}</span>
+      <IconButton type="button" variant="plain" icon={<RiCloseLine size={14} />} aria-label={t.dismiss}
+        onClick={() => setFailure(undefined)} />
+    </div>;
+  }
   const disabled = busy || stale || forbidden || (signedIn && !wallet);
   const first = Boolean(wallet?.firstTopUp);
   const { repeat, bonusFor } = useOffers(wallet, {
@@ -68,6 +106,7 @@ export default function PricingPage() {
   const aboveLimit = max != null && amount > max;
   const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
   const pay = preview ? t.pay : t.openRecharge;
+  const opening = signedIn ? t.opening : t.openingLogin;
   const customBonus = valid ? bonusFor(amount) : undefined;
   const context = pricingContext(signedIn, stale ? undefined : wallet);
   const blockedReason = forbidden ? 'no_permission' : stale ? 'unavailable' : null;
@@ -154,14 +193,20 @@ export default function PricingPage() {
       </Button>
       {!preview && signedIn && <IconButton type="button" variant="plain" className="tv-refresh"
         icon={<RiRefreshLine size={15} aria-hidden="true" />} aria-label={t.refresh} title={t.refresh}
-        disabled={busy} onClick={() => {
+        aria-busy={refreshing} disabled={busy || refreshing} onClick={() => {
           trackUiClick('pricing', 'refresh_balance', context);
           refresh();
         }} />}
     </div>
-    {signedIn && (forbidden || stale) && <p className="tv-warning" role="status">
-      {forbidden && t.forbidden} {stale && (wallet ? t.stale : t.unavailable)}
-    </p>}
+    {signedIn && warning && <div className="tv-warning" role="status" ref={accountNotice}>
+      {failure?.source === 'login' ? t.loginFailed : t[warning]}
+      {warning === 'expired' && <Button type="button" variant="plain" disabled={busy}
+        onClick={async () => {
+          setFailure(undefined);
+          const reason = await signIn('login');
+          if (reason) setFailure({ source: 'login', reason });
+        }}>{pending === 'login' ? t.openingLogin : t.loginAgain}</Button>}
+    </div>}
     <p>{preview ? t.scope : t.checkoutInfo}
       {first && (' ' + firstInfo)}
       {repeat && (' ' + t.repeatInfo)}
@@ -188,19 +233,25 @@ export default function PricingPage() {
               <b>{m.output(total)}{estimateUnit(locale, m.unit, t.clip, t.image)}</b>
             </div>)}
           </div>
-          <Button variant="plain" className="tv-pay" disabled={disabled || (max != null && n > max)} onClick={() => checkout(n, 'preset', bonus)}>
-            {max != null && n > max ? t.above : pay}</Button>
+          <Button variant="plain" className="tv-pay" aria-busy={pending === n}
+            disabled={disabled || (max != null && n > max)} onClick={() => startCheckout(n, bonus)}>
+            {pending === n ? opening : max != null && n > max ? t.above : pay}</Button>
+          {feedback(n)}
         </article>;
       })}
     </div>
     <form className="tv-custom" onSubmit={e => {
       e.preventDefault();
       commitCustomAmount();
-      if (valid && !disabled) void checkout(amount, 'custom', customBonus);
+      if (valid && !disabled) void startCheckout('custom', customBonus);
     }}>
       <label htmlFor="tv-amount">{t.custom}</label> $
-      <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!!custom && !valid}
-        onChange={e => { dirty.current = true; setCustom(e.target.value); }}
+      <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!valid} readOnly={pending === 'custom'}
+        onChange={e => {
+          if (failure?.source === 'custom') setFailure(undefined);
+          dirty.current = true;
+          setCustom(e.target.value);
+        }}
         onBlur={commitCustomAmount} aria-describedby="tv-min" />
       {valid && examples.length > 0 && <output className="tv-examples" htmlFor="tv-amount">
         {examples.map(m => <span key={m.slug} title={m.label + ' · ' + m.cost}>
@@ -215,7 +266,9 @@ export default function PricingPage() {
             first ? t.firstCustom :
             customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
             repeat ? t.threshold.replace('{threshold}', usd(repeatThreshold)) : minimumLabel}</span>
-      <Button type="submit" variant="plain" className="tv-pay" disabled={!valid || disabled}>{pay}</Button>
+      <Button type="submit" variant="plain" className="tv-pay" aria-busy={pending === 'custom'} disabled={!valid || disabled}>
+        {pending === 'custom' ? opening : pay}</Button>
+      {feedback('custom')}
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>
       {t.sales}

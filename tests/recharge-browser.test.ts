@@ -143,19 +143,30 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   workspace.activeWorkspaceId = 'B';
   await page.click('.tv-title .tv-refresh');
   await page.waitForSelector('.tv-packs .tv-pay:disabled');
+  assert.match(await page.$eval('.tv-warning', el => el.textContent), /工作区已变更/);
   assert.equal(targets.length, 1);
 
   workspace.activeWorkspaceId = 'A';
   const web = await browser.newPage();
   web.setDefaultTimeout(8000);
   await web.setRequestInterception(true);
+  let status: number | 'offline' | 'pending' = 0;
+  const pending = Promise.withResolvers<void>();
   web.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/billing/recharge' && status) {
+      if (status === 'offline') return void req.abort();
+      if (status === 'pending') {
+        void pending.promise.then(() => req.respond({ status: 429 }));
+        return;
+      }
+      return void req.respond({ status });
+    }
     if (req.url().startsWith(url) || req.url().startsWith('data:')) void req.continue();
     else void req.abort();
   });
   await web.goto(url + '/pricing?lang=en');
   const pay = '.tv-packs .tv-pay:not(:disabled)';
-  async function clickWithPopup(blocked: boolean) {
+  async function clickWithPopup(blocked: boolean, selector = pay) {
     await web.waitForSelector(pay);
     return web.evaluate((selector, blocked) => {
       const log = document.documentElement.dataset;
@@ -171,19 +182,60 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
       };
       document.querySelector<HTMLButtonElement>(selector)!.click();
       return log.popup;
-    }, pay, blocked);
+    }, selector, blocked);
   }
+  const inline = '.tv-packs article:first-child .tv-checkout-error';
+  const textOf = (selector: string) => web.$eval(selector, el => el.textContent);
   assert.equal(await clickWithPopup(true), 'about:blank_blank');
+  await web.waitForSelector(inline);
+  assert.match(await textOf(inline), /Allow pop-ups/);
+  assert.equal(await web.$('.otv-toast'), null);
+  await web.click(inline + ' button');
+  await web.waitForSelector(inline, { hidden: true });
   assert.equal(targets.length, 1);
   failIntent = true;
   assert.equal(await clickWithPopup(false), 'about:blank_blank');
   await web.waitForFunction(() => document.documentElement.dataset.popup === 'closed');
   assert.equal(targets.length, 2);
+  await web.waitForSelector(inline);
+  assert.match(await textOf(inline), /Top-up is temporarily unavailable/);
+  assert.equal(await web.$('.otv-toast'), null);
   failIntent = false;
   assert.equal(await clickWithPopup(false), 'about:blank_blank');
   await web.waitForFunction(() => document.documentElement.dataset.popup ===
     'https://open-design.ai/cloud/login?intentId=test-intent');
   assert.equal(targets.length, 3);
+
+  assert.equal(await web.$('.tv-checkout-error, .otv-toast'), null);
+  for (const [code, message] of [[401, /session has expired/], [403, /workspace owner/], [409, /Workspace changed/]] as const) {
+    status = code;
+    await clickWithPopup(false);
+    await web.waitForSelector('.tv-warning');
+    assert.match(await textOf('.tv-warning'), message);
+    assert.match(await textOf('.tv-balance strong'), /—/);
+    assert.match(await textOf('[data-testid="account-usage"]'), /—/);
+    assert.equal(await web.$('.tv-checkout-error, .otv-toast, .tv-pay:not(:disabled)'), null);
+    await web.click('.tv-refresh');
+    await web.waitForSelector(pay);
+    assert.equal(await web.$('.tv-warning'), null);
+  }
+  status = 'pending';
+  await clickWithPopup(false, '.tv-custom .tv-pay');
+  await web.waitForSelector('.tv-custom .tv-pay[aria-busy=true]');
+  assert.equal(await web.$('.tv-pay:enabled, .tv-packs [aria-busy=true]'), null);
+  await web.waitForFunction(() => document.querySelector('#tv-amount')?.hasAttribute('readonly'));
+  pending.resolve();
+  await web.waitForSelector('.tv-custom .tv-checkout-error');
+  assert.match(await textOf('.tv-custom .tv-checkout-error'), /Too many attempts/);
+  assert.equal(await web.$eval('#tv-amount', el => (el as HTMLInputElement).value), '10');
+  await web.type('#tv-amount', '0');
+  assert.equal(await web.$('.tv-checkout-error'), null);
+  status = 'offline';
+  await clickWithPopup(false);
+  await web.waitForSelector(inline);
+  assert.match(await textOf(inline), /connection/);
+  assert.equal(await web.$('.otv-toast'), null);
+  status = 0;
 
   const { project, canvas } = await handle.store.createProject({ name: 'Host pricing' });
   const canvasPath = `/projects/${project.id}/canvas/${canvas.id}`;
@@ -227,7 +279,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   const beforeInvalid = targets.length;
   for (const value of ['', '9', '-10', '10.5', '1e3', '1000x', '90071992547410']) {
     await enterAmount(value);
-    assert.equal(await page.$eval('#tv-amount', input => input.getAttribute('aria-invalid')), String(!!value), value);
+    assert.equal(await page.$eval('#tv-amount', input => input.getAttribute('aria-invalid')), 'true', value);
     assert.ok(await page.$('.tv-custom .tv-pay:disabled'), value);
     assert.ok(await page.$('.tv-sales[data-large="false"]'), value);
     await page.keyboard.press('Enter');

@@ -48,13 +48,13 @@ function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   return isZh ? `${name} 套餐` : `${name} plan`;
 }
 
-function SidebarUsage({ balance }: { balance?: number }) {
+function SidebarUsage({ balance }: { balance?: number | null }) {
   const standalone = useAppStore(s => s.standalone);
   const syncFailed = useAppStore(s => s.standalone && s.accountStatus?.signedIn && !!s.accountStatus.billingSyncWarning);
   const hostBalance = useAppStore(s => s.billing.available ? s.billing.balance : null);
   const t = useI18n();
   const locale = useAppStore(s => s.locale);
-  const amount = !standalone ? hostBalance : balance == null ? null : '$' + balance.toLocaleString(locale, {
+  const amount = !standalone ? hostBalance : balance === null ? '—' : balance === undefined ? null : '$' + balance.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   });
@@ -289,7 +289,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                         accountStatus?.signedIn
                           ? showWallet && wallet
                             ? wallet.balanceCents / 100
-                            : accountStatus.billing?.balanceUsd
+                            : showWallet && matchedTab === 'pricing' ? null : accountStatus.billing?.balanceUsd
                           : undefined
                       }
                     />

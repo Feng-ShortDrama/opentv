@@ -17,7 +17,29 @@
   font-weight: 400;
   line-height: 1.5;
 }
-.tv-pricing .tv-warning { color: var(--otv-danger); font-weight: 600; }
+.tv-pricing .tv-warning, .tv-checkout-error {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-6);
+  margin-top: var(--od-space-8);
+  color: var(--otv-danger);
+  font-size: var(--od-text-md);
+}
+.tv-pricing .tv-warning { scroll-margin-top: var(--od-space-20); flex-wrap: wrap; }
+.tv-warning button { color: var(--otv-accent); }
+.tv-checkout-error { scroll-margin-block: var(--od-space-12); justify-content: space-between; line-height: 1.4; }
+.tv-checkout-error button { flex-shrink: 0; color: inherit; }
+.tv-custom .tv-checkout-error { grid-column: 1 / -1; margin-top: 0; width: 100%; }
+.tv-pricing .tv-pay[aria-busy=true] {
+  white-space: normal;
+  line-height: 1.2;
+  cursor: progress;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tv-refresh[aria-busy=true] svg { animation: tv-refresh-spin 1s linear infinite; }
+}
+@keyframes tv-refresh-spin { to { transform: rotate(360deg); } }
 .tv-title h1, .tv-pricing h2 { margin: 0; font-size: var(--od-text-step-26); font-weight: 750; letter-spacing: -.045em; }
 .tv-pricing > h2 { font-size: var(--od-text-title); margin: var(--od-space-24) 0 var(--od-space-14); }
 .tv-pricing p, .tv-sales, .tv-estimates { color: var(--otv-text-2); }
@@ -52,8 +74,8 @@
 .tv-custom label { font-weight: 650; }
 .tv-custom input { width: 126px; height: 42px; }
 .tv-custom #tv-min { color: var(--otv-success); font-size: var(--od-text-md); }
-.tv-custom input[aria-invalid=true] + #tv-min { color: var(--otv-danger); }
-.tv-custom button { grid-column: -2; margin-left: auto; }
+.tv-custom input[aria-invalid=true] ~ #tv-min { color: var(--otv-danger); }
+.tv-custom > .tv-pay { grid-column: -2; margin-left: auto; }
 .tv-sales { gap: var(--od-space-10); padding: var(--od-space-14) var(--od-space-16); font-size: var(--od-text-md); }
 .tv-sales[data-large=true] { background: var(--otv-accent-soft); border-radius: var(--od-radius-step-10); }
 .tv-pricing a { color: var(--otv-accent); font-weight: 600; text-decoration: none; }
@@ -96,7 +118,7 @@
   .tv-custom { grid-template-columns: auto auto 1fr auto; gap: var(--od-space-8); }
   .tv-examples { grid-column: 1 / 4; margin: 0; }
   .tv-custom #tv-min { grid-column: 1 / -1; }
-  .tv-custom button { grid-area: 1 / 4; }
+  .tv-custom > .tv-pay { grid-area: 1 / 4; }
 }
 @container (max-width: 440px) {
   .tv-custom { display: flex; }

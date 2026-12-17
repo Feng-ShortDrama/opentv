@@ -98,6 +98,18 @@ export function usePricingCms(locale: string): OpenTvPricingCmsConfig {
   return loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale);
 }
 
+type AccountIssue = 'expired' | 'forbidden' | 'workspaceChanged';
+function accountIssue(status: number): AccountIssue | undefined {
+  switch (status) {
+    case 401: return 'expired';
+    case 403: return 'forbidden';
+    case 409: return 'workspaceChanged';
+  }
+}
+
+type WalletIssue = AccountIssue | 'stale' | 'rateLimited' | 'network';
+export type CheckoutIssue = 'popupBlocked' | 'unavailable' | 'failed' | 'rateLimited' | 'network' | 'loginFailed' | 'selectionInvalid';
+
 function useWallet() {
   const account = useAppStore(s => s.accountStatus);
   const standalone = useAppStore(s => s.standalone);
@@ -109,41 +121,55 @@ function useWallet() {
   const workspaceConfirmationRequired = !preview && Boolean(account?.workspaceConfirmationRequired);
   const scope = signedIn ? account?.accountScope : undefined;
   const workspaceId = account?.workspaceId;
-  const [result, setResult] = useState<{ scope: string; wallet?: Wallet; stale: boolean }>();
-  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ scope: string; wallet?: Wallet; issue?: WalletIssue }>();
+  const [pending, setPending] = useState<number | 'custom' | 'login'>();
+  const [refreshing, setRefreshing] = useState(false);
   const lock = useRef(false);
   const polling = useRef<ReturnType<typeof createBalancePolling> | null>(null);
   const cached = !workspaceConfirmationRequired && scope && result?.scope === scope && result.wallet?.workspaceId === workspaceId
     ? result.wallet
     : undefined;
   const wallet = preview ? (guestPreview ? undefined : sample) : cached;
-  const stale = !preview && signedIn && (workspaceConfirmationRequired || !scope || !workspaceId || (result?.scope === scope && result?.stale === true));
+  const issue = preview || !signedIn ? undefined
+    : workspaceConfirmationRequired || !scope || !workspaceId ? 'workspaceChanged'
+    : result?.scope === scope ? result.issue : undefined;
+  const stale = !!issue;
   useEffect(() => {
     setResult(undefined);
+    setRefreshing(false);
     if (!enabled || preview || !scope || !workspaceId || workspaceConfirmationRequired) return;
     const controller = createBalancePolling({
       window, document,
       async refresh(signal) {
+        setRefreshing(true);
         try {
           const res = await apiFetch('/billing/balance', {
             signal, headers: { 'X-OpenTV-Account-Scope': scope }, cache: 'no-store',
           });
           if (signal.aborted) return;
-          if ([401, 403, 409].includes(res.status)) {
-            setResult({ scope, stale: true });
+          const problem = accountIssue(res.status);
+          if (problem) {
+            setResult({ scope, issue: problem });
             return;
           }
-          if (!res.ok) throw Error();
+          if (!res.ok) {
+            setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined,
+              issue: res.status === 429 ? 'rateLimited' : 'stale' }));
+            return;
+          }
           const data: Wallet = await res.json();
           if (signal.aborted) return;
           if (data.workspaceId !== workspaceId || !Number.isSafeInteger(data.balanceCents)) {
-            setResult({ scope, stale: true });
+            setResult({ scope, issue: data.workspaceId !== workspaceId ? 'workspaceChanged' : 'stale' });
             return;
           }
-          setResult({ scope, wallet: data, stale: false });
+          setResult({ scope, wallet: data });
           return data.balanceCents;
-        } catch {
-          if (!signal.aborted) setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined, stale: true }));
+        } catch (error) {
+          if (!signal.aborted) setResult(prev => ({ scope, wallet: prev?.scope === scope ? prev.wallet : undefined,
+            issue: error instanceof TypeError ? 'network' : 'stale' }));
+        } finally {
+          if (!signal.aborted) setRefreshing(false);
         }
       },
     });
@@ -154,10 +180,29 @@ function useWallet() {
     };
   }, [enabled, scope, workspaceId, workspaceConfirmationRequired]);
 
-  async function checkout(amount: number, kind: 'preset' | 'custom', bonusCents?: number) {
-    if (!enabled || lock.current || !Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < DEFAULT_MIN_CUSTOM_USD) return;
-    if (guestPreview) return toast(t.guest);
-    if (preview) return toast(t.demo.replace('{amount}', usd(amount)));
+  async function signIn(source: number | 'custom' | 'login', entryId?: string): Promise<CheckoutIssue | undefined> {
+    if (lock.current) return;
+    lock.current = true;
+    setPending(source);
+    try {
+      const started = await useAppStore.getState().loginOpenDesign({
+        hookId: 'pricing_modal_signin', entryId, inlineError: true,
+      });
+      if (!started) return 'loginFailed';
+      polling.current?.refresh();
+    } catch {
+      return 'loginFailed';
+    } finally {
+      lock.current = false;
+      setPending(undefined);
+    }
+  }
+
+  async function checkout(amount: number, kind: 'preset' | 'custom', bonusCents?: number): Promise<CheckoutIssue | undefined> {
+    if (!enabled || lock.current) return;
+    if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(amount * 100) || amount < DEFAULT_MIN_CUSTOM_USD) return 'selectionInvalid';
+    if (guestPreview) { toast(t.guest); return; }
+    if (preview) { toast(t.demo.replace('{amount}', usd(amount))); return; }
     const entryId = createTrackingEntryId();
     const blocked = !wallet?.canRecharge || !scope || stale || workspaceConfirmationRequired;
     trackUiClick('pricing', 'top_up', {
@@ -167,10 +212,10 @@ function useWallet() {
       next_step: !signedIn ? 'login' : blocked ? 'blocked' : 'amr',
       nav_target: signedIn && blocked ? 'none' : 'external',
     });
-    if (!signedIn) return useAppStore.getState().loginOpenDesign({ hookId: 'pricing_modal_signin', entryId });
-    if (blocked) return toast(t.unavailable, 'error');
+    if (!signedIn) return signIn(kind === 'custom' ? kind : amount, entryId);
+    if (blocked) return 'unavailable';
     lock.current = true;
-    setBusy(true);
+    setPending(kind === 'custom' ? kind : amount);
     const controller = polling.current;
     let tab: Window | null = null;
     let stage: 'prepare' | 'popup' | 'request' | 'response' | 'scope_changed' | 'open' | 'dispatched' = 'prepare';
@@ -195,12 +240,19 @@ function useWallet() {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': scope },
         body: JSON.stringify({ workspaceId: wallet.workspaceId, amountUsd: amount }),
       });
+      if (controller !== polling.current) {
+        stage = 'scope_changed';
+        return;
+      }
       if (!res.ok) {
-        if (controller === polling.current) {
-          setResult({ scope, stale: true });
-          controller?.refresh();
+        const problem = accountIssue(res.status);
+        if (problem) {
+          setResult({ scope, issue: problem });
+          return;
         }
-        throw Error();
+        if (res.status === 400) return 'selectionInvalid';
+        if (res.status === 429) return 'rateLimited';
+        return 'unavailable';
       }
       stage = 'response';
       const { intentId, loginBaseUrl } = await res.json();
@@ -222,11 +274,18 @@ function useWallet() {
       stage = 'dispatched';
       controller.markCheckout();
     } catch {
-      if (controller === polling.current) toast(t.unavailable, 'error');
+      if (controller !== polling.current) {
+        stage = 'scope_changed';
+        return;
+      }
+      if (stage === 'popup') return 'popupBlocked';
+      if (stage === 'request') return 'network';
+      if (stage === 'open') return 'failed';
+      return 'unavailable';
     } finally {
       tab?.close();
       lock.current = false;
-      setBusy(false);
+      setPending(undefined);
       // Dispatch only. The client cannot observe AMR page load or payment completion.
       trackEvent('external_navigation_result', {
         page: 'pricing', target: 'amr_recharge', entry_id: entryId, request_sent: requestSent,
@@ -235,7 +294,10 @@ function useWallet() {
       });
     }
   }
-  return { wallet, busy: busy || !enabled, checkout, locale, t, signedIn, stale, refresh: () => polling.current?.refresh() };
+  return {
+    wallet, busy: pending !== undefined || !enabled, pending, checkout, signIn, locale, t, signedIn, stale, issue,
+    refreshing, refresh: () => polling.current?.refresh(),
+  };
 }
 
 const Billing = createContext<ReturnType<typeof useWallet> | null>(null);

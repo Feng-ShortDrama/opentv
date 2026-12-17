@@ -900,7 +900,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     });
     t.after(() => handle.close());
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--disable-gpu', '--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setRequestInterception(true);
@@ -966,6 +966,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     await waitForCondition(() => events('top_up').length === 3 && collector.events.some(e =>
       e.properties?.element === 'signin_click' && e.properties.entry_id === events('top_up')[2].entry_id));
     assert.equal(events('top_up')[2].next_step, 'login');
+    await page.waitForSelector('.tv-packs article:first-child [role="alert"]');
+    assert.equal(await page.$('.otv-toast'), null);
     assert.equal(results().length, 2);
   });
 
