@@ -60,11 +60,11 @@ import { clearSourceDraft, sourceDraftStore, type SourceTab } from './source-dra
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { FEATURED_CANVAS_CASES, remixMetaLine } from '../../data/featuredCases';
 import { defaultProjectCover } from '../home/CardCover';
-import { PillRail } from '../home/PillRail';
+import { StoryExamples } from './StoryExamples';
 import { RecentProjectTrack } from '../home/RecentProjects';
 import { FeaturedTemplateCard } from '../home/FeaturedTemplateCard';
 import { ComposerAttachmentTray } from '../common/ComposerAttachmentTray';
-import { focusComposerExample } from '../common/composerMotion';
+import { useExampleReplacement } from '../common/useExampleReplacement';
 import { trackUiClick } from '../../tracking/tracert';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { AdaptProductionStage } from './AdaptProductionStage';
@@ -1274,6 +1274,8 @@ export function AdaptStudio() {
     draftStore.setState(change);
     setAnalyzeError(null);
   };
+  const example = useExampleReplacement(draftStore, { title: storyTitle, text: storyText },
+    next => editSource({ storyTitle: next.title, storyText: next.text }));
   const changeSource = (tab: SourceTab) => {
     editSource({ sourceTab: tab });
     setDropActive(false);
@@ -1792,10 +1794,14 @@ export function AdaptStudio() {
                 <input
                   className="adp-story-title"
                   type="text"
+                  onKeyDown={example.onKeyDown}
                   value={storyTitle}
                   disabled={busy}
                   maxLength={256}
-                  onChange={(e) => editSource({ storyTitle: e.target.value })}
+                  onChange={(e) => {
+                    example.recordEdit({ title: e.target.value, text: storyText });
+                    editSource({ storyTitle: e.target.value });
+                  }}
                   placeholder={t.optionalTitle}
                   aria-label={t.storyTitle}
                 />
@@ -1839,9 +1845,13 @@ export function AdaptStudio() {
                 <textarea
                   ref={storyRef}
                   className="adp-story-text"
+                  onKeyDown={example.onKeyDown}
                   value={storyText}
                   disabled={busy}
-                  onChange={(e) => editSource({ storyText: e.target.value })}
+                  onChange={(e) => {
+                    example.recordEdit({ title: storyTitle, text: e.target.value });
+                    editSource({ storyText: e.target.value });
+                  }}
                   placeholder={t.storyHint}
                   aria-label={t.storyBody}
                   aria-describedby="adp-source-status"
@@ -2004,28 +2014,7 @@ export function AdaptStudio() {
             </div>
 
             {sourceTab === 'story' && (
-              <PillRail>
-                <span className="adp-note">{t.example}</span>
-                {t.demos.map((demo) => {
-                  const selected = storyTitle === demo.title && storyText === demo.text;
-                  return (
-                    <Button
-                      key={demo.title}
-                      type="button"
-                      variant="plain"
-                      className={`otv-composer-query-pill${selected ? ' active' : ''}`}
-                      aria-pressed={selected}
-                      disabled={busy}
-                      onClick={() => {
-                        editSource({ storyTitle: demo.title, storyText: demo.text });
-                        focusComposerExample(storyRef.current, !selected);
-                      }}
-                    >
-                      <span>{demo.label}</span>
-                    </Button>
-                  );
-                })}
-              </PillRail>
+              <StoryExamples draft={sourceDraft} storyRef={storyRef} example={example} busy={busy} />
             )}
           </div>
         </section>

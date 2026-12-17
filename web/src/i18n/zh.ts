@@ -1,6 +1,11 @@
+import { zhEditorSave } from './editor-save.ts';
+import { zhExportTask } from './export-task.ts';
 import { openskydiveZh } from './openskydive.ts';
 
 export const zh = {
+  exportTask: zhExportTask,
+  editorSave: zhEditorSave,
+  editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',
@@ -57,6 +62,7 @@ export const zh = {
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',
     adaptDrama: '短剧改编',
+    interactiveFilm: '互动影游',
     backToCreate: '返回创作页',
     projects: '项目',
     assets: '资产',
@@ -102,6 +108,8 @@ export const zh = {
     copied: '已复制',
     close: '关闭',
     cancel: '取消',
+    noStaleNodes: '当前画布没有需要重新生成的节点',
+    runOtherBranches: (count: number) => `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`,
     confirm: '确认',
     save: '保存',
     delete: '删除',
@@ -133,6 +141,10 @@ export const zh = {
     composerPlaceholder: '说出你的创意，或选下方灵感让助手帮你搭画布…',
     composerLaunch: '立即创作',
     examples: '创作示例',
+    appendExample: '追加到末尾',
+    replaceExample: '替换内容',
+    undoAppend: '撤销追加',
+    undoReplacement: '撤销替换',
     scrollLeft: '向左滚动',
     scrollRight: '向右滚动',
     recentTasks: '最近任务',
@@ -414,6 +426,9 @@ export const zh = {
       clearDraft: '清空草稿', clearDraftHint: '清空后无法恢复，其他素材来源的草稿会保留。',
       storyTitle: '短篇标题', optionalTitle: '标题（可选）', storyBody: '短篇正文',
       storyHint: '粘贴短篇小说、剧本或剧情大纲',
+      previewExample: '预览示例',
+      replaceStoryHint: '使用后将替换当前标题和正文。',
+      useExample: '使用此示例',
       example: '示例', minLength: '至少 {min} 字', remaining: '已写 {count} 字，还差 {remaining} 字',
       count: '{count} / {max} 字', over: '超出 {count} 字，请精简至 {max} 字以内',
       loadingSamples: '正在加载样片…', noSamples: '暂时没有可用的样片', sampleError: '样片加载失败',

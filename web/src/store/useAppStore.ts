@@ -1,3 +1,4 @@
+import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -37,9 +38,6 @@ import {
 import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
-  findDownstreamNodeIds,
-  getDirectorBranches,
-  getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
 } from '@shared/canvas-graph';
@@ -85,7 +83,6 @@ import type {
   CanvasNode,
   CanvasNodeData,
   ConsistencyLock,
-  EditorTimelineState,
   LocalAgentInfo,
   MentionItem,
   MaterialPreset,
@@ -753,7 +750,7 @@ export function confirmCanvasLeave() {
 }
 
 
-export interface AppState {
+export interface AppState extends ConfirmationState {
   canvasSaves: ReturnType<typeof createCanvasSaves>;
   confirmCanvasLeave: () => Promise<boolean>;
   uiEvents: EventTarget;
@@ -966,21 +963,8 @@ export interface AppState {
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
   updateCanvasConsistencyLock: (patch: Partial<ConsistencyLock>) => Promise<void>;
-  stitchCanvas: (opts?: {
-    nodeId?: string;
-    clipPaths?: string[];
-    audioPaths?: string[];
-    aspectRatio?: AspectRatio;
-    outputName?: string;
-    subtitles?: Array<{ startSec: number; endSec: number; text: string }>;
-    generateSrt?: boolean;
-    burnSubtitles?: boolean;
-    timeline?: EditorTimelineState;
-    keepClipAudio?: boolean;
-    resolution?: '720p' | '1080p';
-    fps?: number;
-    silentToast?: boolean;
-  }) => Promise<AssetItem | undefined>;
+  stitchCanvas: (opts?: NonNullable<Parameters<typeof api.stitchCanvas>[2]> & { silentToast?: boolean },
+    onSubmitted?: (job: WorkflowJob) => void) => Promise<AssetItem | undefined>;
 
   refreshTemplates: () => Promise<RefreshTemplatesResult>;
   saveTemplate: (input: {
@@ -1304,11 +1288,12 @@ function createAppStore(
   function confirmCanvasLeave() {
     return leaving ??= canvasSaves.canLeave(() => {
       if (signal.aborted) return false;
-      const state = store.getState();
-      const discard = window.confirm(state.locale === 'zh-CN'
+      const initial = store.getState();
+      return initial.requestConfirmation(initial.locale === 'zh-CN'
         ? '画布保存失败。确定放弃未保存的更改并离开吗？选择取消可留在此处重试。'
         : 'Canvas save failed. Discard unsaved changes and leave? Cancel to stay and retry.');
-      if (!discard) return false;
+    }, discardedKeys => {
+      const state = store.getState();
 
       // Closing another project tab can reactivate this one directly from cache.
       // Clear the undo history immediately, but evict the active snapshot only on departure.
@@ -1316,8 +1301,7 @@ function createAppStore(
       const canvases = { ...state.canvases };
       const historyPast = { ...state.historyPast };
       const historyFuture = { ...state.historyFuture };
-      for (const key of Object.keys(canvases)) {
-        if (!hasUnsavedChanges(key)) continue;
+      for (const key of discardedKeys) {
         if (activeProjectId && activeCanvasId && key === canvasKey(activeProjectId, activeCanvasId)) {
           // Creating/linking the next workspace can fail. Keep the editor mounted
           // until a reload replaces this snapshot or navigation actually commits.
@@ -1340,7 +1324,6 @@ function createAppStore(
         delete historyFuture[key];
       }
       store.setState({ canvases, historyPast, historyFuture, canUndo: false, canRedo: false });
-      return true;
     }).finally(() => { leaving = undefined; });
   }
 
@@ -1412,15 +1395,11 @@ function createAppStore(
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
   }
 
-  // Refresh and Run From Here expand a selection implicitly. Keep deliberate
-  // node selections exact, but flag additional branches before these shortcuts.
-  function confirmOtherBranches(canvas: CanvasDocument, ids: string[]) {
-    const branches = getDirectorBranches(canvas.nodes, canvas.edges);
-    if (!branches) return true;
-    const count = ids.filter(id => branches.other.has(id)).length;
-    return !count || window.confirm(store.getState().locale === 'zh-CN'
-      ? `本次还会运行其他分支的 ${count} 个节点，可能产生额外费用。继续运行吗？`
-      : `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`);
+  async function runExpandedWorkflow(nodeId?: string) {
+    const canvas = store.getState().getActiveCanvas();
+    if (!canvas) return;
+    const actions = await import('./workflowActions');
+    if (stillOnCanvas(canvas)) await actions.runExpandedWorkflow(workflowContext, canvas, nodeId);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -1747,6 +1726,7 @@ function createAppStore(
       : readLanguagePreference(preferences);
   const store: StoreApi<AppState> = createStore<AppState>((set, get) => ({
   canvasSaves,
+  requestConfirmation: createConfirmationRequest(() => store, signal),
   confirmCanvasLeave,
   // Standalone also accepts existing browser integration events on window.
   preferences,
@@ -3462,34 +3442,16 @@ function createAppStore(
     return runWorkflow(workflowContext, target);
   },
 
-  runStaleNodes: async () => {
-    const canvas = get().getActiveCanvas();
-    if (!canvas) return;
-    const staleIds = getStaleNodeIds(canvas.nodes);
-    if (staleIds.length === 0) {
-      get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
-        'info',
-      );
-      return;
-    }
-    if (confirmOtherBranches(canvas, staleIds)) await get().runWorkflow({ nodeIds: staleIds });
-  },
+  runStaleNodes: () => runExpandedWorkflow(),
+  runFromNode: nodeId => runExpandedWorkflow(nodeId),
 
-  runFromNode: async (nodeId) => {
-    const canvas = get().getActiveCanvas();
-    if (!canvas) return;
-    const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    if (confirmOtherBranches(canvas, downstream)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
-  },
-
-  stitchCanvas: async (opts) => {
+  stitchCanvas: async (opts, onSubmitted) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return undefined;
     if (!await flushBeforeMutation(activeProjectId, activeCanvasId)) return undefined;
     const { silentToast, ...stitchOpts } = opts ?? {};
     try {
-      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined);
+      const res = await api.stitchCanvas(activeProjectId, activeCanvasId, opts ? stitchOpts : undefined, onSubmitted);
       if (res.canvas) {
         applyRemoteCanvas(activeProjectId, activeCanvasId, res.canvas);
       }

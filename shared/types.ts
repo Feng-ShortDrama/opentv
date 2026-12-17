@@ -1,4 +1,6 @@
 import type { AssetRef } from './asset-types.ts';
+import type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
+export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts';
 import type {
   AgentApproval,
   AgentChoiceCard,
@@ -334,19 +336,13 @@ export interface EditorTimelineClip {
   thumbnailUrl?: string;
 }
 
-export interface EditorSubtitleItem {
-  id: string;
-  startSec: number;
-  endSec: number;
-  text: string;
-}
-
 export interface EditorTimelineState {
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:3';
   fps: number;
   resolution: '720p' | '1080p';
   clips: EditorTimelineClip[];
   subtitles: EditorSubtitleItem[];
+  defaultSubtitleStyle?: SubtitleStyleKind;
   burnSubtitles?: boolean;
   keepClipAudio?: boolean;
   lastRenderedAssetPath?: string;

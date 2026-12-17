@@ -21,6 +21,7 @@ import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
@@ -40,7 +41,7 @@ import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
 import { LazyStyle } from '../common/LazyStyle';
 import homeToastCss from '@/components/home/homeToastStyles';
-import './home-motion.css';
+import homeMotionCss from '@/components/home/homeMotionStyles';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
   const tier = plan?.trim();
@@ -123,6 +124,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
     { id: 'home', label: t.app.home, icon: RiEditBoxLine },
     { id: 'remake', label: t.app.adaptDrama, icon: RiFilmLine },
+    { id: 'interactive', label: t.app.interactiveFilm, icon: RiGitBranchLine },
     { id: 'projects', label: t.app.projects, icon: RiKanbanView },
     { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
     { id: 'mcp', label: t.app.mcp, icon: RiPlugLine },
@@ -158,6 +160,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   return (
     <div className="otv-home-shell" data-testid="home-shell">
       {homeToastCss && <LazyStyle id="otv-home-toast" css={homeToastCss} />}
+      {homeMotionCss && <LazyStyle id="otv-home-motion" css={homeMotionCss} />}
       {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-sidebar-scroll">

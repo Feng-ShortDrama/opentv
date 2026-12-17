@@ -174,6 +174,7 @@ import {
   parseUiPreferenceSource,
 } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
+import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
 import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
@@ -590,6 +591,8 @@ export async function createServer(
     api.on('GET', ['/projects', '/assets', '/analytics/usage', '/agent/tasks'], scopeProjects);
     api.on('POST', ['/projects', '/projects/link', '/projects/import', '/projects/from-template'], scopeProjects);
     app.use('/api/remake/*', scopeProjects);
+    app.use(`${standaloneApiPrefix}/interactive/*`, scopeProjects);
+    app.use(`${hostedApiPrefix}/interactive/*`, scopeProjects);
   }
   api.use('/projects/:id/*', async (c, next) => {
     // Hono also matches creation endpoints as :id. Neither has an existing project.
@@ -995,12 +998,12 @@ export async function createServer(
     }
     const canAccessProject = (id: string) => allowed(c, id);
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'export', projectId, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
+    return jobs.run(c, { kind: 'export', projectId, exportOptions: exportOpts, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
       const startedAt = Date.now();
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject);
+          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject, signal);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
           const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts, canAccessProject);
@@ -1761,6 +1764,7 @@ export async function createServer(
       audioPaths?: string[];
       aspectRatio?: AspectRatio;
       outputName?: string;
+      downloadName?: string;
       subtitlesSrt?: string;
       subtitles?: SubtitleCue[];
       generateSrt?: boolean;
@@ -1772,7 +1776,7 @@ export async function createServer(
     };
 
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'stitch', projectId, canvasId, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
+    return jobs.run(c, { kind: 'stitch', projectId, canvasId, exportOptions: body, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
       const stitchStartedMs = Date.now();
       let stitchTracked = false;
       const absClips: StitchClipInput[] = [];
@@ -1842,9 +1846,8 @@ export async function createServer(
 
         if (useEditorCaptions && timeline.subtitles?.length) {
           subtitleCues = timeline.subtitles.map((s) => ({
-            startSec: s.startSec,
-            endSec: s.endSec,
-            text: s.text,
+            ...s,
+            style: s.style ?? timeline.defaultSubtitleStyle ?? 'classic',
           }));
           resolvedSrt = buildSrtFromCues(subtitleCues);
         }
@@ -2092,7 +2095,7 @@ export async function createServer(
           height: dims.height,
           fps: effectiveFps,
           keepClipAudio: effectiveKeepClipAudio,
-          subtitlesSrt: resolvedSrt,
+          subtitlesSrt: timeline && useEditorCaptions && timeline.subtitles?.length ? undefined : resolvedSrt,
           burnSubtitles: body.burnSubtitles,
           subtitles: subtitleCues,
         });
@@ -2281,7 +2284,7 @@ export async function createServer(
         ctx: stitchCtx,
       });
 
-      return { job: completedJob, asset, canvas };
+      return { job: completedJob, asset, canvas, downloadName: body.downloadName };
       } catch (error) {
         if (!stitchTracked) {
           tracker.trackExportFinished({
@@ -3670,20 +3673,16 @@ export async function createServer(
       peer: peerSocket(c),
       canAccessProject: options.canAccessProject ? id => canReadProject(c, id) : undefined,
       eventsShutdown: eventsShutdown.signal,
-      store,
-      executor,
-      providers,
-      templateStore,
-      adaptService,
+      store, executor, providers, templateStore, adaptService,
       onProjectCreated: watchCreatedProject,
-      skillStore,
-      agentRuntime,
-      tracker,
+      skillStore, agentRuntime, tracker,
     });
   });
 
   mountLazyRemake(app, remake);
-
+  mountLazyInteractive(app, lazyInteractive({
+    store, providers, canAccessProject: options.canAccessProject ? canReadProject : undefined,
+  }));
   registerExamplePreviews(app);
 
   // ==================== STATIC WEB UI & SPA FALLBACK ====================

@@ -72,6 +72,28 @@
   background: transparent;
 }
 
+/* Replace harsh default blue focus outlines inside OpenSkydive HUD with subtle neutral hairlines */
+.otv-vc-root :is(button, input, select):focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+.otv-vc-root :is(.otv-sk-pill, .otv-sk-popover, .otv-sk-mini-orb) :is(button, select):focus-visible,
+.otv-vc-root .otv-sk-mini-orb:focus-visible {
+  outline: 1px solid var(--otv-sk-hud-border-strong);
+  outline-offset: 1px;
+}
+
+.otv-vc-root .otv-sk-pill .otv-sk-pill-main:focus,
+.otv-vc-root .otv-sk-pill .otv-sk-pill-main:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.otv-vc-root .otv-sk-pill:has(.otv-sk-pill-main:focus-visible) {
+  border-color: var(--otv-sk-hud-border-strong);
+}
+
 /* Compact collapsed floating orb */
 .otv-sk-mini-orb {
   -webkit-app-region: no-drag;
@@ -555,6 +577,12 @@
   background: var(--otv-sk-hud-surface);
   color: var(--otv-sk-hud-text);
   font-size: var(--od-text-xs);
+}
+
+.otv-vc-input:focus,
+.otv-vc-input:focus-visible {
+  outline: none;
+  border-color: var(--otv-sk-hud-border-strong);
 }
 
 .otv-vc-icon-btn {

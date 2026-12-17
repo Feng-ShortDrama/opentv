@@ -910,7 +910,7 @@ test('cancelling a delete after a failed save retains the pending document for r
   const { store, api, canvasSaves, a } = await loadCanvasDeletion(t);
   let prompts = 0;
   let deletes = 0;
-  Object.assign(window, { confirm: () => { prompts++; return false; } });
+  store.setState({ requestConfirmation: () => { prompts++; return false; } });
   api.saveCanvas = async () => { throw new Error('offline'); };
   api.deleteCanvas = async () => { deletes++; };
   const { saveActiveCanvas, deleteCanvas } = store.getState();
@@ -990,7 +990,7 @@ test('OPEND-7403: retry queries a timed out video and requires confirmation for 
   await runNode('shot');
   assert.deepEqual(calls, ['check job-one', 'check job-one']);
   const prompts: string[] = [];
-  Object.assign(window, { confirm: (message: string) => { prompts.push(message); return prompts.length === 2; } });
+  store.setState({ requestConfirmation: (message: string) => { prompts.push(message); return prompts.length === 2; } });
   order.status = 'saved';
   await runNode('shot');
   assert.match(prompts[0], /vid-one.*recovered.*another charge/);
@@ -1018,7 +1018,7 @@ test('OPEND-7232: confirm once for outstanding orders in the resolved workflow s
   });
   const prompts: string[] = [];
   let consent = false;
-  Object.assign(window, { confirm: (message: string) => { prompts.push(message); return consent; } });
+  store.setState({ requestConfirmation: (message: string) => { prompts.push(message); return consent; } });
   let submissions = 0;
   api.saveCanvas = async (_: string, doc: unknown) => doc;
   api.runWorkflow = api.runNode = async () => { submissions++; return {}; };
@@ -1185,7 +1185,7 @@ test('OPEND-7199: expanding a run into other director branches requires confirma
     edges: [{ source: 'director', target: 'old' }, { source: 'director', target: 'current' }],
   };
   const confirmations: string[] = [];
-  window.confirm = message => { confirmations.push(message ?? ''); return false; };
+  store.setState({ requestConfirmation: (message: string) => { confirmations.push(message); return false; } });
   const submitted: unknown[] = [];
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
@@ -1201,7 +1201,7 @@ test('OPEND-7199: expanding a run into other director branches requires confirma
   await runWorkflow({ nodeIds: ['old'] });
   assert.equal(confirmations.length, 2);
   assert.deepEqual(submitted, [{ nodeIds: ['old'] }]);
-  window.confirm = () => true;
+  store.setState({ requestConfirmation: () => true });
   await runStaleNodes();
   assert.deepEqual(submitted[1], { nodeIds: ['old'] });
 });
