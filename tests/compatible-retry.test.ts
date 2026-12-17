@@ -106,3 +106,18 @@ test('saving settings during a retry discards the old failure and a successful p
   assert.equal((await testCompatibleConnection(opts)).ok, true);
   assert.equal((await listCompatibleModels(opts))[0]?.id, 'recovered');
 });
+
+test('a save supersedes an initial in-flight lookup even if the endpoint is unchanged', async t => {
+  const opts = { providerId: 'initial', baseUrl };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'saved' }] });
+  });
+  const first = listCompatibleModels(opts);
+  resetCompatibleFailures(opts.providerId);
+  const second = listCompatibleModels(opts);
+  await first;
+  assert.equal((await second)[0]?.id, 'saved');
+  assert.equal(calls, 2);
+});

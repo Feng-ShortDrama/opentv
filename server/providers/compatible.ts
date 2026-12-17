@@ -85,7 +85,7 @@ type CatalogRequest = {
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
 type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
-type CatalogFlight = { request: Promise<CatalogResponse>; previewOnly: boolean; manual: boolean };
+type CatalogFlight = { request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
 
@@ -111,22 +111,24 @@ function readCatalog(opts: CatalogRequest): Promise<CatalogResponse> {
   // The shared fetch owns its timeout. Cancelling a waiter cannot abort
   // the request for another caller or count as a provider outage.
   let success = false;
-  const request = requestCompatibleApi({ ...opts, signal: undefined }, '/models').then(async res => {
+  const controller = new AbortController();
+  const request = requestCompatibleApi({ ...opts, signal: controller.signal }, '/models').then(async res => {
     const json = res.ok ? await res.json().catch(() => null) : null;
     const data = Array.isArray(json?.data) ? json.data : undefined;
+    controller.signal.throwIfAborted();
     success = !!data;
     return { status: res.status, ok: res.ok, data };
   }).finally(() => {
+    // A configuration save may already have replaced this request.
+    if (pending.get(key) !== flight) return;
     pending.delete(key);
-    // A config save may have cleared this failure while the retry ran.
-    if (failure !== failures.get(key)) return;
     if (success) failures.delete(key);
     else if (!flight.previewOnly) {
       const count = flight.manual ? 1 : (failure?.count ?? 0) + 1;
       failures.set(key, { count, retryAt: Date.now() + (retryDelays[count - 1] ?? Infinity) });
     }
   });
-  const flight: CatalogFlight = { request, previewOnly: !!opts.preview, manual };
+  const flight: CatalogFlight = { request, controller, previewOnly: !!opts.preview, manual };
   pending.set(key, flight);
   return request;
 }
@@ -177,8 +179,12 @@ const COMPATIBLE_MODELS_TTL_MS = 60_000;
 const compatibleModelsCache = new Map<string, { fetchedAt: number; models: ModelDescriptor[] }>();
 
 export function resetCompatibleFailures(providerId: string): void {
-  for (const key of failures.keys()) {
-    if (key.slice(0, key.lastIndexOf(':')) === providerId) failures.delete(key);
+  const matches = (key: string) => key.slice(0, key.lastIndexOf(':')) === providerId;
+  for (const key of failures.keys()) if (matches(key)) failures.delete(key);
+  for (const [key, flight] of pending) {
+    if (!matches(key)) continue;
+    pending.delete(key);
+    flight.controller.abort();
   }
 }
 

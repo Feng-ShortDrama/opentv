@@ -2331,7 +2331,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         modality: args.modality as ModelModality | undefined,
         providerId: args.providerId,
         query: args.query,
-        refresh: args.refresh,
+        refresh: args.refresh, retry: 'manual',
       });
       if (args.costTier) {
         models = models.filter((m) => m.costTier === args.costTier);

@@ -1,3 +1,4 @@
+import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -40,6 +41,7 @@ async function fixture(context: TestContext) {
     read: () => readFile(configPath, 'utf8'),
     models: (id: string) => server.app.request(`/api/models?providerId=${id}&refresh=true`),
     providers: server.providers,
+    projectStore: server.store, executor: server.executor,
   };
 }
 
@@ -194,5 +196,19 @@ test('a hidden catalog lookup cannot delay a recovered endpoint on return to the
   assert.equal(calls, 1);
   const models = await api.providers.listModels(opts);
   assert.equal(models[0]?.id, 'available');
+  assert.equal(calls, 2);
+});
+
+test('an explicit MCP catalog refresh can recover a failed provider immediately', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'available' }] });
+  });
+  const opts = { providerId: 'relay' };
+  await api.providers.listModels(opts);
+  await callOpenTvMcpTool('opentv_list_models', { ...opts, refresh: true }, api);
   assert.equal(calls, 2);
 });
