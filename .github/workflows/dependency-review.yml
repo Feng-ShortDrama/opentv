@@ -2,13 +2,9 @@ name: Dependency review
 
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '**/package.json'
-      - '**/package-lock.json'
-      - '**/.npmrc'
-      - '.github/workflows/**'
-      - '.github/actions/**'
+    # No path filters: this can become a required check without stranding PRs.
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:

@@ -298,7 +298,10 @@ test('the persistent Mac mini never writes the release cache channel outside gua
     }
   }
   assert.ok(checked > 0, 'the Mac mini still runs main-only model tests');
-  const warm = parse(read(workflows + 'cache-maintenance.yml')).jobs['warm-media-cache'];
+  const maintenance = parse(read(workflows + 'cache-maintenance.yml'));
+  // Signed Windows builds never save to R2, so a key change must rewarm on merge.
+  assert.ok(maintenance.on.push.paths.includes('.github/workflows/cache-maintenance.yml'));
+  const warm = maintenance.jobs['warm-media-cache'];
   assert.equal(runsOnMacMini(warm), false);
   assert.ok(warm.strategy.matrix.include.some((entry: { runner: string; arch: string }) =>
     entry.runner === 'macos-15' && entry.arch === 'arm64'));
@@ -384,9 +387,10 @@ test('every npm project applies the same release-age cooldown and audit threshol
 test('dependency review blocks high-severity additions and audits registry signatures for every npm project', () => {
   const workflow = parse(read(workflows + 'dependency-review.yml'));
   assert.deepEqual(workflow.permissions, { contents: 'read' });
-  for (const path of ['**/package.json', '**/package-lock.json', '**/.npmrc', '.github/workflows/**']) {
-    assert.ok(workflow.on.pull_request.paths.includes(path), path);
-  }
+  // A required check must report on every PR, so the workflow cannot use path filters.
+  assert.equal(workflow.on.pull_request.paths, undefined);
+  assert.equal(workflow.on.pull_request['paths-ignore'], undefined);
+  assert.deepEqual(workflow.on.pull_request.branches, ['main']);
   assert.ok(workflow.on.schedule?.length);
   const { review, audit } = workflow.jobs;
   assert.equal(review.permissions, undefined);

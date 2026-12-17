@@ -8,6 +8,8 @@ on:
     paths:
       - desktop/scripts/media.sh
       - desktop/scripts/MEDIA.txt
+      # Cache key or runner changes rewarm the release channel on merge.
+      - .github/workflows/cache-maintenance.yml
   workflow_dispatch:
     inputs:
       prune_closed_pr_caches:
