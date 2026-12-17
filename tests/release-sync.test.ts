@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -895,6 +895,33 @@ test('sync has no replacement mode and checks the upload result before cleanup o
   const upload = steps.findIndex((step: { id?: string }) => step.id === 'upload');
   assert.match(steps[upload + 1].if, /REQUIRE_SYNC == 'true'.*steps.upload.outputs.synced != 'true'/);
   assert.match(steps[upload + 1].run, /exit 1/);
+});
+
+test('repository gates use the immutable repository ID so a rename cannot skip release sync', () => {
+  const gate = "github.repository_id == '1496612577'";
+  const workflow = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
+  assert.equal(workflow.jobs.sync.if, gate);
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  for (const name of readdirSync(dir).filter(file => /\.ya?ml$/.test(file))) {
+    const text = readFileSync(new URL(name, dir), 'utf8');
+    assert.doesNotMatch(text, /github\.repository\s*[!=]=\s*'/, name);
+    for (const match of text.matchAll(/github\.repository_id\s*[!=]=\s*'([^']*)'/g)) {
+      assert.equal(match[1], '1496612577', name);
+    }
+  }
+});
+
+test('release API calls follow the current repository name from Actions', () => {
+  const read = (env: NodeJS.ProcessEnv) => spawnSync(process.execPath, [
+    '--experimental-strip-types', '--no-warnings', '--input-type=module', '-e',
+    "const { repo } = await import('./scripts/release/github.ts'); process.stdout.write(repo);",
+  ], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout;
+  assert.equal(read({ GITHUB_REPOSITORY: 'nexu-io/renamed' }), 'nexu-io/renamed');
+  assert.equal(read({}), 'nexu-io/opentv');
+  for (const file of ['github.ts', 'sync.ts']) {
+    const source = readFileSync(new URL('../scripts/release/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /opendesign-tv/, file);
+  }
 });
 
 test('independent OS staging preserves both public download pointers until full promotion', async t => {

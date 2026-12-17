@@ -119,7 +119,7 @@ jobs:
     outputs:
       # Public attestations are permanent. Limit them to publishable production builds.
       attest: >-
-        ${{ github.repository == 'nexu-io/opendesign-tv' && github.ref == 'refs/heads/main' &&
+        ${{ github.repository_id == '1496612577' && github.ref == 'refs/heads/main' &&
             github.event_name == 'workflow_dispatch' && !inputs.preview_sha && !inputs.validate_only &&
             inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
             inputs.sign && inputs.notarize && inputs.include_mac_x64 &&

@@ -145,11 +145,11 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
 test('only the approved runners for the signed main production matrix can mint attestations', () => {
   const gate = validate.outputs.attest.slice(3, -2);
   const allow = (override = {}, {
-    ref = 'refs/heads/main', signer = 'ssign', repo = 'nexu-io/opendesign-tv', ready = 'true', channel = 'stable',
+    ref = 'refs/heads/main', signer = 'ssign', repositoryId = '1496612577', ready = 'true', channel = 'stable',
     event = 'workflow_dispatch',
   } = {}) =>
     runInNewContext(gate, {
-      github: { repository: repo, ref, event_name: event },
+      github: { repository_id: repositoryId, ref, event_name: event },
       inputs: {
         profile: 'release', api_env: 'prod', sign: true, notarize: true, include_mac_x64: true,
         mac_arm64_runner: workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default, ...override,
@@ -171,7 +171,7 @@ test('only the approved runners for the signed main production matrix can mint a
   }
   assert.equal(allow({}, { ref: 'refs/heads/topic' }), 'false');
   assert.equal(allow({}, { signer: 'none' }), 'false');
-  assert.equal(allow({}, { repo: 'fork/opendesign-tv' }), 'false');
+  assert.equal(allow({}, { repositoryId: '1' }), 'false');
   for (const override of [
     { profile: 'test' }, { api_env: 'test' }, { sign: false }, { notarize: false }, { include_mac_x64: false },
     { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'unknown' },
