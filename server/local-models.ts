@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.ts';
+import { buildExternalAgentEnv } from './agents/environment.ts';
 import { currentRegistrySignal, spawnManaged, stopChild } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
 import { downloadModel, expectedBytes, modelProgress, removeModelFiles, verifiedModel, type ModelLocation } from './local-model-weights.ts';
@@ -139,7 +140,31 @@ const MODEL_SPECS: ModelSpec[] = [
   },
   AMPHION_LIVE_MODEL_SPEC,
 ];
-interface ByteSample { t: number; bytes: number; }
+
+const mlxRequirement = 'MLX requires macOS on Apple Silicon with at least 16 GiB of memory.';
+
+function supportsMlx() {
+  return os.platform() === 'darwin' && os.arch() === 'arm64' && os.totalmem() >= 16 * 1024 ** 3;
+}
+
+function canDownload(spec: ModelSpec) {
+  return (spec.id !== BUILTIN_LOCAL_VLM_MODEL_ID && spec.id !== 'dexter-0.8b') || supportsMlx();
+}
+
+export function mlxChildOptions(base?: NodeJS.ProcessEnv, runtime?: NodeJS.ProcessEnv) {
+  return { env: buildExternalAgentEnv(base, undefined, runtime), windowsHide: true };
+}
+
+export function mlxInstallArgs(uv: boolean) {
+  const lock = path.join(path.dirname(BUILTIN_LOCAL_VLM_SCRIPT_REPO), 'requirements.lock');
+  const prefix = uv ? ['pip', 'install', '--python', BUILTIN_LOCAL_VLM_VENV_PY] : ['-m', 'pip', 'install'];
+  return [...prefix, '--only-binary=:all:', '--require-hashes', '-r', lock];
+}
+
+interface ByteSample {
+  t: number;
+  bytes: number;
+}
 
 interface ActiveDownload {
   controller: AbortController;
@@ -290,13 +315,13 @@ export async function listLocalModels(locale?: string): Promise<{
         running: installed && running,
         ...(spec.id === BUILTIN_LOCAL_VLM_MODEL_ID
           ? {
-              canStart: process.platform === 'darwin',
+              canStart: supportsMlx(),
               starting: localVlmState.starting && !running,
               runtimeReady: existsSync(BUILTIN_LOCAL_VLM_VENV_PY),
             }
           : {}),
         deletable: spec.deletable,
-        canDownload: true,
+        canDownload: canDownload(spec),
         localPath: spec.localPath,
         downloadState,
         downloadPercent,
@@ -318,6 +343,7 @@ export async function startLocalModelDownload(
   if (!spec) {
     return { ok: false, error: '未知模型 ID' };
   }
+  if (!canDownload(spec)) return { ok: false, error: mlxRequirement };
   const existing = activeDownloads.get(id);
   if (existing?.state === 'downloading' && !existing.controller.signal.aborted) {
     return { ok: true, mirrorLabel: existing.mirrorLabel };
@@ -426,7 +452,7 @@ const localVlmState: {
 
 function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promise<{ ok: boolean; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawnManaged(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    const child = spawnManaged(cmd, args, { ...mlxChildOptions(), stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(() => {
@@ -489,14 +515,14 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
 
       if (uvBin) {
         if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
-          const mk = await runSubprocess(uvBin, ['venv', venvDir], 60_000);
+          const mk = await runSubprocess(uvBin, ['venv', '--python', '>=3.11,<3.15', venvDir], 60_000);
           if (!mk.ok) {
             return { ok: false, error: mk.stderr.split('\n').pop() || '无法创建 MLX-VLM 虚拟环境' };
           }
         }
         const inst = await runSubprocess(
           uvBin,
-          ['pip', 'install', '--python', BUILTIN_LOCAL_VLM_VENV_PY, 'mlx-vlm', 'pillow'],
+          mlxInstallArgs(true),
           300_000,
         );
         if (!inst.ok) {
@@ -528,7 +554,7 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
       }
       const inst = await runSubprocess(
         BUILTIN_LOCAL_VLM_VENV_PY,
-        ['-m', 'pip', 'install', '--upgrade', 'mlx-vlm', 'pillow'],
+        mlxInstallArgs(false),
         300_000,
       );
       if (!inst.ok) {
@@ -590,9 +616,7 @@ export async function getLocalVlmStatus(): Promise<{
 }
 
 export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: boolean; starting?: boolean; error?: string }> {
-  if (process.platform !== 'darwin') {
-    return { ok: false, error: '内置 MLX 本地视觉模型仅支持 macOS Apple Silicon' };
-  }
+  if (!supportsMlx()) return { ok: false, error: mlxRequirement };
   const st = await getLocalVlmStatus();
   if (st.running) {
     return { ok: true, running: true };
@@ -631,9 +655,8 @@ export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: bo
       String(BUILTIN_LOCAL_VLM_PORT),
     ],
     {
-      env: { ...process.env, HF_HUB_OFFLINE: '1', PYTHONUNBUFFERED: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
+      ...mlxChildOptions(undefined, { HF_HUB_OFFLINE: '1', PYTHONUNBUFFERED: '1' }),
+      stdio: ['ignore', 'ignore', 'pipe'],
     },
   );
   localVlmState.proc = proc;

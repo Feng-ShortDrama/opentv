@@ -309,9 +309,57 @@ test('downloads and deletion refuse redirected parents and preserve unrelated ru
   assert.equal(await readFile(path.join(folder, 'server.py'), 'utf8'), 'keep');
 });
 
+test('MLX downloads and VLM startup require native Apple Silicon and 16 GiB', async t => {
+  const platform = t.mock.method(os, 'platform', () => 'darwin');
+  const arch = t.mock.method(os, 'arch', () => 'x64');
+  const ram = t.mock.method(os, 'totalmem', () => 32 * 1024 ** 3);
+  const models = async () => (await listLocalModels()).models;
+  for (const [system, cpu, memory] of [['darwin', 'x64', 32], ['darwin', 'arm64', 8], ['linux', 'arm64', 32]] as const) {
+    platform.mock.mockImplementation(() => system);
+    arch.mock.mockImplementation(() => cpu);
+    ram.mock.mockImplementation(() => memory * 1024 ** 3);
+    const list = await models();
+    for (const id of ['qwen2.5-vl-7b', 'dexter-0.8b']) {
+      assert.equal(list.find(m => m.id === id)?.canDownload, false);
+      assert.equal((await startLocalModelDownload(id)).ok, false);
+    }
+    assert.equal(list.find(m => m.id === 'qwen2.5-vl-7b')?.canStart, false);
+    assert.equal(list.find(m => m.id === 'sensevoice')?.canDownload, true);
+    assert.match((await startLocalVlmServer()).error!, /Apple Silicon.*16/);
+  }
+  platform.mock.mockImplementation(() => 'darwin');
+  ram.mock.mockImplementation(() => 16 * 1024 ** 3);
+  assert.equal((await models()).find(m => m.id === 'qwen2.5-vl-7b')?.canStart, true);
+});
+
+test('uv and pip use only locked wheels and external Python processes preserve proxy and CA settings', async () => {
+  const { mlxInstallArgs, mlxChildOptions } = await import('../server/local-models.ts');
+  for (const uv of [true, false]) {
+    const args = mlxInstallArgs(uv);
+    assert.ok(args.includes('--require-hashes'));
+    assert.ok(args.includes('--only-binary=:all:'));
+    assert.equal(args.at(-2), '-r');
+    const lock = await readFile(args.at(-1)!, 'utf8');
+    assert.match(lock, /^mlx-vlm==/m);
+    assert.match(lock, /^pillow==/m);
+    const requirements = lock.replaceAll('\\\n', '').split('\n').filter(line => line && !line.startsWith('#'));
+    assert.ok(requirements.length > 50);
+    for (const req of requirements) assert.match(req, /^[\w-]+==[\d.]+(?:\s+--hash=sha256:[a-f0-9]{64})+$/);
+  }
+  const proxy = 'http://proxy.example:8000';
+  const ca = String.raw`C:\certificates\Company Root.pem`;
+  const options = mlxChildOptions({ ELECTRON_RUN_AS_NODE: '1', OPENTV_DESKTOP_APP: '1', HTTPS_PROXY: proxy,
+    SSL_CERT_FILE: ca, NODE_USE_SYSTEM_CA: '1' });
+  assert.equal(options.windowsHide, true);
+  assert.deepEqual(options.env, { HTTPS_PROXY: proxy, SSL_CERT_FILE: ca, NODE_USE_SYSTEM_CA: '1' });
+});
+
 test('the built-in local vision server is reaped with its process group', {
-  skip: process.platform !== 'darwin' && 'the built-in MLX server only starts on macOS', timeout: 30000,
+  skip: process.platform === 'win32' && 'POSIX process groups', timeout: 30000,
 }, async t => {
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
   const pidFile = path.join(home, 'vlm.pids');
   await fakePython(path.join(home, 'mlx-vlm', '.venv', 'bin', 'python'), pidFile);
   const weights = path.join(home, 'mlx-vlm', 'qwen2.5-vl-7b-4bit');
