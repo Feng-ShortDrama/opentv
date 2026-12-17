@@ -725,6 +725,7 @@ export function classifyTrackingError(error: unknown): string {
       code?: unknown;
       status?: unknown;
       statusCode?: unknown;
+      linkStatus?: unknown;
       authExpired?: unknown;
       billing?: { code?: unknown };
     };
@@ -741,12 +742,23 @@ export function classifyTrackingError(error: unknown): string {
       return 'auth_expired';
     }
     if (errCode === 'aborted' || errCode === 'cancelled') return 'cancelled';
+    // AgentTurnError uses rate_limited for both 429 and 503 but retains the HTTP status.
+    const httpStatus = status ?? rec.linkStatus;
+    if (typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus >= 500 && httpStatus < 600) {
+      return 'server_error';
+    }
     if (errCode === 'rate_limited' || status === 429) return 'rate_limit';
     if (status === 403) return 'tier_limit_exceeded';
   }
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (!message) return 'unknown';
   if (message.includes('abort') || message.includes('cancel')) return 'cancelled';
+  // Match provider HTTP diagnostics before generic "timeout" and "fetch" text.
+  if (!/\b429\b/.test(message) && (
+    /\b(?:http(?:\/\d(?:\.\d)?)?|status(?: code)?)[\s:=]+5\d{2}\b/.test(message) ||
+    /\b(?:failed to (?:fetch|download) [^()]+|submit error) \(5\d{2}\)/.test(message) ||
+    /\b(?:internal server error|bad gateway|service unavailable|gateway time-?out)\b/.test(message)
+  )) return 'server_error';
   if (message.includes('timeout') || message.includes('timed out')) return 'timeout';
   if (message.includes('insufficient_balance') || message.includes('insufficient balance') || message.includes('402')) {
     return 'insufficient_balance';

@@ -70,7 +70,7 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ---
 
-## 3. 事件总览（共 23 个事件）
+## 3. 事件总览（共 25 个事件）
 
 | 事件名 | 层 | 上报端 | 触发时机 | 代码位置 | 支撑指标 |
 | --- | --- | --- | --- | --- | --- |
@@ -216,8 +216,9 @@ OpenDesign TV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-co
 
 ### 4.5 服务端与 MCP 终态事件私参
 
-- **统一错误分类 `error_category`**：由 [`classifyTrackingError`](../shared/tracking-config.ts) 优先解析结构化错误对象（`billing.code`、`authExpired`、`status`、`code`），闭集枚举为：
-  `insufficient_balance | tier_limit_exceeded | auth_expired | cancelled | timeout | auth | rate_limit | media_tool | not_found | validation | network | runtime | unknown`（绝不传原始异常文本或 stderr）。
+- **统一错误分类 `error_category`**：由 [`classifyTrackingError`](../shared/tracking-config.ts) 优先解析结构化错误对象（`billing.code`、`authExpired`、`status`、`statusCode`、`linkStatus`、`code`），闭集枚举为：
+  `insufficient_balance | tier_limit_exceeded | auth_expired | cancelled | timeout | auth | rate_limit | server_error | media_tool | not_found | validation | network | runtime | unknown`（绝不传原始异常文本或 stderr）。
+  HTTP 500–599（含消息中的 `HTTP 503`、`status 502`）和 `Bad Gateway`、`Service Unavailable`、`Gateway Timeout` 等网关错误归为 `server_error`。HTTP 429 仍归为 `rate_limit`，普通请求超时仍归为 `timeout`。
 
 - **`account_sign_in_result`**
   - `source_product`: 固定 `'opentv'`；`source_detail`: 固定 `'opentv_studio_login'`
@@ -384,7 +385,7 @@ npm --prefix desktop run test:updates
 
 [`tests/tracert-tracking.test.ts`](../tests/tracert-tracking.test.ts) 使用本地临时 Mock Collector（完整校验 Collector v1 `schema_version: 1` + `request_id` ACK 协议），覆盖：
 
-1. 配置解析、本地开发静默门禁（`--dev` / `OPENTV_DEV_MODE=1` vs `OPENTV_TRACERT_ENV=test`）、`OPENTV_APP_VERSION`、`toTrackingWorkId` 哈希、白名单归一化（供应商/模型/模板/宿主/反馈原因）与 `classifyTrackingError`（402/403/401 独立拆分）；
+1. 配置解析、本地开发静默门禁（`--dev` / `OPENTV_DEV_MODE=1` vs `OPENTV_TRACERT_ENV=test`）、`OPENTV_APP_VERSION`、`toTrackingWorkId` 哈希、白名单归一化（供应商/模型/模板/宿主/反馈原因）与 `classifyTrackingError`（402/403/401 独立拆分、429 与 5xx 区分）；
 2. 默认 `spmA: 9` 配置加载、空白 `.env` 占位符回退，以及显式未配置 / 环境变量锁定 / 自动化测试环境 / 磁盘配置损坏时的 fail-closed 与零磁盘身份写入；
 3. 入站 UTM 白名单解析与 PII 清洗、首次/会话归因不串味、`tracking-identity.json` 首次留存与普通启动不覆写；
 4. 服务端 & MCP 全链路业务事件：`work_created`（`home_prompt` / `blank` / 外部 MCP）、`WorkflowExecutor` 单点发射 `generation_finished`（含整图批量 `run_scope: 'workflow'` 零双计）与 `workflow_run_finished`、`export_finished`、`turn_finished`（含 `outcome: 'cancelled'` 与诊断字段）、`feedback_submitted`（`rate` → `update`，不泄备注原文）及 `account_sign_in_result`；
@@ -401,6 +402,8 @@ OPENTV_TRACERT_ENV=test npm run dev
 打开 DevTools Network 过滤 `/t/events`（确认发往 `spmA: 9`、`environment: "test"`），确认返回 HTTP `200` 且 `results[].status === "accepted"`，再从数仓回读 `context.environment = 'test'`、`properties.product = 'opentv'` 与 `properties.utm_source` / `properties.od_utm_source` 的入库记录。
 
 ## Electron 崩溃报告与本地诊断
+
+根路由和子路由错误边界均通过 `recordClientDiagnosticError` 记录 `route_boundary`，桌面端沿用现有异常上报通道。根路由错误记录使用固定模板 `/`，仅保留白名单异常类型、资源加载失败标记等摘要，不记录异常原文或实际访问路径。
 
 主进程在取得单实例锁后、创建窗口前启动 Crashpad。主进程、渲染器和 GPU 可生成本地转储，独立 Node sidecar 通过父子 IPC 发送异常摘要或退出状态。无法根据退出状态推断 sidecar 生成了原生转储。
 

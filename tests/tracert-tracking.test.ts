@@ -2958,6 +2958,38 @@ exec sleep 30`);
     assert.equal(classifyTrackingError({ status: 401 }), 'auth_expired');
   });
 
+  it('separates HTTP 5xx and gateway failures from local runtime errors', () => {
+    for (let status = 500; status < 600; status++) {
+      assert.equal(classifyTrackingError({ status }), 'server_error');
+      assert.equal(classifyTrackingError({ statusCode: status }), 'server_error');
+    }
+    assert.equal(classifyTrackingError({ code: 'rate_limited', linkStatus: 503 }), 'server_error');
+    assert.equal(classifyTrackingError(Object.assign(new Error('timeout'), { status: 504 })), 'server_error');
+    for (const message of [
+      'status 502', 'Request failed with status code 503', 'HTTP 500', 'fal result fetch HTTP 503',
+      'HTTP/1.1 502', 'HTTP 503: request id 14290',
+      'Failed to fetch reference image (502)', 'WaveSpeed submit error (500): failed',
+      'Internal Server Error', 'Bad Gateway', 'Service Unavailable', 'Gateway Timeout', '504 Gateway Time-out',
+    ]) {
+      assert.equal(classifyTrackingError(message), 'server_error', message);
+      assert.equal(classifyTrackingError(new Error(message)), 'server_error', message);
+    }
+  });
+
+  it('preserves rate limits and non-HTTP failures, including unrelated numbers', () => {
+    assert.equal(classifyTrackingError(Object.assign(new Error('Bad Gateway'), { status: 429 })), 'rate_limit');
+    assert.equal(classifyTrackingError({ statusCode: 429 }), 'rate_limit');
+    assert.equal(classifyTrackingError({ code: 'rate_limited', linkStatus: 429 }), 'rate_limit');
+    assert.equal(classifyTrackingError('HTTP 429: Service Unavailable'), 'rate_limit');
+    assert.equal(classifyTrackingError('request timed out'), 'timeout');
+    assert.equal(classifyTrackingError('fetch failed'), 'network');
+    for (const error of [
+      new Error('unexpected failure'), '500 items', 'status 5000', { status: 499 }, { status: 500.5 }, { statusCode: 600 },
+    ]) {
+      assert.equal(classifyTrackingError(error), 'runtime');
+    }
+  });
+
   it('tracks single-emitter executor generations (single + batch zero double-count), external MCP business events, and turn feedback', async (t) => {
     const collector = await startMockCollector();
     const projectsRoot = await makeTempDir('opentv-track-exec-proj-');
