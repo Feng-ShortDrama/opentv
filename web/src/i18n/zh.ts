@@ -67,6 +67,8 @@ export const zh = {
     skills: '技能广场',
     balance: '余量',
     sidebarBalance: '余额',
+    cloudBalanceLabel: '云端余额',
+    apiBalanceLabel: 'API 余额',
     cloudBalance: '云端可用余额',
     usageDetails: '用量明细',
     creditsCost: '积分与成本',

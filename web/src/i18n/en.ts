@@ -67,6 +67,8 @@ export const en = {
     skills: 'Skills',
     balance: 'Balance',
     sidebarBalance: 'Balance',
+    cloudBalanceLabel: 'Cloud Balance',
+    apiBalanceLabel: 'API Balance',
     cloudBalance: 'Available cloud balance',
     usageDetails: 'Usage details',
     creditsCost: 'Credits & Cost',

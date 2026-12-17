@@ -1,5 +1,6 @@
 import { apiFetch } from '../api/transport';
 import { Button } from 'open-design-ui/button';
+import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import snapshot from '../components/billing/go-pricing.json';
 import { useEffect, useState } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -13,6 +14,15 @@ import './pricing.css';
 
 export default function PricingPage() {
   const { t: baseCopy, locale, busy, checkout, wallet, signedIn, refresh, stale } = useBilling();
+  const [refreshing, setRefreshing] = useState(false);
+  async function refreshBalance() {
+    setRefreshing(true);
+    try {
+      await refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
   const cmsConfig = usePricingCms(locale);
   const t = cmsConfig.copyOverrides ? { ...baseCopy, ...cmsConfig.copyOverrides } : baseCopy;
   const presetAmounts = cmsConfig.presetsUsd.length > 0 ? cmsConfig.presetsUsd : defaultAmounts;
@@ -37,7 +47,7 @@ export default function PricingPage() {
   const max = first ? wallet?.firstRechargeMaxUsd : undefined;
   const aboveLimit = max != null && amount > max;
   const valid = /^\d+$/.test(custom) && amount >= minCustomUsd && Number.isSafeInteger(amount * 100) && !aboveLimit;
-  const pay = preview ? t.pay : t.openRecharge;
+  const topUpLabel = (value: number) => t.topUpAmount.replace('{amount}', usd(value));
   const customBonus = valid ? bonusFor(amount) : undefined;
   const customTotal = amount + (customBonus ?? 0) / 100;
   const [catalog, setCatalog] = useState(snapshot);
@@ -59,7 +69,9 @@ export default function PricingPage() {
     const output = (total: number) => micros
       ? Math.floor(Math.round(total * 100) * 10000 / micros).toLocaleString(locale)
       : t.request;
-    return { ...model, label: localizedSpec(label, locale), cost, output };
+    const spec = localizedSpec(label, locale);
+    const price = model.unit === 'request' ? cost : cost + ' / ' + (model.unit === 'clip' ? t.clip : t.image);
+    return { ...model, label: spec, cost, output, hint: spec + ' · ' + price };
   });
 
   const cards = models.filter(m => m.featured);
@@ -79,7 +91,7 @@ export default function PricingPage() {
       ? `${t.input} ${row.input} · ${t.output} ${row.output} / ${t.million}`
       : row.price.replace(/\s*\/\s*(.+)$/, (_, unit) => ' / ' + (units[unit] ?? unit));
     const label = model && model.unit !== 'request'
-      ? model.label + ' · ' + model.cost + ' / ' + (row.type === 'video' ? t.clip : t.image)
+      ? model.hint
       : row.provider + ' · ' + row.name;
     return { name, cost, label, slug: row.slug, unit: row.type, provider: row.provider,
       icon: model ? `/model-icons/${model.icon}.svg` : row.icon };
@@ -89,19 +101,23 @@ export default function PricingPage() {
   const order = (unit: string) => groups.findIndex(([key]) => key === unit);
   media.sort((a, b) => order(a.unit) - order(b.unit) || rank(a.name) - rank(b.name) ||
     a.provider.localeCompare(b.provider) || b.name.split(' ')[0].localeCompare(a.name.split(' ')[0]));
-  const tiers = activeRepeatTiers.map(tier => usd(tier.minimum) + ' +' + tier.percent + '%').join(' · ');
   return <section className="tv-pricing">
     <div className="tv-title">
       <h1>{t.title}</h1>
       <div className="tv-wallet">
         {preview && <span>{t.preview}</span>}
         {wallet && <span className="tv-workspace">{preview ? t.workspace : wallet.workspaceName}</span>}
-        {signedIn ? <>
-          <strong aria-live="polite">{t.balance} · {wallet ? usd(wallet.balanceCents / 100) : '—'} USD</strong>
-          {!preview && <Button variant="plain" type="button" onClick={() => refresh()} disabled={busy}>
-            <RiRefreshLine size={14} aria-hidden="true" />{t.refresh}
-          </Button>}
-        </> : <span>{t.signIn}</span>}
+        {signedIn ? <div className="tv-wallet-actions">
+          <strong aria-live="polite">{t.balance} · {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}</strong>
+          <span role="img" tabIndex={0} aria-label={t.balanceHint} data-icon-tooltip={t.balanceHint}>
+            <RiInformationLine size={14} aria-hidden="true" />
+          </span>
+          {!preview && <Button
+            variant="ghost" size="xs" type="button" aria-label={t.refresh}
+            icon={<RiRefreshLine size={16} aria-hidden="true" />}
+            onClick={refreshBalance} loading={refreshing} disabled={busy}
+          />}
+        </div> : <span>{t.signIn}</span>}
       </div>
     </div>
     {signedIn && (forbidden || stale) && <p className="tv-warning" role="status">
@@ -115,36 +131,51 @@ export default function PricingPage() {
       {t.checkoutInfo}
       {(first || repeat) && <><br />{t.expiry}{first && (' ' + firstInfo)}{repeat && (' ' + t.repeatInfo)}</>}
     </>}</p>
-    {repeat && <div className="tv-tiers">{tiers}</div>}
+    {repeat && (
+      <ul className="tv-tiers">
+        {activeRepeatTiers.map(({ minimum, percent }) => (
+          <li key={minimum}>{t.repeatTier.replace('{amount}', usd(minimum)).replace('{percent}', String(percent))}</li>
+        ))}
+      </ul>
+    )}
     <div className="tv-packs">
       {presetAmounts.map(n => {
         const bonus = bonusFor(n);
         const total = n + (bonus ?? 0) / 100;
         return <article key={n}>
-          <h2>{usd(n)}</h2>
-          {showOffers && <>
-            <div className="tv-bonus">{bonus ? '+' + usd(bonus / 100) + ' ' +
-              (first ? t.first : t.repeat) : null}</div>
-            <div>{signedIn && bonus != null ? (t.receive + ' ') + usd(total) : t.before}</div>
-          </>}
+          <div className="tv-pack-price">
+            <h2>{usd(n)}</h2>
+            {showOffers && !!bonus && (
+              <span className="tv-bonus">+{usd(bonus / 100)} {first ? t.first : t.repeat}</span>
+            )}
+          </div>
+          {showOffers && <div>{signedIn && bonus != null ? (t.receive + ' ') + usd(total) : t.before}</div>}
           <div className="tv-estimates">
             {cards.map(m => <div key={m.slug} data-unit={m.unit}>
               <img src={`/model-icons/${m.icon}.svg`} alt="" />
               <span>{m.name}</span>
-              <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label + ' · ' + m.cost}>
-                <RiInformationLine size={13} />
-                <span role="tooltip">{m.label}<br />{m.cost}{m.unit !== 'request' && ' / ' + (m.unit === 'clip' ? t.clip : t.image)}</span>
+              <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.hint} data-icon-tooltip={m.hint}>
+                <RiInformationLine size={13} aria-hidden="true" />
               </Button>
               <b>{m.output(total)}{estimateUnit(locale, m.unit, t.clip, t.image)}</b>
             </div>)}
           </div>
-          <Button variant="plain" className="tv-pay" disabled={disabled || (max != null && n > max)} onClick={() => checkout(n)}>
-            {max != null && n > max ? t.above : pay}</Button>
+          <Button variant="primary" size="lg" className="tv-pay" disabled={disabled || (max != null && n > max)} onClick={() => checkout(n)}>
+            {max != null && n > max ? t.above : topUpLabel(n)}</Button>
         </article>;
       })}
     </div>
     <form className="tv-custom" onSubmit={e => { e.preventDefault(); if (valid && !disabled) void checkout(amount); }}>
-      <label htmlFor="tv-amount">{t.custom}</label> $
+      <div className="tv-custom-heading">
+        <label htmlFor="tv-amount">{t.custom}</label>
+        <span id="tv-min" aria-live="polite">{aboveLimit ? (t.cap + ' ') + usd(max) :
+          !valid ? t.invalid.replace('{minimum}', usd(minCustomUsd)) :
+          !signedIn ? (preview ? t.bonusLogin : minimumLabel) :
+          first ? t.firstCustom :
+          customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
+          repeat ? t.threshold.replace('{threshold}', usd(repeatThreshold)) : minimumLabel}</span>
+      </div>
+      $
       <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!!custom && !valid}
         onChange={e => setCustom(e.target.value)} aria-describedby="tv-min" />
       {valid && examples.length > 0 && <output className="tv-examples" htmlFor="tv-amount">
@@ -154,24 +185,25 @@ export default function PricingPage() {
           <img src={`/model-icons/${m.icon}.svg`} alt="" />{m.name}
         </span>)}
       </output>}
-      <span id="tv-min" aria-live="polite">{aboveLimit ? (t.cap + ' ') + usd(max) :
-        !valid ? t.invalid.replace('{minimum}', usd(minCustomUsd)) :
-        !signedIn ? (preview ? t.bonusLogin : minimumLabel) :
-            first ? t.firstCustom :
-            customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
-            repeat ? t.threshold.replace('{threshold}', usd(repeatThreshold)) : minimumLabel}</span>
-      <Button type="submit" variant="plain" className="tv-pay" disabled={!valid || disabled}>{pay}</Button>
+      <Button type="submit" variant="primary" size="lg" className="tv-pay" disabled={!valid || disabled}>{valid ? topUpLabel(amount) : t.pay}</Button>
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>
       {t.sales}
       <a target="_blank" rel="noopener noreferrer" href={`mailto:${cmsConfig.salesContactEmail}?subject=OpenTV%20team%20purchase`}>{t.contact} ↗</a>
     </div>
     <h2>{t.rates}</h2>
-    <div className="tv-categories" role="group" aria-label={t.categories}>
-      {groups.map(([key, title]) => <Button variant="plain" key={key} aria-pressed={category === key} onClick={() => select(key)}>
-        {title} · {media.filter(m => key === 'all' || m.unit === key).length}
-      </Button>)}
-    </div>
+    <Tabs variant="pill" size="sm" className="tv-categories otv-od-tabs-scroll"
+      value={category} onValueChange={value => select(String(value))}>
+      <TabsList aria-label={t.categories}>
+        <TabsIndicator />
+        {groups.map(([key, title]) => (
+          <TabsTrigger key={key} value={key}>
+            <span>{title}</span>
+            <span className="otv-pill-count">{media.filter(m => key === 'all' || m.unit === key).length}</span>
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
     <div className="tv-rates">
       <table>
         <thead><tr><th>{t.model}</th><th>{t.price}</th></tr></thead>
@@ -179,8 +211,8 @@ export default function PricingPage() {
           <td><img src={m.icon} alt="" loading="lazy" referrerPolicy="no-referrer"
             onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
             <span className="tv-model-name">{m.name}</span>
-            <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label}>
-              <RiInformationLine size={13} /><span role="tooltip">{m.label}</span>
+            <Button variant="plain" className="tv-info" aria-label={m.name + ' · ' + m.label} data-icon-tooltip={m.label}>
+              <RiInformationLine size={13} aria-hidden="true" />
             </Button>
           </td>
           <td>{m.cost}</td>

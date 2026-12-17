@@ -14,7 +14,6 @@ import { isHostChromeMode } from '../../utils/hostChrome';
 import { createBalancePolling } from './balancePolling';
 import { pricingText } from '../../i18n/pricing';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import RiInformationLine from 'open-design-ui/icons/information-line';
 import { useAppStore } from '../../store/useAppStore';
 import { repeatPercent } from './bonus';
 
@@ -226,21 +225,4 @@ export function useBilling() {
   const billing = useContext(Billing);
   if (!billing) throw Error('Missing BillingProvider');
   return billing;
-}
-
-export const WalletBalance = mounted ? () => null : StandaloneWalletBalance;
-
-function StandaloneWalletBalance() {
-  const billing = useContext(Billing);
-  if (!billing) return null;
-  const { wallet, t, signedIn } = billing;
-  const hint = t.balanceHint;
-  return <div className="tv-balance">
-    <strong tabIndex={0}>
-      <span>{t.balance} · </span>
-      {wallet ? '$' + (wallet.balanceCents / 100).toFixed(2) : '—'}
-      <RiInformationLine size={14} />
-      <small role="tooltip">{signedIn ? hint : (t.signIn)}</small>
-    </strong>
-  </div>;
 }
