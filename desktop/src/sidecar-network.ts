@@ -31,6 +31,14 @@ async function resolveRoute(url: string, resolveProxy: ResolveProxy, timeoutMs: 
   }
 }
 
+function matchesSystemBypass(list: string | undefined, host: string, port: number) {
+  return list?.toLowerCase().split(/[,;\s]+/).some(token => {
+    const suffix = ':' + port;
+    const rule = (token.endsWith(suffix) ? token.slice(0, -suffix.length) : token).replace(/^\*\./, '.');
+    return rule === '*' || rule === host || (rule.startsWith('.') && host.endsWith(rule));
+  });
+}
+
 export async function sidecarNetworkEnv(
   env: NodeJS.ProcessEnv,
   resolveProxy?: ResolveProxy,
@@ -41,31 +49,39 @@ export async function sidecarNetworkEnv(
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
     const deadline = Date.now() + timeoutMs;
-    const [fixed, httpRoute, httpsRoute] = await Promise.all([
-      readSystem(),
-      resolveProxy && resolveRoute(endpoints.api.replace(/^https:/, 'http:'), resolveProxy, timeoutMs),
-      resolveProxy && resolveRoute(endpoints.api, resolveProxy, timeoutMs),
-    ]);
+    // Start each comparison as soon as its API route is known. A stalled
+    // lookup for the other protocol must not exhaust the shared deadline.
+    const routes = async (protocol: 'http' | 'https') => {
+      const url = endpoints.api.replace(/^https:/, protocol + ':');
+      const route = resolveProxy && await resolveRoute(url, resolveProxy, timeoutMs);
+      const remaining = deadline - Date.now();
+      const sample = route === null && resolveProxy && remaining > 0
+        ? await resolveRoute(protocol + '://api.openai.com', resolveProxy, remaining) : undefined;
+      return { route, sample };
+    };
+    const [fixed, httpRoutes, httpsRoutes] = await Promise.all([readSystem(), routes('http'), routes('https')]);
     system = { ...fixed };
-    if (httpRoute) system.HTTP_PROXY = httpRoute;
-    if (httpsRoute) system.HTTPS_PROXY = httpsRoute;
+    if (httpRoutes.route) system.HTTP_PROXY = httpRoutes.route;
+    if (httpsRoutes.route) system.HTTPS_PROXY = httpsRoutes.route;
 
     // DIRECT describes the API, not the entire sidecar. Limit a split
     // decision to its port, including Undici's HTTP_PROXY fallback for TLS.
     const explicitHttp = env.http_proxy || env.HTTP_PROXY;
     const explicitHttps = env.https_proxy || env.HTTPS_PROXY || (!system.HTTPS_PROXY && explicitHttp);
-    const httpDirect = httpRoute === null && !explicitHttp;
-    const httpsDirect = httpsRoute === null && !explicitHttps;
+    const httpDirect = httpRoutes.route === null && !explicitHttp;
+    const httpsDirect = httpsRoutes.route === null && !explicitHttps;
     if (httpDirect || httpsDirect) {
       const host = new URL(endpoints.api).hostname;
       const bypass = httpDirect && httpsDirect ? host : host + (httpsDirect ? ':443' : ':80');
       system.NO_PROXY = [fixed.NO_PROXY, bypass].join(',');
 
-      // With PAC alone there may be no fixed proxy to retain. Sample a BYOK
-      // HTTPS route within the original deadline, without making a request.
-      const remaining = deadline - Date.now();
-      if (httpsDirect && resolveProxy && !system.HTTPS_PROXY && !system.HTTP_PROXY && remaining > 0) {
-        system.HTTPS_PROXY = await resolveRoute('https://api.openai.com', resolveProxy, remaining) ?? undefined;
+      // PAC or WPAD can supersede stale manual settings. Only an OS
+      // exception explains two DIRECT results with a valid manual proxy.
+      if (httpDirect && httpRoutes.sample !== undefined) {
+        system.HTTP_PROXY = httpRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 80) ? fixed.HTTP_PROXY : undefined);
+      }
+      if (httpsDirect && httpsRoutes.sample !== undefined) {
+        system.HTTPS_PROXY = httpsRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 443) ? fixed.HTTPS_PROXY : undefined);
       }
     }
   }
