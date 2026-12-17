@@ -41,6 +41,14 @@ export function testStartupLocale(desktopFixture) {
     assert.deepEqual([...again.window.arguments], ['--opentv-startup-locale=en-US']);
   });
 
+  test('an unrelated config write cannot erase a pending first language', async t => {
+    const f = await desktopFixture(t, 'linux', false, 'silent', {}, null, { config: null });
+    const again = await desktopFixture(t, 'linux', true, 'silent', {}, null, {
+      config: { settings: { theme: 'light' } }, previousHome: f.home,
+    });
+    assert.ok(decodeURIComponent(again.splashes[0]).includes('Starting…'));
+  });
+
   test('the splash follows the native locale before the workspace loads', async t => {
     for (const [locale, text] of [['en-US', 'Starting…'], ['zh-CN', '正在启动…'], ['ja-JP', '起動中…'], ['ko-KR', '시작 중…']]) {
       const { splashes } = await desktopFixture(t, 'linux', false, 'silent', {}, locale);

@@ -202,13 +202,6 @@ export function createUiPreferencesSync(options: {
     void host.invoke(nativeLocale, 'setLocale', { locale: resolved });
   }
   const initializeLocale = desktop && !bootstrappedUi.values.locale && !uiPrefVersions.locale;
-  if (initializeLocale) {
-    try {
-      preferences.set(storageKeys.locale, choice);
-    } catch {
-      // fail-open: the settings write also persists across ports.
-    }
-  }
 
   if (Object.keys(initialSyncedUpdates).length > 0) {
     writeSyncedMap(preferences, initialSyncedUpdates);
@@ -220,6 +213,7 @@ export function createUiPreferencesSync(options: {
   function schedulePersist(
     patch: Partial<UserSettingsConfig>,
     source: UiPreferenceSource | 'initial-locale',
+    onLocaleConfirmed?: (value: LanguagePreference) => void,
   ): void {
     if (signal.aborted) return;
     if (source !== 'explicit') {
@@ -238,6 +232,7 @@ export function createUiPreferencesSync(options: {
               (confirmedUi as Record<string, unknown>)[key] = value;
             }
           }
+          if (confirmedUi.locale) onLocaleConfirmed?.(confirmedUi.locale);
           if (Object.keys(synced).length > 0) writeSyncedMap(preferences, synced);
           if (Object.keys(confirmedUi).length > 0) onPersistedUiPrefs(confirmedUi);
         })
@@ -380,7 +375,20 @@ export function createUiPreferencesSync(options: {
             (explicitSyncPatch as Record<string, unknown>)[key] = parsedLocal;
           }
         } else if (key === 'locale' && initializeLocale) {
-          schedulePersist({ locale: choice }, 'initial-locale');
+          // A concurrent manual choice can win the config lock. Only cache
+          // the confirmed locale, never the provisional startup fallback.
+          schedulePersist({ locale: choice }, 'initial-locale', confirmed => {
+            try {
+              preferences.set(storageKey, confirmed);
+            } catch {
+              // fail-open: config.json already contains the confirmed language.
+            }
+            if (confirmed !== choice) {
+              const locale = confirmed === 'system' ? systemLocale() : confirmed;
+              callbacks.applyPatch({ languagePreference: confirmed, locale });
+              callbacks.applyLocale(locale);
+            }
+          });
         } else if (initialLegacyBackfill[key] !== undefined) {
           (backfillPatch as Record<string, unknown>)[key] = initialLegacyBackfill[key];
         }

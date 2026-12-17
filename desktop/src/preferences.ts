@@ -38,14 +38,13 @@ export function readPersistedDesktopPreferences(options: {
 // can see origin-scoped localStorage, so this is a fallback, never a config write.
 export function desktopLocaleFallback(profile: string, config: string, apiEnv: ApiEnvironment, warm: boolean) {
   const marker = path.join(profile, 'first-locale-' + apiEnv);
-  if (existsSync(config)) return 'zh-CN';
   try {
     const pending = parseUiLocale(readFileSync(marker, 'utf8'));
     if (pending && pending !== 'system') return pending;
   } catch {
     // fail-open: pre-migration profiles have no first-launch marker.
   }
-  return warm || existsSync(path.join(profile, 'Local Storage')) ? 'zh-CN' : 'system';
+  return warm || existsSync(config) || existsSync(path.join(profile, 'Local Storage')) ? 'zh-CN' : 'system';
 }
 
 // Electron exposes getLocale only after ready. Pin a fresh choice even if

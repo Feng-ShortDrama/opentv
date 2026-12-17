@@ -352,6 +352,38 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     });
   }
 
+  for (const phase of ['settings load', 'initial write']) {
+    it('respects a manual language saved elsewhere during ' + phase, async t => {
+      const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
+      const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+      t.after(bindHost(createStandaloneHost({ __OPENTV_DESKTOP__: { platform: 'linux', startupLocale: 'en-US' } })));
+      bootstrapDocument({});
+      const { preferences } = createMemoryPreferences();
+      const writes: unknown[] = [];
+      const original = api.updateSettings;
+      t.after(() => { api.updateSettings = original; });
+      api.updateSettings = async (patch: unknown) => { writes.push(patch); return { locale: 'ja-JP' }; };
+      const sync = createUiPreferencesSync({
+        preferences,
+        storageKeys: {
+          theme: 'theme', locale: 'locale', canvasInputMode: 'canvasInputMode',
+          canvasScrollbarMode: 'canvasScrollbarMode', canvasMinimapVisible: 'canvasMinimapVisible',
+          drawerPinned: 'drawerPinned',
+        },
+        signal: new AbortController().signal,
+        onPersistedUiPrefs() {},
+      });
+      assert.equal(preferences.get('locale'), null);
+      const applied: string[] = [];
+      sync.reconcileSettings(phase === 'settings load' ? { locale: 'ja-JP' } : {}, {
+        applyPatch() {}, applyTheme: assert.fail, applyLocale(value: string) { applied.push(value); },
+      });
+      await waitForCondition(() => applied.includes('ja-JP'), 'expected the concurrent choice to win');
+      assert.equal(preferences.get('locale'), 'ja-JP');
+      assert.deepEqual(writes, phase === 'settings load' ? [] : [{ locale: 'en-US' }]);
+    });
+  }
+
   it('desktop locale initialization leaves corrupt config and concurrent manual selections intact', async t => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-locale-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
