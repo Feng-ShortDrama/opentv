@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { launchPackaged } from './launch.mjs';
 import security from '../scripts/security.cjs';
 import { alive, candidate, launchOptions, version } from './fixture.mjs';
+import { windowTool } from './window.mjs';
 
 export const desktop = fileURLToPath(new URL('../', import.meta.url));
 export const win = process.platform === 'win32';
@@ -104,6 +105,12 @@ async function smoke(installer) {
     }
   }
   try {
+    // Compile the macOS window helper once and share it with the Playwright run.
+    if (!win) {
+      const started = Date.now();
+      await windowTool();
+      console.log('Window helper ready in ' + (Date.now() - started) + ' ms');
+    }
     await install();
     if (!process.argv.includes('--public')) {
       await security.verify(win ? executable : target.root);
