@@ -1,4 +1,4 @@
-import '../common/confirm-dialog.css';
+import { ConfirmDialogStyles } from '../common/ConfirmDialogStyles';
 import { folder, getHost } from '../../host';
 import { useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
@@ -59,6 +59,7 @@ export function LinkFolderModal() {
 
   return (
     <div className="otv-modal-backdrop" onClick={closeModal} data-testid="link-folder-modal">
+      <ConfirmDialogStyles />
       <div className="otv-modal otv-modal-sm otv-confirm-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="otv-modal-header">
           <h2 className="otv-modal-title">{t.modals.linkFolderTitle}</h2>

@@ -1,3 +1,4 @@
+import { ConfirmDialogStyles } from './ConfirmDialogStyles';
 import { use, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { Dialog } from '@base-ui/react/dialog';
@@ -5,7 +6,6 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button, type ButtonVariant } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import './confirm-dialog.css';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -122,6 +122,7 @@ export function ConfirmDialog({
       }}
     >
       <Dialog.Portal container={use(PortalContainer)}>
+        <ConfirmDialogStyles />
         <Dialog.Backdrop className="otv-modal-backdrop otv-confirm-backdrop" />
         <Dialog.Viewport className="otv-confirm-viewport">
           <Dialog.Popup

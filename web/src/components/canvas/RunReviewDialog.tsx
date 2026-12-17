@@ -1,3 +1,4 @@
+import { ConfirmDialogStyles } from '../common/ConfirmDialogStyles';
 import { use, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
@@ -20,6 +21,7 @@ function Review({ review, notices, finish }: NonNullable<AppState['runReview']>)
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) finish(); }}>
       <Dialog.Portal container={use(PortalContainer)}>
+        <ConfirmDialogStyles />
         <Dialog.Backdrop className="otv-modal-backdrop otv-confirm-backdrop" />
         <Dialog.Viewport className="otv-confirm-viewport">
           <LazyStyle id="run-review" css={runReviewCss} />
