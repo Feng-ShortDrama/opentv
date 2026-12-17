@@ -226,10 +226,16 @@ function resolveH3cPaths(baseUrl?: string, notes?: string): { bin: string; model
     const root = path.dirname(path.dirname(notesMap.h3cmodeldir));
     const legacy = path.join(root, 'h3.c', 'h3');
     if (notesMap.h3cbin === legacy && notesMap.h3cmodeldir === path.join(root, 'models', 'MiniMax-H3') &&
-        baseUrl === 'h3c://' + notesMap.h3cmodeldir && !existsSync(receiptPath(root)) &&
-        lstatSync(path.dirname(legacy), { throwIfNoEntry: false })?.isDirectory()) {
-      const info = lstatSync(legacy, { throwIfNoEntry: false });
-      if (info?.isFile() && info.nlink === 1 && (info.mode & 0o111)) {
+        baseUrl === 'h3c://' + notesMap.h3cmodeldir) {
+      const options = { throwIfNoEntry: false } as const;
+      const install = lstatSync(root, options);
+      const cli = lstatSync(path.dirname(legacy), options);
+      const info = lstatSync(legacy, options);
+      const uid = process.getuid?.();
+      // Even a dangling receipt link means this isn't a receipt-free installation.
+      if (install?.isDirectory() && cli?.isDirectory() && info?.isFile() && info.nlink === 1 && (info.mode & 0o111) &&
+          (uid === undefined || [install, cli, info].every(entry => entry.uid === uid && !(entry.mode & 0o002))) &&
+          !lstatSync(receiptPath(root), options)) {
         return { bin: legacy, modelDir: notesMap.h3cmodeldir };
       }
     }

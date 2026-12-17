@@ -1044,6 +1044,60 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
   });
 
+  it('only trusts an intact v0.1.2 custom --install-dir when the bundled helper is present', {
+    skip: !process.getuid,
+  }, async t => {
+    const root = await makeTempDir('h3 custom-');
+    const cli = path.join(root, 'h3.c');
+    const bin = path.join(cli, 'h3');
+    await mkdir(cli);
+    await mkdir(path.join(root, 'models', 'MiniMax-H3'), { recursive: true });
+    await writeFile(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    t.mock.property(process, 'platform', 'darwin');
+    const exists = syncFs.existsSync;
+    const probe = t.mock.method(syncFs, 'existsSync', (file: string) => file === bundledH3 || exists(file));
+    syncBuiltinESMExports();
+    t.after(() => { probe.mock.restore(); syncBuiltinESMExports(); });
+
+    const connects = async (install = root) => {
+      const model = path.join(install, 'models', 'MiniMax-H3');
+      return (await testLocalVideoConnection({
+        id: 'local-minimax-h3', kind: 'local-video', name: 'H3', enabled: true, baseUrl: 'h3c://' + model,
+        notes: `engine=h3c; h3cBin=${path.join(install, 'h3.c', 'h3')}; h3cModelDir=${model}`,
+      })).ok;
+    };
+    assert.equal(await connects(), true);
+    await t.test('rejects a symlinked install root', async () => {
+      const alias = path.join(await makeTempDir('h3-alias-'), 'install');
+      await fs.symlink(root, alias);
+      assert.equal(await connects(alias), false);
+    });
+    for (const [name, file] of Object.entries({ root, cli, bin })) {
+      await t.test('rejects world-writable ' + name, async sub => {
+        const { mode } = await fs.lstat(file);
+        await chmod(file, mode | 0o002);
+        sub.after(() => chmod(file, mode));
+        assert.equal(await connects(), false);
+      });
+      await t.test('rejects foreign-owned ' + name, async sub => {
+        const original = syncFs.lstatSync;
+        const stat = sub.mock.method(syncFs, 'lstatSync', (target: string, options: syncFs.StatSyncOptions) => {
+          const info = original(target, options);
+          if (target === file && info) info.uid = process.getuid!() + 1;
+          return info;
+        });
+        syncBuiltinESMExports();
+        sub.after(() => { stat.mock.restore(); syncBuiltinESMExports(); });
+        assert.equal(await connects(), false);
+      });
+    }
+    assert.equal(await connects(), true);
+    await t.test('rejects a dangling receipt symlink', async () => {
+      await fs.symlink('missing', path.join(root, 'verified-fl2va.json'));
+      assert.equal(await connects(), false);
+    });
+  });
+
   it('Completes h3.c CLI adapter round-trip using a mock executable', {
     skip: process.platform === 'win32' && 'Uses POSIX executable fixtures',
   }, async t => {
