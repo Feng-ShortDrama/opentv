@@ -293,6 +293,10 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
     it(name + ' and survives restart on another port', async t => {
       const { createUiPreferencesSync, api, server } = await loadUiPreferencesSync(t);
       const { bindHost, createStandaloneHost } = await server.ssrLoadModule('/src/host.ts');
+      if (name.startsWith('unsupported')) {
+        t.mock.getter(navigator, 'languages', () => ['fr-FR', 'zh-CN']);
+        t.mock.getter(navigator, 'language', () => 'fr-FR');
+      }
       const home = await mkdtemp(path.join(os.tmpdir(), 'opentv 语言-'));
       t.after(() => rm(home, { recursive: true, force: true }));
       const configPath = path.join(home, 'config.json');
@@ -341,9 +345,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
       await start(startupLocale, previous);
       const saved = JSON.parse(await readFile(configPath, 'utf8'));
       assert.equal(saved.settings.locale, expected);
-      if (!Object.keys(previous).some(key => key.endsWith('locale'))) {
-        assert.equal(saved.uiPreferenceSources.locale, 'explicit');
-      }
+      assert.equal(saved.uiPreferenceSources.locale, 'explicit');
       if (name.startsWith('old config')) assert.equal(saved.settings.futureField, 42);
       assert.equal(readPersistedDesktopPreferences({ configPath }).locale, expected);
       await start(expected, {});

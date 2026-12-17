@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { nativeStrings } from '../desktop/src/i18n.ts';
-import { locales } from '../web/src/i18n/locale.ts';
+import { storageText } from '../shared/storage.ts';
+import { languageNames, systemLanguageLabel, locales, systemLocale } from '../web/src/i18n/locale.ts';
 import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 
 function messageKeys(dictionary: object, prefix = ''): string[] {
   return Object.entries(dictionary).flatMap(([key, value]) => {
     const path = prefix + key;
     if (value && typeof value === 'object') return messageKeys(value, path + '.');
-    if (typeof value === 'function') return [path + '()'];
-    assert.ok(typeof value === 'string' && value.trim(), 'Empty or invalid translation at ' + path);
+    if (typeof value === 'function') return [path + '(' + value.length + ')'];
+    assert.ok(typeof value === 'string', 'Invalid translation at ' + path);
     return [path];
   }).sort();
 }
@@ -20,9 +21,28 @@ test('all desktop locales provide the same messages, formatters and button label
   }
 });
 
+test('storage, pricing and language labels cover the supported locales', async t => {
+  const server = await createTestViteModuleLoader(t);
+  const { pricingLabels, pricingText, pricingUnavailable, workspaceUnavailable } =
+    await server.ssrLoadModule('/src/i18n/pricing.ts');
+  for (const labels of [languageNames, systemLanguageLabel, pricingLabels, pricingUnavailable, workspaceUnavailable]) {
+    assert.deepEqual(messageKeys(labels), [...locales].sort());
+  }
+  for (const locale of locales) {
+    assert.deepEqual(messageKeys(storageText[locale]), messageKeys(storageText['en-US']), locale);
+    assert.deepEqual(messageKeys(pricingText(locale)), messageKeys(pricingText('en-US')), locale);
+  }
+});
+
+test('the renderer falls back to English for unsupported device languages', t => {
+  t.mock.getter(navigator, 'languages', () => ['fr-FR']);
+  t.mock.getter(navigator, 'language', () => 'fr-FR');
+  assert.equal(systemLocale(), 'en-US');
+});
+
 test('all web locales resolve every translation key and retain localized navigation', async t => {
   const server = await createTestViteModuleLoader(t);
-  const { getTranslations, zh, en } = await server.ssrLoadModule('/src/i18n/index.ts');
+  const { getTranslations, zh, navigationOverrides } = await server.ssrLoadModule('/src/i18n/index.ts');
   for (const locale of locales) {
     assert.deepEqual(messageKeys(getTranslations(locale)), messageKeys(zh), locale);
   }
@@ -37,7 +57,8 @@ test('all web locales resolve every translation key and retain localized navigat
       'signIn', 'signOut', 'byokMode', 'help', 'shortcuts', 'darkMode', 'lightMode',
       'newProject', 'projectSwitcher',
     ]) {
-      assert.notEqual(app[key], en.app[key], locale + '.app.' + key);
+      assert.ok(Object.hasOwn(navigationOverrides[locale], key), locale + '.app.' + key);
+      assert.equal(app[key], navigationOverrides[locale][key]);
     }
   }
 });

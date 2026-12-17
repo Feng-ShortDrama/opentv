@@ -185,6 +185,7 @@ test('macOS ships both privacy descriptions in every declared localization', asy
   const resources = mac.getResourcesDir(dir);
   const options = mac.createGetFileMatchersOptions(dir, Arch.arm64, builder.config.mac);
   const matchers = mac.getExtraFileMatchers(true, dir, options);
+  assert.ok(matchers.some(m => m.to === path.join(resources, 'app-server', 'web', 'dist')));
   await copyFiles(matchers.filter(m => m.to === resources));
   const { extendInfo } = builder.config.mac;
   const keys = ['NSMicrophoneUsageDescription', 'NSScreenCaptureUsageDescription'];
