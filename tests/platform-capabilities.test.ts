@@ -729,3 +729,32 @@ test('standalone distinguishes automatic, user and hidden catalog refreshes', as
   await refreshModels({ refresh: true });
   assert.deepEqual(modes, ['automatic', 'manual', 'background']);
 });
+
+test('late account bootstrap cannot restore telemetry after a local opt-out', async t => {
+  const { vite, store, apiUrl } = await storeFixture(t);
+  const tracking = await vite.ssrLoadModule('/src/tracking/tracert.ts');
+  const textContent = JSON.stringify({
+    enabled: true, tracert: { spmA: 99, environment: 'test', endpoint: 'http://127.0.0.1:9/events' },
+  });
+  Object.assign(document, { getElementById: () => ({ textContent }) });
+  tracking.registerTrackingLoader(async () => { throw new Error('SDK disabled in this fixture'); });
+  const pending = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith(apiUrl('/account/status'))) {
+      await pending.promise;
+      return Response.json({ account: signedOut });
+    }
+    if (url === apiUrl('/settings')) return Response.json({ settings: { telemetryEnabled: init.method !== 'PATCH' } });
+    return Response.json({ providers: [], projects: [], agents: [], tasks: [], templates: [], models: [] });
+  });
+  const state = store.useAppStore.getState;
+  const complete = state().bootstrap();
+  await state().bootstrap('local');
+  assert.equal(state().userSettings.telemetryEnabled, true);
+  assert.ok(await state().updateUserSettings({ telemetryEnabled: false }));
+  assert.equal(state().userSettings.telemetryEnabled, false);
+  pending.resolve();
+  await complete;
+  assert.equal(tracking.getTrackingRuntimeStatus().configured, true);
+  assert.equal(tracking.getTrackingRuntimeStatus().active, false);
+});
