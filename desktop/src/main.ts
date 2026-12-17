@@ -17,6 +17,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
+import { prepareInstallUnlessRelaunching } from './relaunch.ts';
 import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
@@ -345,9 +346,9 @@ shutdown = createShutdown(
   {
     report: event => updateTracking?.report(event),
     flush: () => updateTracking?.flush(),
-    staged: () => updates?.staged,
+    staged: () => relaunchAfterStop ? undefined : updates?.staged,
   },
-  async mode => updates ? updates.prepareInstall(mode) : { status: 'withdrawn' },
+  prepareInstallUnlessRelaunching(() => Boolean(relaunchAfterStop), () => updates),
 );
 
 // open() joins this supervised launch and handles any failure with the window.
@@ -356,13 +357,14 @@ void recovery.start().then(started => {
 }, () => {});
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
-function requestRelaunch(win: BrowserWindow | null, beforeRelaunch = () => {}) {
+async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch = () => {}) {
   const proceed = () => {
     relaunchAfterStop = () => { beforeRelaunch(); app.relaunch(); };
     if (win && !win.isDestroyed()) win.hide();
     void shutdown.quit();
   };
-  if (!shutdown.active) return win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed();
+  if (!shutdown.active) await (win && !win.isDestroyed() ? afterCanvasSave('quit', proceed) : proceed());
+  return Boolean(relaunchAfterStop);
 }
 
 async function confirmDiscard(win: BrowserWindow) {
@@ -547,11 +549,9 @@ function registerIpc(): void {
       if ((next !== 'prod' && next !== 'test') || next === API_ENV || shutdown.active) return;
       const t = strings();
       const { response } = await dialog.showMessageBox(win, {
-        title: 'OpenDesign TV',
-        type: 'info',
+        title: 'OpenDesign TV', type: 'info',
         message: t.switchTo(next.toUpperCase()),
-        detail: (next === 'prod' ? t.charges : '') +
-          t.tasksStop,
+        detail: (next === 'prod' ? t.charges : '') + t.tasksStop,
         buttons: t.switchButtons,
         defaultId: 0, cancelId: 0,
       });
@@ -604,7 +604,7 @@ function registerIpc(): void {
     focusMain: focusMainWindow,
   };
   for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app']) {
-    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then(mod => name !== 'relaunch-app'
+    ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name) ? loadPermissionGuide().then<unknown>(mod => name !== 'relaunch-app'
       ? mod.handlePermissionIpc(guideHost, name, event, args) : (mod.closePermissionGuideWindow(), requestRelaunch(mainWindow))) : undefined);
   }
   ipcMain.on?.('opentv:start-app-drag', event => {

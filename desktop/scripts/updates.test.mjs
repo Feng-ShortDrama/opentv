@@ -1203,16 +1203,16 @@ describe('desktop update entry points', () => {
     const [saving, stopping] = [Promise.withResolvers(), Promise.withResolvers()];
     const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { stopping, responses: [0] });
     f.window.webContents.executeJavaScript = async () => false;
-    await f.bridge.relaunchApp(); // A failed save the user chose to keep schedules no relaunch.
+    assert.equal(await f.bridge.relaunchApp(), false); // A failed save the user chose to keep schedules no relaunch.
     f.window.webContents.executeJavaScript = () => (f.actions.push('save'), saving.promise);
     const restart = f.bridge.relaunchApp();
-    await f.bridge.relaunchApp();
+    assert.equal(await f.bridge.relaunchApp(), false);
     assert.deepEqual([f.dialogs.length, f.actions], [1, ['save']]);
     saving.resolve(true);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['save', 'hide', 'stop']);
     stopping.resolve();
-    await restart;
+    assert.equal(await restart, true);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
   });
@@ -1913,6 +1913,26 @@ describe('desktop update entry points', () => {
     assert.deepEqual(states, [null]);
     return { ...f, reports, states };
   }
+
+  test('a permission relaunch keeps a downloaded update pending instead of installing it on this quit', async t => {
+    for (const platform of ['darwin', 'win32']) {
+      const f = await readyFixture(t, platform, 'silent');
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      const { checks } = f;
+      f.native.checkForUpdates = () => f.actions.push('squirrel-staged');
+      const quit = f.app.quit;
+      f.app.quit = function () { f.actions.push('armed:' + f.updater.autoInstallOnAppQuit); return quit.call(this); };
+      assert.equal(await f.bridge.relaunchApp(), true);
+      await tick();
+      assert.deepEqual(f.actions.slice(-5), ['hide', 'stop', 'relaunch', 'armed:false', 'quit'], platform);
+      assert.ok(!f.actions.includes('squirrel-staged') && !f.actions.includes('restart'), platform);
+      assert.equal(f.checks, checks, platform);
+      assert.equal(f.updates.staged?.target, '0.1.1', platform);
+      assert.ok(!f.reports.some(event => event.type === 'install_started'), platform);
+    }
+  });
 
   test('the in-app ready notice appears without notification permission and survives Later in Settings', async t => {
     for (const [platform, notification] of [['darwin', 'unsupported'], ['win32', 'failed'], ['darwin', 'show'], ['win32', 'silent']]) {
