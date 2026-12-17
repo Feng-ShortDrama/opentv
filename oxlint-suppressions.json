@@ -2370,7 +2370,7 @@
   },
   "tests/openskydive-browser.test.ts": {
     "od/no-process-env": {
-      "count": 3
+      "count": 2
     },
     "od/no-raw-storage": {
       "count": 2

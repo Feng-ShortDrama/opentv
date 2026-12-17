@@ -117,9 +117,11 @@ export async function sidecarNetworkEnv(
 }
 
 // Share one OS read. Use a PAC answer that arrives during port/path/CA
-// setup, but never put Chromium readiness or PAC on the spawn path.
+// setup. Only legacy or external runtimes need the bounded startup snapshot.
 export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolveProxy) {
-  const enabled = env.OPENTV_NO_SYSTEM_PROXY !== '1' && resolveProxy;
+  const live = !env.OPENTV_NODE_BINARY?.trim() &&
+    'setGlobalProxyFromEnv' in http && typeof http.setGlobalProxyFromEnv === 'function';
+  const enabled = live && env.OPENTV_NO_SYSTEM_PROXY !== '1' && resolveProxy;
   const fixed = enabled && resolveSystemProxyEnv();
   const read = fixed ? () => fixed : resolveSystemProxyEnv;
   let latest: NodeJS.ProcessEnv | undefined;
@@ -136,7 +138,8 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
   }
   void probe(true);
   return {
-    startup: sidecarNetworkEnv(env, undefined, read),
+    live,
+    startup: sidecarNetworkEnv(env, live ? undefined : resolveProxy, read),
     snapshot(base: NodeJS.ProcessEnv) {
       if (!latest) return base;
       for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']) {

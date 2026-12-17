@@ -9,7 +9,7 @@ const LazyVoiceCompanion = lazy(() => import('./VoiceCompanion').then(m => ({ de
 
 export default function VoiceLauncher() {
   const [prefs, setPrefs] = useState(readOpenSkydivePrefs);
-  const [requested, setRequested] = useState<'expand' | 'listen' | null>(
+  const [requested, setRequested] = useState<'expand' | 'listen' | 'temporary' | null>(
     !prefs.hidden && !prefs.collapsed ? 'expand' : null,
   );
   const exportOpen = useAppStore(s => s.modal?.kind === 'export');
@@ -58,7 +58,7 @@ export default function VoiceLauncher() {
   // Once activated the companion owns visibility, including active sessions.
   if (requested) return (
     <Suspense fallback={null}>
-      <LazyVoiceCompanion startListening={requested === 'listen'} />
+      <LazyVoiceCompanion startListening={requested === 'listen'} temporaryExpansion={requested === 'temporary'} />
     </Suspense>
   );
   if (prefs.hidden || exportOpen) return null;
@@ -66,8 +66,9 @@ export default function VoiceLauncher() {
     <>
       {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
       <VoiceDock compact onExpand={() => {
-        setRequested('expand');
-        writeOpenSkydivePrefs({ collapsed: false, hidden: false });
+        const saved = writeOpenSkydivePrefs({ collapsed: false, hidden: false });
+        // Read-only profiles can still expand the orb for this session.
+        setRequested(saved.collapsed ? 'temporary' : 'expand');
       }} />
     </>
   );

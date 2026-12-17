@@ -10,7 +10,7 @@ declare global {
     statusRequests: AbortSignal[];
     render(settings: boolean): void;
     setPlatform(platform: string): void;
-    writeOpenSkydivePrefs(prefs: { hidden: boolean }): void;
+    writeOpenSkydivePrefs(prefs: { hidden: boolean; collapsed?: boolean }): void;
   }
 }
 
@@ -56,9 +56,21 @@ async function openCompanion(t: TestContext) {
   return { page, errors, engineRequests };
 }
 
-const browserOptions = {
-  skip: !process.env.CHROME_PATH, timeout: 60_000,
-};
+const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
+
+test('OpenSkydive honors a second setting change while the voice chunk loads', browserOptions, async t => {
+  const { page, errors, engineRequests } = await openCompanion(t);
+  const original = await page.$('.otv-sk-mini-orb');
+  assert.ok(original);
+  await page.evaluate(() => {
+    window.writeOpenSkydivePrefs({ hidden: false, collapsed: false });
+    window.writeOpenSkydivePrefs({ hidden: false, collapsed: true });
+  });
+  await page.waitForFunction(element => !element.isConnected, {}, original);
+  await page.waitForSelector('.otv-sk-mini-orb');
+  assert.equal(engineRequests.length, 1);
+  assert.deepEqual(errors, []);
+});
 
 test('OpenSkydive leaves idle sessions, editing shortcuts and background pages alone', browserOptions, async t => {
   const { page, errors, engineRequests } = await openCompanion(t);

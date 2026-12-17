@@ -143,7 +143,10 @@ const DEMO_CHIPS_EN = [
   'Open Safari',
 ];
 
-export function VoiceCompanion({ startListening = false }: { startListening?: boolean }) {
+export function VoiceCompanion({ startListening, temporaryExpansion }: {
+  startListening: boolean;
+  temporaryExpansion: boolean;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
@@ -179,7 +182,7 @@ export function VoiceCompanion({ startListening = false }: { startListening?: bo
   const [screenReady, setScreenReady] = useState(false);
   const [micOn, setMicOn] = useState(false);
   const [ttsOn, setTtsOn] = useState(initialPrefs.ttsOn);
-  const [pillCollapsed, setPillCollapsed] = useState(false);
+  const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed && !temporaryExpansion);
   const [pillHidden, setPillHidden] = useState(initialPrefs.hidden);
   const [phase, setPhase] = useState<CompanionPhase>('idle');
   const [liveTranscript, setLiveTranscript] = useState('');

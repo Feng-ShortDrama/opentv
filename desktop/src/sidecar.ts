@@ -13,7 +13,6 @@ import { prewarmAppImage } from './prewarm.ts';
 import { readSidecarRss, waitForSidecar } from './sidecar-ipc.ts';
 import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
-import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -345,8 +344,7 @@ export class DesktopSidecarManager {
     // The sidecar installs the initial proxy itself so Node's restore()
     // always returns to direct agents, even when a proxy was set at launch.
     if (env.NODE_USE_ENV_PROXY === '1' && env.OPENTV_NO_SYSTEM_PROXY !== '1' &&
-        (env.HTTP_PROXY || env.HTTPS_PROXY) && !env.OPENTV_NODE_BINARY?.trim() &&
-        'setGlobalProxyFromEnv' in http && typeof http.setGlobalProxyFromEnv === 'function') {
+        (env.HTTP_PROXY || env.HTTPS_PROXY) && network.live) {
       env.NODE_USE_ENV_PROXY = '0';
       env.OPENTV_INSTALL_ENV_PROXY = '1';
     }

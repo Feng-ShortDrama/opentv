@@ -33,8 +33,8 @@ Electron refreshes routes on focus, resume and once a minute. Changes apply
 to new requests and newly launched tools. Already running external tools
 keep their launch environment. Live agent updates use the bundled Node
 runtime. Older runtimes without the dynamic proxy API and custom
-`OPENTV_NODE_BINARY` executables launched with a proxy retain their startup
-configuration.
+`OPENTV_NODE_BINARY` executables keep the previous bounded startup lookup
+(up to two seconds for PAC) and require a restart for proxy changes.
 
 A PAC script that selects different routes by destination cannot be
 fully represented by environment variables. Only HTTP and HTTPS proxies are

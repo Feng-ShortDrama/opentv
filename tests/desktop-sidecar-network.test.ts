@@ -524,8 +524,8 @@ for (const override of [false, true]) {
     await mkdir(path.join(root, 'server'));
     await writeFile(path.join(root, 'server', 'index.mjs'), `
       import http from 'node:http';
-      const { HOST, PORT, NODE_USE_ENV_PROXY, HTTPS_PROXY } = process.env;
-      http.createServer((req, res) => res.end(JSON.stringify({ NODE_USE_ENV_PROXY, HTTPS_PROXY })))
+      const { HOST, PORT, NODE_USE_ENV_PROXY, HTTP_PROXY, HTTPS_PROXY } = process.env;
+      http.createServer((req, res) => res.end(JSON.stringify({ NODE_USE_ENV_PROXY, HTTP_PROXY, HTTPS_PROXY })))
         .listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
       process.on('message', () => process.exit(0));
     `);
@@ -538,17 +538,23 @@ for (const override of [false, true]) {
     }
     isolateNetwork(t, { HTTPS_PROXY: 'http://proxy.invalid:8080', OPENTV_NODE_BINARY: override ? process.execPath : undefined });
     const manager = new DesktopSidecarManager({
-      appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, resolveProxy: async () => 'DIRECT',
+      appRoot: root, projectsDir: root, preferredPort: 0, packaged: true,
+      resolveProxy: async () => {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        return 'PROXY delayed.invalid:8080';
+      },
     });
     t.after(() => manager.stop());
     const { apiOrigin } = await manager.start();
     assert.deepEqual(await (await fetch(apiOrigin)).json(), {
-      NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.invalid:8080',
+      NODE_USE_ENV_PROXY: '1', HTTP_PROXY: 'http://delayed.invalid:8080', HTTPS_PROXY: 'http://proxy.invalid:8080',
     });
   });
 }
 
-test('a failed split PAC comparison retains the last working provider route', async () => {
+test('a failed split PAC comparison retains the last working provider route', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
   let fail = false;
   const network = prepareNetwork({}, async url => {
     if (!url.includes('api.openai.com')) return 'DIRECT';
