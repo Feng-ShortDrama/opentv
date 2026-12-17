@@ -58,7 +58,7 @@ export interface OpenTVDesktopBridge {
     microphone: boolean;
     appPath: string | null;
   }>;
-  closePermissionGuide: () => Promise<void>;
+  closePermissionGuide: (returnToApp?: boolean) => Promise<void>;
   startAppDrag: () => void;
   relaunchApp: () => Promise<void>;
 }
@@ -118,7 +118,7 @@ const bridge: OpenTVDesktopBridge = {
   },
   getNativePermissions: () => ipcRenderer.invoke('opentv:get-native-permissions'),
   openPermissionGuide: (pane, locale) => ipcRenderer.invoke('opentv:open-permission-guide', pane, locale),
-  closePermissionGuide: () => ipcRenderer.invoke('opentv:close-permission-guide'),
+  closePermissionGuide: (returnToApp?: boolean) => ipcRenderer.invoke('opentv:close-permission-guide', Boolean(returnToApp)),
   startAppDrag: () => ipcRenderer.send('opentv:start-app-drag'),
   relaunchApp: () => ipcRenderer.invoke('opentv:relaunch-app'),
 };
