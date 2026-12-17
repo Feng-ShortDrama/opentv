@@ -1276,8 +1276,8 @@ describe('desktop update entry points', () => {
   async function openGuide(f) {
     await f.handlers.get('opentv:close-permission-guide')(f.event, false);
     const guide = Object.assign(new EventEmitter(), {
-      webContents: { executeJavaScript: async () => true },
-      setAlwaysOnTop() {}, setVisibleOnAllWorkspaces() {}, async loadURL() {}, showInactive() {},
+      webContents: { executeJavaScript: async () => true, mainFrame: { url: '' }, on() {}, setWindowOpenHandler() {} },
+      setAlwaysOnTop() {}, setVisibleOnAllWorkspaces() {}, async loadURL(u) { this.webContents.mainFrame.url = u; }, showInactive() {},
       isDestroyed() { return this.destroyed === true; },
       close() { this.destroyed = true; f.actions.push('close guide'); this.emit('closed'); },
     });
@@ -1286,7 +1286,7 @@ describe('desktop update entry points', () => {
       electronApi: { BrowserWindow: function () { return guide; }, screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
         systemPreferences: { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'not-determined' } },
     });
-    return { sender: guide.webContents, senderFrame: { url: 'data:text/html' } };
+    return { sender: guide.webContents, senderFrame: guide.webContents.mainFrame };
   }
 
   test('a restart from the guide window closes it, saves the canvas and relaunches after the sidecar stops', async t => {

@@ -101,6 +101,14 @@ await build({
   format: 'cjs',
   external: ['electron'],
 });
+// The floating permission guide gets its own preload with only its actions.
+await build({
+  ...common,
+  entryPoints: ['src/permissionGuidePreload.ts'],
+  outfile: 'dist/permission-guide-preload.cjs',
+  format: 'cjs',
+  external: ['electron'],
+});
 
 // Bundle the server, MCP and offline packaging probe with shared chunks
 // outside the asar so Electron's Node runtime needs no install at first run.
