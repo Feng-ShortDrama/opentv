@@ -526,7 +526,9 @@ test('workflow only creates new tags and waits for full promotion to set Latest'
     windows_percentage: '${{ inputs.windows_percentage }}', require_sync: true });
   const target = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   assert.equal(target.on.workflow_call.inputs.dry_run.default, true);
-  assert.deepEqual(Object.keys(sync.secrets).sort(), Object.keys(target.on.workflow_call.secrets).sort());
+  // Inherit so desktop-production-release secrets still resolve after repository copies are removed.
+  assert.equal(sync.secrets, 'inherit');
+  assert.ok(Object.keys(target.on.workflow_call.secrets).includes('CLOUDFLARE_R2_RELEASES_AK'));
 });
 
 test('real merged Mac and NSIS YAML must remain usable by the installed stable updater', async t => {

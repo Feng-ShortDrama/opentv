@@ -399,3 +399,15 @@ test('production Mac signing waits for macos-signing approval while previews and
     assert.match(step.if, /!\(inputs\.sign && startsWith\(matrix\.runner, 'macos'\)\)/, name);
   }
 });
+
+test('signed macOS release runners restore media that cache maintenance prewarms', () => {
+  // Signed Mac jobs never write R2, so every runner image they can use needs a warm entry.
+  const maintenance = parse(readFileSync(new URL('../.github/workflows/cache-maintenance.yml', import.meta.url), 'utf8'));
+  const warmed = maintenance.jobs['warm-media-cache'].strategy.matrix.include
+    .map((entry: { runner: string; arch: string }) => entry.runner + '/' + entry.arch);
+  const hosts = workflow.on.workflow_dispatch.inputs.mac_arm64_runner.options as string[];
+  const runners = new Set(hosts.flatMap(host => matrix({ MAC_ARM64_RUNNER: host, SIGN: 'false', NOTARIZE: 'false', INCLUDE_MAC_X64: 'true' })
+    .filter((job: { runner: string }) => job.runner.startsWith('macos'))
+    .map((job: { runner: string; arch: string }) => job.runner + '/' + job.arch)));
+  for (const runner of runners) assert.ok(warmed.includes(runner), runner);
+});
