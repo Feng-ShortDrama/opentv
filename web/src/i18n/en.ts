@@ -1,4 +1,5 @@
 export const en = {
+  editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',

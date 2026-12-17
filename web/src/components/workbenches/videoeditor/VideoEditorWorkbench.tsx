@@ -53,7 +53,6 @@ import {
   roundSec,
   sortNodesLeftToRight,
   splitClipAtTime,
-  type SubtitleStyleKind,
 } from './timelineUtils';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import videoEditorCss from './video-editor.css?inline';
@@ -92,6 +91,7 @@ function computeExportSignature(t: EditorTimelineState): string {
     fps: t.fps,
     keepClipAudio: t.keepClipAudio,
     burnSubtitles: t.burnSubtitles,
+    defaultSubtitleStyle: t.defaultSubtitleStyle,
     clips: t.clips.map((c) => ({
       id: c.id,
       track: c.track,
@@ -198,8 +198,6 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const [rendering, setRendering] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [latestRender, setLatestRender] = useState<AssetItem | null>(null);
-  const [subtitleStyles, setSubtitleStyles] = useState<Record<string, SubtitleStyleKind>>({});
-  const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyleKind>('classic');
 
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -353,30 +351,26 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   );
 
   const handleUndo = useCallback(() => {
-    setPastHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const previous = prev[prev.length - 1];
-      const current = timelineRef.current;
-      setFutureHistory((fut) => [current, ...fut.slice(0, 39)]);
-      timelineRef.current = previous;
-      setTimeline(previous);
-      persistTimelineToNode(previous, true);
-      return prev.slice(0, -1);
-    });
-  }, [persistTimelineToNode]);
+    const previous = pastHistory.at(-1);
+    if (!previous) return;
+    const current = timelineRef.current;
+    setPastHistory(prev => prev.slice(0, -1));
+    setFutureHistory(fut => [current, ...fut.slice(0, 39)]);
+    timelineRef.current = previous;
+    setTimeline(previous);
+    persistTimelineToNode(previous, true);
+  }, [pastHistory, persistTimelineToNode]);
 
   const handleRedo = useCallback(() => {
-    setFutureHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev[0];
-      const current = timelineRef.current;
-      setPastHistory((past) => [...past.slice(-39), current]);
-      timelineRef.current = next;
-      setTimeline(next);
-      persistTimelineToNode(next, true);
-      return prev.slice(1);
-    });
-  }, [persistTimelineToNode]);
+    const next = futureHistory[0];
+    if (!next) return;
+    const current = timelineRef.current;
+    setFutureHistory(prev => prev.slice(1));
+    setPastHistory(past => [...past.slice(-39), current]);
+    timelineRef.current = next;
+    setTimeline(next);
+    persistTimelineToNode(next, true);
+  }, [futureHistory, persistTimelineToNode]);
 
   const handleResolveClipSourceDuration = useCallback(
     (clipId: string, durationSec: number) => {
@@ -1355,8 +1349,6 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             playing={playing}
             muted={muted}
             isZh={isZh}
-            subtitleStyles={subtitleStyles}
-            defaultSubtitleStyle={defaultSubtitleStyle}
             onPlayheadChange={setPlayheadSec}
             onPlayingChange={setPlaying}
             onToggleMute={() => setMuted((m) => !m)}
@@ -1371,13 +1363,12 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             selection={selection}
             playheadSec={playheadSec}
             isZh={isZh}
-            subtitleStyles={subtitleStyles}
-            defaultSubtitleStyle={defaultSubtitleStyle}
             onChangeTimeline={handleChangeTimeline}
-            onChangeSubtitleStyle={(subId, st) =>
-              setSubtitleStyles((prev) => ({ ...prev, [subId]: st }))
-            }
-            onChangeDefaultSubtitleStyle={setDefaultSubtitleStyle}
+            onApplyStyleToAll={style => {
+              const next = { ...timeline, defaultSubtitleStyle: style,
+                subtitles: timeline.subtitles.map(cue => ({ ...cue, style })) };
+              handleChangeTimeline(next);
+            }}
             onSelect={setSelection}
           />
         </aside>

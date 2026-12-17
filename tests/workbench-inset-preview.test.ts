@@ -204,6 +204,67 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
     return { tmp, handle, project, canvas, page, open, probe };
   }
 
+  it('previews, saves and restores individual and batch subtitle styles', async t => {
+    const fixture = await editorFixture(t);
+    if (!fixture) return;
+    const { handle, project, canvas, page, open, probe } = fixture;
+    const assetPath = 'assets/background.mp4';
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=320x180:d=3',
+      '-c:v', 'libx264', path.join(project.rootDir, assetPath)]);
+    await handle.store.updateCanvas(project.id, canvas.id, {
+      nodes: [{ id: 'edit', type: 'editor', position: { x: 100, y: 100 }, data: {
+        nodeType: 'editor', status: 'idle', label: 'Subtitles', editorTimeline: {
+          aspectRatio: '16:9', fps: 24, resolution: '720p', burnSubtitles: true,
+          clips: [{ id: 'clip', track: 'video', kind: 'video', assetPath, label: 'Background',
+            startSec: 0, durationSec: 3 }],
+          subtitles: ['First caption', 'Second caption'].map((text, i) => ({
+            id: 'cue-' + i, text, startSec: i, endSec: i + 1,
+          })),
+        },
+      } }], edges: [],
+    });
+    const click = (selector: string) => page.locator(selector).click();
+    const tab = '::-p-aria(字幕[role="tab"]), ::-p-aria(Subtitles[role="tab"])';
+    const firstCue = '.otv-ve-sub-cue-card';
+    const cue = '.otv-ve-subtitle-cue';
+    const style = async (name: string) => {
+      await page.waitForSelector(cue + '.style-' + name);
+    };
+    const saved = async (expected: string[]) => {
+      const deadline = AbortSignal.timeout(8000);
+      for (;;) {
+        const document = await handle.store.getCanvas(project.id, canvas.id);
+        const timeline = document.nodes[0].data.editorTimeline!;
+        const styles = timeline.subtitles.map(sub => sub.style ?? timeline.defaultSubtitleStyle ?? 'classic');
+        if (JSON.stringify(styles) === JSON.stringify(expected)) return;
+        await delay(50, undefined, { signal: deadline });
+      }
+    };
+    probe.resolve();
+    await open();
+    await click(tab);
+    await click(firstCue);
+    await click('button::-p-text(醒目黄字), button::-p-text(Vivid Yellow)');
+    await style('vivid');
+    assert.equal(await page.$eval(cue, el => getComputedStyle(el).color), 'rgb(255, 220, 50)');
+    await saved(['vivid', 'classic']);
+    await click('button::-p-text(应用到全部字幕), button::-p-text(Apply to all subtitles)');
+    await saved(['vivid', 'vivid']);
+    await page.keyboard.down('Control');
+    await page.keyboard.press('z');
+    await page.keyboard.up('Control');
+    await saved(['vivid', 'classic']);
+    await page.keyboard.down('Control');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('z');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('Control');
+    await saved(['vivid', 'vivid']);
+    await click('[data-testid="close-video-editor-btn"]');
+    await open();
+    await style('vivid');
+  });
+
   for (const [duration, trim] of [[2, false], [8, false], [8, true]] as const) {
     it(`keeps an automatic ${duration}s + 5s sequence aligned${trim ? ' after a manual trim to 5s' : ''}`, async t => {
       const fixture = await editorFixture(t);
