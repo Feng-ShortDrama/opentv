@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getTranslations } from '@/i18n';
+import { useI18n } from '@/store/useI18n';
 import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/tracking-config';
 import { trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
@@ -126,6 +126,7 @@ function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key:
 }
 
 export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock }) => {
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -195,7 +196,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     return canvasSessions.find((s) => s.id === activeSessionId) ?? canvasSessions[0];
   }, [canvasSessions, activeSessionId]);
 
-  const { markRead, isUnread } = useReadTaskResults();
+  const { markRead, isUnread } = useReadTaskResults(agentTasks);
 
   // A setup retry can create a session before the server accepts the turn.
   // Keep the originating composer until confirmation, so rejection and acceptance use one draft.
@@ -403,14 +404,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
 
   // Mark active session completed turn as read when viewed
   useEffect(() => {
-    if (
-      activeSession &&
-      agentDock !== 'closed' &&
-      activeSession.state !== 'running' &&
-      activeSession.state !== 'waiting' &&
-      activeSession.lastTurnId
-    ) {
-      markRead(activeSession.id, activeSession.lastTurnId);
+    if (activeSession && agentDock !== 'closed' && activeSession.state !== 'running') {
+      markRead(summarizeAgentSession(activeSession));
     }
   }, [activeSession, agentDock, markRead]);
 
@@ -513,8 +508,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const unreadCount = useMemo(() => {
     const curProjectTasks = sessions.map((s) => summarizeAgentSession(s, activeProject?.name));
     const allMap = new Map<string, ReturnType<typeof summarizeAgentSession>>();
-    for (const t of agentTasks) allMap.set(t.id, t);
-    for (const t of curProjectTasks) allMap.set(t.id, t);
+    for (const t of agentTasks) allMap.set(`${t.projectId}:${t.id}`, t);
+    for (const t of curProjectTasks) allMap.set(`${t.projectId}:${t.id}`, t);
     let count = 0;
     for (const t of allMap.values()) {
       if (isUnread(t)) count += 1;
@@ -1413,7 +1408,9 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             </span>
             <span className="otv-session-scope-pill">{sessionScopeLabel}</span>
             {unreadCount > 0 && !isRunning && !hasPendingApproval && (
-              <span className="otv-unread-badge">{unreadCount}</span>
+              <span className="otv-unread-badge" title={t.agentStatus.unread(unreadCount)}>
+                {t.agentStatus.unread(unreadCount)}
+              </span>
             )}
             <RiArrowDownSLine size={12} className="otv-session-trigger-chevron" aria-hidden="true" />
           </Button>
@@ -1970,7 +1967,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   data-active={currentPermissionMode === 'on-request' || undefined}
                   onClick={() => void handleUpdatePermissionMode('on-request')}
                 >
-                  {isZh ? '逐步确认' : 'Step-by-step'}
+                  {t.agentStatus.step}
                 </Button>
                 <Button
                   variant="plain"
@@ -1980,7 +1977,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                   data-active={currentPermissionMode === 'auto' || undefined}
                   onClick={() => void handleUpdatePermissionMode('auto')}
                 >
-                  {isZh ? '自动放行' : 'Auto-approve'}
+                  {t.agentStatus.auto}
                 </Button>
               </div>
               <p className="otv-composer-settings-hint">
@@ -2113,18 +2110,16 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           </PopoverContent>
 
         {/* Active context chips: mode indicators, selected nodes, mentions */}
-        {(mentions.length > 0 || selectedNodes.length > 0 || hasNonDefaultSettings) && (
           <div className="otv-agent-chips-row">
-            {currentPermissionMode === 'on-request' && (
-              <PopoverTrigger
-                render={<Button variant="plain" type="button" />}
-                className="otv-mode-status-chip is-confirm"
-                title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
-              >
-                <RiShieldCheckLine size={11} />
-                <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
-              </PopoverTrigger>
-            )}
+            <PopoverTrigger
+              render={<Button variant="plain" type="button" />}
+              data-permission-mode={currentPermissionMode}
+              className={`otv-mode-status-chip${currentPermissionMode === 'on-request' ? ' is-confirm' : ''}`}
+              title={t.agentStatus.change}
+            >
+              <RiShieldCheckLine size={11} />
+              <span>{currentPermissionMode === 'on-request' ? t.agentStatus.step : t.agentStatus.auto}</span>
+            </PopoverTrigger>
             {currentMode !== 'auto' && (
               <PopoverTrigger
                 render={<Button variant="plain" type="button" />}
@@ -2233,7 +2228,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
               </span>
             ))}
           </div>
-        )}
 
         <div
           className="otv-agent-composer-box"

@@ -868,24 +868,22 @@ export function HomeView() {
               onRemove={removeStagedFile}
               onClear={clearStagedFiles}
             />
-            {(mentions.length > 0 || hasModeChip) && (
               <div className="otv-agent-chips-row otv-home-chips-row">
-                {permissionMode === 'on-request' && (
-                  <Button
-                    variant="plain"
-                    type="button"
-                    className="otv-mode-status-chip is-confirm"
-                    onClick={() => {
-                      setSettingsOpen((v) => !v);
-                      setMentionOpen(false);
-                      setSlashOpen(false);
-                    }}
-                    title={isZh ? '点击切换确认策略' : 'Click to adjust approval mode'}
-                  >
-                    <RiShieldCheckLine size={11} />
-                    <span>{isZh ? '逐步确认' : 'Step confirm'}</span>
-                  </Button>
-                )}
+                <Button
+                  variant="plain"
+                  type="button"
+                  data-permission-mode={permissionMode}
+                  className={`otv-mode-status-chip${permissionMode === 'on-request' ? ' is-confirm' : ''}`}
+                  onClick={() => {
+                    setSettingsOpen((v) => !v);
+                    setMentionOpen(false);
+                    setSlashOpen(false);
+                  }}
+                  title={t.agentStatus.change}
+                >
+                  <RiShieldCheckLine size={11} />
+                  <span>{permissionMode === 'on-request' ? t.agentStatus.step : t.agentStatus.auto}</span>
+                </Button>
                 {executionMode !== 'auto' && (
                   <Button
                     variant="plain"
@@ -937,7 +935,6 @@ export function HomeView() {
                   </span>
                 ))}
               </div>
-            )}
             <textarea
               ref={composerInputRef}
               rows={1}
@@ -1320,7 +1317,7 @@ export function HomeView() {
                         setPermissionMode('on-request');
                       }}
                     >
-                      {isZh ? '逐步确认' : 'Step-by-step'}
+                      {t.agentStatus.step}
                     </Button>
                     <Button
                       variant="plain"
@@ -1332,7 +1329,7 @@ export function HomeView() {
                         setPermissionMode('auto');
                       }}
                     >
-                      {isZh ? '自动放行' : 'Auto-approve'}
+                      {t.agentStatus.auto}
                     </Button>
                   </div>
                   <p className="otv-composer-settings-hint">
