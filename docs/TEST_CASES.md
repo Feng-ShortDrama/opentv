@@ -3,9 +3,12 @@
 This test matrix maps capabilities from all 8 reference ecosystems (**BeefTV**, **Nomi**, **open-ai-canvas**, **infinite-canvas**, **Toonflow-app**, **waoowaoo**, **video-canvas**, **opengame**) into 12 concrete, automated scenarios (`SC-01`..`SC-12`).
 
 - **Scenario Test Suite**: `npm run test:scenarios` (`tests/reference-scenarios.test.ts`)
-- **Full Automated Suite**: `npm test` (16/16 tests across 5 suites)
+- **Offline CI suites** run with `npm run build`, `npm run test:offline` and `npm run test:offline -- --agents`. Provide Chrome and FFmpeg for browser and media tests.
+- **Full root suite** runs with `npm test` and includes live scenarios that can invoke external agents and paid providers.
 - **Chrome UI E2E Suite**: `npm run test:e2e` (`scripts/browser-e2e.mjs`)
-- **Full Release Gate**: `npm run verify:release` (`scripts/verify-all.ts`)
+- **Full release verification** runs with `npm run verify:release` and includes the live suite, desktop update, tool and startup tests, and Chrome E2E.
+
+OpenTV CI reports native Node line, branch and function coverage for server and desktop source files loaded by the unit, update and startup suites. Download the `unit-coverage-*` LCOV artifact for file-level results. This sample has no minimum and excludes unloaded modules.
 
 ---
 

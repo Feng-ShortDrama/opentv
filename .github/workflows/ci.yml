@@ -408,6 +408,35 @@ jobs:
           mv release/linux-unpacked "$app/desktop"
           OPENTV_E2E_EXE="$app/desktop/opentv" npm run test:e2e -- packaged.spec.mjs
 
+      # The uninstrumented suites above remain authoritative, including their timeouts.
+      - name: Report server and desktop unit coverage
+        if: needs.scope.outputs.run_desktop != 'false'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          node --experimental-strip-types --test --experimental-test-coverage \
+            --test-coverage-include='server/**/*.ts' --test-coverage-include='desktop/src/**/*.ts' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/coverage.info" \
+            tests/unit.test.ts desktop/scripts/{updates,startup}.test.mjs
+          awk -F: '
+            BEGIN { print "### Unit coverage (loaded files)\n\n| Source | Lines | Branches | Functions |\n|---|---:|---:|---:|" }
+            /^SF:/ { split($2, path, "/"); group = path[1]; groups[group] = 1 }
+            /^(LF|LH|BRF|BRH|FNF|FNH):/ { counts[group,$1] += $2 }
+            function percent(hit, total) { return total ? sprintf("%.2f%%", 100 * hit / total) : "n/a" }
+            END {
+              for (g in groups) printf "| %s | %s | %s | %s |\n", g, percent(counts[g,"LH"], counts[g,"LF"]), percent(counts[g,"BRH"], counts[g,"BRF"]), percent(counts[g,"FNH"], counts[g,"FNF"])
+            }' "$RUNNER_TEMP/coverage.info" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload LCOV report
+        if: needs.scope.outputs.run_desktop != 'false'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage.info
+          retention-days: 14
+          if-no-files-found: warn
+
       - name: Build and check the OpenDesign product
         if: needs.scope.outputs.run_product != 'false'
         run: |
