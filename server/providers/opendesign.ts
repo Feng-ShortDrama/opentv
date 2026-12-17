@@ -898,10 +898,9 @@ async function resolveActiveCredentials(): Promise<{ amrHome?: string; profile: 
   return { profile };
 }
 
-async function resolveLegacyCredentials(): Promise<{
-  amrHome?: string;
-  profile: VelaProfile | null;
-}> {
+async function resolveLegacyCredentials(): Promise<{ amrHome?: string; profile: VelaProfile | null }> {
+  // A production API build on the test feed has no private legacy Vela session.
+  if (desktopEnvironment?.testChannel) return { profile: null };
   const isolated = isolatedVelaHome();
   if (isolated) return { amrHome: isolated, profile: await readVelaConfigAt(isolated) };
   const defaultAmrDir = process.env.AMR_HOME || path.join(resolveHomeDir(), '.amr');
