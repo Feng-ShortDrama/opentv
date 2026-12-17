@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
 import { getHost } from '../../host';
 import { getTranslations } from '../../i18n';
+import { canTryStreaming, connectStreamingAsr, encodeWav16k, SAMPLE_RATE_TARGET, openVoiceCapture, useVoiceInput } from './useVoiceInput';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
 import { canOpenExport, canvasKey, useAppStore } from '../../store/useAppStore';
 import {
@@ -44,7 +45,6 @@ import type {
   VoiceAction,
 } from './openSkydiveTypes';
 
-const SAMPLE_RATE_TARGET = 16_000;
 const VAD_RMS_THRESHOLD = 0.013;
 const VAD_PEAK_MIN_RMS = 0.022;
 const VAD_MIN_SPEECH_CHUNKS = 4; // ~170ms sustained voice required to ignore keyboard/mouse clicks.
@@ -103,32 +103,6 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-function encodeWav16k(pcm: Int16Array): ArrayBuffer {
-  const buffer = new ArrayBuffer(44 + pcm.length * 2);
-  const view = new DataView(buffer);
-  const writeStr = (off: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + pcm.length * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE_TARGET, true);
-  view.setUint32(28, SAMPLE_RATE_TARGET * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, pcm.length * 2, true);
-  let off = 44;
-  for (let i = 0; i < pcm.length; i++, off += 2) {
-    view.setInt16(off, pcm[i], true);
-  }
-  return buffer;
-}
-
 const DEMO_CHIPS_ZH = [
   '让 Agent 写一个三镜赛博朋克短剧分镜',
   '停一下，中止 Agent',
@@ -160,6 +134,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const isZh = locale === 'zh-CN';
   const demoChips = isZh ? DEMO_CHIPS_ZH : DEMO_CHIPS_EN;
 
+  const voiceCopy = t.voiceCompanion;
   const browserSttAvailable = Boolean(getSpeechRecognitionCtor());
   const initialPrefs = useMemo(() => readOpenSkydivePrefs(), []);
   const isDesktopHost = useMemo(() => getHost().surface === 'desktop', []);
@@ -185,6 +160,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     elementMap: Map<number, HTMLElement>;
   } | null>(null);
   const [screenReady, setScreenReady] = useState(false);
+  const { micNotice, setMicNotice, checkVoiceInput, cancelStart, pendingMic } = useVoiceInput(sttEngine, locale);
   const [micOn, setMicOn] = useState(false);
   const [ttsOn, setTtsOn] = useState(initialPrefs.ttsOn);
   const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed && !temporaryExpansion && !startListening);
@@ -196,7 +172,6 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const [levels, setLevels] = useState<number[]>([4, 6, 8, 5, 7, 5, 4]);
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [backendStatus, setBackendStatus] = useState<VoiceStatus | null>(null);
-  const pendingMic = useRef<AbortController | null>(null);
   const [cursor, setCursor] = useState<CursorVisual>({
     visible: false,
     x: 420,
@@ -1860,17 +1835,6 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     [submitTurn],
   );
 
-  const transcribeCurrentBuffer = useCallback(async (): Promise<{ text: string; ms: number }> => {
-    const ctx = audioCtxRef.current;
-    if (!ctx || chunksRef.current.length === 0) return { text: '', ms: 0 };
-    const pcm = resampleToInt16(chunksRef.current, ctx.sampleRate);
-    if (pcm.length < SAMPLE_RATE_TARGET * 0.3) return { text: '', ms: 0 };
-    const wav = encodeWav16k(pcm);
-    const res = await transcribeVoice(wav);
-    if (!res.ok) return { text: '', ms: 0 };
-    return (await res.json()) as { text: string; ms: number };
-  }, []);
-
   const cancelSpeculative = useCallback(() => {
     if (specTimerRef.current) {
       window.clearTimeout(specTimerRef.current);
@@ -1898,8 +1862,8 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   }, []);
 
   const stopMic = useCallback(() => {
-    pendingMic.current?.abort();
-    pendingMic.current = null;
+    cancelStart();
+    setMicNotice(null);
     micDesiredRef.current = false;
     clearBrowserTimers();
     cancelSpeculative();
@@ -1938,11 +1902,35 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     streamTextRef.current = '';
     speechActiveRef.current = false;
     shortPauseCheckedRef.current = false;
+    voiceChunkStreakRef.current = 0;
+    peakRmsRef.current = 0;
+    lastInterimAtRef.current = 0;
+    incompleteClauseRef.current = false;
+    executedClauseCountRef.current = 0;
     setMicOn(false);
     setPhase('idle');
     setLevels([4, 6, 8, 5, 7, 5, 4]);
     setEouStatus('已停止收音 · 点击「一键连麦」或按 ⌥Space');
-  }, [cancelSpeculative, clearBrowserTimers]);
+  }, [cancelSpeculative, cancelStart, clearBrowserTimers, setMicNotice]);
+
+  const transcribeCurrentBuffer = useCallback(async (purpose: 'speech' | 'polish' = 'speech'): Promise<{ text: string; ms: number } | null> => {
+    const ctx = audioCtxRef.current;
+    if (!ctx || chunksRef.current.length === 0) return { text: '', ms: 0 };
+    const pcm = resampleToInt16(chunksRef.current, ctx.sampleRate);
+    if (pcm.length < SAMPLE_RATE_TARGET * 0.3) return { text: '', ms: 0 };
+    const wav = encodeWav16k(pcm);
+    const res = await transcribeVoice(wav);
+    if (ctx !== audioCtxRef.current) return null;
+    if (res.status === 503) {
+      if (purpose === 'polish') return null;
+      stopMic();
+      setLiveTranscript('');
+      setMicNotice('model');
+      return null;
+    }
+    if (!res.ok) return { text: '', ms: 0 };
+    return (await res.json()) as { text: string; ms: number };
+  }, [setMicNotice, stopMic]);
 
   const startWaveformVisualizer = useCallback(async () => {
     try {
@@ -2103,27 +2091,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     launch();
   }, [clearBrowserTimers, startWaveformVisualizer, stopMic, submitTurn]);
 
-  const startWhisperStt = useCallback(async (status: VoiceStatus | null, signal: AbortSignal) => {
-    if (!status?.sensevoiceReady && !status?.whisperReady) {
-      setEouStatus(t.transcriptionUnavailable);
-      useAppStore.getState().pushToast(t.transcriptionUnavailable, 'info');
-      return;
-    }
-    setSttEngine('local');
+  const startWhisperStt = useCallback(async (signal: AbortSignal) => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      if (signal.aborted) return stream.getTracks().forEach(track => track.stop());
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
-
+      const { stream, ctx, source, processor } = await openVoiceCapture(signal);
       micDesiredRef.current = true;
       streamRef.current = stream;
       audioCtxRef.current = ctx;
@@ -2136,7 +2106,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       setEouStatus('本地 SenseVoice 实时聆听中（离线中文高准 + 防切字头）');
 
       processor.onaudioprocess = (ev) => {
-        if (speakingTtsRef.current) return;
+        if (ctx !== audioCtxRef.current || speakingTtsRef.current) return;
         const input = new Float32Array(ev.inputBuffer.getChannelData(0));
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
@@ -2184,7 +2154,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             lastInterimAtRef.current = now;
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 if (!text) return;
                 setLiveTranscript(text);
                 // Execute any clause that already ended with a comma/period right away!
@@ -2198,7 +2170,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
           if (now - speechStartAtRef.current > MAX_UTTERANCE_MS && !busyRef.current) {
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 chunksRef.current = [];
                 speechActiveRef.current = false;
                 if (text) {
@@ -2228,7 +2202,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             shortPauseCheckedRef.current = true;
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 if (!text) return;
                 setLiveTranscript(text);
                 const tail = await tryExecuteFinishedClauses(text);
@@ -2256,7 +2232,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
           } else if (silenceMs >= commitWaitMs && !busyRef.current) {
             busyRef.current = true;
             void transcribeCurrentBuffer()
-              .then(async ({ text }) => {
+              .then(async result => {
+                if (!result || ctx !== audioCtxRef.current) return;
+                const { text } = result;
                 chunksRef.current = [];
                 speechActiveRef.current = false;
                 voiceChunkStreakRef.current = 0;
@@ -2289,41 +2267,20 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       source.connect(processor);
       processor.connect(ctx.destination);
     } catch (err) {
+      if (signal.aborted) return;
+      setMicNotice('microphone');
       setEouStatus(err instanceof Error ? `麦克风启动失败：${err.message}` : '麦克风启动失败');
     }
-  }, [submitTurn, t.transcriptionUnavailable, transcribeCurrentBuffer, tryExecuteFinishedClauses]);
+  }, [submitTurn, setMicNotice, transcribeCurrentBuffer, tryExecuteFinishedClauses]);
 
   // True streaming WebSocket ASR (sherpa-onnx Zipformer ~8ms/frame) + 250ms Speculative MLX Pre-flight.
-  const startStreamingAsr = useCallback(async (wsUrl: string, status: VoiceStatus | null, signal: AbortSignal) => {
+  const startStreamingAsr = useCallback(async (status: VoiceStatus, signal: AbortSignal) => {
+    let socket: WebSocket | undefined;
     try {
-      const ws = await new Promise<WebSocket>((resolve, reject) => {
-        const sock = new WebSocket(wsUrl);
-        const timer = window.setTimeout(() => {
-          sock.close();
-          reject(new Error('Streaming ASR WebSocket timeout'));
-        }, 1800);
-        sock.onopen = () => {
-          window.clearTimeout(timer);
-          resolve(sock);
-        };
-        sock.onerror = () => {
-          window.clearTimeout(timer);
-          reject(new Error('Streaming ASR WebSocket unreachable'));
-        };
-      });
-
-      if (signal.aborted) return ws.close();
+      const ws = await connectStreamingAsr(signal, status.streamingAsrWsUrl);
+      socket = ws;
+      const { stream, ctx, source, processor } = await openVoiceCapture(signal, ws);
       wsRef.current = ws;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      if (signal.aborted) return stream.getTracks().forEach(track => track.stop());
-      const AudioCtx =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
-
       micDesiredRef.current = true;
       streamRef.current = stream;
       audioCtxRef.current = ctx;
@@ -2359,11 +2316,13 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       };
 
       // Polish buffered utterance through local SenseVoice (~60ms) when nothing has been consumed mid-stream yet.
+      let canPolish = status.sensevoiceReady;
       const polishWithSenseVoice = async (fallbackText: string): Promise<string> => {
-        if (consumedLengthRef.current > 0) return fallbackText;
-        if (!status?.sensevoiceReady || chunksRef.current.length < 4) return fallbackText;
+        if (!canPolish || consumedLengthRef.current > 0 || chunksRef.current.length < 4) return fallbackText;
         try {
-          const { text } = await transcribeCurrentBuffer();
+          const result = await transcribeCurrentBuffer('polish');
+          if (!result) canPolish = false;
+          const text = result?.text;
           return text && text.trim().length >= 2 ? text.trim() : fallbackText;
         } catch {
           return fallbackText;
@@ -2387,6 +2346,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
           if (specPlanRef.current && specPlanRef.current.transcript === remaining && specPlanRef.current.plan.turnComplete) {
             const hitPlan = specPlanRef.current.plan;
             const cleanDisplay = await polishWithSenseVoice(remaining);
+            if (wsRef.current !== ws) return;
             resetStreamUtterance();
             commitResolvedPlan(cleanDisplay, hitPlan, true);
             return;
@@ -2400,6 +2360,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             if (streamTextRef.current.trim() !== latestFull) return;
             if (resolved && resolved.turnComplete) {
               const cleanDisplay = await polishWithSenseVoice(remaining);
+              if (wsRef.current !== ws) return;
               resetStreamUtterance();
               commitResolvedPlan(cleanDisplay, resolved, true);
               return;
@@ -2593,15 +2554,14 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         // At 580ms silence: execute pre-computed plan in 0ms!
         scheduleCommit(text, STREAM_COMMIT_MS);
       };
-
       ws.onclose = () => {
-        if (micDesiredRef.current) {
-          setEouStatus('流式语音连接已断开，可重新连麦或切至本地 SenseVoice');
-        }
+        if (wsRef.current !== ws) return;
+        stopMic();
+        setLiveTranscript('');
+        setMicNotice(status.sensevoiceReady || status.whisperReady ? 'unreachable' : 'model');
       };
-
       processor.onaudioprocess = (ev) => {
-        if (speakingTtsRef.current) return;
+        if (ctx !== audioCtxRef.current || speakingTtsRef.current) return;
         const input = new Float32Array(ev.inputBuffer.getChannelData(0));
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
@@ -2661,17 +2621,27 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
 
       source.connect(processor);
       processor.connect(ctx.destination);
-    } catch { // fail-open: Fall back to local chunk mode when streaming is unavailable.
+    } catch {
       if (signal.aborted) return;
-      wsRef.current?.close();
-      wsRef.current = null;
-      await startWhisperStt(status, signal);
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.close();
+        setMicNotice('microphone');
+        return;
+      }
+      if (!status.sensevoiceReady && !status.whisperReady) {
+        setMicNotice('model');
+        return;
+      }
+      await startWhisperStt(signal);
+      if (!signal.aborted) setSttEngine('local');
     }
   }, [
     cancelSpeculative,
     collectUiContext,
     commitResolvedPlan,
+    setMicNotice,
     startWhisperStt,
+    stopMic,
     submitTurn,
     transcribeCurrentBuffer,
     tryExecuteFinishedClauses,
@@ -2689,7 +2659,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       setPillCollapsed(next.collapsed);
       setPillHidden(next.hidden);
     });
-  }, [stopMic, sttEngine]);
+  }, [pendingMic, stopMic, sttEngine]);
 
   const startAmphionDuplex = useCallback(async (wsUrl: string, signal: AbortSignal) => {
     const queue = createDelegateQueue(async (instruction) => {
@@ -2729,23 +2699,20 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   }, [executeVisionDexterTurn, locale, skT, submitTurn]);
 
   const startMic = useCallback(async () => {
-    if (pendingMic.current) return;
+    if (micDesiredRef.current) return;
     if (sttEngine === 'browser' && browserSttAvailable) return startBrowserStt();
-    const controller = new AbortController();
-    pendingMic.current = controller;
-    const { signal } = controller;
-    try {
-      const status = await getVoiceStatus(locale, AbortSignal.any([signal, AbortSignal.timeout(3000)]), true, sttEngine === 'duplex');
-      if (signal.aborted) return;
-      if (sttEngine === 'duplex' && status?.amphionLiveReady && status.amphionLiveWsUrl &&
+    await checkVoiceInput(async (status, signal) => {
+      if (sttEngine === 'duplex' && status.amphionLiveReady && status.amphionLiveWsUrl &&
           await startAmphionDuplex(status.amphionLiveWsUrl, signal)) return;
       if (signal.aborted) return;
-      if ((sttEngine === 'stream' || sttEngine === 'duplex') && status?.streamingAsrWsUrl) await startStreamingAsr(status.streamingAsrWsUrl, status, signal);
-      else await startWhisperStt(status, signal);
-    } finally {
-      if (pendingMic.current === controller) pendingMic.current = null;
-    }
-  }, [browserSttAvailable, locale, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
+      if ((sttEngine === 'stream' || sttEngine === 'duplex') && canTryStreaming(status)) {
+        await startStreamingAsr(status, signal);
+      } else if (status.sensevoiceReady || status.whisperReady) {
+        await startWhisperStt(signal);
+        if (!signal.aborted && sttEngine === 'stream') setSttEngine('local');
+      } else setMicNotice('model');
+    });
+  }, [browserSttAvailable, checkVoiceInput, setMicNotice, startAmphionDuplex, startBrowserStt, startStreamingAsr, startWhisperStt, sttEngine]);
 
   const toggleSttEngine = useCallback(() => {
     const order: SttEngine[] = [
@@ -2762,9 +2729,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         : next === 'browser' ? (isZh ? '已切至浏览器原生语音识别' : 'Switched to browser speech recognition')
         : (isZh ? '已切至本机整句精修 (SenseVoice)' : 'Switched to local utterance ASR (SenseVoice)'),
     );
-  }, [browserSttAvailable, isZh, micOn, skT.duplexSwitched, stopMic, sttEngine]);
+  }, [browserSttAvailable, isZh, micOn, pendingMic, skT.duplexSwitched, stopMic, sttEngine]);
 
-  // Global shortcuts: Option+Space toggles mic, Double-Esc emergency stop.
+  const micActive = micOn || micNotice === 'checking';
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.defaultPrevented || ev.repeat) return;
@@ -2775,7 +2742,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
           writeOpenSkydivePrefs({ collapsed: false });
         }
         setOpen(true);
-        if (micOn || pendingMic.current) stopMic();
+        if (micActive) stopMic();
         else void startMic();
         return;
       }
@@ -2784,7 +2751,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         // The first active Esc can end driving or dismiss the last confirmation.
         const now = performance.now();
         const doubleEscape = lastEscAtRef.current !== null && now - lastEscAtRef.current < 450;
-        if (!doubleEscape && !micOn && !isDrivingRef.current && !pendingConfirm) {
+        if (!doubleEscape && !micActive && !isDrivingRef.current && !pendingConfirm) {
           lastEscAtRef.current = null;
           return;
         }
@@ -2816,7 +2783,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isZh, micOn, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
+  }, [isZh, micActive, pendingMic, pendingConfirm, pillCollapsed, pillHidden, startMic, stopMic]);
 
   useEffect(() => stopMic, [stopMic]);
 
@@ -2923,7 +2890,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   }, [availableVisionModels]);
 
   const voiceEnergy = Math.min(1, Math.max(0, (Math.max(...levels) - 4) / 14));
+  const needsModel = micNotice === 'model';
   const compactSubtitle =
+    (needsModel && `${voiceCopy.setup} · ${t.transcriptionUnavailable}`) ||
+    (micNotice === 'checking' && voiceCopy.checking) ||
+    (micNotice === 'unreachable' && voiceCopy.unreachable) ||
+    (micNotice === 'microphone' && voiceCopy.microphone) ||
     liveTranscript ||
     (phase === 'acting' || phase === 'waiting_eou'
       ? eouStatus
@@ -2986,13 +2958,15 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             className="otv-sk-pill-main"
             onClick={() => {
               if (dragMovedRef.current) return;
+              if (needsModel) {
+                setOpen(false);
+                setMicNotice(null);
+                useAppStore.getState().openSettings('openskydive');
+                return;
+              }
               setOpen((v) => !v);
             }}
-            title={
-              isZh
-                ? '点击展开面板 · 按住拖动位置 · 双击回到顶部居中'
-                : 'Click to expand · Drag to move · Double-click to reset position'
-            }
+            title={needsModel ? voiceCopy.setup : voiceCopy.expand}
           >
             <span
               className={`otv-sk-orb ${orbClass}`}
@@ -3010,9 +2984,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               </span>
               <span className="otv-sk-orb-ring" />
             </span>
-            <span className="otv-sk-meta">
+            <span className="otv-sk-meta" role={needsModel ? 'status' : undefined}>
               <span className="otv-sk-meta-top">
-                <span className="otv-sk-phase">{phase === 'idle' ? 'OpenSkydive' : phaseLabel}</span>
+                <span className="otv-sk-phase">{needsModel ? voiceCopy.model : phase === 'idle' ? 'OpenSkydive' : phaseLabel}</span>
                 {micOn && <span className="otv-sk-sensor is-mic" title={isZh ? '麦克风收音中' : 'Microphone active'} />}
                 {controlMode === 'dexter' && screenReady && (
                   <span className="otv-sk-sensor is-screen" title={isZh ? '实时看屏已开启' : 'Live screen view active'} />
@@ -3034,10 +3008,10 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               type="button"
               variant="ghost"
               size="xs"
-              className={`otv-sk-circle-btn otv-tip-below ${micOn ? 'is-stop' : 'is-mic'}`}
-              onClick={() => (micOn || pendingMic.current ? stopMic() : void startMic())}
+              className={`otv-sk-circle-btn otv-tip-below ${micActive ? 'is-stop' : 'is-mic'}`}
+              onClick={() => (micActive ? stopMic() : void startMic())}
               data-tip={
-                micOn
+                micActive
                   ? isZh
                     ? '停止收音 · 双击 Esc 急停'
                     : 'Stop listening · Double-Esc emergency stop'
@@ -3045,9 +3019,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
                     ? '开始语音对话 · ⌥Space'
                     : 'Start voice control · ⌥Space'
               }
-              aria-label={micOn ? (isZh ? '停止收音' : 'Stop listening') : (isZh ? '开始语音对话' : 'Start voice control')}
+              aria-label={micActive ? (isZh ? '停止收音' : 'Stop listening') : (isZh ? '开始语音对话' : 'Start voice control')}
             >
-              {micOn ? (
+              {micActive ? (
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
                   <rect x="5" y="5" width="14" height="14" rx="3" />
                 </svg>

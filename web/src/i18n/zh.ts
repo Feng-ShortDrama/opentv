@@ -4,7 +4,7 @@ import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
 import { zhStageActors, zhStageRecording } from './stage3d.ts';
-import { openskydiveZh, voiceLauncherZh } from './openskydive.ts';
+import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
@@ -796,5 +796,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
-  openskydive: openskydiveZh,
+  voiceCompanion: voiceCompanionZh, openskydive: openskydiveZh,
 } as const;

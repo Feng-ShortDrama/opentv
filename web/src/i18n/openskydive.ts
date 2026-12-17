@@ -275,3 +275,39 @@ export const voiceLauncherZh = {
   expandVoice: '展开 OpenSkydive',
   voiceOrbTip: '点击展开 OpenSkydive · 按住可拖动 · ⌥Space 说话',
 };
+
+export const voiceCompanionEn = {
+  expand: 'Click to expand · Drag to move · Double-click to reset position',
+  model: 'Speech model needed',
+  setup: 'Set up a model in Settings →',
+  checking: 'Checking speech recognition…',
+  microphone: 'Check microphone access',
+  unreachable: 'Check failed. Try again.',
+};
+
+export const voiceCompanionZh = {
+  expand: '点击展开面板 · 按住拖动位置 · 双击回到顶部居中',
+  model: '需要语音识别模型',
+  setup: '前往设置下载或配置 →',
+  checking: '正在检查语音识别…',
+  microphone: '请检查麦克风和录音权限',
+  unreachable: '无法检查语音识别，请重试',
+};
+
+export const voiceCompanionJa = {
+  expand: 'クリックで展開 · ドラッグで移動 · ダブルクリックで位置をリセット',
+  model: '音声認識モデルが必要です',
+  setup: '設定でダウンロード・設定 →',
+  checking: '音声認識を確認中…',
+  microphone: 'マイクのアクセス権を確認',
+  unreachable: '確認できません。再試行してください',
+};
+
+export const voiceCompanionKo = {
+  expand: '클릭하여 펼치기 · 드래그하여 이동 · 두 번 클릭하여 위치 재설정',
+  model: '음성 인식 모델 필요',
+  setup: '설정에서 다운로드 또는 구성 →',
+  checking: '음성 인식 확인 중…',
+  microphone: '마이크 권한을 확인하세요',
+  unreachable: '확인 실패. 다시 시도하세요.',
+};

@@ -1,3 +1,4 @@
+import { voiceReady } from './voice-readiness.ts';
 import { receiveVisionSession, visionSession, voiceServices, visionHealthy } from './voice-services.ts';
 // Local model inventory, auto-mirror selection (HuggingFace <-> hf-mirror),
 // exact byte-level speed telemetry, deterministic HTTP Range multi-file resumable downloader,
@@ -234,28 +235,7 @@ async function resolveBestMirror(request: typeof fetch, signal: AbortSignal): Pr
   return { endpoint: 'https://hf-mirror.com', label: '国内镜像 (hf-mirror)' };
 }
 
-export async function voiceReady(endpoint?: string, kind: 'speech' | 'stream' | 'base' = 'base') {
-  if (!endpoint) return false;
-  try {
-    const options = { redirect: 'error', signal: AbortSignal.timeout(800) } as const;
-    const speech = kind === 'speech';
-    const url = kind === 'stream' ? new URL('/', endpoint) : new URL(endpoint);
-    if (kind === 'base' && !url.pathname.endsWith('/')) url.pathname += '/';
-    const check = (method: string) => fetch(url, { ...options, method });
-    const res = await check(speech ? 'HEAD' : 'GET');
-    // Confirm POST-only routes without any audio before requesting microphone access.
-    if (speech && [404, 405, 501].includes(res.status)) {
-      if (res.status === 405 && res.headers.get('allow')?.split(',').some(method => method.trim() === 'POST')) return true;
-      const probe = await check('POST');
-      await probe.body?.cancel();
-      return probe.ok || [400, 415, 422].includes(probe.status);
-    }
-    return res.ok;
-  } catch {
-    // fail-open: Optional external services are reported as unavailable.
-    return false;
-  }
-}
+export { voiceReady };
 
 export async function listLocalModels(locale?: string): Promise<{
   models: LocalModelEntry[];
