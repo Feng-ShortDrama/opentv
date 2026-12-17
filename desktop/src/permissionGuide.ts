@@ -128,29 +128,36 @@ export async function openMacPrivacySettings(
       execFile('open', ['-a', 'System Settings', url], { timeout: 3000 }, () => resolve());
     });
   } catch {
-    await shell.openExternal(url).catch(() => undefined);
+    await shell.openExternal(url).catch(() => { /* fail-open: System Settings fallback is best-effort */ });
   }
 }
 
 function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale?: string): string {
   const isZh = !locale || locale.toLowerCase().startsWith('zh');
+  const zhTabAx = '辅助功能';
+  const zhTabSc = '屏幕录制';
+  const zhBack = '返回客户端';
+  const zhDone = '已开启 ✓';
+  const zhReturning = ` · 正在${zhBack}`;
+  const zhAxDone = `${zhTabAx}${zhDone}`;
+  const zhScDone = `${zhTabSc}${zhDone}`;
   const copy = isZh
     ? {
         lang: 'zh-CN',
         title: '拖拽图标完成系统授权',
-        closeTitle: '关闭',
-        tabAx: '辅助功能',
-        tabSc: '屏幕录制',
+        closeTitle: '×',
+        tabAx: zhTabAx,
+        tabSc: zhTabSc,
         dragTitle: '按住直接拖进系统设置列表',
         arrow: '按住左侧图标 →',
         hintHtml: '直接拖到<strong>系统设置</strong>的权限列表里，勾开开关即可生效。',
         relaunch: '重启生效',
-        backToApp: '返回客户端',
-        stBoth: '权限已开启 ✓ · 正在返回客户端',
-        stAxDone: '辅助功能已开启 ✓',
-        stAxReturning: '辅助功能已开启 ✓ · 正在返回客户端',
-        stScDone: '屏幕录制已开启 ✓',
-        stScReturning: '屏幕录制已开启 ✓ · 正在返回客户端',
+        backToApp: zhBack,
+        stBoth: `${zhTabAx}/${zhTabSc}${zhDone}${zhReturning}`,
+        stAxDone: zhAxDone,
+        stAxReturning: `${zhAxDone}${zhReturning}`,
+        stScDone: zhScDone,
+        stScReturning: `${zhScDone}${zhReturning}`,
         stScWait: '勾选录屏开关后，点「重启生效」即可',
         stDefault: '拖进列表并打开开关后会自动识别并返回',
         stStaleHint: '未识别？请选中列表旧项点左下角「−」删掉后再拖',
@@ -583,6 +590,7 @@ export async function captureWindowJpeg(win: ElectronBrowserWindow | null): Prom
     if (!buf || buf.length === 0) return null;
     return `data:image/jpeg;base64,${buf.toString('base64')}`;
   } catch {
+    // fail-open: capturePage may fail if window is hidden or closing; caller falls back gracefully.
     return null;
   }
 }

@@ -42,24 +42,32 @@ const KEY_SCREEN_CONTROL = 'otv_openskydive_screen_control';
 const KEY_COLLAPSED = 'otv_openskydive_collapsed';
 const KEY_HIDDEN = 'otv_openskydive_hidden';
 
+function readPrefItem(key: string): string | null {
+  return window.localStorage.getItem(key);
+}
+
+function writePrefItem(key: string, value: string): void {
+  window.localStorage.setItem(key, value);
+}
+
 export function readOpenSkydivePrefs(): OpenSkydivePrefs {
   try {
-    const modeRaw = window.localStorage.getItem(KEY_MODE);
-    const sttRaw = window.localStorage.getItem(KEY_STT);
-    const ttsRaw = window.localStorage.getItem(KEY_TTS);
-    const screenControlRaw = window.localStorage.getItem(KEY_SCREEN_CONTROL);
-    const collapsedRaw = window.localStorage.getItem(KEY_COLLAPSED);
+    const modeRaw = readPrefItem(KEY_MODE);
+    const sttRaw = readPrefItem(KEY_STT);
+    const ttsRaw = readPrefItem(KEY_TTS);
+    const screenControlRaw = readPrefItem(KEY_SCREEN_CONTROL);
+    const collapsedRaw = readPrefItem(KEY_COLLAPSED);
     return {
-      visionModelSpec: window.localStorage.getItem(KEY_MODEL) || '',
+      visionModelSpec: readPrefItem(KEY_MODEL) || '',
       customLocalUrl:
-        window.localStorage.getItem(KEY_LOCAL_URL) || 'http://127.0.0.1:11434/v1/chat/completions',
+        readPrefItem(KEY_LOCAL_URL) || 'http://127.0.0.1:11434/v1/chat/completions',
       mode: modeRaw === 'guide' || modeRaw === 'dry-run' ? modeRaw : 'drive',
       sttEngine: sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
       ttsOn: ttsRaw === null ? true : ttsRaw !== '0',
       screenControl: screenControlRaw === null ? true : screenControlRaw !== '0',
       // Default to compact floating orb at bottom-right so the top navigation bar is never obstructed.
       collapsed: collapsedRaw === null ? true : collapsedRaw === '1',
-      hidden: window.localStorage.getItem(KEY_HIDDEN) === '1',
+      hidden: readPrefItem(KEY_HIDDEN) === '1',
     };
   } catch {
     return {
@@ -77,32 +85,16 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
 
 export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSkydivePrefs {
   try {
-    if (patch.visionModelSpec !== undefined) {
-      window.localStorage.setItem(KEY_MODEL, patch.visionModelSpec);
-    }
-    if (patch.customLocalUrl !== undefined) {
-      window.localStorage.setItem(KEY_LOCAL_URL, patch.customLocalUrl);
-    }
-    if (patch.mode !== undefined) {
-      window.localStorage.setItem(KEY_MODE, patch.mode);
-    }
-    if (patch.sttEngine !== undefined) {
-      window.localStorage.setItem(KEY_STT, patch.sttEngine);
-    }
-    if (patch.ttsOn !== undefined) {
-      window.localStorage.setItem(KEY_TTS, patch.ttsOn ? '1' : '0');
-    }
-    if (patch.screenControl !== undefined) {
-      window.localStorage.setItem(KEY_SCREEN_CONTROL, patch.screenControl ? '1' : '0');
-    }
-    if (patch.collapsed !== undefined) {
-      window.localStorage.setItem(KEY_COLLAPSED, patch.collapsed ? '1' : '0');
-    }
-    if (patch.hidden !== undefined) {
-      window.localStorage.setItem(KEY_HIDDEN, patch.hidden ? '1' : '0');
-    }
+    if (patch.visionModelSpec !== undefined) writePrefItem(KEY_MODEL, patch.visionModelSpec);
+    if (patch.customLocalUrl !== undefined) writePrefItem(KEY_LOCAL_URL, patch.customLocalUrl);
+    if (patch.mode !== undefined) writePrefItem(KEY_MODE, patch.mode);
+    if (patch.sttEngine !== undefined) writePrefItem(KEY_STT, patch.sttEngine);
+    if (patch.ttsOn !== undefined) writePrefItem(KEY_TTS, patch.ttsOn ? '1' : '0');
+    if (patch.screenControl !== undefined) writePrefItem(KEY_SCREEN_CONTROL, patch.screenControl ? '1' : '0');
+    if (patch.collapsed !== undefined) writePrefItem(KEY_COLLAPSED, patch.collapsed ? '1' : '0');
+    if (patch.hidden !== undefined) writePrefItem(KEY_HIDDEN, patch.hidden ? '1' : '0');
   } catch {
-    // Ignore storage write failures in restricted environments.
+    // fail-open: ignore storage write failures in restricted environments.
   }
   const next = readOpenSkydivePrefs();
   window.dispatchEvent(new CustomEvent<OpenSkydivePrefs>(OPENSKYDIVE_PREFS_EVENT, { detail: next }));

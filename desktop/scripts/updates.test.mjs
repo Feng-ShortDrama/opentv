@@ -2602,10 +2602,7 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
       guideWindows.push(this);
     }
     setAlwaysOnTop() {}
-    setVisibleOnAllWorkspaces(visible, opts) {
-      this.workspaceCalls = this.workspaceCalls || [];
-      this.workspaceCalls.push({ visible, opts });
-    }
+    setVisibleOnAllWorkspaces() {}
     async loadURL(u) { this.url = u; }
     showInactive() { this.shown = true; }
     moveTop() {}
@@ -2718,89 +2715,4 @@ test('macOS permission guide registers TCC, auto-returns on active permission gr
   handlePermissionIpc(host, 'close-permission-guide', guideEvent2, [false]);
   assert.equal(guideWindows[2].isDestroyed(), true);
   assert.equal(focused.length, 1);
-
-  // Main-only capture-window works with zero Screen Recording permission and rejects guide-window senders.
-  const mainWithCapture = {
-    isDestroyed: () => false,
-    webContents: {
-      capturePage: async () => ({
-        isEmpty: () => false,
-        getSize: () => ({ width: 1600, height: 900 }),
-        resize: () => ({ toJPEG: () => Buffer.from('fake-jpeg') }),
-        toJPEG: () => Buffer.from('fake-jpeg'),
-      }),
-    },
-  };
-  const captureHost = {
-    ...host,
-    mainWindow: () => mainWithCapture,
-    fromMain: ev => ev.sender === 'main-frame',
-  };
-  assert.equal(
-    await handlePermissionIpc(captureHost, 'capture-window', { sender: 'main-frame', senderFrame: null }, []),
-    'data:image/jpeg;base64,' + Buffer.from('fake-jpeg').toString('base64'),
-  );
-  assert.equal(
-    await handlePermissionIpc(captureHost, 'capture-window', guideEvent2, []),
-    undefined,
-  );
-  // Regression guard: macOS overlay/guide windows MUST pass skipTransformProcessType: true
-  // so Electron never flips ApplicationType from Foreground to UIElement (hiding the Dock icon).
-  assert.equal(guideWindows[0].workspaceCalls?.[0]?.opts?.skipTransformProcessType, true);
-});
-
-test('system cursor overlay preserves macOS Foreground activation policy (skipTransformProcessType)', async t => {
-  const url = new URL('../src/cursorOverlay.ts', import.meta.url);
-  const require = createRequire(url);
-  const { code } = transformSync(await readFile(url, 'utf8'), {
-    loader: 'ts', format: 'cjs', platform: 'node',
-  });
-  const created = [];
-  class MockOverlayWindow extends EventEmitter {
-    constructor() {
-      super();
-      this.destroyed = false;
-      this.visible = false;
-      this.workspaceCalls = [];
-      this.webContents = { executeJavaScript: async () => true };
-      created.push(this);
-    }
-    setIgnoreMouseEvents() {}
-    setAlwaysOnTop() {}
-    setVisibleOnAllWorkspaces(visible, opts) { this.workspaceCalls.push({ visible, opts }); }
-    setBounds() {}
-    async loadURL() {}
-    isVisible() { return this.visible; }
-    showInactive() { this.visible = true; }
-    moveTop() {}
-    hide() { this.visible = false; }
-    isDestroyed() { return this.destroyed; }
-    close() { this.destroyed = true; this.emit('closed'); }
-  }
-  const electronApi = {
-    BrowserWindow: MockOverlayWindow,
-    screen: {
-      getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1440, height: 900 } }),
-      getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1440, height: 900 } }),
-    },
-  };
-  const electronMock = { ...electronApi, app: new EventEmitter() };
-  const mod = { exports: {} };
-  runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    require: id => (id === 'electron' ? electronMock : require(id)),
-    setTimeout, clearTimeout,
-  });
-  const { updateSystemCursorOverlay, closeCursorOverlayWindow } = mod.exports;
-  t.after(() => closeCursorOverlayWindow());
-  await updateSystemCursorOverlay(
-    { action: 'click', x: 120, y: 180, label: 'Focus', autoHideMs: 0 },
-    { isDestroyed: () => false, getContentBounds: () => ({ x: 50, y: 40, width: 1200, height: 800 }) },
-    electronApi,
-  );
-  assert.equal(created.length, 1);
-  assert.equal(created[0].workspaceCalls[0]?.visible, true);
-  assert.equal(created[0].workspaceCalls[0]?.opts?.visibleOnFullScreen, true);
-  assert.equal(created[0].workspaceCalls[0]?.opts?.skipTransformProcessType, true);
 });

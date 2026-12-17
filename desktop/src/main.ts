@@ -592,11 +592,9 @@ function registerIpc(): void {
     if (strings() !== menuStrings) installMenu();
   });
 
-  // Permission guide IPC is validated and served by the lazily loaded guide module.
-  // The open guide window may use everything except main-only status, capture and cursor overlay.
-  const mainOnlyGuide = new Set(['get-native-permissions', 'capture-window', 'cursor-overlay']);
+  // Permission guide IPC is validated and served by the lazily loaded guide module; main-only channels stay restricted.
   const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
-    fromMain(event) || !mainOnlyGuide.has(name) && guideModule?.isPermissionGuideSender(event.sender);
+    fromMain(event) || !['get-native-permissions', 'capture-window', 'cursor-overlay'].includes(name) && guideModule?.isPermissionGuideSender(event.sender);
   const guideHost: PermissionIpcHost = {
     mainWindow: () => mainWindow,
     fromMain,
@@ -638,7 +636,7 @@ function registerIpc(): void {
               height: 40,
             });
           } catch {
-            // Ignore on unsupported Electron platforms.
+            // fail-open: setBackgroundColor is unsupported on some Electron platforms.
           }
         }
       }

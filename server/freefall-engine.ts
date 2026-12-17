@@ -1080,25 +1080,13 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         try {
           let sawDelta = false;
           const genRes = await input.providers.generateText({
-            providerId: target.providerId,
-            model: target.modelId,
-            requireExactProvider: true,
-            messages: multimodalMessages as unknown as ChatMessage[],
-            temperature: 0.1,
-            maxTokens: 420,
-            stream: true,
-            onDelta: (delta) => {
-              if (delta) {
-                sawDelta = true;
-                feedDelta(delta);
-              }
-            },
+            providerId: target.providerId, model: target.modelId, requireExactProvider: true,
+            messages: multimodalMessages as unknown as ChatMessage[], temperature: 0.1, maxTokens: 420, stream: true,
+            onDelta: (delta) => { if (delta) { sawDelta = true; feedDelta(delta); } },
             signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(30_000)]),
           });
           if (!streamAbort.signal.aborted) {
-            if (!sawDelta && genRes?.content) {
-              feedDelta(genRes.content);
-            }
+            if (!sawDelta && genRes?.content) feedDelta(genRes.content);
             if (lineBuf.trim()) flushLine(lineBuf);
             if (!sawDone) {
               const shouldContinue = input.mode === 'drive' && emittedCount > 0;

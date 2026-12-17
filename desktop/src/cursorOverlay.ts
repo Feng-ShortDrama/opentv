@@ -543,7 +543,7 @@ async function ensureOverlayWindow(
       skipTransformProcessType: true,
     });
   } catch {
-    // Ignore unsupported platform options.
+    // fail-open: platform-specific workspace/always-on-top flags are best-effort.
   }
 
   overlayWin = win;
@@ -578,7 +578,7 @@ export async function updateSystemCursorOverlay(
     if (overlayWin && !overlayWin.isDestroyed()) {
       void overlayWin.webContents
         .executeJavaScript('window.__OPENTV_CURSOR_UPDATE__ && window.__OPENTV_CURSOR_UPDATE__({action:"hide"}); true;')
-        .catch(() => undefined);
+        .catch(() => { /* fail-open: overlay window may already be closing */ });
       hideTimer = setTimeout(() => {
         hideTimer = null;
         if (overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
@@ -630,7 +630,7 @@ export async function updateSystemCursorOverlay(
     .executeJavaScript(
       `window.__OPENTV_CURSOR_UPDATE__ && window.__OPENTV_CURSOR_UPDATE__(${JSON.stringify(wirePayload)}); true;`,
     )
-    .catch(() => undefined);
+    .catch(() => { /* fail-open: overlay renderer may reload or close mid-frame */ });
 
   const autoHideMs = typeof payload.autoHideMs === 'number' ? payload.autoHideMs : 3200;
   if (autoHideMs > 0) {

@@ -1,3 +1,5 @@
+import { openskydiveZh } from './openskydive.ts';
+
 export const zh = {
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
@@ -775,4 +777,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
+  openskydive: openskydiveZh,
 } as const;

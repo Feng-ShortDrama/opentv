@@ -1,3 +1,5 @@
+import { openskydiveEn } from './openskydive.ts';
+
 export const en = {
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
@@ -774,4 +776,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
+  openskydive: openskydiveEn,
 } as const;

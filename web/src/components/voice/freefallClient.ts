@@ -342,6 +342,7 @@ export async function captureFrameAndThumbFromDataUrl(
     }
     return { jpegBase64, thumb };
   } catch {
+    // fail-open: corrupt or unsupported image data URL falls back to null so caller retries cleanly.
     return null;
   }
 }

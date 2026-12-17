@@ -117,7 +117,7 @@ const bridge: OpenTVDesktopBridge = {
     readyListeners.add(callback);
     void ipcRenderer.invoke('opentv:update-ready-state').then(state => {
       if (readyListeners.has(callback)) callback(state ?? null);
-    }, () => {});
+    }, () => { /* fail-open: initial ready-state query is best-effort */ });
     return () => { readyListeners.delete(callback); };
   },
   updateReadyAction: (action, version, source) => ipcRenderer.invoke('opentv:update-ready-action', action, version, source),
