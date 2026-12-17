@@ -7,7 +7,7 @@ import { detach, json, readRuntime, tempDirectory, until, verifyInstalledWindow 
 import { fileURLToPath } from 'node:url';
 import { launchPackaged } from './launch.mjs';
 import security from '../scripts/security.cjs';
-import { alive, candidate, launchOptions, version } from './fixture.mjs';
+import { alive, launchOptions, version } from './fixture.mjs';
 import { windowTool } from './window.mjs';
 
 export const desktop = fileURLToPath(new URL('../', import.meta.url));
@@ -80,9 +80,8 @@ async function smoke(installer) {
   const isPublic = process.argv.includes('--public');
   const target = await installation(installer);
   const { work, executable, install, remove } = target;
-  const options = launchOptions(executable, join(work, 'profile'));
+  const { config, ...options } = launchOptions(executable, join(work, 'profile'));
   const { env } = options;
-  const config = candidate ? join(env.OPENTV_HOME, 'desktop-candidate/test/config.json') : env.OPENTV_CONFIG_PATH;
   for (const dir of [dirname(config), env.APPDATA, env.LOCALAPPDATA]) await mkdir(dir, { recursive: true });
   await writeFile(config, JSON.stringify({ settings: { locale: 'en-US', telemetryEnabled: false } }));
   let seed;

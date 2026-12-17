@@ -4,7 +4,7 @@ Use Node 24, `npm ci --include=optional` and `npm --prefix desktop ci` at the re
 
 ## Candidates
 
-The [candidate workflow](../../.github/workflows/desktop-candidate.yml) runs Playwright against the installed app. For a local run use the candidate checkout and set `OPENTV_API_ENV=test` only for a test API build. Example commands assume the installer is in `desktop/release`.
+The [candidate workflow](../../.github/workflows/desktop-candidate.yml) runs Playwright against the installed app. For a local run use the candidate checkout and set `OPENTV_API_ENV=test` only for a test API build. For a production API build on the test update channel, set `OPENTV_UPDATE_CHANNEL=test` so the tests use the isolated production profile. Example commands assume the installer is in `desktop/release`.
 
 On the Mac mini use the native architecture of Node and Xcode Command Line Tools.
 

@@ -2,16 +2,45 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkMacUser, detach, mediaEnv, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
+import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
+import { readPersistedDesktopPreferences } from '../src/preferences.ts';
+import { checkMacUser, detach, mediaEnv, profilePaths, readRuntime, tempDirectory, verifyInstalledWindow } from './lifecycle.mjs';
 
 async function workspace(t) {
   const dir = await tempDirectory('desktop-lifecycle-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+for (const [apiEnv, channel, isolated] of [
+  ['prod', 'stable', undefined],
+  ['prod', 'none', undefined],
+  ['prod', 'test', 'prod'],
+  ['test', 'none', 'test'],
+  ['test', 'test', 'test'],
+]) {
+  test(`installed ${apiEnv} API / ${channel} channel seeds the profile read at startup`, async t => {
+    const home = await workspace(t);
+    const { config, runtime } = profilePaths(home, apiEnv, channel);
+    const root = join(home, '.opentv');
+    const profile = isolated && join(root, 'desktop-candidate', isolated);
+    assert.equal(runtime, join(profile ?? root, 'runtime.json'));
+    assert.equal(config, join(profile ?? home, 'config.json'));
+    const generic = join(home, 'config.json');
+    if (isolated) await writeFile(generic, JSON.stringify({ settings: { locale: 'zh-CN' } }));
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify({ settings: { locale: 'en-US', theme: 'light' } }));
+    const build = apiEnv === 'test' ? { candidate: { home: profile } } : { testChannel: channel === 'test' };
+    const prefs = readPersistedDesktopPreferences({
+      candidateHome: resolveIsolatedDesktopHome(build, home),
+      env: { OPENTV_CONFIG_PATH: generic },
+    });
+    assert.deepEqual(prefs, { locale: 'en-US', theme: 'light' });
+  });
 }
 
 test('temporary installs under a symlink use the sidecar’s canonical paths', async t => {
