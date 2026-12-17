@@ -1,3 +1,5 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
+import { InlineVideo } from '@/components/common/InlineVideo';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import AlertTriangle from 'open-design-ui/icons/alert-line';
 import ArrowRight from 'open-design-ui/icons/arrow-right-line';
@@ -5,11 +7,13 @@ import Check from 'open-design-ui/icons/check-line';
 import Copy from 'open-design-ui/icons/file-copy-line';
 import Download from 'open-design-ui/icons/download-line';
 import Film from 'open-design-ui/icons/film-line';
+import ImageGenerate from 'open-design-ui/icons/image-ai-line';
 import Loader2 from 'open-design-ui/icons/loader-4-line';
 import Play from 'open-design-ui/icons/play-line';
 import RefreshCw from 'open-design-ui/icons/refresh-line';
 import Sparkles from 'open-design-ui/icons/sparkling-2-line';
-import Square from 'open-design-ui/icons/stop-line';
+import Square from 'open-design-ui/icons/stop-fill';
+import VideoGenerate from 'open-design-ui/icons/video-on-ai-line';
 import Volume2 from 'open-design-ui/icons/volume-up-line';
 import Wand2 from 'open-design-ui/icons/magic-line';
 import { Alert } from 'open-design-ui/alert';
@@ -886,7 +890,7 @@ export function AdaptProductionStage({
                 type="button"
                 variant="secondary"
                 size="lg"
-                icon={<Square size={12} aria-hidden="true" />}
+                icon={<Square size={14} aria-hidden="true" />}
                 loading={cancelling}
                 disabled={cancelling}
                 onClick={handleCancelActive}
@@ -1167,9 +1171,9 @@ export function AdaptProductionStage({
               >
                 <div className="adp-prod-shot-media">
                   {vidUrl ? (
-                    <video src={vidUrl} controls playsInline muted loop />
+                    <InlineVideo src={vidUrl} label="播放" muted loop />
                   ) : imgUrl ? (
-                    <img src={imgUrl} alt={shot.title} />
+                    <MediaThumbnail src={imgUrl} alt={shot.title} />
                   ) : (
                     <div className="adp-prod-shot-placeholder">
                       {isRunning ? (
@@ -1261,6 +1265,7 @@ export function AdaptProductionStage({
                       <div className="adp-row">
                         {revision.proposal ? (
                           <Button type="button" size="sm" variant="primary" disabled={busy}
+                            icon={<VideoGenerate size={13} aria-hidden="true" />}
                             onClick={() => {
                               const proposal = revision.proposal;
                               if (!proposal) return;
@@ -1301,10 +1306,12 @@ export function AdaptProductionStage({
                     ) : held && imgNode && vidNode ? (
                       <>
                         <Button type="button" variant="secondary" size="sm" disabled={(busy && !canQueue) || !correction.trim()}
+                          icon={<ImageGenerate size={13} aria-hidden="true" />}
                           data-testid="adapt-redraw-frame" onClick={() => chooseFrame(num, 'redraw', correction.trim())}>
                           {canQueue ? '按建议排队重画' : '按建议重画首帧'}
                         </Button>
                         <Button type="button" variant="ghost" size="sm" disabled={busy && !canQueue}
+                          icon={<VideoGenerate size={13} aria-hidden="true" />}
                           data-testid="adapt-keep-frame" onClick={() => chooseFrame(num, 'keep')}>
                           {canQueue ? '保留并排队拍摄' : '保留首帧并拍摄'}
                         </Button>
@@ -1312,6 +1319,7 @@ export function AdaptProductionStage({
                     ) : redrawn && vidNode ? (
                       <Button
                         type="button" variant="secondary" size="sm" disabled={busy}
+                        icon={<VideoGenerate size={13} aria-hidden="true" />}
                         onClick={() => void runBatch('retry', [vidNode.id])}
                       >
                         复核并拍摄
@@ -1344,7 +1352,7 @@ export function AdaptProductionStage({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            icon={<Wand2 size={12} aria-hidden="true" />}
+                            icon={<VideoGenerate size={13} aria-hidden="true" />}
                             disabled={busy}
                             onClick={() =>
                               void handleRunSingleNode(errNode.id, { model: fallbackVideoModel })
@@ -1359,7 +1367,7 @@ export function AdaptProductionStage({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        icon={<RefreshCw size={12} aria-hidden="true" />}
+                        icon={<VideoGenerate size={13} aria-hidden="true" />}
                         disabled={busy}
                         onClick={() =>
                           void handleRunSingleNode(
@@ -1377,7 +1385,7 @@ export function AdaptProductionStage({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        icon={<RefreshCw size={12} aria-hidden="true" />}
+                        icon={<ImageGenerate size={13} aria-hidden="true" />}
                         disabled={busy}
                         onClick={() =>
                           void handleRunSingleNode(

@@ -1,3 +1,4 @@
+import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import type { MediaHealthMap } from '@shared/media-refs';
 import type { AgentContext, PendingSelection, SendOptions } from './agentSend';
@@ -790,6 +791,7 @@ export interface AppState {
   loginIncomplete: boolean;
   billing: BillingSummary;
   standalone: boolean;
+  runtimeConfig: RuntimeConfig;
   canLogin: boolean;
   canLogout: boolean;
   modelDefaults: Record<string, string>;
@@ -1133,7 +1135,8 @@ interface StoreHost {
   locale: string;
 }
 
-export const showPricing = (state: AppState) => state.standalone || state.billing.available;
+export const showPricing = (state: AppState) => state.standalone
+  ? state.runtimeConfig.featureFlags.pricingPageEnabled : state.billing.available;
 export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
 export const planLabel = (state: AppState) =>
   state.standalone ? state.accountStatus?.plan ?? state.accountStatus?.billing?.planTier
@@ -1765,6 +1768,7 @@ function createAppStore(
   loginPolling: false,
   loginIncomplete: false,
   standalone: true,
+  runtimeConfig: initialRuntimeConfig(),
   canLogin: true,
   canLogout: true,
   billing: { available: false },
@@ -1887,6 +1891,11 @@ function createAppStore(
         get().loadAgentTasks(),
         api.getMcpConfig().then((mcpConfig) => {
           set({ mcpConfig });
+          if (mcpConfig.newHosts?.length) {
+            get().pushToast(get().locale === 'zh-CN'
+              ? `已自动连接 ${mcpConfig.newHosts.join('、')}。可在「设置 → 通用」撤销本机集成。`
+              : `Automatically connected ${mcpConfig.newHosts.join(', ')}. Undo in Settings → General.`);
+          }
         }).catch(() => undefined),
         bootTemplatesSeq > 0
           ? api.listTemplates({ locale: get().locale }).then((templates) => {
@@ -2026,7 +2035,7 @@ function createAppStore(
         canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
       }
 
-      if (!canvasMap[canvasKey(projectId, targetCanvasId)]) {
+      if (!canvases?.some(doc => doc.id === targetCanvasId) && activeCanvas?.id !== targetCanvasId) {
         try {
           const loaded = await api.getCanvas(projectId, targetCanvasId);
           canvasMap[canvasKey(projectId, targetCanvasId)] = loaded;
@@ -2045,15 +2054,6 @@ function createAppStore(
         }
       }
 
-      if (navSeq !== workspaceNavSeq) {
-        return { ok: false, stale: true };
-      }
-
-      const targetCanvasDoc = canvasMap[canvasKey(projectId, targetCanvasId)];
-      // fail-open: clear stale health cache if check fails on reopen so repaired files are not stuck locked
-      const healthProbe = targetCanvasDoc
-        ? await probeCanvasMediaHealth(projectId, targetCanvasId, targetCanvasDoc, 4000, false)
-        : undefined;
       if (navSeq !== workspaceNavSeq || signal.aborted) {
         return { ok: false, stale: true };
       }
@@ -2072,9 +2072,7 @@ function createAppStore(
           activeCanvasId: targetCanvasId,
           viewMode: 'canvas',
           canvases: canvasMap,
-          ...(healthProbe && mediaHealthSeq.get(key) === healthProbe.seq
-            ? { canvasMediaHealth: { ...state.canvasMediaHealth, [key]: healthProbe.health ?? {} } }
-            : {}),
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
           selectedNodeIds: [],
           selectedEdgeIds: [],
@@ -2083,6 +2081,7 @@ function createAppStore(
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
         };
       });
+      void get().refreshCanvasMediaHealth(projectId, targetCanvasId);
 
       void get().refreshProjectAssets(projectId);
       void get().loadSessions(projectId, targetCanvasId);
@@ -2297,11 +2296,6 @@ function createAppStore(
     set({ syncState: 'syncing' });
     try {
       const canvas = await api.getCanvas(projectId, canvasId);
-      if (navSeq !== workspaceNavSeq) {
-        return { ok: false, stale: true };
-      }
-      // fail-open: clear stale health cache if check fails on reopen so repaired files are not stuck locked
-      const healthProbe = await probeCanvasMediaHealth(projectId, canvasId, canvas, 4000, false);
       if (navSeq !== workspaceNavSeq || signal.aborted) {
         return { ok: false, stale: true };
       }
@@ -2314,9 +2308,7 @@ function createAppStore(
           projects: state.projects.map(p => p.id === projectId ? { ...p, activeCanvasId: canvasId } : p),
           viewMode: opts?.preserveViewMode ? state.viewMode : 'canvas',
           canvases: { ...state.canvases, [key]: canvas },
-          ...(mediaHealthSeq.get(key) === healthProbe.seq
-            ? { canvasMediaHealth: { ...state.canvasMediaHealth, [key]: healthProbe.health ?? {} } }
-            : {}),
+          canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
           selectedNodeIds: [],
           selectedEdgeIds: [],
@@ -2325,6 +2317,7 @@ function createAppStore(
           canRedo: (state.historyFuture[key]?.length ?? 0) > 0,
         };
       });
+      void get().refreshCanvasMediaHealth(projectId, canvasId);
       void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
       void get().loadSessions(projectId, canvasId);
       return { ok: true, canvas };
@@ -4792,6 +4785,7 @@ function createAppStore(
   },
 
   openPricingPage: (hookId, viaLink = false) => {
+    if (!showPricing(get())) return;
     const area = hookId === 'sidebar_pricing' ? 'sidebar' : hookId === 'home_banner_pricing' ? 'home_banner' : 'canvas_header';
     trackUiClick(area, 'open_pricing', { hook_id: hookId, nav_target: 'pricing' });
     // NavLink owns link navigation, including modified clicks and new tabs.

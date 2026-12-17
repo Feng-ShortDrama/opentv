@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import { pollJob, ApiError } from '../web/src/api/job-poll.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
@@ -162,7 +162,7 @@ test('media API and saved canvas agree after billing, login and transient failur
           return res.json();
         },
         `/projects/${project.id}/canvases/${canvas.id}/nodes/${node.id}/run`,
-        { method: 'POST', body: '{}' },
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       ), (error: unknown) => {
         assert.ok(error instanceof ApiError);
         const body = error.body as { billing?: { code: string }; authExpired?: boolean } | undefined;

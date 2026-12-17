@@ -7,18 +7,18 @@ import { PortalContainer } from '../../productRoot';
 import { formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
+import RiArtboard2Line from 'open-design-ui/icons/artboard-2-line';
+import RiListCheck3 from 'open-design-ui/icons/list-check-3';
 import RiListUnordered from 'open-design-ui/icons/list-unordered';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
 import RiBookmark2Line from 'open-design-ui/icons/bookmark-2-line';
-import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
-import RiPulseLine from 'open-design-ui/icons/pulse-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiStopFill from 'open-design-ui/icons/stop-fill';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -377,7 +377,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
         {currentCanvas && (
           <div className="otv-current-canvas" title={currentCanvas.name}>
-            <RiLayoutGridLine size={14} aria-hidden="true" />
+            <RiArtboard2Line size={14} aria-hidden="true" />
             <span className="otv-tab-label">{currentCanvas.name}</span>
           </div>
         )}
@@ -474,7 +474,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                     }}
                   >
                     <span className="otv-canvas-switcher-name-group">
-                      <RiLayoutGridLine size={14} aria-hidden="true" />
+                      <RiArtboard2Line size={14} aria-hidden="true" />
                       <span className="otv-tab-label">{c.name}</span>
                       {hasDuplicateName && (
                         <span className="otv-canvas-switcher-ordinal">#{positionIndex}</span>
@@ -618,7 +618,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                 title={jobsTitle}
                 aria-label={jobsTitle}
               >
-                <RiPulseLine size={12} aria-hidden="true" />
+                <RiListCheck3 size={12} aria-hidden="true" />
                 {totalRunningCount > 0 && (
                   <Badge count={totalRunningCount} variant="brand" size="sm" />
                 )}
@@ -707,7 +707,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                         onClick={() => void stopAgentSession(task.projectId, task.id)}
                         title={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
                         aria-label={locale === 'zh-CN' ? '停止 Agent 任务' : 'Stop Agent task'}
-                        icon={<RiCloseLine size={12} aria-hidden="true" />}
+                        icon={<RiStopFill size={14} aria-hidden="true" />}
                       />
                     )}
                   </div>
@@ -856,7 +856,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
                             }}
                             title={isQueuedRow ? qCopy.cancelQueue : t.workspace.cancelJob}
                             aria-label={isQueuedRow ? qCopy.cancelQueue : t.workspace.cancelJob}
-                            icon={<RiCloseLine size={12} aria-hidden="true" />}
+                            icon={<RiStopFill size={14} aria-hidden="true" />}
                             data-testid={`cancel-job-${j.id}`}
                           />
                         )}
@@ -1077,7 +1077,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
 
             {showJobsInMore && (
               <DropdownItem
-                icon={<RiPulseLine size={14} aria-hidden="true" />}
+                icon={<RiListCheck3 size={14} aria-hidden="true" />}
                 data-testid="more-menu-jobs"
                 onClick={() => {
                   setMoreMenuOpen(false);
@@ -1126,7 +1126,7 @@ export function CanvasSubBar({ hostChrome = false }: { hostChrome?: boolean }) {
               </DropdownItem>
             )}
             <DropdownItem
-              icon={<RiSparkling2Line size={14} aria-hidden="true" />}
+              icon={<RiArchiveStackLine size={14} aria-hidden="true" />}
               data-testid="more-menu-models"
               onClick={() => {
                 setMoreMenuOpen(false);

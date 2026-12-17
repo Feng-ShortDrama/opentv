@@ -1,3 +1,4 @@
+import { launchBrowser } from './helpers/browser.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { createOpenTvAgentTools } from '../server/agents/pi-tools.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../server/projects/templates.ts';
 import { TurnGuard } from '../server/agents/turn-guard.ts';
 import { workflowPreflight } from '../server/agents/turn-policy.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { eventBus } from '../server/events.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
@@ -378,11 +379,10 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
   assert.equal(receipt.name, 'B');
   assert.equal((await store.getProject(projectId)).activeCanvasId, canvasId);
   if (!existsSync(executablePath) || !existsSync('web/dist/index.html')) return t.skip('Requires build and local Chrome');
-  const { default: puppeteer } = await import('puppeteer-core');
-  const browser = await puppeteer.launch({
+  const browser = await launchBrowser(t, {
     executablePath, args: ['--no-sandbox', '--disable-gpu'], env: { ...process.env, PATH: browserPath },
   });
-  try {
+  {
     const { url } = await server.listen(0, '127.0.0.1');
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 900 });
@@ -427,8 +427,6 @@ test('OPEND-7137 Studio shows a creation receipt and previews only text, preserv
     await page.waitForSelector('[data-testid="enter-created-canvas"]');
     assert.equal(await draft(), 'draft A');
     assert.equal(server.executor.listJobs(projectId).length, 0);
-  } finally {
-    await browser.close();
   }
 });
 
@@ -516,7 +514,7 @@ test('hosted and standalone Studio requests keep MCP bound to the listening serv
   const { url } = await server.listen(0, '127.0.0.1');
   const root = '/projects/' + projectId + '/agent/sessions/';
   const post = (path: string, content: string) => server.app.request(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', host: 'studio.example', 'x-forwarded-proto': 'https' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-forwarded-host': 'studio.example', 'x-forwarded-proto': 'https' },
     body: JSON.stringify({ canvasId, content, mcpUrl: 'http://localhost:1/mcp' }),
   });
   t.mock.method(providers, 'generateText', async () => ({ content: 'OK', modelId: 'test' }));
@@ -821,6 +819,61 @@ for (const timing of ['turn finishing', 'tool writing'] as const) {
     }
   });
 }
+
+test('a queued turn blocks updates during preparation before the agent starts', { timeout: 10_000 }, async t => {
+  const { server, store, providers, projectId, session } = await fixture(t);
+  const runtime = server.agentRuntime;
+  const queued = await runtime.enqueueMessage(projectId, session.id, { content: 'queued' });
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const getCanvas = store.getCanvas.bind(store);
+  t.mock.method(store, 'getCanvas', async (...args: Parameters<typeof getCanvas>) => {
+    preparing.resolve();
+    await release.promise;
+    return getCanvas(...args);
+  });
+  t.mock.method(providers, 'generateText', async () => {
+    await finish.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  const readiness = async () => (await server.app.request('/api/update-readiness')).json();
+  assert.deepEqual(await readiness(), { idle: true });
+  const dispatch = runtime.sendQueuedMessageNow(projectId, session.id, queued.queuedMessages![0].id);
+  try {
+    await preparing.promise;
+    assert.deepEqual(await readiness(), { idle: false });
+    release.resolve();
+    assert.equal((await dispatch).queued, false);
+    assert.deepEqual(await readiness(), { idle: false });
+  } finally {
+    release.resolve();
+    finish.resolve();
+    await dispatch;
+    await runtime.stopSession(projectId, session.id);
+  }
+  assert.deepEqual(await readiness(), { idle: true });
+});
+
+test('an active native agent turn blocks update readiness independently of workflow jobs', async t => {
+  const { server, providers, projectId, session } = await fixture(t);
+  const complete = Promise.withResolvers<void>();
+  t.after(() => complete.resolve());
+  t.mock.method(providers, 'generateText', async () => {
+    await complete.promise;
+    return { content: 'ok', toolCalls: [] };
+  });
+  const readiness = async () => (await server.app.request('/api/update-readiness')).json();
+  assert.deepEqual(await readiness(), { idle: true });
+  const { completion } = await server.agentRuntime.startMessage(projectId, session.id, { content: 'first' });
+  try {
+    assert.deepEqual(await readiness(), { idle: false });
+  } finally {
+    complete.resolve();
+    await completion;
+  }
+  assert.deepEqual(await readiness(), { idle: true });
+});
 
 test('an enqueue accepted during turn completion is drained after its session edit finishes', async t => {
   const { server, providers, store, projectId, session } = await fixture(t);

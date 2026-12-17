@@ -1,20 +1,21 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
+import RiAtLine from 'open-design-ui/icons/at-line';
+import RiAttachment2 from 'open-design-ui/icons/attachment-2';
+import RiBrainLine from 'open-design-ui/icons/brain-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCompass3Line from 'open-design-ui/icons/compass-3-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
-import RiFileUploadLine from 'open-design-ui/icons/file-upload-line';
 import RiFileZipLine from 'open-design-ui/icons/file-zip-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
-import RiFlowChart from 'open-design-ui/icons/flow-chart';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiFolderFill from 'open-design-ui/icons/folder-fill';
 import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiFolderUploadLine from 'open-design-ui/icons/folder-upload-line';
 import RiMagicLine from 'open-design-ui/icons/magic-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
+import RiSlashCommands2 from 'open-design-ui/icons/slash-commands-2';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
@@ -924,7 +925,7 @@ export function HomeView() {
                     {m.kind === 'skill' ? (
                       <RiMagicLine size={10} aria-hidden="true" />
                     ) : (
-                      <RiCpuLine size={10} aria-hidden="true" />
+                      <RiBrainLine size={10} aria-hidden="true" />
                     )}
                     <span>{m.label}</span>
                     <Button
@@ -1028,7 +1029,7 @@ export function HomeView() {
                         attachFilesInputRef.current?.click();
                       }}
                     >
-                      <RiFileUploadLine size={15} aria-hidden="true" />
+                      <RiAttachment2 size={15} aria-hidden="true" />
                       {t.home.attachFilesMenuItem}
                     </DropdownItem>
                     <DropdownItem
@@ -1060,7 +1061,7 @@ export function HomeView() {
                         openModal('link-folder');
                       }}
                     >
-                      <RiFolderOpenLine size={15} aria-hidden="true" />
+                      <RiFolderAddLine size={15} aria-hidden="true" />
                       {t.home.linkFolder}
                     </DropdownItem>
                     <DropdownItem
@@ -1100,7 +1101,7 @@ export function HomeView() {
                 <input
                   ref={zipInputRef}
                   type="file"
-                  accept=".zip,.opendesign-tv.zip,.opentv.zip"
+                  accept=".zip,.opendesign-tv.zip,.opentv.zip,.odtv"
                   hidden
                   onChange={(e) => {
                     void handleZipChange(e.currentTarget.files?.[0]);
@@ -1109,7 +1110,8 @@ export function HomeView() {
                 />
                 <IconButton
                   variant="plain"
-                  className="otv-icon-action"
+                  className="otv-icon-action otv-editor-toggle"
+                  aria-expanded={mentionOpen}
                   disabled={busy}
                   onClick={() => {
                     if (!mentionOpen) trackUiClick('home_composer', 'open_mention');
@@ -1120,11 +1122,12 @@ export function HomeView() {
                   title={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
                   aria-label={isZh ? '引用生成模型或附加本地文件' : 'Reference a generation model or attach a file'}
                   data-testid="home-mention-btn"
-                  icon={<RiFlowChart size={14} />}
+                  icon={<RiAtLine size={14} />}
                 />
                 <IconButton
                   variant="plain"
-                  className="otv-icon-action"
+                  className="otv-icon-action otv-editor-toggle"
+                  aria-expanded={slashOpen}
                   disabled={busy}
                   onClick={() => {
                     if (!slashOpen) trackUiClick('home_composer', 'open_slash');
@@ -1136,7 +1139,7 @@ export function HomeView() {
                   title={isZh ? '快捷指令' : 'Quick commands'}
                   aria-label={isZh ? '快捷指令' : 'Quick commands'}
                   data-testid="home-slash-btn"
-                  icon={<RiFlashlightLine size={14} />}
+                  icon={<RiSlashCommands2 size={14} />}
                 />
                 <AgentModelPicker
                   agentId={selectedAgentId}
@@ -1198,7 +1201,7 @@ export function HomeView() {
                     className={`otv-mention-tab ${mentionTab === 'model' ? 'is-active' : ''}`}
                     onClick={() => setMentionTab('model')}
                   >
-                    <RiCpuLine size={12} aria-hidden="true" />
+                    <RiBrainLine size={12} aria-hidden="true" />
                     <span>{isZh ? '生成模型' : 'Generation models'}</span>
                   </Button>
                   <Button
@@ -1225,7 +1228,7 @@ export function HomeView() {
                         }}
                       >
                         <span className="otv-home-mention-lead">
-                          <RiFileUploadLine size={13} aria-hidden="true" />
+                          <RiAttachment2 size={13} aria-hidden="true" />
                           <span className="otv-truncate">{t.home.attachFilesMenuItem}</span>
                         </span>
                       </Button>

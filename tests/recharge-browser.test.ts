@@ -2,26 +2,22 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { existsSync } from 'node:fs';
-import { build } from 'vite';
 import path from 'node:path';
 import { test } from 'node:test';
 import { buildFallbackPricingConfig } from '../shared/prism-pricing.ts';
 import { createServer } from '../server/index.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 
-// Build the opt-in feature separately so the default product bundle stays unchanged.
+// Verify the default Pricing build opens one AMR intent through the real sidecar.
 test('Pricing sends one AMR intent through the real sidecar and refreshes the wallet on return', async t => {
-  const executablePath = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(file => existsSync(file));
-  if (!executablePath) return t.skip('Requires local Chrome');
+  const executablePath = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(file => file && existsSync(file));
+  const webDistDir = path.resolve(import.meta.dirname, '../web/dist');
+  if (!executablePath || !existsSync(path.join(webDistDir, 'index.html'))) {
+    return t.skip('Requires Chrome and npm run build');
+  }
   const home = await mkdtemp(path.join(os.tmpdir(), 'tv-pricing-'));
   const fixture = manageOpenDesignFixture(t, home);
-  const webDistDir = path.join(home, 'dist');
-  await build({
-    configFile: path.resolve('web/vite.config.ts'), logLevel: 'error',
-    define: { 'import.meta.env.VITE_OPENTV_PRICING': JSON.stringify('true') },
-    build: { outDir: webDistDir },
-  });
   fixture.setEnvironment({
     HOME: home, USERPROFILE: home, AMR_HOME: home, LOCALAPPDATA: home, XDG_DATA_HOME: home,
     PATH: '/usr/bin:/bin', OPENTV_VELA_BIN: path.join(home, 'no-vela'), OPENTV_TELEMETRY: '0',
@@ -57,7 +53,7 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
   });
   fixture.trackStudio(handle);
   const { url } = await handle.listen(0, '127.0.0.1');
-  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--disable-gpu'] });
+  const browser = await fixture.launchBrowser({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   await page.setRequestInterception(true);

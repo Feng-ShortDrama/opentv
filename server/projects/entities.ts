@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   CanvasDocument,
@@ -10,7 +11,7 @@ import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { emitEvent } from '../events.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
-import { CanvasRevisionConflictError, type ProjectStore } from './store.ts';
+import { CanvasRevisionConflictError, type ProjectStore, readJsonFile, writeJsonAtomic } from './store.ts';
 
 const CAST_VOICES = ['Zephyr', 'Puck', 'Kore', 'Fenrir'] as const;
 
@@ -161,6 +162,8 @@ export async function extractProjectEntities(
   opts: ExtractEntitiesOptions = {},
 ): Promise<ExtractEntitiesResult> {
   const project = await store.getProject(projectId);
+  const hasLibrary = !!store.userDataRoot;
+  if (opts.createMaterialPresets && !hasLibrary) throw new Error('Material library not found');
   const targetCanvasId = opts.canvasId ?? project.activeCanvasId;
   let canvas = await store.getCanvas(project.id, targetCanvasId).catch(() => undefined);
 
@@ -197,7 +200,23 @@ export async function extractProjectEntities(
     sourceText = project.description || project.name;
   }
 
+  // A project-only retry can reuse the saved links. Keep just the last digest
+  // outside the project bundle, and invalidate it when the input or saved state changes.
+  const receipt = !hasLibrary && opts.createCharacterNodes && canvas
+    ? path.join(project.rootDir, '.opentv', 'entity-extraction.json') : undefined;
+  const fingerprint = (entities: StoryEntity[]) => createHash('sha256').update(JSON.stringify([
+    sourceText, opts.model, opts.conversationKey, canvas?.revision, entities,
+  ])).digest('hex');
+  if (receipt && project.entities?.length) {
+    const last = await readJsonFile<string>(receipt).catch(() => undefined);
+    opts.signal?.throwIfAborted();
+    if (last === fingerprint(project.entities)) {
+      return { entities: project.entities, project, canvas, createdNodes: [] };
+    }
+  }
+
   let extracted: StoryEntity[] = [];
+  let modelSucceeded = false;
   try {
     const model = opts.model ? resolveModelAlias(opts.model) : undefined;
     opts.signal?.throwIfAborted();
@@ -216,6 +235,7 @@ ${sourceText}
       responseFormatJson: true,
     });
     extracted = normalizeEntities(extractJsonArrayOrObject(llmRes.text));
+    modelSucceeded = extracted.length > 0;
   } catch (error) {
     opts.signal?.throwIfAborted();
     if (error instanceof LinkError || error instanceof MissingProviderCredentialsError || error instanceof CanvasRevisionConflictError) throw error;
@@ -300,7 +320,7 @@ ${sourceText}
     }
   }
 
-  if (opts.createMaterialPresets !== false) {
+  if (hasLibrary && opts.createMaterialPresets !== false) {
     const existingMaterials = await store.listMaterials('character');
     for (const ent of merged.filter((e) => e.kind === 'character')) {
       const exists = existingMaterials.some(
@@ -330,6 +350,10 @@ ${sourceText}
   const updatedProject = await store.updateProject(project.id, {
     entities: merged,
   });
+  if (receipt && modelSucceeded) {
+    // A missing retry receipt must never turn a committed extraction into an error.
+    await writeJsonAtomic(receipt, fingerprint(merged)).catch(() => undefined);
+  }
   emitEvent({
     type: 'project:updated',
     projectId: updatedProject.id,

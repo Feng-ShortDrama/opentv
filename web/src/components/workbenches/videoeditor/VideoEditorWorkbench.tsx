@@ -1,18 +1,19 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
 import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
+import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -30,6 +31,7 @@ import { getHost, titleBar } from '@/host';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { displayNodeLabel, openMediaLightbox } from '@/utils/nodeVisuals';
+import { checkTimelineSources, missingClipMessage, timelineSourceKey } from './timelinePreflight';
 import { EditorInspector } from './EditorInspector';
 import { EditorPreviewMonitor } from './EditorPreviewMonitor';
 import { EditorTimeline, type EditorSelection } from './EditorTimeline';
@@ -95,6 +97,7 @@ function computeExportSignature(t: EditorTimelineState): string {
       track: c.track,
       kind: c.kind,
       assetPath: c.assetPath,
+      sourceProjectId: c.sourceProjectId,
       startSec: c.startSec,
       durationSec: c.durationSec,
       trimStartSec: c.trimStartSec,
@@ -191,12 +194,14 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const [mediaTarget, setMediaTarget] = useState<MediaTarget | null>(null);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [uploading, setUploading] = useState(false);
+  const [checkingSources, setCheckingSources] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [latestRender, setLatestRender] = useState<AssetItem | null>(null);
   const [subtitleStyles, setSubtitleStyles] = useState<Record<string, SubtitleStyleKind>>({});
   const [defaultSubtitleStyle, setDefaultSubtitleStyle] = useState<SubtitleStyleKind>('classic');
 
+  const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const persistTimerRef = useRef<number | null>(null);
   const lastRenderedSignatureRef = useRef<string | null>(null);
@@ -236,7 +241,32 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   );
 
   const sourceKey = useCallback((clip: EditorTimelineClip) =>
-    JSON.stringify([clip.sourceProjectId || activeProjectId, clip.assetPath]), [activeProjectId]);
+    timelineSourceKey(activeProjectId, clip), [activeProjectId]);
+
+  const [missingSources, setMissingSources] = useState<ReadonlySet<string>>(() => new Set());
+  const sourceSignature = useMemo(() => JSON.stringify([...new Set(timeline.clips.map(sourceKey))].sort()),
+    [timeline.clips, sourceKey]);
+  const sourceCheck = useRef<AbortController | null>(null);
+  const checkSources = useCallback(async () => {
+    sourceCheck.current?.abort();
+    const controller = new AbortController();
+    sourceCheck.current = controller;
+    const { missing, affected } = await checkTimelineSources(activeProjectId, timelineRef.current, controller.signal);
+    setMissingSources(missing);
+    return affected;
+  }, [activeProjectId]);
+
+  // Check unique files on open and when sources change, not on every trim or drag.
+  useEffect(() => {
+    void checkSources().catch(() => {
+      // Export retries the check and reports connectivity errors.
+    });
+    return () => sourceCheck.current?.abort();
+  }, [checkSources, sourceSignature]);
+
+  const missingClipIds = useMemo(() => new Set(timeline.clips
+    .filter(clip => missingSources.has(sourceKey(clip))).map(clip => clip.id)),
+  [timeline.clips, missingSources, sourceKey]);
 
   // Match the original candidates again after awaiting probes. Preview metadata can
   // arrive in between, and a user may trim, replace or remove a clip.
@@ -419,6 +449,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Focus may still be on the trigger while the portaled menu is opening.
+      if (editorRef.current?.querySelector('.otv-select-trigger[aria-expanded="true"]')) return;
+      if (e.composedPath().some(el => el instanceof Element && el.matches('[role="menu"], [role="listbox"]'))) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         if (!rendering) {
@@ -778,16 +811,34 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       has_subtitles: timeline.burnSubtitles !== false && timeline.subtitles.length > 0,
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
     });
+    setPlaying(false);
+    setCheckingSources(true);
+    let affected: EditorTimelineClip[];
+    try {
+      affected = await checkSources();
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        pushToast(isZh ? '无法检查素材文件，请重试' : 'Could not check source files. Please retry.', 'error');
+      }
+      return;
+    } finally {
+      setCheckingSources(false);
+    }
+    if (affected.length) {
+      const first = affected[0];
+      setSelection({ kind: 'clip', id: first.id });
+      setPlayheadSec(first.startSec);
+      pushToast(missingClipMessage(affected, timeline.fps, isZh), 'error');
+      return;
+    }
     if (lastRenderedSignatureRef.current === currentSignature && latestDownloadUrl && latestAssetRef) {
       triggerFileDownload(latestDownloadUrl, sanitizeDownloadFilename(nodeTitle, latestAssetRef.name));
       pushToast(isZh ? '已开始下载成片' : 'Download started', 'success');
       return;
     }
 
-    setPlaying(false);
     setRendering(true);
     setRenderProgress(10);
-
     try {
       const exportTimeline = buildExportTimeline(timeline);
       const asset = await stitchCanvas({
@@ -832,6 +883,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   return (
     <div
+      ref={editorRef}
       className="otv-ve-overlay"
       role="dialog"
       aria-modal="true"
@@ -861,7 +913,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           <span className="otv-ve-header-sep" aria-hidden="true" />
 
           <div className="otv-ve-node-badge">
-            <RiClapperboardLine size={14} aria-hidden="true" />
+            <RiTimelineView size={14} aria-hidden="true" />
             <span>{nodeTitle}</span>
           </div>
         </div>
@@ -873,7 +925,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 key={ar}
                 type="button"
                 size="xs"
-                variant={timeline.aspectRatio === ar ? 'primary' : 'ghost'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                aria-pressed={timeline.aspectRatio === ar}
                 onClick={() =>
                   handleChangeTimeline({ ...timeline, aspectRatio: ar }, true)
                 }
@@ -889,7 +943,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                 key={res}
                 type="button"
                 size="xs"
-                variant={timeline.resolution === res ? 'primary' : 'ghost'}
+                variant="ghost"
+                className="otv-editor-toggle"
+                aria-pressed={timeline.resolution === res}
                 onClick={() =>
                   handleChangeTimeline({ ...timeline, resolution: res }, true)
                 }
@@ -941,8 +997,8 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
             type="button"
             variant="primary"
             size="sm"
-            loading={rendering}
-            disabled={rendering}
+            loading={checkingSources || rendering}
+            disabled={checkingSources || rendering}
             icon={rendering ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
             onClick={() => void handleRenderExport()}
             data-testid="render-export-btn"
@@ -988,7 +1044,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <TabsTrigger value="canvas" icon={<RiStackLine size={13} aria-hidden="true" />}>
                 {isZh ? '画布素材' : 'Canvas'}
               </TabsTrigger>
-              <TabsTrigger value="assets" icon={<RiFolderOpenLine size={13} aria-hidden="true" />}>
+              <TabsTrigger value="assets" icon={<RiMultiImageLine size={13} aria-hidden="true" />}>
                 {isZh ? '资产库' : 'Assets'}
               </TabsTrigger>
               <TabsTrigger value="subtitles" icon={<RiClosedCaptioningLine size={13} aria-hidden="true" />}>
@@ -1038,9 +1094,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                         <div key={`${item.node.id}-${item.asset.id}`} className="otv-ve-media-card">
                           <div className="otv-ve-media-thumb">
                             {item.asset.kind === 'image' && thumbUrl ? (
-                              <img src={thumbUrl} alt={item.node.data.label} />
+                              <MediaThumbnail src={thumbUrl} alt={item.node.data.label} />
                             ) : item.asset.kind === 'video' && thumbUrl ? (
-                              <video src={thumbUrl} muted preload="metadata" />
+                              <MediaThumbnail src={thumbUrl} kind="video" />
                             ) : item.asset.kind === 'audio' ? (
                               <RiMusic2Line size={18} aria-hidden="true" />
                             ) : (
@@ -1136,7 +1192,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
               <div className="otv-ve-bin-scroll">
                 {libraryMediaAssets.length === 0 ? (
                   <div className="otv-ve-bin-empty">
-                    <RiFolderOpenLine size={22} aria-hidden="true" />
+                    <RiMultiImageLine size={22} aria-hidden="true" />
                     <span>
                       {isZh
                         ? '暂无匹配素材，点击上方按钮上传'
@@ -1153,9 +1209,9 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
                         <div key={asset.id} className="otv-ve-media-card">
                           <div className="otv-ve-media-thumb">
                             {asset.kind === 'image' && thumbUrl ? (
-                              <img src={thumbUrl} alt={asset.name} />
+                              <MediaThumbnail src={thumbUrl} alt={asset.name} />
                             ) : asset.kind === 'video' && thumbUrl ? (
-                              <video src={thumbUrl} muted preload="metadata" />
+                              <MediaThumbnail src={thumbUrl} kind="video" />
                             ) : asset.kind === 'audio' ? (
                               <RiMusic2Line size={18} aria-hidden="true" />
                             ) : (
@@ -1341,6 +1397,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
           onPointerDown={handleStartTimelineResize}
         />
         <EditorTimeline
+          missingClipIds={missingClipIds}
           timeline={timeline}
           playheadSec={playheadSec}
           selection={selection}

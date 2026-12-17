@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
@@ -10,11 +11,11 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { animateSpinner } from '@/utils/animateSpinner';
 import RiAddLine from 'open-design-ui/icons/add-line';
+import RiAiGenerate3dLine from 'open-design-ui/icons/ai-generate-3d-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiAtLine from 'open-design-ui/icons/at-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
 import RiCollapseDiagonalLine from 'open-design-ui/icons/collapse-diagonal-line';
@@ -25,30 +26,30 @@ import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFlashlightLine from 'open-design-ui/icons/flashlight-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
-import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiLandscapeLine from 'open-design-ui/icons/landscape-line';
 import RiLink from 'open-design-ui/icons/link';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiLockLine from 'open-design-ui/icons/lock-line';
 import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiMagicLine from 'open-design-ui/icons/magic-line';
-import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
+import RiMovie2Line from 'open-design-ui/icons/movie-2-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiPaletteLine from 'open-design-ui/icons/palette-line';
+import RiPulseLine from 'open-design-ui/icons/pulse-line';
 import RiPushpinLine from 'open-design-ui/icons/pushpin-line';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
-import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiSunLine from 'open-design-ui/icons/sun-line';
-import RiText from 'open-design-ui/icons/text';
+import RiTextSnippet from 'open-design-ui/icons/text-snippet';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import RiTimeLine from 'open-design-ui/icons/time-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
-import RiVideoLine from 'open-design-ui/icons/video-line';
+import RiVidicon2Line from 'open-design-ui/icons/vidicon-2-line';
 import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
+import { DirectorChairIcon } from '@/components/common/ToolIcons';
+import { GenerationModeIcon, type GenerationMode } from './GenerationModeIcon';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -827,7 +828,7 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
                 dispatching ? (
                   <RiLoader4Line size={12} className="otv-spin" aria-hidden="true" />
                 ) : (
-                  <RiBox3Line size={12} aria-hidden="true" />
+                  <RiAiGenerate3dLine size={12} aria-hidden="true" />
                 )
               }
               onClick={() => void handleAskAgentBuild3D()}
@@ -1270,36 +1271,36 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     });
   }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, extendingVideo]);
 
-  const modeOptions = useMemo(() => {
+  const modeOptions = useMemo<Array<{ id: GenerationMode; label: string }>>(() => {
     if (node.type === 'video') {
       return [
-        { id: 'text-to-video', label: isZh ? '文生视频' : 'Text to Video', icon: <RiText size={13} aria-hidden="true" /> },
-        { id: 'image-to-video', label: isZh ? '首帧生视频' : 'First Frame', icon: <RiImageLine size={13} aria-hidden="true" /> },
-        { id: 'first-last-frame', label: isZh ? '首尾帧' : 'First & Last', icon: <RiFilmLine size={13} aria-hidden="true" /> },
-        { id: 'reference-to-video', label: isZh ? '全能参考' : 'Reference', icon: <RiSparkling2Line size={13} aria-hidden="true" /> },
-        { id: 'video-to-video', label: isZh ? '视频编辑' : 'Video Edit', icon: <RiVideoLine size={13} aria-hidden="true" /> },
-        { id: 'video-extend', label: isZh ? '视频续写' : 'Extend', icon: <RiClapperboardLine size={13} aria-hidden="true" /> },
-        { id: 'lipsync', label: isZh ? '唇形同步' : 'Lip-Sync', icon: <RiMicLine size={13} aria-hidden="true" /> },
-        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiExpandDiagonalLine size={13} aria-hidden="true" /> },
+        { id: 'text-to-video', label: isZh ? '文生视频' : 'Text to Video' },
+        { id: 'image-to-video', label: isZh ? '首帧生视频' : 'First Frame' },
+        { id: 'first-last-frame', label: isZh ? '首尾帧' : 'First & Last' },
+        { id: 'reference-to-video', label: isZh ? '全能参考' : 'Reference' },
+        { id: 'video-to-video', label: isZh ? '视频编辑' : 'Video Edit' },
+        { id: 'video-extend', label: isZh ? '视频续写' : 'Extend' },
+        { id: 'lipsync', label: isZh ? '唇形同步' : 'Lip-Sync' },
+        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale' },
       ];
     }
     if (node.type === 'image') {
       return [
-        { id: 'text-to-image', label: isZh ? '文生图' : 'Text to Image', icon: <RiText size={13} aria-hidden="true" /> },
-        { id: 'image-to-image', label: isZh ? '参考编辑' : 'Image Edit', icon: <RiImageLine size={13} aria-hidden="true" /> },
-        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale', icon: <RiExpandDiagonalLine size={13} aria-hidden="true" /> },
+        { id: 'text-to-image', label: isZh ? '文生图' : 'Text to Image' },
+        { id: 'image-to-image', label: isZh ? '参考编辑' : 'Image Edit' },
+        { id: 'upscale', label: isZh ? '高清放大' : 'Upscale' },
       ];
     }
     if (node.type === 'audio') {
       return [
-        { id: 'text-to-speech', label: isZh ? '语音配音' : 'Voiceover', icon: <RiMicLine size={13} aria-hidden="true" /> },
-        { id: 'text-to-sfx', label: isZh ? '场景音效' : 'SFX', icon: <RiRhythmLine size={13} aria-hidden="true" /> },
-        { id: 'text-to-music', label: isZh ? '背景音乐' : 'BGM', icon: <RiMusic2Line size={13} aria-hidden="true" /> },
+        { id: 'text-to-speech', label: isZh ? '语音配音' : 'Voiceover' },
+        { id: 'text-to-sfx', label: isZh ? '场景音效' : 'SFX' },
+        { id: 'text-to-music', label: isZh ? '背景音乐' : 'BGM' },
       ];
     }
     return [
-      { id: 'chat', label: isZh ? '文本生成' : 'Text Gen', icon: <RiText size={13} aria-hidden="true" /> },
-      { id: 'director', label: isZh ? '分镜导演' : 'Director', icon: <RiClapperboardLine size={13} aria-hidden="true" /> },
+      { id: 'chat', label: isZh ? '文本生成' : 'Text Gen' },
+      { id: 'director', label: isZh ? '分镜导演' : 'Director' },
     ];
   }, [node.type, isZh]);
 
@@ -1623,7 +1624,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     ? resolveCanvasVideoMode(canvas, node)
     : undefined;
   const selectedMode = arkMode ?? node.data.mode;
-  const currentModeLabel = modeOptions.find((mode) => mode.id === selectedMode)?.label ?? modeOptions[0]?.label ?? '';
+  const displayedMode = modeOptions.find((mode) => mode.id === selectedMode) ?? modeOptions[0];
   const followsFirstFrame = arkMode === 'image-to-video' || arkMode === 'first-last-frame';
   const followsSourceVideo = node.type === 'video' && effectiveModel?.capabilities?.supportsOmniReferenceExtend &&
     canonicalizeVideoMode(selectedMode) === 'video-extend';
@@ -2322,7 +2323,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="primary"
                 size="xs"
                 data-testid="dock-open-director-3d-btn"
-                icon={<RiBox3Line size={13} aria-hidden="true" />}
+                icon={<DirectorChairIcon size={13} />}
                 onClick={() => openDirector3D(node.id)}
               >
                 <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director'}</span>
@@ -2401,7 +2402,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           <div className="otv-dock-workbench-header">
             <div className="otv-dock-workbench-badges">
               <span className="otv-badge otv-badge-accent">
-                <RiClapperboardLine size={11} aria-hidden="true" />
+                <RiTimelineView size={11} aria-hidden="true" />
                 <span>{ar} · {res}</span>
               </span>
               <span className="otv-badge">
@@ -2419,7 +2420,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 size="xs"
                 data-testid="dock-run-btn"
                 loading={isRunning}
-                icon={isRunning ? undefined : <RiFlashlightLine size={12} aria-hidden="true" />}
+                icon={isRunning ? undefined : <RiMovie2Line size={12} aria-hidden="true" />}
                 onClick={handleRun}
               >
                 <span>{isZh ? '直接合成' : 'Quick Stitch'}</span>
@@ -2429,7 +2430,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="primary"
                 size="xs"
                 data-testid="dock-open-video-editor-btn"
-                icon={<RiScissorsCutLine size={13} aria-hidden="true" />}
+                icon={<RiTimelineView size={13} aria-hidden="true" />}
                 onClick={() => openVideoEditor(node.id)}
               >
                 <span>{isZh ? '打开剪辑工作台' : 'Open Video Editor'}</span>
@@ -2507,7 +2508,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 <TabsIndicator />
                 <TabsTrigger value="text-to-speech" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
-                    <RiMicLine size={12} aria-hidden="true" />
+                    <GenerationModeIcon mode="text-to-speech" size={12} />
                     <span>{isZh ? '配音旁白' : 'Voiceover'}</span>
                     <Badge size="sm" variant="info" className="otv-dock-audio-tag">
                       TTS
@@ -2516,7 +2517,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 </TabsTrigger>
                 <TabsTrigger value="text-to-music" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
-                    <RiMusic2Line size={12} aria-hidden="true" />
+                    <GenerationModeIcon mode="text-to-music" size={12} />
                     <span>{isZh ? '音乐配乐' : 'Music'}</span>
                     <Badge size="sm" variant="warning" className="otv-dock-audio-tag">
                       BGM
@@ -2525,7 +2526,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 </TabsTrigger>
                 <TabsTrigger value="text-to-sfx" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
-                    <RiRhythmLine size={12} aria-hidden="true" />
+                    <GenerationModeIcon mode="text-to-sfx" size={12} />
                     <span>{isZh ? '音效' : 'SFX'}</span>
                     <Badge size="sm" variant="neutral" className="otv-dock-audio-tag">
                       SFX
@@ -2553,19 +2554,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 onClick={() => insertReference(refItem.token)}
               >
                 {refItem.kind === 'image' && refItem.url ? (
-                  <img src={refItem.url} alt={refItem.slotLabel} />
+                  <MediaThumbnail src={refItem.url} alt={refItem.slotLabel} />
                 ) : refItem.kind === 'image' ? (
                   <span className="otv-dock-ref-fallback otv-dock-ref-fallback-icon">
                     <RiImageLine size={14} aria-hidden="true" />
                   </span>
                 ) : refItem.kind === 'video' && refItem.url ? (
-                  <video
-                    src={refItem.url}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    className="otv-dock-ref-video"
-                  />
+                  <MediaThumbnail src={refItem.url} kind="video" className="otv-dock-ref-video" />
                 ) : refItem.kind === 'video' ? (
                   <span className="otv-dock-ref-fallback otv-dock-ref-fallback-icon">
                     <RiFilmLine size={14} aria-hidden="true" />
@@ -2872,7 +2867,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('camera')}
               >
-                <RiVideoLine size={12} aria-hidden="true" />
+                <RiVidicon2Line size={12} aria-hidden="true" />
                 <span>{isZh ? '运镜' : 'Camera'}</span>
               </Button>
             )}
@@ -2885,7 +2880,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('rhythm')}
               >
-                <RiSparkling2Line size={12} aria-hidden="true" />
+                <RiPulseLine size={12} aria-hidden="true" />
                 <span>{isZh ? '节奏' : 'Rhythm'}</span>
               </Button>
             )}
@@ -2905,7 +2900,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     setOpenPop((prev) => (prev?.kind === 'presets' ? null : { kind: 'presets', tab: 'style' }));
                   }}
                 >
-                  <RiPaletteLine size={12} aria-hidden="true" />
+                  <RiTextSnippet size={12} aria-hidden="true" />
                   <span>{isZh ? '预设提示词' : 'Presets'}</span>
                   {activePresetCount > 0 && <span className="otv-dock-count-dot">{activePresetCount}</span>}
                 </Button>
@@ -2944,7 +2939,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
             {node.type === 'image' && activeImageScenario && (
               <span className="otv-dock-scenario-active-pill" data-testid="dock-active-scenario-pill">
-                <RiLayoutGridLine size={11} aria-hidden="true" />
+                <RiLandscapeLine size={11} aria-hidden="true" />
                 <span>{isZh ? activeImageScenario.labelZh : activeImageScenario.labelEn}</span>
                 <Button
                   type="button"
@@ -2989,8 +2984,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       {(
                         [
                           { key: 'character', label: isZh ? '角色库' : 'Characters', icon: <RiUserAddLine size={13} aria-hidden="true" />, tab: 'character' as const },
-                          { key: 'camera', label: isZh ? '运镜' : 'Camera', icon: <RiVideoLine size={13} aria-hidden="true" />, tab: 'camera' as const },
-                          { key: 'rhythm', label: isZh ? '节奏' : 'Rhythm', icon: <RiSparkling2Line size={13} aria-hidden="true" />, tab: 'rhythm' as const },
+                          { key: 'camera', label: isZh ? '运镜' : 'Camera', icon: <RiVidicon2Line size={13} aria-hidden="true" />, tab: 'camera' as const },
+                          { key: 'rhythm', label: isZh ? '节奏' : 'Rhythm', icon: <RiPulseLine size={13} aria-hidden="true" />, tab: 'rhythm' as const },
                         ] as const
                       ).map((entry) => {
                         const pinned = pinnedVideoTools[entry.key];
@@ -3110,7 +3105,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                             >
                               <span className="otv-mention-option-main">
                                 {item.kind === 'image' && item.url ? (
-                                  <img
+                                  <MediaThumbnail
                                     src={item.url}
                                     alt={item.slotLabel}
                                     className="otv-mention-option-thumb"
@@ -3153,7 +3148,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               >
                                 <span className="otv-mention-option-main">
                                   {thumbUrl ? (
-                                    <img
+                                    <MediaThumbnail
                                       src={thumbUrl}
                                       alt={displayLabel}
                                       className="otv-mention-option-thumb"
@@ -3195,7 +3190,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                               >
                                 <span className="otv-mention-option-main">
                                   {thumbUrl ? (
-                                    <img
+                                    <MediaThumbnail
                                       src={thumbUrl}
                                       alt={cleanTitle}
                                       className="otv-mention-option-thumb"
@@ -3603,8 +3598,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                   setOpenPop((prev) => (prev?.kind === 'modes' ? null : { kind: 'modes' }))
                 }
               >
-                {modeOptions.find((m) => m.id === selectedMode)?.icon ?? modeOptions[0]?.icon}
-                <span>{currentModeLabel}</span>
+                {displayedMode && <GenerationModeIcon mode={displayedMode.id} />}
+                <span>{displayedMode?.label}</span>
                 <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
               {openPop?.kind === 'modes' && (
@@ -3630,14 +3625,14 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         key={m.id}
                         type="button"
                         variant="plain"
-                        className={cn('otv-mention-item', selectedMode === m.id && 'active')}
+                        className={cn('otv-mention-item', displayedMode?.id === m.id && 'active')}
                         onClick={() => handleSelectMode(m.id)}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-                          {m.icon}
+                          <GenerationModeIcon mode={m.id} />
                           <span>{m.label}</span>
                         </span>
-                        {selectedMode === m.id && <RiCheckLine size={13} aria-hidden="true" />}
+                        {displayedMode?.id === m.id && <RiCheckLine size={13} aria-hidden="true" />}
                       </Button>
                     ))
                   ) : (
@@ -3928,7 +3923,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     setOpenPop((prev) => (prev?.kind === 'image-scenarios' ? null : { kind: 'image-scenarios' }))
                   }
                 >
-                  <RiLayoutGridLine size={13} aria-hidden="true" />
+                  <RiLandscapeLine size={13} aria-hidden="true" />
                 </Button>
 
                 {openPop?.kind === 'image-scenarios' && (

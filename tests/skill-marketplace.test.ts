@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
+import { type Page } from 'puppeteer-core';
 import { publishSkillCatalogToR2 } from '../scripts/publish-skills-r2.ts';
 import {
   DEFAULT_SKILLS_DIR,
@@ -247,7 +248,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     assert.ok(dryRes.pointerUrl?.endsWith('/main/catalog.json'));
 
     // 2. Full mocked R2 publish + public HTTP readback check + HTTP 412 idempotency
-    const bucketStore = new Map<string, { body: Buffer; cacheControl: string; ifNoneMatch: boolean }>();
+    const bucketStore = new Map<string, { body: Buffer; contentType: string; cacheControl: string; ifNoneMatch: boolean }>();
     const awsCalls: string[][] = [];
 
     const mockOrigin = 'https://releases.open-design.ai';
@@ -263,6 +264,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       }
       bucketStore.set(key, {
         body: await readFile(bodyPath),
+        contentType: args[args.indexOf('--content-type') + 1]!,
         cacheControl,
         ifNoneMatch,
       });
@@ -274,7 +276,7 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
       const key = url.pathname.replace(/^\/+/, '');
       const stored = bucketStore.get(key);
       if (!stored) return new Response('Not Found', { status: 404 });
-      return new Response(new Uint8Array(stored.body), { status: 200 });
+      return new Response(new Uint8Array(stored.body), { headers: { 'Content-Type': stored.contentType } });
     }) as typeof fetch;
 
     const liveRes = await publishSkillCatalogToR2(
@@ -798,6 +800,87 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     }
   });
 
+  async function refreshFromMarket(page: Page) {
+    await page.click('[data-testid="skills-more-menu"]');
+    await page.waitForSelector('[role="menuitem"]');
+    await page.evaluate(() => {
+      const refresh = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find(item => /Refresh catalog|刷新技能目录/.test(item.textContent ?? ''));
+      refresh!.click();
+    });
+  }
+
+  it('shows the live catalog when a manual refresh overlaps the initial marketplace read in either order', { timeout: 30_000 }, async t => {
+    if (!existsSync(path.join(WEB_DIST_DIR, 'index.html')) || !existsSync(CHROME_PATH)) {
+      t.skip('Requires built web/dist and local Chrome binary');
+      return;
+    }
+    const catalog: SkillCatalogManifest = JSON.parse(await readFile(path.join(DEFAULT_SKILLS_DIR, 'catalog.json'), 'utf8'));
+    catalog.generatedAt = new Date(Date.parse(catalog.generatedAt) + 1000).toISOString();
+    catalog.catalogVersion = 'online-revision';
+    const first = catalog.skills[0]!;
+    first.titleZh = first.titleEn = 'Online revision';
+    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--no-sandbox', '--disable-gpu'] });
+    for (const scenario of ['manual-fallback', 'manual-success', 'automatic-fallback']) {
+      const root = await makeTempDir('opentv-skills-overlap-');
+      const initial = Promise.withResolvers<Response>();
+      const manual = Promise.withResolvers<Response>();
+      const bothStarted = Promise.withResolvers<void>();
+      let calls = 0;
+      const skillStore = new SkillStore({
+        homeDir: path.join(root, 'home'),
+        env: { HOME: root, OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' },
+        fetcher: async () => {
+          if (++calls === 1) return initial.promise;
+          bothStarted.resolve();
+          return manual.promise;
+        },
+      });
+      const server = await createServer({
+        port: 0, projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+        templatesPath: path.join(root, 'templates.json'), webDistDir: WEB_DIST_DIR, skillStore, enableWatcher: false,
+      });
+      const { url } = await server.listen(0, '127.0.0.1');
+      const page = await browser.newPage();
+      try {
+        page.setDefaultTimeout(5000);
+        await page.goto(url + '/skills', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-testid="skills-more-menu"]');
+        const loaded = page.waitForResponse(r => r.url() === url + '/api/skills');
+        const synced = page.waitForResponse(r => r.url() === url + '/api/skills/sync');
+        await refreshFromMarket(page);
+        await bothStarted.promise;
+        const offline = new Response(null, { status: 503 });
+        if (scenario === 'automatic-fallback') {
+          initial.resolve(offline);
+          assert.equal((await (await loaded).json()).source.mode, 'bundled-fallback');
+          await page.waitForSelector('[data-testid="skill-card-' + first.id + '"]');
+          manual.resolve(Response.json(catalog));
+        } else {
+          manual.resolve(scenario === 'manual-success' ? Response.json(catalog) : offline);
+          await page.waitForFunction(success => success
+            ? /Skills catalog synced|技能目录已同步/.test(document.body.innerText)
+            : /Showing bundled skills|已显示内置技能/.test(document.body.innerText), {}, scenario === 'manual-success');
+          initial.resolve(scenario === 'manual-success' ? offline : Response.json(catalog));
+          assert.equal((await (await loaded).json()).source.mode, 'hosted');
+        }
+        const syncResult = await (await synced).json();
+        assert.equal(syncResult.source.mode, scenario === 'manual-fallback' ? 'bundled-fallback' : 'hosted');
+        const selected = await skillStore.listCatalog();
+        assert.equal(selected.source.mode, 'hosted');
+        await page.waitForFunction((id, title) =>
+          document.querySelector('[data-testid="skill-card-' + id + '"]')?.textContent?.includes(title) &&
+          !/Showing bundled skills|已显示内置技能/.test(document.body.innerText), { timeout: 2000 }, first.id, selected.skills[0]!.titleEn);
+        assert.equal(calls, 2);
+      } finally {
+        initial.resolve(new Response(null, { status: 503 }));
+        manual.resolve(new Response(null, { status: 503 }));
+        await page.close();
+        await server.close();
+      }
+    }
+  });
+
   it('renders /skills Marketplace UI, filters, previews multi-file source, and mounts / skills in Home Composer in headless Chrome', async (t) => {
     const indexPath = path.join(WEB_DIST_DIR, 'index.html');
     if (!existsSync(indexPath) || !existsSync(CHROME_PATH)) {
@@ -809,7 +892,8 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     const skillStore = new SkillStore({
       repoSkillsDir: DEFAULT_SKILLS_DIR,
       homeDir: path.join(tmpRoot, 'opentv-home'),
-      sourceMode: 'repository',
+      sourceMode: 'hosted',
+      fetcher: async () => { throw new Error('offline'); },
       env: {
         ...process.env,
         HOME: path.join(tmpRoot, 'user-home'),
@@ -829,16 +913,17 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: CHROME_PATH,
       headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+      args: ['--no-sandbox', '--disable-gpu'],
     });
 
     const pageErrors: string[] = [];
     const http500s: string[] = [];
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1366, height: 860 });
       page.on('pageerror', (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
@@ -858,6 +943,10 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
         },
         { timeout: 10_000 },
       );
+
+      // A successful HTTP response can still mean that the live refresh failed.
+      await refreshFromMarket(page);
+      await page.waitForFunction(() => /Showing bundled skills|已显示内置技能/.test(document.body.innerText), { timeout: 3000 });
 
       // 2. Filter by category & search
       await page.click('[data-testid="skills-cat-film"]');
@@ -923,9 +1012,6 @@ describe('OpenDesign TV Skill Marketplace MVP Tests', () => {
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(http500s, [], `Unexpected HTTP 500s: ${http500s.join('; ')}`);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

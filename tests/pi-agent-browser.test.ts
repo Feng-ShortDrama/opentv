@@ -6,7 +6,7 @@ import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import puppeteer, { type Browser } from 'puppeteer-core';
+import { launchBrowser, type TestBrowser } from './helpers/browser.ts';
 import type { OpenTvServerHandle } from '../server/index.ts';
 
 test('browser confirms and aborts real embedded turns over HTTP and SSE', { timeout: 30_000 }, async (t) => {
@@ -68,7 +68,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   link.listen(0, '127.0.0.1');
   await once(link, 'listening');
   let handle: OpenTvServerHandle | undefined;
-  let browser: Browser | undefined;
+  let browser: TestBrowser | undefined;
   t.after(async () => {
     await browser?.close();
     await handle?.close();
@@ -89,7 +89,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
   });
   const { url } = await handle.listen(0, '127.0.0.1');
-  browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
+  browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });
   page.setDefaultTimeout(7000);
@@ -228,7 +228,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
 
 test('settings preserve valid permission defaults across patches', async t => {
   const home = await mkdtemp(path.join(tmpdir(), 'opentv-permission-'));
-  const { createServer } = await import('../server/index.ts');
+  const { createServer } = await import('./fixtures/server.ts');
   const handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
@@ -289,7 +289,7 @@ test('first stage messages and setup replay persist the actual session destinati
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
   });
   const { url } = await handle.listen(0, '127.0.0.1');
-  const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
   t.after(async () => {
     await browser.close();
     await handle.close();
@@ -686,7 +686,7 @@ test('legacy Stage3D clears the stored prompt on acceptance across reloads while
   link.listen(0, '127.0.0.1');
   await once(link, 'listening');
   let handle: OpenTvServerHandle | undefined;
-  let browser: Browser | undefined;
+  let browser: TestBrowser | undefined;
   t.after(async () => {
     reply.resolve();
     await browser?.close();
@@ -714,7 +714,7 @@ test('legacy Stage3D clears the stored prompt on acceptance across reloads while
     id: 'stage', type: 'stage3d', position: { x: 120, y: 120 },
     data: { nodeType: 'stage3d', label: 'Stage', status: 'idle', prompt: 'Legacy stored brief' },
   }] });
-  browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
+  browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });
   page.setDefaultTimeout(7000);

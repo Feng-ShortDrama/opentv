@@ -353,7 +353,10 @@ export class RemakeService {
   private readonly runs = new Map<string, Run>();
   private readonly locks = new Map<string, Promise<unknown>>();
 
-  constructor(store: ProjectStore, providers: ProviderService, tracker?: OpenTvTracker) {
+  private readonly onFailure?: (error: unknown) => void;
+
+  constructor(store: ProjectStore, providers: ProviderService, tracker?: OpenTvTracker, onFailure?: (error: unknown) => void) {
+    this.onFailure = onFailure;
     this.store = store;
     this.providers = providers;
     this.tracker = tracker;
@@ -377,7 +380,7 @@ export class RemakeService {
   resolveSampleMediaPath(id: string, kind: 'cover' | 'video') {
     const sample = samples.find(s => s.id === id);
     if (!sample) throw noItem();
-    const absPath = path.join(REPO_ROOT, 'examples', sample.dir, kind === 'cover' ? 'thumb-1.png' : 'final.mp4');
+    const absPath = path.join(REPO_ROOT, 'examples', sample.dir, kind === 'cover' ? 'thumb-1.webp' : 'final.mp4');
     return { absPath, mimeType: mimeTypeFromFilename(absPath) };
   }
 
@@ -416,8 +419,10 @@ export class RemakeService {
   }
 
   private async libraryRoot() {
-    await mkdir(this.store.projectsRoot, { recursive: true });
-    const root = path.join(await realpath(this.store.projectsRoot), '.remake-library');
+    const userRoot = this.store.userDataRoot;
+    if (!userRoot) throw noItem();
+    await mkdir(userRoot, { recursive: true });
+    const root = path.join(await realpath(userRoot), '.remake-library');
     await mkdir(root, { recursive: true });
     if (await realpath(root) !== root) throw noItem();
     return root;
@@ -433,16 +438,17 @@ export class RemakeService {
 
   async listLibrary(kind?: string, query = '') {
     const [root, assets, materials] = await Promise.all([
-      this.libraryRoot(), this.store.listAssets(undefined, { kind: 'image' }), this.store.listMaterials(),
+      this.store.userDataRoot ? this.libraryRoot() : undefined,
+      this.store.listAssets(undefined, { kind: 'image' }), this.store.listMaterials(),
     ]);
     const items: RemakeLibraryItem[] = [];
     const linked = new Set<string>();
-    for (const entry of await readdir(root, { withFileTypes: true })) {
+    for (const entry of root ? await readdir(root, { withFileTypes: true }) : []) {
       const id = path.basename(entry.name, '.json');
       if (!entry.isFile() || !entry.name.endsWith('.json') || !portraitPattern.test(id)) continue;
       try {
         await this.libraryImage(id);
-        const { name, prompt, materialId } = JSON.parse(await readFile(path.join(root, entry.name), 'utf8'));
+        const { name, prompt, materialId } = JSON.parse(await readFile(path.join(entry.parentPath, entry.name), 'utf8'));
         if (materialId) linked.add(materialId);
         items.push({ id, name, prompt, materialId, kind: 'character', source: 'user', imageUrl: portraitUrl(id) });
       } catch { /* Skip incomplete entries. */ }
@@ -468,6 +474,7 @@ export class RemakeService {
   }
 
   async generateCast(input: { description: string; name?: string; aspectRatio?: string; styleHint?: string; imageModel?: string }, r?: RecordV2, trackingCtx?: RequestTrackingContext) {
+    const root = await this.libraryRoot();
     const model = input.imageModel || r?.imageModel || preferredAdaptImageModel(await this.models('image'), input.aspectRatio ?? '9:16');
     if (!model) throw new RemakeError(422, 'PORTRAIT_MODEL', '暂无可用的生图模型，请检查登录和模型供应商设置。');
     const description = input.description.trim();
@@ -513,7 +520,6 @@ export class RemakeService {
     const output = result.outputs[0];
     if (!output?.buffer.length) throw invalidMedia();
     const id = 'cast-' + randomUUID();
-    const root = await this.libraryRoot();
     await temporary(async dir => {
       const file = path.join(dir, 'portrait.png');
       await writeFile(file, output.buffer);
@@ -590,7 +596,13 @@ export class RemakeService {
     return path.join(dir, 'remake.json');
   }
 
-  private async read(id: string): Promise<RecordV2> {
+  private read(id: string): Promise<RecordV2> {
+    // A poll must not read the old snapshot and then find the run removed
+    // after its final save. Keep the snapshot and interruption check together.
+    return this.serial('write-' + id, () => this.readSnapshot(id));
+  }
+
+  private async readSnapshot(id: string): Promise<RecordV2> {
     const file = await this.recordFile(id);
     if (await realpath(file).catch(() => '') !== file) throw noItem();
     const r: RecordV2 = JSON.parse(await readFile(file, 'utf8'));
@@ -1154,7 +1166,10 @@ export class RemakeService {
         job.status = 'error';
         job.error = 'Could not save the project canvas. Retry after checking the project.';
         await this.save(r);
-      } finally { this.runs.delete(r.projectId); }
+      } finally {
+        this.runs.delete(r.projectId);
+        if (job.status === 'error') this.onFailure?.(job.error);
+      }
     }
   }
 

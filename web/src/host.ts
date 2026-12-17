@@ -1,6 +1,8 @@
+import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
+import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import type { ShellSdk } from '@opendesignai/shell-sdk';
 
 export type ClientPlatform = 'darwin' | 'win32' | 'linux';
@@ -12,15 +14,19 @@ type OpenResult = { ok: boolean; error?: string };
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
+  storage?: StorageAction;
   selectFolder?: SelectFolder;
   getAppInfo?: () => Promise<unknown>;
+  openLogsDir?: () => Promise<void>;
+  exportDiagnostics?: (client?: unknown) => Promise<void>;
+  rendererError?: (reason: unknown, fault: unknown) => Promise<void>;
   checkForUpdates?: () => Promise<void>;
   subscribeUpdateChecking?: (callback: (checking: boolean) => void) => () => void;
   switchApiEnvironment?: (environment: 'test' | 'prod') => Promise<void>;
-  openPath?: (path: string) => Promise<OpenResult>;
   windowMinimize?: () => Promise<void>;
   windowToggleMaximize?: () => Promise<void>;
   windowClose?: () => Promise<void>;
+  setLocale?: (locale: UiLocale) => Promise<void>;
   setTheme?: (theme: Theme, themeSource?: ThemeSource) => Promise<void>;
   openExternal?: (url: string) => Promise<OpenResult>;
   subscribeMenuActions?: (callback: (action: string) => void) => () => void;
@@ -35,14 +41,16 @@ interface HostWindow {
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.
 export const folder = 'opentv.folder@1';
 export const external = 'opentv.external@1';
+export const nativeLocale = 'opentv.locale@1';
 export const nativeTheme = 'opentv.theme@1';
 export const menu = 'opentv.menu@1';
 export const nativeCanvasFlush = 'opentv.nativeCanvasFlush@1';
 export const projectShortcuts = 'opentv.projectShortcuts@1';
 export const apiEnvironment = 'opentv.apiEnvironment@1';
+export const diagnostics = 'opentv.diagnostics@1';
 export const appUpdates = 'opentv.updates@1';
+export const storage = 'opentv.storage@1';
 export const appInfo = 'opentv.appInfo@1';
-export const localPath = 'opentv.path@1';
 export const windowControls = 'opentv.window@1';
 export const titleBar = 'opentv.titleBar@1';
 
@@ -85,7 +93,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   if (desktop?.platform === 'win32' || desktop?.platform === 'linux') {
     providers.push({ id: projectShortcuts, methods: {} });
   }
-  const { getAppInfo, setTheme, openExternal, openPath, subscribeMenuActions } = desktop ?? {};
+  const { getAppInfo, setLocale, setTheme, openExternal, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
   if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
   const switchEnvironment = desktop?.switchApiEnvironment;
@@ -101,6 +109,28 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       },
     });
   }
+  const { exportDiagnostics, rendererError, openLogsDir } = desktop ?? {};
+  if (exportDiagnostics && rendererError && openLogsDir) providers.push({
+    id: diagnostics,
+    methods: {
+      openLogs: async () => hostOk(await openLogsDir()),
+      export: async ({ client }) => hostOk(await exportDiagnostics(client)),
+      error: async ({ reason, fault }) => hostOk(await rendererError(reason, fault)),
+    },
+  });
+  const manageStorage = desktop?.storage;
+  if (manageStorage) {
+    providers.push({
+      id: storage,
+      methods: {
+        async manage({ command, group }) {
+          if (command === 'scan') return hostOk(await manageStorage(command));
+          if ((command !== 'clean' && command !== 'reveal') || !storageGroups.includes(group as StorageGroup)) return invalid;
+          return hostOk(await manageStorage(command, group as StorageGroup));
+        },
+      },
+    });
+  }
   const { checkForUpdates, subscribeUpdateChecking } = desktop ?? {};
   if (typeof checkForUpdates === 'function') {
     providers.push({
@@ -110,6 +140,19 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     });
   }
   if (typeof getAppInfo === 'function') providers.push({ id: appInfo, methods: { getAppInfo: async () => hostOk(await getAppInfo()) } });
+  if (typeof setLocale === 'function') {
+    providers.push({
+      id: nativeLocale,
+      methods: {
+        async setLocale({ locale }) {
+          const preference = parseUiLocale(locale);
+          if (!preference || preference !== locale) return invalid;
+          await setLocale(preference);
+          return hostOk(null);
+        },
+      },
+    });
+  }
   if (typeof setTheme === 'function') {
     providers.push({
       id: nativeTheme,
@@ -133,12 +176,6 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     providers.push({
       id: external,
       methods: { openExternal: async ({ url }) => typeof url === 'string' ? hostOk(await openExternal(url)) : invalid },
-    });
-  }
-  if (typeof openPath === 'function') {
-    providers.push({
-      id: localPath,
-      methods: { openPath: async ({ path }) => typeof path === 'string' ? hostOk(await openPath(path)) : invalid },
     });
   }
   const controls: Record<string, Handler> = {};

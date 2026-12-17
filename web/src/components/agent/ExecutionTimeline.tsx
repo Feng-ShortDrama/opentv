@@ -5,6 +5,7 @@ import { AgentErrorNotice } from './AgentFeedback';
 import { api } from '../../api/client';
 import { trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
+import RiBrainLine from 'open-design-ui/icons/brain-line';
 import RiFileSearchLine from 'open-design-ui/icons/file-search-line';
 import RiAlertLine from 'open-design-ui/icons/alert-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -13,7 +14,6 @@ import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCheckboxCircleLine from 'open-design-ui/icons/checkbox-circle-line';
 import RiCloseCircleLine from 'open-design-ui/icons/close-circle-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
-import RiCpuLine from 'open-design-ui/icons/cpu-line';
 import RiCrosshair2Line from 'open-design-ui/icons/crosshair-2-line';
 import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
@@ -1134,7 +1134,7 @@ const UserMessageBubble = React.memo<{
                 ) : m.kind === 'entity' ? (
                   <RiUserLine size={10} aria-hidden="true" />
                 ) : m.kind === 'model' ? (
-                  <RiCpuLine size={10} aria-hidden="true" />
+                  <RiBrainLine size={10} aria-hidden="true" />
                 ) : m.kind === 'skill' ? (
                   <RiMagicLine size={10} aria-hidden="true" />
                 ) : (

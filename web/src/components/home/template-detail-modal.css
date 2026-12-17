@@ -305,14 +305,15 @@
   background: transparent;
 }
 
-.otv-tpl-tab:hover,
-.otv-tpl-tab.active {
-  background: var(--otv-surface-2);
+.otv-tpl-tab:hover {
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 
 .otv-tpl-tab.active {
   font-weight: 600;
+  color: var(--otv-text-1);
+  background: var(--otv-nav-selected);
 }
 
 .otv-tpl-tab-panel {

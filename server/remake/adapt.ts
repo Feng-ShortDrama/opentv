@@ -519,7 +519,9 @@ export class AdaptService {
   }
 
   private get adaptRoot() {
-    return path.join(this.store.projectsRoot, '.adaptations');
+    const root = this.store.userDataRoot;
+    if (!root) throw new RemakeError(404, 'NOT_FOUND', 'Analysis not found.');
+    return path.join(root, '.adaptations');
   }
 
   private runDir(analysisId: string, runId: string) {
@@ -567,6 +569,7 @@ export class AdaptService {
   }
 
   private async ensureMigrated() {
+    if (this.store.userDataRoot !== this.store.projectsRoot) return;
     this.migration ??= this.migrate().catch(error => {
       this.migration = undefined;
       throw error;
@@ -578,7 +581,8 @@ export class AdaptService {
     const id = safeId(analysisId);
     const file = safeFilename(filename);
     if (!/\.(png|jpe?g)$/i.test(file)) throw new RemakeError(404, 'NOT_FOUND', 'Analysis media not found.');
-    for (const root of [this.adaptRoot, this.legacyRoot]) {
+    const legacy = this.store.userDataRoot === this.store.projectsRoot ? this.legacyRoot : undefined;
+    for (const root of [this.adaptRoot, legacy]) {
       if (!root) continue;
       const folder = path.join(root, id);
       const absPath = path.join(folder, file);
@@ -704,10 +708,11 @@ export class AdaptService {
     };
   }
 
-  async listSessions(): Promise<AdaptSessionSummary[]> {
+  async listSessions(onlyAnalysisId?: string): Promise<AdaptSessionSummary[]> {
+    if (!this.store.userDataRoot) return [];
     await this.ensureMigrated();
     const sessions: AdaptSessionSummary[] = [];
-    for (const id of await directories(this.adaptRoot)) {
+    for (const id of onlyAnalysisId === undefined ? await directories(this.adaptRoot) : [onlyAnalysisId]) {
       try {
         const item = await this.summary(id);
         if (item.updatedAt) sessions.push(item);
@@ -719,6 +724,7 @@ export class AdaptService {
   }
 
   private async findSource(key: string): Promise<AdaptAnalysis | null> {
+    if (!this.store.userDataRoot) return null;
     await this.ensureMigrated();
     let latest: AdaptAnalysis | null = null;
     for (const id of await directories(this.adaptRoot)) {
@@ -1316,7 +1322,7 @@ export class AdaptService {
       const draft = input.draft ?? generated ?? await optionalJson<AdaptDraft>(path.join(dir, 'draft.json'));
       if (!draft) throw new RemakeError(404, 'NOT_FOUND', 'Adaptation run not found.');
       if (await this.liveWorkflow(dir)) runId = newRunId();
-      return this.createWorkflow(input, analysis, runId, draft, tracking);
+      return this.store.withProjectCreation(() => this.createWorkflow(input, analysis, runId, draft, tracking));
     });
   }
 

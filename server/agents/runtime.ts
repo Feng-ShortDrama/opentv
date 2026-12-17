@@ -1,3 +1,5 @@
+import { buildExternalAgentEnv } from './environment.ts';
+import { runCommand, spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { currentTextTarget, describeTextTarget, type TextRoute } from './text-target.ts';
 import { hasTextHistory } from '../../shared/agent-session-utils.ts';
 import { activeCharge, chargeDetail, chargeScope, chargeSnapshot, withOriginalSettings, type ChargeSnapshot } from './charge.ts';
@@ -6,8 +8,6 @@ import { AgentImportError, importTurnFiles, requestedVideoVersions, requiresConf
 import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared/agent-action.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -71,7 +71,6 @@ import { DEFAULT_MCP_TOOL_TIMEOUT_SEC, resolveElectronHelperBinary } from '../mc
 import { mcpArgs } from '../paths.ts';
 import { redactSecrets } from '../mcp/doctor.ts';
 import { READ_TOOL_RESULT } from './turn-progress.ts';
-import { importProjectAssetAndAttach, inspectLocalMediaFile } from '../mcp/tools.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { ffmpegMedia } from '../media/ffmpeg.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
@@ -98,7 +97,8 @@ import {
   getProviderService,
   ProviderService,
 } from '../providers/store.ts';
-import { WorkflowExecutor } from '../workflows/executor.ts';
+import { NodeValidationError, WorkflowExecutor } from '../workflows/executor.ts';
+import { singleProjectInputs } from '../projects/source-access.ts';
 import {
   AcpBootstrapError,
   runAcpAdapter,
@@ -1039,8 +1039,7 @@ export async function readSwitchedAgentModel(
 async function oneShotInvocation(bin: string, args: string[]) {
   // One-shot prompts are multiline user input. Resolve known Windows shims
   // directly and never fall back to passing the prompt through cmd.exe.
-  if (process.platform === 'win32') return agentInvocation(bin, args);
-  return { bin, args };
+  return agentInvocation(bin, args);
 }
 
 function missingDshProvider() {
@@ -1068,8 +1067,8 @@ async function writeDshModelPatch(
       // Cordis replaces the whole config. Ask DSH to compose bundle, profile
       // and home layers without booting the agent or passing the user prompt.
       const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
-      const { stdout } = await promisify(execFile)(command.bin, command.args, {
-        cwd: projectDir, env, signal, timeout: 10_000, windowsHide: true,
+      const { stdout } = await runCommand(command.bin, command.args, {
+        cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
       });
       const profile = parseDocument(stdout, { logLevel: 'silent' });
       if (profile.errors.length) throw new Error();
@@ -1132,10 +1131,7 @@ export function buildLocalCliInvocation(options: {
   // A switched CLI reads its model (including provider/model IDs) from its own config.
   const requestedModel =
     !options.switchedModel && modelId && modelId !== 'default' ? modelId : undefined;
-  const env: NodeJS.ProcessEnv = {
-    ...(options.baseEnv ?? process.env),
-    ...(mcpUrl ? { OPENTV_MCP_URL: mcpUrl } : {}),
-  };
+  const env = buildExternalAgentEnv(options.baseEnv, mcpUrl);
 
   const mountSessionMcp = Boolean(mcpUrl && mode !== 'plan');
 
@@ -1257,7 +1253,7 @@ export function buildLocalCliInvocation(options: {
       args: buildDshHeadlessArgs({
         prompt: fullPrompt,
         model: dshModel,
-        env,
+        env: options.baseEnv ?? process.env,
         mode,
         mcpUrl: mountSessionMcp ? mcpUrl : undefined,
         cwd: projectRootDir,
@@ -1405,6 +1401,11 @@ export class AgentRuntime {
     pending?.delete(queueId);
     if (!pending?.size) this.queuedReports.delete(key);
     return report;
+  }
+
+  // activeTurns only tracks MCP access. Native and Pi turns also hold an active run.
+  get hasActiveTurns() {
+    return this.starting.size > 0 || this.preparing.size > 0 || this.activeRuns.size > 0 || this.activeTurns.size > 0;
   }
 
   getMcpTurn(key: string) {
@@ -2776,7 +2777,7 @@ ${choiceHint}
         const nodeId = args.nodeId;
         const { node, canvas, job } = await this.executor.runNode(projectId, defaultCanvasId, nodeId, {
           guarded: true, ...guard?.executionOptions(nodeId),
-          canAccessProject: id => id === projectId,
+          canAccessProject: singleProjectInputs(projectId),
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
           tracking: {
@@ -2806,7 +2807,7 @@ ${choiceHint}
         const { job, canvas } = await this.executor.runWorkflow(projectId, defaultCanvasId, {
           ...parseWorkflowScope(args),
           guarded: true, ...guard?.executionOptions(),
-          canAccessProject: id => id === projectId,
+          canAccessProject: singleProjectInputs(projectId),
           concurrency: typeof args.concurrency === 'number' ? args.concurrency : undefined,
           signal: this.activeRuns.get(runKey(projectId, session.id))?.abortController.signal,
           conversationKey: conversationKey(session),
@@ -3529,6 +3530,7 @@ ${choiceHint}
         return { result: { jobs: jobs.slice(0, limit), totalCount: jobs.length } };
       }
       case 'inspect_media': {
+        const { inspectLocalMediaFile } = await import('../mcp/tools.ts');
         const rel = typeof args.relativePath === 'string' ? args.relativePath.trim() : '';
         const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
         if (rel) {
@@ -3562,6 +3564,7 @@ ${choiceHint}
         if (!args.assetRelativePath || args.sourcePath) {
           throw Error('Unsupported sourcePath. 请把普通素材拖进对话，或在本轮点名要导入的完整文件路径。');
         }
+        const { importProjectAssetAndAttach } = await import('../mcp/tools.ts');
         const result = await importProjectAssetAndAttach({
           projectStore: this.projectStore,
           projectId,
@@ -3920,7 +3923,10 @@ ${choiceHint}
             }
           } catch (err) {
             ok = false;
-            toolResult = { error: redactSecrets(err instanceof Error ? err.message : String(err)) };
+            toolResult = {
+              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+              ...(err instanceof NodeValidationError ? { code: 'node_validation_error', reason: err.code } : {}),
+            };
           }
           abortSignal.throwIfAborted();
 
@@ -4143,7 +4149,7 @@ ${choiceHint}
           try {
             child = spawn(command.bin, command.args, {
               cwd: projectDir,
-              env,
+              env: { ...env, ...command.spawnOptions?.env },
               stdio: ['ignore', 'pipe', 'pipe'],
               windowsHide: true,
             });
@@ -4160,14 +4166,14 @@ ${choiceHint}
           const timeout = setTimeout(() => {
             if (settled) return;
             settled = true;
-            child.kill('SIGTERM');
+            void stopChild(child);
             reject(new Error(`No progress for ${idleSeconds}s. Check job status before retrying.`));
           }, idleSeconds * 1000);
           timeout.unref();
           const onAbort = () => {
             clearTimeout(timeout);
             try {
-              child.kill('SIGTERM');
+              void stopChild(child);
             } catch {
               // ignore
             }
@@ -4357,7 +4363,7 @@ ${choiceHint}
         session.errorCode = 'QUEUE_BLOCKED';
         session.error = error instanceof CanvasRevisionConflictError || error instanceof StaleAgentSelectionError
           ? '画布或选中节点已变更，排队消息已保留。请检查画布后重新选择目标并发送。'
-          : error instanceof AgentSettingsConflict
+          : error instanceof AgentSettingsConflict || error instanceof AgentImportError
             ? '排队消息已保留。' + error.message
             : '无法发送排队消息。消息已保留，请检查目标画布后重试。';
         session.updatedAt = new Date().toISOString();
@@ -4365,7 +4371,7 @@ ${choiceHint}
         this.emitSessionSnapshot(session, true);
       }
       if (manual) {
-        if (error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
+        if (error instanceof AgentImportError || error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
           || error instanceof SessionCanvasMismatchError
           || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError) throw error;
         throw new AgentTurnNotSavedError('Could not send the queued message.', { cause: error });

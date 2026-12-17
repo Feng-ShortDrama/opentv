@@ -1,7 +1,7 @@
 import { use, type ReactElement } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
-import RiFolderOpenLine from 'open-design-ui/icons/folder-open-line';
-import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
+import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
+import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -54,7 +54,7 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
           {t.app.newProject}
         </DropdownItem>
         <DropdownItem
-          icon={<RiFolderOpenLine size={14} aria-hidden="true" />}
+          icon={<RiFolderAddLine size={14} aria-hidden="true" />}
           onClick={() => {
             trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
             openModal('link-folder');
@@ -70,7 +70,7 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
               {projects.slice(0, 8).map((p) => (
                 <DropdownItem
                   key={p.id}
-                  icon={<RiGitBranchLine size={13} aria-hidden="true" />}
+                  icon={<RiKanbanView size={13} aria-hidden="true" />}
                   onClick={() => {
                     trackUiClick('project_tab_bar', 'switch_project_tab', {
                       work_id: p.id,

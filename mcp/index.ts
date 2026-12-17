@@ -8,17 +8,24 @@ import {
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
 import { getProviderService, loadLocalEnvOnce } from '../server/providers/store.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
+import { desktopBridge, desktopRequired, requiresDesktop } from './desktop-bridge.ts';
 import { startTurnBridge, studioTurnEndpoint } from './turn-bridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 async function main(): Promise<void> {
+  if (process.execPath.endsWith('/OpenTV Helper.app/Contents/MacOS/OpenTV Helper')) {
+    process.stderr.write('[opentv-mcp] Legacy Helper in use. Sync local integrations.\n');
+  }
   const endpoint = studioTurnEndpoint(process.env.OPENTV_MCP_URL);
   if (endpoint) return startTurnBridge(endpoint);
 
   loadLocalEnvOnce(REPO_ROOT);
   const configPath = getProviderService().configPath;
+  const desktop = await desktopBridge(configPath);
+  if (desktop) return startTurnBridge(desktop.url, desktop);
+
   const tracker = new OpenTvTracker({
     configFilePath: configPath,
     configDir: path.dirname(configPath),
@@ -26,11 +33,13 @@ async function main(): Promise<void> {
     getUserId: getCachedAccountUserId,
   });
   const deps = createDefaultMcpDeps({ transport: 'stdio', tracker });
-  const server = createOpenTvMcpServer(deps);
+  const server = createOpenTvMcpServer(deps, async () => {
+    if (await requiresDesktop(configPath).catch(() => true)) throw new Error(desktopRequired);
+  });
   const transport = new StdioServerTransport();
 
   const shutdown = async () => {
-    cancelPendingLogin();
+    await cancelPendingLogin();
     try {
       await server.close();
     } catch {

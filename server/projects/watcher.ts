@@ -20,6 +20,12 @@ export class ProjectWatcher {
   private debounceTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private suppressedUntil: Map<string, number> = new Map();
   private debounceMs: number;
+  private generation = 0;
+  private refreshRoot?: () => void;
+
+  refresh(): void {
+    this.refreshRoot?.();
+  }
 
   constructor(debounceMs = 250) {
     this.debounceMs = debounceMs;
@@ -29,7 +35,7 @@ export class ProjectWatcher {
     this.suppressedUntil.set(projectId, Date.now() + windowMs);
   }
 
-  watchProjectsRoot(store: ProjectStore, pollIntervalMs = 1500): void {
+  watchProjectsRoot(store: ProjectStore, pollIntervalMs = 60_000): void {
     const dir = store.projectsRoot;
     if (this.rootWatcher && this.rootDir === dir) return;
     if (this.rootWatcher) {
@@ -47,9 +53,23 @@ export class ProjectWatcher {
     if (!existsSync(dir)) return;
     this.rootDir = dir;
 
+    const generation = ++this.generation;
+    let running = false;
+    let pending = false;
     const reconcile = async () => {
+      if (generation !== this.generation) return;
+      if (running) {
+        pending = true;
+        return;
+      }
+      running = true;
       const changed = await this.syncProjects(store).catch(() => false);
-      if (changed) {
+      running = false;
+      if (pending) {
+        pending = false;
+        void reconcile();
+      }
+      if (changed && generation === this.generation) {
         emitEvent({
           type: 'project:updated',
           payload: { source: 'fs-watch', reason: 'projects-root-changed' },
@@ -57,15 +77,18 @@ export class ProjectWatcher {
       }
     };
 
+    this.refreshRoot = () => {
+      if (this.rootDebounceTimer) clearTimeout(this.rootDebounceTimer);
+      this.rootDebounceTimer = setTimeout(() => {
+        this.rootDebounceTimer = null;
+        void reconcile();
+      }, this.debounceMs);
+    };
     try {
       const watcher = watch(dir, { recursive: false }, (_eventType, filename) => {
         const name = filename ? String(filename) : '';
         if (name && (name.endsWith('.DS_Store') || name.includes('.tmp-') || name.endsWith('.lock'))) return;
-        if (this.rootDebounceTimer) clearTimeout(this.rootDebounceTimer);
-        this.rootDebounceTimer = setTimeout(() => {
-          this.rootDebounceTimer = null;
-          void reconcile();
-        }, this.debounceMs);
+        this.refresh();
       });
       watcher.on('error', () => {
         if (this.rootWatcher === watcher) {
@@ -87,7 +110,9 @@ export class ProjectWatcher {
   }
 
   async syncProjects(store: ProjectStore): Promise<boolean> {
+    const generation = this.generation;
     const projects = await store.listProjects();
+    if (generation !== this.generation) return false;
     const activeIds = new Set(projects.map((p) => p.id));
     const changed =
       activeIds.size !== this.knownProjectIds.size ||
@@ -151,6 +176,8 @@ export class ProjectWatcher {
   }
 
   closeAll(): void {
+    this.generation++;
+    this.refreshRoot = undefined;
     if (this.rootDebounceTimer) {
       clearTimeout(this.rootDebounceTimer);
       this.rootDebounceTimer = null;
@@ -182,6 +209,8 @@ export class ProjectWatcher {
     if (
       !normalized ||
       normalized.includes('.tmp-') ||
+      normalized === 'assets/thumbnails' ||
+      normalized.startsWith('assets/thumbnails/') ||
       normalized.endsWith('.DS_Store') ||
       normalized === 'assets-index.json'
     ) {

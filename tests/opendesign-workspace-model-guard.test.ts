@@ -17,7 +17,7 @@ import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
-import { createServer as createStudio } from '../server/index.ts';
+import { createServer as createStudio } from './fixtures/server.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { clearOpenDesignCaches, extractUpstreamCostUsd, invalidateOpenDesignStatusCache } from '../server/providers/opendesign.ts';
 import { estimateModelGenerationCostUsd, quoteModelGenerationCostUsd } from '../shared/model-presets.ts';
@@ -1148,7 +1148,7 @@ for (const code of ['video_concurrency_limit_exceeded', 'tier_limit_exceeded'] a
     await assert.rejects(pollJob(
       async (route, init) => (await studio.app.request('/api' + route, init)).json(),
       `/projects/${project.id}/canvases/${canvas.id}/run`,
-      { method: 'POST', body: JSON.stringify({ all: true }) },
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all: true }) },
     ), (error: unknown) => {
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 429);
@@ -1232,7 +1232,8 @@ test('OPEND-7210: pricing links follow the verified workspace from canvas and se
   for (const workspaceId of ['ws_plus', 'ws_free', 'ws_go']) {
     await studio.providers.setActiveOpenDesignWorkspace(workspaceId);
     await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
-    await page.locator('[data-testid="open-pricing-btn"]').click();
+    await page.locator('[data-testid="canvas-cost-pill"]').click();
+    await page.locator('[data-testid="canvas-billing-popover"] .otv-row1-billing-action-btn:nth-child(2)').click();
     const check = async (id: string, billing: string) => {
       const link = await page.waitForSelector('a[data-testid="' + id + '"]');
       const href = new URL(await link!.evaluate(el => (el as HTMLAnchorElement).href));
@@ -2113,7 +2114,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   const browser = await runtime.launchBrowser({
     executablePath: chromePath,
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    args: ['--no-sandbox', '--disable-gpu'],
   });
 
   const page = await browser.newPage();
@@ -2930,7 +2931,7 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   const settings = await page.$eval('[data-testid="dock-params-btn"]', el => el.textContent ?? '');
   assert.match(settings, /16:9.*1080P.*8s/);
   await page.$eval('.otv-bar-run-btn', button => (button as HTMLElement).click());
-  await page.waitForSelector('.otv-video-stage video');
+  await page.waitForSelector('.otv-video-stage img');
   assert.match(messages[1] ?? '', /Old clip.*8s.*1080p.*4s.*480p/i);
   assert.equal(state.videoSubmissions.length, 1);
   assert.equal((await reopen()).takeHistory?.[0].resolution, '480p');
@@ -2940,6 +2941,8 @@ test('OPEND-7140: node list and Run All ask before adjusting a legacy video', as
   await studio.store.updateNode(project.id, canvas.id, 'legacy', { data: { durationSec: 5, resolution: '720p' } });
   const reopened = await browser.newPage();
   await reopened.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`);
+  await reopened.waitForSelector('.otv-video-stage img', { visible: true });
+  await reopened.click('.otv-video-stage img');
   await reopened.waitForFunction(() => (document.querySelector<HTMLVideoElement>('.otv-video-stage video')?.readyState ?? 0) >= 1);
   await reopened.$eval('.otv-video-stage', stage => stage.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
   await reopened.waitForSelector('.otv-lightbox-bar .otv-subtle');
@@ -3032,6 +3035,7 @@ test('OPEND-7199: canvas defaults to the current director branch and only runs a
   assert.deepEqual(submitted[2].nodeIds, ['new-image', 'new-video']);
   assert.equal(submitted[2].all, undefined);
   assert.equal(await page.$('[data-testid="director-run-options"]'), null);
-  const title = await page.$eval('[data-id="new-image"] .otv-node-eyebrow-title', el => el.textContent);
+  // The branch starts below the fold until the initial fit brings it into view.
+  const title = await page.locator('[data-id="new-image"] .otv-node-eyebrow-title').map(el => el.textContent).wait();
   assert.doesNotMatch(title ?? '', /当前|Current/);
 });

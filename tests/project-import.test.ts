@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { mkdtemp, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import JSZip from 'jszip';
-import { createServer } from '../server/index.ts';
+import { importCanvasFromZip } from '../server/projects/archive.ts';
+import { createServer } from './fixtures/server.ts';
 import type { AssetRef, CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
 async function fixture(t: TestContext) {
@@ -29,14 +31,14 @@ async function fixture(t: TestContext) {
   }
 
   async function importZip(body: ArrayBuffer): Promise<ProjectMetadata> {
-    const response = await server.app.request('/api/projects/import?wait=1', { method: 'POST', body });
+    const response = await server.app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body });
     assert.equal(response.status, 201);
     const { project, canvas } = await response.json();
     assert.equal(canvas.projectId, project.id);
     return project;
   }
 
-  return { app: server.app, store: server.store, external: path.join(root, 'external'), exportZip, importZip };
+  return { server, app: server.app, store: server.store, external: path.join(root, 'external'), exportZip, importZip };
 }
 
 test('importing an older export keeps the edited linked project visible and independently accessible', async (t) => {
@@ -151,7 +153,7 @@ test('OPEND-7230: importing an incomplete bundle keeps references recoverable an
   const zip = await JSZip.loadAsync(await exportZip(project.id));
   zip.remove('bundle/' + first.relativePath);
   const res = await app.request('/api/projects/import?wait=1', {
-    method: 'POST', body: await zip.generateAsync({ type: 'arraybuffer' }),
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: await zip.generateAsync({ type: 'arraybuffer' }),
   });
   assert.equal(res.status, 201);
   const imported = await res.json();
@@ -164,7 +166,7 @@ test('OPEND-7230: importing an incomplete bundle keeps references recoverable an
   const video = await app.request('/api/projects/' + id + '/assets/file?path=' + nodes[1].data.outputAssets![0].relativePath);
   assert.equal(await video.text(), 'two.mp4');
   assert.equal(await store.recoverAsset(id, first.relativePath, first.id, new Blob(['one.mp4']).stream()), 'ready');
-  const restored = await app.request('/api/projects/import?wait=1', { method: 'POST', body: await exportZip(id) });
+  const restored = await app.request('/api/projects/import?wait=1', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: await exportZip(id) });
   assert.equal(restored.status, 201);
   assert.equal((await restored.json()).missingAssets, undefined);
 });
@@ -191,4 +193,85 @@ test('OPEND-7230: check local inputs, history and editing paths without treating
   assert.equal(res.status, 409);
   const body = await res.json();
   assert.deepEqual(body.missingAssets.map((a: { nodeId: string }) => a.nodeId), ['node-0', 'node-1', 'edit']);
+});
+
+test('multipart and streamed desktop imports preserve the original media and optional name', async t => {
+  const { uploadBundle } = await import('../desktop/src/import-bundle.ts');
+  const { writeFile, readFile } = await import('node:fs/promises');
+  const { store, app, exportZip, external, server } = await fixture(t);
+  const { project } = await store.createProject({ name: 'Stream' });
+  const asset = await store.saveAssetBuffer(project.id, { filename: 'big.txt', buffer: Buffer.alloc(2 ** 20, 17) });
+  const bytes = await exportZip(project.id);
+  const body = new FormData();
+  body.append('file', new Blob([bytes]), 'project.zip');
+  body.append('name', 'Multipart');
+  const response = await app.request('/api/projects/import?wait=1', { method: 'POST', body });
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).project.name, 'Multipart');
+  const file = external + '.zip';
+  await writeFile(file, Buffer.from(bytes));
+  const { url } = await server.listen(0);
+  const imported = await uploadBundle(url, file) as { project: ProjectMetadata };
+  const root = await store.resolveProjectRoot(imported.project.id);
+  assert.deepEqual(await readFile(path.join(root, asset.relativePath)), Buffer.alloc(2 ** 20, 17));
+});
+
+test('stream and multipart byte limits include bodies without a Content-Length', async () => {
+  const { receiveArchive, ArchiveTooLarge } = await import('../server/projects/archive-upload.ts');
+  const form = new FormData();
+  form.append('file', new Blob(['12345']), 'too-big.zip');
+  for (const body of [form, new Blob(['12345']).stream()]) {
+    const request = new Request('http://localhost/', { method: 'POST', body, duplex: 'half' } as RequestInit);
+    await assert.rejects(receiveArchive(request, 4), ArchiveTooLarge);
+  }
+});
+
+test('canvas imports support volumes without hard links and never replace a racing writer', async t => {
+  const { store, external } = await fixture(t);
+  const { project, canvas } = await store.linkFolder(external);
+  const dir = path.join(external, 'assets', 'images');
+  let failure = 'ENOTSUP';
+  let competitor = false;
+  const mock = t.mock.method(fs, 'link', async (_source: string, target: string) => {
+    if (competitor) await fs.writeFile(target, 'other writer', { flag: 'wx' });
+    throw Object.assign(new Error(failure), { code: failure });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const add = async (name: string) => {
+    const zip = new JSZip();
+    zip.file('project.json', JSON.stringify(project));
+    zip.file(project.canvases[0].file, JSON.stringify(canvas));
+    zip.file('assets/images/' + name, 'imported');
+    await importCanvasFromZip(store, project.id, await zip.generateAsync({ type: 'nodebuffer' }));
+    return fs.readFile(path.join(dir, name), 'utf8');
+  };
+  for (failure of ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EMLINK']) {
+    assert.equal(await add(failure + '.png'), 'imported');
+  }
+  competitor = true;
+  for (failure of ['EEXIST', 'EPERM']) {
+    assert.equal(await add('race-' + failure + '.png'), 'other writer');
+  }
+  competitor = false;
+  failure = 'EIO';
+  await assert.rejects(add('broken.png'), { code: 'EIO' });
+  assert.equal((await fs.readdir(dir)).some(name => name.includes('.tmp-') || name === 'broken.png'), false);
+});
+
+test('hand-packed Windows bundles skip Explorer metadata while rejecting unknown files', async t => {
+  const { store, importZip } = await fixture(t);
+  const { project, canvas } = await store.createProject({ name: 'Windows' });
+  const zip = new JSZip();
+  zip.file('bundle/project.json', JSON.stringify(project));
+  zip.file('bundle/' + project.canvases[0].file, JSON.stringify(canvas));
+  zip.file('bundle/THUMBS.DB', 'cache');
+  zip.file('bundle/Desktop.ini', 'settings');
+  zip.file('bundle/assets/images/Thumbs.db', 'cache');
+  const imported = await importZip(await zip.generateAsync({ type: 'arraybuffer' }));
+  const root = await store.resolveProjectRoot(imported.id);
+  await assert.rejects(fs.stat(path.join(root, 'assets/images/Thumbs.db')), { code: 'ENOENT' });
+  zip.file('bundle/unknown.bin', 'other');
+  const { importProjectZip } = await import('../server/projects/archive.ts');
+  await assert.rejects(importProjectZip(store, await zip.generateAsync({ type: 'nodebuffer' })), /Unsupported path/);
 });

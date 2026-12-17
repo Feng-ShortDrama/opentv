@@ -2,7 +2,7 @@ import { pricingLabels } from '../i18n/pricing';
 import { PortalContainer } from '../productRoot';
 import { use, useEffect } from 'react';
 import { resolveThemeMode } from 'open-design-ui/dark-mode';
-import { getHost, nativeTheme } from '../host';
+import { getHost, nativeLocale, nativeTheme } from '../host';
 import { useAppStore } from '../store/useAppStore';
 
 function upsertMeta(attrName: 'name' | 'property', key: string, content: string): void {
@@ -32,6 +32,15 @@ export function useDocumentMeta(): void {
   const projects = useAppStore((s) => s.projects);
 
   const preference = useAppStore((s) => s.languagePreference);
+  useEffect(() => {
+    if (productRoot) return;
+    const host = getHost();
+    if (host.available(nativeLocale)) {
+      // System can resolve to a new language without changing the saved preference.
+      void host.invoke(nativeLocale, 'setLocale', { locale });
+    }
+  }, [productRoot, locale]);
+
   useEffect(() => {
     if (productRoot || preference !== 'system') return;
     const sync = () => setLocale('system', { persist: false });

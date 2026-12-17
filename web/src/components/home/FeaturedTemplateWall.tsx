@@ -374,6 +374,7 @@ export function FeaturedTemplateWall({
           <Button
             type="button"
             variant="ghost"
+            className="otv-template-link"
             size="md"
             onClick={() => {
               trackUiClick('featured_wall', 'view_all_templates');
@@ -488,6 +489,7 @@ export function FeaturedTemplateWall({
           <Button
             type="button"
             variant="secondary"
+            className="otv-template-link"
             size="md"
             onClick={() => {
               const target = category === 'recommended' ? '/featured' : `/featured?category=${encodeURIComponent(category)}`;

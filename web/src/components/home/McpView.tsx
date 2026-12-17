@@ -13,10 +13,12 @@ import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
 import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
 import RiExternalLinkLine from 'open-design-ui/icons/external-link-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
+import RiPlugLine from 'open-design-ui/icons/plug-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiShieldCheckLine from 'open-design-ui/icons/shield-check-line';
-import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
+import RiWrenchLine from 'open-design-ui/icons/wrench-line';
+import { OverwriteConfigIcon } from '@/components/common/ToolIcons';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
@@ -480,6 +482,9 @@ export function McpView() {
   const activeClient = sortedClients.find((c) => c.id === activeClientId) ?? sortedClients[0];
   const activeConn = activeClient?.connection;
   const activeConnStatus = activeConn?.status ?? 'not_installed';
+  const SetupIcon = activeConnStatus === 'outdated'
+    ? RiWrenchLine
+    : activeConnStatus === 'connected' ? RiRefreshLine : RiPlugLine;
   const activeIsNativePlugin = Boolean(activeClient?.nativePlugin && dshMode === 'plugin');
   const activeStatusKey = activeClient ? `${activeClient.id}:${setupTransport}` : '';
   const activeFeedback = activeStatusKey ? hostInstallStatus[activeStatusKey] : undefined;
@@ -632,6 +637,12 @@ export function McpView() {
           message: isZh
             ? '请先将 OpenDesign TV.app移至「应用程序」并重新打开，再重试同步。'
             : 'Move OpenDesign TV.app to /Applications and relaunch before syncing.',
+        });
+      } else if (s.failedHosts?.length) {
+        setSyncNotice({
+          ok: false,
+          message: isZh ? `以下宿主同步失败，请检查配置。 ${s.failedHosts.join('、')}`
+            : `Could not sync these hosts. Check their configuration. ${s.failedHosts.join(', ')}`,
         });
       } else if (s.synced) {
         setSyncNotice({
@@ -1016,7 +1027,7 @@ export function McpView() {
                         size="sm"
                         loading={installingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                        icon={installingHostId === activeClient.id ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
+                        icon={installingHostId === activeClient.id ? undefined : <OverwriteConfigIcon size={14} />}
                         onClick={() => void installToHost(activeClient, { force: true })}
                         data-testid="mcp-conflict-overwrite-btn"
                       >
@@ -1029,7 +1040,7 @@ export function McpView() {
                         size="sm"
                         loading={installingHostId === activeClient.id}
                         disabled={anyHostBusy || Boolean(mcpConfig?.translocated)}
-                        icon={installingHostId === activeClient.id ? undefined : <RiDownload2Line size={14} aria-hidden="true" />}
+                        icon={installingHostId === activeClient.id ? undefined : <SetupIcon size={14} aria-hidden="true" />}
                         onClick={() => void installToHost(activeClient)}
                         data-testid="mcp-install-host-btn"
                       >
@@ -1155,6 +1166,7 @@ export function McpView() {
                                 size="xs"
                                 loading={installingHostId === activeClient.id}
                                 disabled={anyHostBusy}
+                                icon={installingHostId === activeClient.id ? undefined : <OverwriteConfigIcon size={12} />}
                                 onClick={() => void installToHost(activeClient, { force: true })}
                                 data-testid="mcp-conflict-overwrite-btn"
                               >
@@ -1197,7 +1209,7 @@ export function McpView() {
                         variant="outline"
                         size="xs"
                         className="otv-mcp-copy-btn"
-                        icon={copiedId === 'starter-prompt' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
+                        icon={copiedId === 'starter-prompt' ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                         onClick={() => void copyText('starter-prompt', starterPrompt)}
                         data-testid="mcp-starter-prompt-copy"
                       >
@@ -1258,8 +1270,8 @@ export function McpView() {
                         <div className="otv-subtle otv-mcp-transport-desc">
                           {setupTransport === 'stdio'
                             ? isZh
-                              ? '受管 Stdio（推荐）：无需常开 OpenDesign TV。'
-                              : 'Managed Stdio (recommended): works even when OpenDesign TV is closed.'
+                              ? '受管 Stdio 使用桌面密钥或账号时，请保持 OpenDesign TV 运行。升级后请重新连接 MCP。'
+                              : 'Keep OpenDesign TV open to use desktop keys or sign-in over stdio. Reconnect MCP after upgrading.'
                             : isZh
                               ? `HTTP (:${endpointPort})：需保持 OpenDesign TV 运行。`
                               : `HTTP (:${endpointPort}): requires OpenDesign TV running.`}
@@ -1653,7 +1665,7 @@ export function McpView() {
                             type="button"
                             variant="secondary"
                             size="sm"
-                            icon={copiedId === `prompt-${res.uri}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiSparkling2Line size={12} aria-hidden="true" />}
+                            icon={copiedId === `prompt-${res.uri}` ? <RiCheckLine size={12} aria-hidden="true" /> : <RiFileCopyLine size={12} aria-hidden="true" />}
                             onClick={() => void copyText(`prompt-${res.uri}`, promptText)}
                           >
                             <span>

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { storedCanvas } from '../server/projects/asset-paths.ts';
 import {
@@ -120,7 +120,10 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
 
     const resolvedCross = resolveTimelineClipMediaCandidates('proj-target', clips[0]);
     assert.ok(resolvedCross[0].includes('/projects/proj-source/assets/file?path=assets%2Fclip1.mp4'));
-    assert.ok(resolvedCross[1].includes('/projects/proj-target/assets/file?path=assets%2Fclip1.mp4'));
+    assert.equal(resolvedCross.length, 1);
+    for (const thumbnailUrl of ['assets/clip1.mp4', 'https://cdn.example.com/clip1.mp4']) {
+      assert.deepEqual(resolveTimelineClipMediaCandidates('proj-target', { ...clips[0], thumbnailUrl }), resolvedCross);
+    }
   });
 
   async function editorFixture(t: TestContext) {
@@ -140,7 +143,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       writeRuntimeState: false,
     });
 
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {
       await browser.close();
       await handle.close();
@@ -166,18 +169,37 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       };
     });
 
-    const open = async () => {
+    // Compare the canvas tools with the editor's aspect-ratio selector after transitions settle.
+    const toggleFills = async (group: string) => {
+      const idle = group + ' button[aria-pressed="false"]';
+      const active = group + ' button[aria-pressed="true"]';
+      const fill = (selector: string) => page.$eval(selector, async el => {
+        await Promise.all(el.getAnimations().map(animation => animation.finished));
+        return getComputedStyle(el).backgroundColor;
+      });
+      await page.hover(idle);
+      const hover = await fill(idle);
+      const selected = await fill(active);
+      assert.notEqual(hover, selected, group);
+      await page.hover(active);
+      assert.equal(await fill(active), selected, group);
+      return { hover, selected };
+    };
+    const open = async ({ checkFills = false } = {}) => {
       await page.goto(`${url}/projects/${project.id}/canvas/${canvas.id}`, {
         waitUntil: 'domcontentloaded',
       });
       await page.waitForSelector('.otv-editor-card-actions button', { visible: true });
-      const buttons = await page.$$('.otv-editor-card-actions button');
-      await buttons[0].click();
+      const canvasFills = checkFills ? await toggleFills('.otv-canvas-bottom-bar-track') : null;
+      // Initial canvas layout can move the card after it becomes visible.
+      // Let the locator wait for a stable bounding box before clicking.
+      await page.locator('.otv-editor-card-actions [data-testid="open-video-editor-btn"]').click();
       await page.waitForSelector('[data-testid="video-editor-workbench"]', { visible: true });
       await page.waitForFunction(() => {
         const v = document.querySelector<HTMLVideoElement>('.otv-ve-stage-layer video');
         return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);
       });
+      if (canvasFills) assert.deepEqual(await toggleFills('.otv-ve-seg-group'), canvasFills);
     };
     return { tmp, handle, project, canvas, page, open, probe };
   }
@@ -340,7 +362,7 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       edges: [{ id: 'e1', source: 'vid-1', target: 'ed-1' }],
     });
 
-    await open();
+    await open({ checkFills: true });
     const jumpBack = async () => {
       await page.click('button[aria-label="跳到结尾"],button[aria-label="Jump to end"]');
       await page.waitForSelector('.otv-ve-stage-layer video', { hidden: true });
@@ -424,5 +446,15 @@ describe('Video Editor & 3D Director Workbench Desktop Insets & Preview Monitor'
       assert.ok(metrics.vidW > 100 && metrics.vidH > 100, `Video box collapsed for ${ar}`);
       assert.ok(metrics.readyState >= 2 && metrics.videoWidth === 640 && metrics.videoHeight === 360);
     }
+
+    const transition = '[data-testid="disclosure-transition"]';
+    await page.click(transition + ' summary');
+    await page.click(transition + ' .otv-select-trigger');
+    await page.waitForSelector('[role="menu"]', { visible: true });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[role="menu"]', { hidden: true });
+    assert.ok(await page.$('[data-testid="video-editor-workbench"]'), 'Escape should only dismiss the menu');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="video-editor-workbench"]', { hidden: true });
   });
 });

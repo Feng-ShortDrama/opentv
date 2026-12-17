@@ -116,7 +116,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       <div className="otv-canvas-bottom-bar-track">
       <Button
         type="button"
-        variant={activeTool === 'select' ? 'secondary' : 'ghost'}
+        variant="ghost"
+        className="otv-editor-toggle"
         size="xs"
         icon={<RiCursorLine size={14} aria-hidden="true" />}
         title={isZh ? '选择工具 (V)' : 'Select (V)'}
@@ -129,7 +130,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       />
       <Button
         type="button"
-        variant={activeTool === 'pan' ? 'secondary' : 'ghost'}
+        variant="ghost"
+        className="otv-editor-toggle"
         size="xs"
         icon={<RiHand size={14} aria-hidden="true" />}
         title={isZh ? '抓手平移 (H / 按住空格)' : 'Pan (H / Hold Space)'}
@@ -160,6 +162,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               variant="ghost"
               size="xs"
               icon={<RiEqualizerLine size={14} aria-hidden="true" />}
+              className="otv-editor-toggle"
               aria-label={isZh ? '操作方式' : 'Input Device'}
               data-testid="canvas-input-mode-btn"
             />
@@ -229,7 +232,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
               type="button"
               variant="ghost"
               size="xs"
-              className="otv-bar-icon-trigger"
+              className="otv-bar-icon-trigger otv-editor-toggle"
               title={viewMode === 'storyboard' ? (isZh ? '当前：故事板视图（点击切换）' : 'Storyboard View') : isZh ? '当前：节点画布（点击切换）' : 'Node Canvas'}
               aria-label={viewMode === 'storyboard' ? (isZh ? '故事板' : 'Storyboard') : isZh ? '节点画布' : 'Node Canvas'}
             >
@@ -316,7 +319,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
       >
         <PopoverTrigger
           render={
-            <Button type="button" variant="ghost" size="xs" className="otv-bar-zoom-btn">
+            <Button type="button" variant="ghost" size="xs" className="otv-bar-zoom-btn otv-editor-toggle">
               <span>{zoomPercent}%</span>
               <RiArrowDownSLine size={11} className="otv-btn-chevron" aria-hidden="true" />
             </Button>

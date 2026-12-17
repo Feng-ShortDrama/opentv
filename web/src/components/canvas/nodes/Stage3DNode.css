@@ -20,7 +20,7 @@
   height: 24px;
   padding: 0 var(--od-space-8);
   border-radius: var(--otv-radius-pill);
-  background: var(--otv-surface-2);
+  background: var(--otv-surface-1);
   color: var(--otv-text-2);
   font-size: var(--od-text-xs);
   font-weight: 500;
@@ -29,12 +29,12 @@
   border: 1px solid transparent;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
-.otv-stage3d-chip:hover:not(:disabled) {
-  background: var(--otv-hover);
+.otv-stage3d-chip:enabled:hover:not(.active) {
+  background: var(--otv-nav-hover);
   color: var(--otv-text-1);
 }
 .otv-stage3d-chip.active {
-  background: var(--otv-accent-soft);
+  background: var(--otv-nav-selected);
   color: var(--otv-accent-text);
   border-color: var(--otv-accent);
 }
@@ -144,10 +144,10 @@
 }
 .otv-stage3d-tab:hover {
   color: var(--otv-text-1);
-  background: var(--otv-hover);
+  background: var(--otv-nav-hover);
 }
 .otv-stage3d-tab.active {
-  background: var(--otv-surface-2);
+  background: var(--otv-nav-selected);
   color: var(--otv-text-1);
   font-weight: 600;
 }

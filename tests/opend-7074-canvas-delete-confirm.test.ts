@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer, { type Page } from 'puppeteer-core';
-import { createServer } from '../server/index.ts';
+import { launchBrowser } from './helpers/browser.ts';
+import { type Page } from 'puppeteer-core';
+import { createServer } from './fixtures/server.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 
@@ -155,13 +156,14 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
     const addr = await handle.listen(0);
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chrome,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox'],
     });
 
-    try {
+    t.after(() => handle.close());
+    {
       const { store } = handle;
       const { project, canvas: c1 } = await store.createProject({ name: 'OPEND-7074 E2E 项目' });
       await store.addNode(project.id, c1.id, {
@@ -600,9 +602,6 @@ describe('OPEND-7074: Canvas delete confirmation & concurrency hardening', () =>
         countBeforeRetry + 1,
         'Rapid double-click on Confirm must send at most one DELETE request',
       );
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

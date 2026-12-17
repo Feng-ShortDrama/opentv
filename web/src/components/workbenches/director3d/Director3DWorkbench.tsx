@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
+import RiAiGenerate3dLine from 'open-design-ui/icons/ai-generate-3d-line';
 import RiResetLeftLine from 'open-design-ui/icons/reset-left-line';
 import RiArrowGoBackLine from 'open-design-ui/icons/arrow-go-back-line';
 import RiArrowGoForwardLine from 'open-design-ui/icons/arrow-go-forward-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiCameraLensLine from 'open-design-ui/icons/camera-lens-line';
 import RiCameraLine from 'open-design-ui/icons/camera-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiResetRightLine from 'open-design-ui/icons/reset-right-line';
@@ -14,14 +16,16 @@ import RiDragMove2Line from 'open-design-ui/icons/drag-move-2-line';
 import RiExpandDiagonalLine from 'open-design-ui/icons/expand-diagonal-line';
 import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
-import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
+import RiFocusMode from 'open-design-ui/icons/focus-mode';
 import RiGridLine from 'open-design-ui/icons/grid-line';
 import RiGroupLine from 'open-design-ui/icons/group-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutLeftLine from 'open-design-ui/icons/layout-left-line';
 import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
-import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiNodeTree from 'open-design-ui/icons/node-tree';
+import RiSave3Line from 'open-design-ui/icons/save-3-line';
+import RiScreenshot2Line from 'open-design-ui/icons/screenshot-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiSendPlane2Line from 'open-design-ui/icons/send-plane-2-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
@@ -30,6 +34,7 @@ import RiSunLine from 'open-design-ui/icons/sun-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import RiVidiconLine from 'open-design-ui/icons/vidicon-line';
+import { DirectorChairIcon, DuplicateIcon } from '@/components/common/ToolIcons';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -1269,7 +1274,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           />
           <div className="otv-d3d-title-wrap">
             <span className="otv-d3d-brand-dot">
-              <RiBox3Line size={14} aria-hidden="true" />
+              <DirectorChairIcon size={14} />
             </span>
             <span className="otv-d3d-title">
               {isZh ? '3D 导演台' : '3D Director Desk'}
@@ -1283,7 +1288,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           <div className="otv-d3d-divider-v" />
           <IconButton
             type="button"
-            variant={leftOpen ? 'secondary' : 'ghost'}
+            variant="ghost"
+            className="otv-editor-toggle"
+            aria-expanded={leftOpen}
             size="sm"
             onClick={() => setLeftOpen((v) => !v)}
             aria-label={isZh ? '切换左侧资源栏' : 'Toggle left panel'}
@@ -1323,7 +1330,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               onClick={() => setViewMode('director')}
               data-testid="d3d-mode-director"
             >
-              <RiExpandDiagonalLine size={12} aria-hidden="true" />
+              <RiFocusMode size={12} aria-hidden="true" />
               <span>{isZh ? '导演视角' : 'Director View'}</span>
             </Button>
             <Button
@@ -1334,12 +1341,14 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               onClick={() => setViewMode('camera')}
               data-testid="d3d-mode-camera"
             >
-              <RiCameraLine size={12} aria-hidden="true" />
+              <RiCameraLensLine size={12} aria-hidden="true" />
               <span>{isZh ? '机位视角' : 'Camera View'}</span>
             </Button>
           </div>
           {viewMode === 'camera' && (
             <SelectDropdown
+              variant="ghost"
+              className="otv-editor-toggle"
               size="xs"
               value={activeCamera?.id ?? ''}
               ariaLabel={isZh ? '切换当前机位' : 'Active camera'}
@@ -1364,7 +1373,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               syncingAll ? (
                 <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <RiStackLine size={13} aria-hidden="true" />
+                <RiNodeTree size={13} aria-hidden="true" />
               )
             }
           >
@@ -1397,7 +1406,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
               capturing ? (
                 <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" />
               ) : (
-                <RiCameraLine size={13} aria-hidden="true" />
+                <RiScreenshot2Line size={13} aria-hidden="true" />
               )
             }
           >
@@ -1589,7 +1598,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                             size="xs"
                             onClick={() => handleDuplicateProp(prop)}
                             aria-label={isZh ? '复制' : 'Duplicate'}
-                            icon={<RiFileCopyLine size={12} aria-hidden="true" />}
+                            icon={<DuplicateIcon size={12} aria-hidden="true" />}
                           />
                           <IconButton
                             type="button"
@@ -1833,6 +1842,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </div>
                 <div className="otv-d3d-ab-row">
                   <SelectDropdown
+                    variant="ghost"
+                    className="otv-editor-toggle"
                     size="xs"
                     style={{ flex: 1, minWidth: 0 }}
                     value={startCamera?.id ?? ''}
@@ -1842,6 +1853,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   />
                   <span>→</span>
                   <SelectDropdown
+                    variant="ghost"
+                    className="otv-editor-toggle"
                     size="xs"
                     style={{ flex: 1, minWidth: 0 }}
                     value={endCamera?.id ?? ''}
@@ -2052,7 +2065,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 <div className="otv-d3d-grid-2">
                   <Button
                     type="button"
-                    variant={stage.showGrid !== false ? 'secondary' : 'outline'}
+                    variant="ghost"
+                    className="otv-editor-toggle"
+                    data-active={stage.showGrid !== false}
                     size="xs"
                     icon={<RiGridLine size={12} aria-hidden="true" />}
                     onClick={() => patchStage({ showGrid: stage.showGrid === false })}
@@ -2063,7 +2078,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   </Button>
                   <Button
                     type="button"
-                    variant={showRuleOfThirds ? 'secondary' : 'outline'}
+                    variant="ghost"
+                    className="otv-editor-toggle"
+                    data-active={showRuleOfThirds}
                     size="xs"
                     onClick={() => setShowRuleOfThirds((v) => !v)}
                   >
@@ -2312,7 +2329,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 onClick={() => void handleCaptureCurrentViewToCanvas()}
                 title={isZh ? '截图到画布' : 'Capture to canvas'}
               >
-                <RiCameraLine size={13} aria-hidden="true" />
+                <RiScreenshot2Line size={13} aria-hidden="true" />
                 <span>{isZh ? '截图' : 'Snap'}</span>
               </Button>
             </div>
@@ -2325,7 +2342,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 handleBuildScenePrompt();
               }}
             >
-              <RiSparkling2Line size={14} className="otv-d3d-prompt-icon" aria-hidden="true" />
+              <RiAiGenerate3dLine size={14} className="otv-d3d-prompt-icon" aria-hidden="true" />
               <input
                 type="text"
                 className="otv-d3d-prompt-input"
@@ -2542,7 +2559,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                         <Button
                           key={poseKey}
                           type="button"
-                          variant={active ? 'primary' : 'secondary'}
+                          variant="ghost"
+                          className="otv-editor-toggle"
+                          aria-pressed={active}
                           size="xs"
                           onClick={() =>
                             handleUpdateActor(selectedActor.id, {
@@ -2643,11 +2662,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                     <Button
                       key={opt.value}
                       type="button"
-                      variant={
-                        (selectedCamera.aspectRatio ?? '16:9') === opt.value
-                          ? 'primary'
-                          : 'secondary'
-                      }
+                      variant="ghost"
+                      className="otv-editor-toggle"
+                      aria-pressed={(selectedCamera.aspectRatio ?? '16:9') === opt.value}
                       size="xs"
                       onClick={() =>
                         handleUpdateCamera(selectedCamera.id, {
@@ -2744,7 +2761,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="primary"
                   size="xs"
-                  icon={<RiCameraLine size={12} aria-hidden="true" />}
+                  icon={<RiCameraLensLine size={12} aria-hidden="true" />}
                   onClick={() => {
                     patchStage({ activeCameraId: selectedCamera.id }, { recordUndo: false });
                     setViewMode('camera');
@@ -2756,14 +2773,16 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<RiRefreshLine size={12} aria-hidden="true" />}
+                  icon={<RiSave3Line size={13} aria-hidden="true" />}
                   onClick={() => handleOverwriteCameraWithCurrentView(selectedCamera.id)}
                 >
                   {isZh ? '覆盖当前视角' : 'Update Pose'}
                 </Button>
                 <Button
                   type="button"
-                  variant={stage.startCameraId === selectedCamera.id ? 'secondary' : 'outline'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={stage.startCameraId === selectedCamera.id}
                   size="xs"
                   onClick={() => patchStage({ startCameraId: selectedCamera.id })}
                 >
@@ -2771,7 +2790,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                 </Button>
                 <Button
                   type="button"
-                  variant={stage.endCameraId === selectedCamera.id ? 'secondary' : 'outline'}
+                  variant="ghost"
+                  className="otv-editor-toggle"
+                  aria-pressed={stage.endCameraId === selectedCamera.id}
                   size="xs"
                   onClick={() => patchStage({ endCameraId: selectedCamera.id })}
                 >
@@ -2917,7 +2938,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   type="button"
                   variant="secondary"
                   size="xs"
-                  icon={<RiFileCopyLine size={12} aria-hidden="true" />}
+                  icon={<DuplicateIcon size={12} aria-hidden="true" />}
                   onClick={() => handleDuplicateProp(selectedProp)}
                 >
                   {isZh ? '复制道具' : 'Duplicate'}

@@ -1,7 +1,13 @@
 import { standaloneApiPrefix } from './api-prefix.ts';
-import type { AssetRef } from './types.ts';
+import type { AssetRef, EditorTimelineClip } from './types.ts';
 
 type AssetLocation = Pick<AssetRef, 'relativePath' | 'url' | 'sourceProjectId'>;
+
+// A thumbnail from the exporting machine must never override an owned or archived clip.
+export function timelineThumbnailUrl(clip: Pick<EditorTimelineClip, 'sourceProjectId' | 'assetPath' | 'thumbnailUrl'>) {
+  if (clip.sourceProjectId || /^assets\/(?:shared|missing)\//.test(clip.assetPath)) return undefined;
+  return clip.thumbnailUrl;
+}
 
 export function isSubtitlePath(relativePath: string): boolean {
   return /\.(srt|vtt|lrc|ass|ssa)$/i.test(relativePath);

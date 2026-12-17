@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { NATIVE_AGENT_TOOLS } from '../server/agents/runtime.ts';
-import { createServer as createStudio } from '../server/index.ts';
+import { createServer as createStudio } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
@@ -985,6 +985,9 @@ async function checkExtensionBinding(t: TestContext, mediaStatus: number) {
   const { studio, project, canvas, page, choose, canvasUrl } = await startCatalogCanvas(runtime, home, providers, executablePath);
   await page.goto(canvasUrl, { waitUntil: 'networkidle2' });
   await choose('.otv-rail-btn', '全部功能');
+  await page.waitForSelector('.otv-tool-list .otv-menu-item-title');
+  const tools = await page.$$eval('.otv-tool-list .otv-menu-item-title', titles => titles.map(el => el.textContent?.trim()));
+  assert.equal(tools.filter(title => title === '视频续写').length, 1, 'Show one Extend action in All Tools');
   await Promise.all([
     page.waitForResponse(response => response.request().method() === 'PUT' &&
       response.request().postData()?.includes('"mode":"video-extend"') === true),
@@ -1779,7 +1782,7 @@ test('headless browser verifies greyed-out disabled models, modality counts, def
   runtime.trackStudio(studio);
   const browser = await runtime.launchBrowser({
     executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    args: ['--no-sandbox', '--disable-gpu'],
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');
@@ -2196,7 +2199,7 @@ test('TV-60: dynamic text-only images reject references in HTTP, MCP and workflo
   await studio.store.updateCanvas(project.id, canvas.id, { nodes: [target], edges: [] });
   const reason = 'image_reference_model_conflict';
   const url = `/api/projects/${project.id}/canvases/${canvas.id}/nodes/ref/run?wait=1`;
-  const blocked = await studio.app.request(url, { method: 'POST' });
+  const blocked = await studio.app.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal((await blocked.json() as { reason: string }).reason, reason);
   assert.equal(blocked.status, 400);
   const mcp = await callOpenTvMcpTool('opentv_run_node', {

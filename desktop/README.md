@@ -24,6 +24,23 @@ in `resources/app-server` alongside the web build and skills. No system
 Node is needed to run the UI. The manual MCP **stdio** command uses Node. The managed launcher
 can fall back to Electron in Node mode while the installation is available.
 
+## Sidecar networking
+
+At startup, Electron resolves the active API host's HTTP and HTTPS routes
+through the default session, including system PAC settings. The local server
+uses this snapshot for outbound requests. Restart the app after changing the
+proxy. A PAC script that selects different routes by destination cannot be
+fully represented by environment variables. Only HTTP and HTTPS proxies are
+supported. The address-pinned video importer keeps its direct connections.
+
+Explicit `HTTP_PROXY` and `HTTPS_PROXY` values take priority. `NO_PROXY`
+combines OS exceptions with shell exclusions and always bypasses loopback.
+Set `OPENTV_NO_SYSTEM_PROXY=1` to skip automatic discovery and keep the
+shell settings. The sidecar trusts the system certificate store by default.
+Set `OPENTV_NO_SYSTEM_CA=1` to disable that trust or `NODE_EXTRA_CA_CERTS`
+to supply a PEM bundle. Vela and agent subprocesses inherit these variables.
+Support for them depends on each tool's runtime.
+
 ## API environment
 
 The **Desktop candidates** workflow defaults to `api_env=prod`. Release
@@ -35,8 +52,12 @@ payments. **Settings → General → API environment** lets you switch after
 confirmation. **Prod can incur real charges.** Switching saves the canvas,
 interrupts active tasks and restarts the app. The candidate remembers your
 selection, requires a new login on every switch, and keeps its Vela session,
-settings and browser storage separate from release builds. Auto-update is
-disabled for these candidates to prevent replacement by a production build.
+settings and browser storage separate from release builds. Signed release builds default to
+`update_channel=auto`, selecting test for the test API and stable for prod.
+You can also select test with prod. The test API cannot select stable.
+The test feed uses its own Electron profile, logs and updater cache.
+The Windows installers use separate app IDs and shortcuts. Both keep the
+same executable names for signing. Use a disposable VM for installer tests.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
@@ -56,6 +77,51 @@ Set the variable in the shell before starting either command.
 Test has no configured R2 release mirror. Templates that depend on
 production-only downloads may be unavailable. OpenDesign TV does not substitute
 production links when a Test service is unavailable.
+
+## Profiles, storage and activation
+
+Release builds keep the original `OpenTV` Electron profile and the default
+`~/.opentv/runtime.json`. The CLI and release app respect a live owner's PID
+when publishing or removing this file. Use `OPENTV_RUNTIME_PATH` for a
+dedicated CLI discovery file when running both.
+
+A binary built with `OPENTV_API_ENV=test` or `OPENTV_UPDATE_CHANNEL=test`
+uses the `OpenTV Test` profile,
+a separate single-instance lock and an ephemeral loopback port. The sidecar
+and bundled MCP read `~/.opentv/desktop-candidate/<test|prod>/runtime.json`.
+Switching the API environment keeps the candidate identity. Both apps can
+still access the same projects and local weights. Avoid editing the same
+project in both windows. On macOS, keep the candidate in a separate folder or
+rename its app bundle before copying it into Applications. The test installer
+script uses `OpenDesign TV Candidate.app` for the new bundle identifier.
+
+**Settings → General → Storage and cache** scans the configured projects
+folder, default MiniMax H3 directory, template bundles, Vision binaries,
+logs and crash dumps. Refresh to update logical file sizes. Projects are
+read-only. The native confirmation shows the eligible byte count for the
+selected group. Only recognized files can be removed. H3 cleanup requires
+a valid verification receipt or legacy completion marker and idle workers. Stop any independent
+H3 processes first. Externally linked weights are skipped. To use existing
+weights on another disk, follow the [offline installation instructions](../scripts/local-h3/README.md).
+
+On a new download or compilation, the default caches retain recent files
+for up to 30 days within 2 GiB (templates) and 64 MiB (Vision), keeping the
+current artifact. H3 rotates a log of at least 8 MiB on the next launch.
+The sidecar writes to stderr. Each Electron profile records current paths in
+`layout.json` with `formatVersion: 1`. The app never migrates files at startup.
+Unknown versions and malformed manifests disable manual cleanup.
+
+Release installers associate `.odtv` with the existing ZIP import format.
+To use it, rename an exported `.opendesign-tv.zip` archive to end in `.odtv`.
+Some OS handlers match only the final extension of legacy double suffixes.
+Use Open With or the in-app importer in that case. Generic ZIP files keep
+their usual handler. Candidates can import the same files manually.
+
+The release protocol supports `opendesign-tv://open?project=<id>` and
+`opendesign-tv://template?id=<id>`. The latter opens a preview. Replace
+the scheme with `opendesign-tv-candidate` for QA. IDs allow ASCII letters,
+digits, underscores and hyphens, up to 128 characters. Other parameters,
+paths and fragments are rejected.
 
 ## OpenDesign Cloud connector
 
@@ -117,6 +183,8 @@ The OpenH264 video bitrate is limited to 0.5–50 Mbps.
 
 ## Headless verification
 
+See [installed desktop checks](e2e/README.md) for the shared Playwright suite, NSIS and DMG lifecycle, and controlled upgrades.
+
 Use a Linux host with Electron's shared libraries (including GTK 3, NSS
 and ALSA). The smoke test uses Chromium's headless Ozone backend, a
 temporary home and an empty PATH. It checks the packaged renderer, folder
@@ -152,6 +220,59 @@ packaged stitch endpoint. It decodes the first 1080×1920 frame and checks
 every Y, U and V sample against limited-range black (16, 128, 128) with
 a tolerance of four levels for H.264 compression.
 
+## Startup budgets
+
+Run the PR checks locally after installing both sets of dependencies.
+
+```sh
+npm --prefix desktop run build
+node --experimental-strip-types --test desktop/scripts/startup.test.mjs
+node --experimental-strip-types desktop/scripts/check-budgets.mjs
+```
+
+The budget script reports JSON in the job log and fails on missing or over-budget
+measurements. The table shows the larger of the production and candidate
+measurements on Linux x64 with desktop recovery, proxy support and native
+translations and crash diagnostics. The build emits UTF-8 directly. The main
+build shortens local identifiers and preserves function
+and class names for diagnostics.
+The main startup budget counts the bootstrap, main module, update tracking and
+their static imports. The total includes the lazy YAML parser used to verify
+the Windows installer publisher and the 135 KB JSZip module for diagnostics.
+The total limit allows about 10% over the new baseline. Exporting diagnostics
+works without a running sidecar, so the shell needs its own ZIP code. It loads
+only after the user chooses a destination, keeping the startup limit unchanged.
+
+| Uncompressed JavaScript or CSS | Baseline bytes | Limit |
+| --- | ---: | ---: |
+| Scripts and module preloads in index.html | 1,041,121 | 1,140,000 |
+| Stylesheets in index.html | 230,510 | 255,000 |
+| Main process startup modules | 206,001 | 210,000 |
+| All main process modules | 460,565 | 510,000 |
+| Sidecar entry | 994,254 | 1,270,000 |
+| Sidecar entry and transitive static imports | 3,282,008 | 3,680,000 |
+| All shared and lazy sidecar chunks | 13,927,593 | 15,450,000 |
+
+The PR probe measures fork through IPC readiness with an isolated profile.
+Each platform's packaging hook measures process entry through listen inside
+Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Linux
+renderer smoke also measures launch through the full health response (6 s)
+and visible home (9 s), on fresh and reused profiles. Sidecar RSS limits
+are 250 MiB on home and 384 MiB on canvas. Renderer processes together
+have a 512 MiB limit at each checkpoint. Time and memory warn above 80%.
+These are initial safety ceilings for heterogeneous runners. Review job
+logs and explain any intentional increase alongside the corresponding change.
+
+Only an external development API uses HTTP readiness checks. The bundled
+sidecar announces its bound origin over IPC. A single supervisor starts
+the service while Electron initializes and checks its PID every 15 seconds
+using `/api/health?media=0` to skip media tool discovery. The Linux AppImage
+warms static server imports on FUSE. AppImage and macOS App Translocation
+skip the path-dependent Node cache. Other installations keep a per-version
+cache in the profile, with a separate profile for test builds.
+See [desktop telemetry](../docs/TRACKING.md#48-桌面启动与内存) for the
+runtime sampling boundaries.
+
 ## Other platforms still to verify
 
 - macOS — sign the app and helpers with Developer ID, check hardened
@@ -163,31 +284,32 @@ a tolerance of four levels for H.264 compression.
 
 ## Updates
 
-Production builds check the stable R2 feed after the first window loads,
+Production builds check the stable R2 feed 12 seconds after the first window loads,
 every four hours and 30 seconds after waking from sleep. Background failures
-are silent. Development and test-environment builds never check the feed.
+are silent. Development builds and packages with `update_channel=none` skip checks.
 
 - Developer ID signed Macs and installed Windows NSIS builds download
   updates in the background. A silent notification appears once per
-  version when ready. Later checks leave the staged version in place
-  until exit. Quit normally to install the update, or click the
+  version when ready. A changed or withdrawn offer invalidates the download.
+  Installation requires a fresh online check. Quit normally to install the update, or click the
   notification to restart now. Both paths use the existing canvas save
   and sidecar shutdown sequence. Once a background update is verified,
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
-- OpenDesign TV checks the running Mac app with `codesign` and waits for Squirrel
-  to stage the update. Unsigned and ad-hoc Mac builds skip checks.
+- OpenDesign TV checks the running Mac app once per process with `codesign` and waits for Squirrel
+  to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
   then updates an original `OpenTV.app` in place and treats a fresh
   `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
   Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
   alongside the regular `OpenDesign TV Helper` so an existing Agent can run
   `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
-- The per-user Windows installer runs silently on exit. Until publisher
-  verification is configured, Windows trusts the stable HTTPS feed and
-  checks the installer against its SHA-512 digest. Anyone able to replace
-  both the feed and installer can distribute a matching update.
+- The per-user Windows installer runs silently on exit. For new downloads,
+  electron-updater checks the SHA-512 digest and verifies the Authenticode
+  signer against `publisherName` in the installed `resources/app-update.yml`.
+  Older clients without that field gain the signer check only after upgrading.
+  Every check disables downgrades, including when the feed points to 0.1.0.
 - Portable Windows and Linux AppImage builds only prompt. Opening the
   fixed R2 installer link, deferring, or skipping a version does not
   trigger automatic installation. Unpacked Linux builds skip checks.
@@ -197,6 +319,12 @@ You can also search Settings for “updates”. The custom Windows title bar
 has no visible native Help menu. On macOS and Linux, use **Settings → About**
 or select **Check for Updates…** in the macOS application menu or Linux Help
 menu. About shows the running desktop version until you restart.
+
+Below the minimum supported version, the app waits for generation and agent
+turns to finish, leaving the canvas available to review or cancel work. Once
+idle it prompts for a save and restart, manual download or quit. A withdrawn
+offer, offline check or failed verification cancels a requested restart and
+leaves the window and local service running.
 
 A manual check shares any pending background request,
 reports the current version or a brief failure reason, and offers **Restart
@@ -228,13 +356,37 @@ The optional portable target has its own filename and only prompts for updates.
   runtime.json is removed. Repeat while upgrading from the previous
   version using the manually downloaded NSIS installer. Confirm shortcuts,
   the chosen install path and projects survive without duplicate entries.
-- For a staged background update, let the banner expire. Click the retained
-  notification in Notification Center and verify a single restart into the
-  new version. Repeat with the live banner. Use the default project directory
+- Install a build from #416 per user, create a project and exit. Run
+  `pwsh -File desktop/e2e/windows.ps1 VerifyProtocol -Root "<install directory>" -Scope HKCU`.
+  Install the new build for all users under the same account without manually
+  uninstalling first. Repeat with the new directory and `-Scope HKLM` before
+  and after launching the app. Both commands must resolve through HKCR to the
+  new executable, with neither key left in HKCU. Open
+  `opendesign-tv://open?project=<id>` from Run and check the project opens.
+  Repeat for a candidate with `$env:OPENTV_UPDATE_CHANNEL = 'test'` in the
+  verification shell and `opendesign-tv-candidate` in the URL.
+- In a separate disposable account, append ` --extra` to the old deep-link
+  command under `HKCU\Software\Classes\<scheme>\shell\open\command` before
+  switching scope. Inspect the keys directly. The modified command should
+  remain unchanged and continue to override HKLM. The update command should
+  still migrate. Uninstall and verify the modified command survives.
+- Start with the new NSIS build installed as the **running** version and
+  stage a higher version in the background. Let the banner expire, then
+  click the retained card in Notification Center. Expect a brief second
+  OpenTV process with an `opentv-update://restart/` URI (or
+  `opentv-update-candidate://restart/` for isolated builds), one canvas save
+  and one restart into the new version. Repeat with the live banner.
+  During generation, expect one busy warning and no restart, even if both
+  a native callback and a second process deliver the click.
+  Check that stale, mixed-case and multi-argument protocol launches never
+  focus the window, navigate or install. With the app closed, a protocol
+  launch must exit without a window or sidecar. If the handler cannot be
+  verified, Electron's foreground/COM behavior applies.
+  Use the default project directory
   for the relaunch check. A process-local `OPENTV_PROJECTS_DIR` override is
   not a saved preference and may be absent from the installer-launched app.
 - Uninstall while open and after a normal exit. Confirm shortcuts and
-  program files are removed, projects survive and no sidecar remains.
+  program files and both protocol keys are removed, projects survive and no sidecar remains.
 
 ## Manual candidate workflow
 
@@ -321,7 +473,31 @@ Trusted third-party files retain their signatures and must match their
 pre-install SHA-256 hashes. OpenDesign TV, its bundled tools and the NSIS installer
 and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`
 and a timestamp issued under `Certum Timestamping 2021 CA`.
-Also check the UAC publisher on a clean Windows 11 VM.
+The signed candidate job runs `scripts/windows-signing/Verify-Installer.ps1`
+after packaging. It installs the NSIS package and compares the signer CN
+with both `resources/app-update.yml` and the per-user uninstall Publisher.
+Builder 26.18.1 reads `win.signtoolOptions.publisherName` for the custom hook.
+If the CN changes, ship a transition release signed by the current signer
+with both reviewed names in the list. Update the exact-list assertion in
+`verify-windows-publisher.mjs` and the tests before switching certificates.
+
+#### Signed Windows update acceptance
+
+1. Check that the signed candidate job passed the installer verification step.
+   On a clean Windows 11 VM, inspect the UAC dialog and cancel it. Expect
+   **OpenDesign TV** and **上海智启心源人工智能科技有限公司**. Install per user and
+   confirm the same publisher in Installed apps.
+2. Start from a signed release-profile build that already contains the pin.
+   Test-profile builds disable updates. In an isolated VM, serve the stable
+   HTTPS URL through a trusted local test proxy with no production writes.
+   Save a clean snapshot before launch. Serve a higher signed version with
+   its version-relative setup file, block map and matching `latest.yml`.
+   Check for updates in Settings, restart and verify the new version.
+3. Restore the snapshot for each negative case. Serve an unsigned or
+   differently signed installer with its own correct SHA-512 and size.
+   Expect a download failure, no restart offer and no installation on quit.
+   Serve an older signed version and confirm the app reports it is current
+   without downloading the installer.
 
 #### Manual fallback on Windows
 

@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse, stringify } from 'yaml';
+import { checkInstalledClients } from '../scripts/release/compatibility.ts';
 import { assemble } from '../scripts/release/assemble.ts';
 import { plan, sha256, sums, verify } from '../scripts/release/manifest.ts';
 import { candidateCommit, checkPublication } from '../scripts/release/prepare-draft.ts';
-import { replaceLatest } from '../scripts/release/replace.ts';
 
 const repo = 'nexu-io/opendesign-tv';
 const date = '2026-12-16T09:15:10.697Z';
@@ -111,12 +111,11 @@ test('test-profile artifacts cannot be promoted even alongside a complete stable
   await assert.rejects(build(), /test profile/i);
 });
 
-function fixture(t: TestContext, prerelease = false) {
+function fixture(t: TestContext, prerelease = false, version = prerelease ? '0.1.1-test.3' : '0.1.0') {
   const dir = mkdtempSync(join(tmpdir(), 'opentv-draft-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = join(dir, 'source');
   const output = join(dir, 'assets');
-  const version = prerelease ? '0.1.1-test.3' : '0.1.0';
   const tag = 'v' + version;
   const prefix = 'OpenDesign-TV-' + version + '-';
   const options = { tag, prerelease, dryRun: false };
@@ -127,6 +126,7 @@ function fixture(t: TestContext, prerelease = false) {
     mkdirSync(path, { recursive: true });
     const marker = join(path, 'candidate-api-env.txt');
     writeFileSync(marker, prerelease ? 'test' : 'prod');
+    writeFileSync(join(path, 'candidate-update-channel.txt'), prerelease ? 'test' : 'stable');
     const url = prefix + suffix;
     const names = [url];
     if (url.endsWith('.zip')) names.push(url.replace(/zip$/, 'dmg'));
@@ -167,13 +167,16 @@ for (const prerelease of [false, true]) {
   });
 }
 
-test('skips only UI screenshot artifacts alongside OpenTV and OpenDesign-TV candidates', async t => {
+test('skips screenshots, private symbols and desktop E2E reports alongside OpenTV and OpenDesign-TV candidates', async t => {
   const { source, output, win, expected, build } = fixture(t);
   renameSync(win.path, join(source, 'OpenTV-windows-2025-x64'));
-  for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined']) {
+  for (const name of ['ui-smoke-screenshots-stage-Windows-x64', 'ui-smoke-screenshots-combined', 'desktop-symbols-Windows-x64']) {
     const dir = join(source, name);
     mkdirSync(dir);
     writeFileSync(join(dir, 'windows-home.png'), 'screenshot');
+  }
+  for (const platform of ['macOS-x64', 'macOS-arm64', 'Linux-x64', 'Windows-x64']) {
+    mkdirSync(join(source, 'desktop-e2e-' + platform, 'html'), { recursive: true });
   }
   const unexpected = join(source, 'unrelated-artifact');
   mkdirSync(unexpected);
@@ -226,127 +229,42 @@ test('enforces tag and channel consistency, allowing unmarked legacy artifacts o
   await build();
 });
 
-async function replacement(t: TestContext) {
-  const { output, expected, build } = fixture(t);
+test('only legacy production candidates can omit the update channel with a warning', async t => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  for (const [version, prerelease] of [['0.1.2', false], ['0.1.3', false], ['0.1.2', true]] as const) {
+    const { arm, win, intel, build } = fixture(t, prerelease, version);
+    for (const artifact of [arm, intel, win]) rmSync(join(artifact.path, 'candidate-update-channel.txt'));
+    if (version === '0.1.2' && !prerelease) {
+      await build();
+      assert.equal(warning.mock.callCount(), 3);
+      assert.match(String(warning.mock.calls[0].arguments), /stable/);
+    } else await assert.rejects(build(), /Missing candidate-update-channel/);
+  }
+});
+
+test('test updates are independent of API selection and reject cross-channel artifacts', async t => {
+  const { arm, win, build } = fixture(t, true);
+  writeFileSync(arm.marker, 'prod');
+  const marker = join(win.path, 'candidate-update-channel.txt');
+  for (const channel of ['stable', 'none']) {
+    writeFileSync(marker, channel);
+    await assert.rejects(build(), /Update channel mismatch/);
+  }
+  writeFileSync(marker, 'test');
   await build();
-  const options = { repo, tag: 'v0.1.0', sha: 'b'.repeat(40), dir: output, dryRun: false };
-  const release = {
-    id: 42, tag_name: options.tag, draft: false, prerelease: false, immutable: false, published_at: date, body: 'original',
-    assets: ['obsolete.dmg', 'latest.yml'].map((name, id) => ({ id, name, size: 1, digest: 'old' })),
-  };
-  let ref = 'a'.repeat(40);
-  const writes: string[] = [];
-  const gh = (args: string[], input?: string) => {
-    const [command, path, , method] = args;
-    const endpoint = path.replace(`repos/${repo}/`, '');
-    if (command === 'release') {
-      assert.deepEqual(args.slice(0, 5), ['release', 'upload', options.tag, '--repo', repo]);
-      for (const file of args.slice(5)) {
-        const bytes = readFileSync(file);
-        writes.push('upload ' + basename(file));
-        release.assets.push({
-          id: 100 + writes.length, name: basename(file), size: bytes.length,
-          digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
-        });
-      }
-    } else if (method === 'DELETE') {
-      writes.push('delete ' + endpoint);
-      release.assets = release.assets.filter(asset => endpoint !== 'releases/assets/' + asset.id);
-    } else if (method === 'PATCH') {
-      writes.push('patch ' + endpoint);
-      const fields = JSON.parse(input!);
-      if (endpoint === 'git/refs/tags/v0.1.0') {
-        assert.deepEqual(fields, { sha: options.sha, force: true });
-        ref = fields.sha;
-      } else {
-        assert.equal(endpoint, 'releases/42');
-        assert.deepEqual(fields, {
-          target_commitish: options.sha, make_latest: 'true', ...('body' in fields ? { body: 'revised' } : {}),
-        });
-        if (fields.body !== undefined) release.body = fields.body;
-      }
-    } else if (endpoint === 'git/ref/tags/v0.1.0') {
-      return JSON.stringify({ object: { sha: ref } });
-    } else {
-      assert.ok(endpoint === 'releases/latest' || endpoint === 'releases/42');
-      return JSON.stringify(release);
-    }
-    return '';
-  };
-  return { options, gh, release, writes, expected };
-}
-
-test('replacement preview and failed preflight never change the tag, release or assets', async t => {
-  const { options, gh, release, writes } = await replacement(t);
-  await replaceLatest({ ...options, dryRun: true }, gh);
-  for (const invalid of [{ immutable: true }, { draft: true }, { prerelease: true }, { tag_name: 'v0.2.0' }]) {
-    const before = { ...release };
-    Object.assign(release, invalid);
-    await assert.rejects(replaceLatest(options, gh), /published, mutable Latest/);
-    Object.assign(release, before);
-  }
-  writeFileSync(join(options.dir, 'OpenDesign-TV-0.1.0-mac-x64.zip'), 'corrupt');
-  await assert.rejects(replaceLatest(options, gh), /inconsistent/);
-  assert.deepEqual(writes, []);
 });
 
-test('replaces the same published release, removes obsolete assets and uploads feeds last', async t => {
-  for (const notes of [undefined, 'revised']) {
-    const { options, gh, release, writes, expected } = await replacement(t);
-    await replaceLatest({ ...options, notes }, gh);
-    assert.equal(release.body, notes ?? 'original');
-    assert.deepEqual(writes.slice(0, 3), [
-      'patch git/refs/tags/v0.1.0', 'delete releases/assets/1', 'delete releases/assets/0',
-    ]);
-    assert.deepEqual(writes.slice(-3), ['upload latest-mac.yml', 'upload latest.yml', 'patch releases/42']);
-    assert.deepEqual(release.assets.map(a => a.name).sort(), expected.sort());
-  }
-});
-
-test('replacement rebuilds a pruned release from the complete verified candidate', async t => {
-  const { options, gh, release, expected } = await replacement(t);
-  release.assets = expected.filter(name => /\.(dmg|exe|AppImage)$/.test(name))
-    .map((name, id) => ({ id, name, size: 1, digest: 'old' }));
-  await replaceLatest(options, gh);
-  assert.deepEqual(release.assets.map(a => a.name).sort(), expected.sort());
-});
-
-test('logs the observed tag and remaining assets after interrupted replacement operations', async t => {
-  const log = t.mock.method(console, 'error', () => {});
-  for (const failure of ['delete', 'upload', 'metadata']) {
-    const { options, gh } = await replacement(t);
-    log.mock.resetCalls();
-    await assert.rejects(replaceLatest(options, (args, input) => {
-      if ((failure === 'delete' && args[1].endsWith('/assets/0')) ||
-          (failure === 'upload' && args[0] === 'release') ||
-          (failure === 'metadata' && args[3] === 'PATCH' && args[1].endsWith('/releases/42'))) {
-        throw new Error('interrupted');
-      }
-      return gh(args, input);
-    }), /interrupted/);
-    const lines = JSON.stringify(log.mock.calls.map(call => call.arguments));
-    assert.match(lines, /Replacement failed during/);
-    assert.ok(lines.includes('Current tag SHA: ' + options.sha));
-    assert.equal(lines.includes('obsolete.dmg'), failure === 'delete');
-    assert.ok(lines.includes('missingOrMismatched'));
-    assert.equal(lines.includes('"missingOrMismatched":[]'), failure === 'metadata');
-  }
-});
-
-test('workflow keeps replacement opt-in and mutually exclusive with draft creation', () => {
+test('workflow only creates new tags and waits for full promotion to set Latest', () => {
   const path = new URL('../.github/workflows/desktop-release.yml', import.meta.url);
   const workflow = parse(readFileSync(path, 'utf8'));
   const { inputs } = workflow.on.workflow_dispatch;
   assert.equal(inputs.publish_and_sync.default, false);
-  assert.equal(inputs.replace_existing.default, false);
+  assert.equal(inputs.replace_existing, undefined);
   assert.equal(inputs.dry_run.default, true);
   const steps = workflow.jobs.release.steps;
-  const replace = steps.find((step: { run?: string }) => step.run?.includes('scripts/release/replace.ts'));
-  assert.equal(replace.if, 'inputs.replace_existing');
-  assert.equal(replace.env.DRY_RUN, '${{ inputs.dry_run }}');
-  assert.equal(replace.env.CANDIDATE_SHA, '${{ steps.prepare.outputs.sha }}');
   const draft = steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
-  assert.equal(draft.if, 'inputs.dry_run == false && inputs.replace_existing == false');
+  assert.equal(draft.if, 'inputs.dry_run == false');
+  assert.match(draft.run, /--latest=false/);
   assert.match(draft.run, /draft=\(--draft\)/);
   assert.match(draft.run, /if \[\[ "\$PUBLISH_AND_SYNC" == true \]\]; then draft=\(\)/);
   assert.match(draft.run, /"\$\{draft\[@\]\}" --target "\$CANDIDATE_SHA"/);
@@ -354,9 +272,26 @@ test('workflow keeps replacement opt-in and mutually exclusive with draft creati
   assert.equal(sync.needs, 'release');
   assert.equal(sync.if, 'inputs.publish_and_sync && !inputs.dry_run');
   assert.equal(sync.uses, './.github/workflows/release-sync.yml');
-  assert.deepEqual(sync.with, { tag: '${{ inputs.tag }}', dry_run: false, notify: true, prune_github: true,
-    replace_existing: '${{ inputs.replace_existing }}', require_sync: true });
+  assert.deepEqual(sync.with, { tag: '${{ inputs.tag }}', dry_run: false, notify: true,
+    staging_percentage: '${{ inputs.staging_percentage }}', mac_percentage: '${{ inputs.mac_percentage }}',
+    windows_percentage: '${{ inputs.windows_percentage }}', require_sync: true });
   const target = parse(readFileSync(new URL('../.github/workflows/release-sync.yml', import.meta.url), 'utf8'));
   assert.equal(target.on.workflow_call.inputs.dry_run.default, true);
   assert.deepEqual(Object.keys(sync.secrets).sort(), Object.keys(target.on.workflow_call.secrets).sort());
+});
+
+test('real merged Mac and NSIS YAML must remain usable by the installed stable updater', async t => {
+  const { output, build, options } = fixture(t);
+  await build();
+  const files = readdirSync(output);
+  const assets = await Promise.all(files.map(async name => ({
+    name, size: readFileSync(join(output, name)).length, digest: 'sha256:' + await sha256(join(output, name)),
+  })));
+  const manifest = plan({ tag_name: options.tag, draft: false, published_at: date, prerelease: false, assets });
+  checkInstalledClients(manifest, output);
+  const path = join(output, 'latest-mac.yml');
+  const feed = parse(readFileSync(path, 'utf8'));
+  feed.files.pop();
+  writeFileSync(path, stringify(feed));
+  assert.throws(() => checkInstalledClients(manifest, output), /Installed desktop/);
 });

@@ -81,13 +81,14 @@
   transition: color 140ms ease, background-color 140ms ease;
 }
 
-.otv-skills-pill-btn:hover,
-.otv-skills-pill-btn[data-active='true'] {
-  background: var(--otv-surface-2);
+.otv-skills-pill-btn:hover {
   color: var(--otv-text-1);
+  background: var(--otv-nav-hover);
 }
 
 .otv-skills-pill-btn[data-active='true'] {
+  background: var(--otv-nav-selected);
+  color: var(--otv-text-1);
   font-weight: var(--od-weight-semibold);
 }
 

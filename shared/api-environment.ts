@@ -27,6 +27,7 @@ export const API_ENDPOINTS = {
 // esbuild supplies a constant for releases and a startup snapshot for candidates.
 // The renderer gets the sidecar's selection before any modules or links initialize.
 interface DesktopEnvironment {
+  testChannel?: boolean;
   environment: ApiEnvironment;
   candidate?: {
     home: string;

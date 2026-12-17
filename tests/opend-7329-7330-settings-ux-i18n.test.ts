@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import type { LocalH3DoctorReport, LocalH3HardwareInfo, LocalH3ServiceInfo } from '../shared/types.ts';
 import { createServer } from '../server/index.ts';
 import {
@@ -121,7 +121,7 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     assert.ok(zhLowDisk.includes('Apple M5 Pro（48 GB 统一内存）'), zhLowDisk);
     assert.ok(zhLowDisk.includes('135 GB'), zhLowDisk);
     assert.ok(zhLowDisk.includes('70.7 GB'), zhLowDisk);
-    assert.ok(zhLowDisk.includes('--offline-dir'), zhLowDisk);
+    assert.ok(zhLowDisk.includes('外接 SSD'), zhLowDisk);
     assert.ok(!zhLowDisk.includes('supports native Metal'), zhLowDisk);
     assert.ok(!zhLowDisk.includes('weights require'), zhLowDisk);
     assert.ok(enLowDisk.includes('Apple M5 Pro (48 GB unified RAM) supports native Metal h3.c.'), enLowDisk);
@@ -266,13 +266,14 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     const addr = await handle.listen(0, '127.0.0.1');
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const browser = await puppeteer.launch({
+    const browser = await launchBrowser(t, {
       executablePath: chrome,
       headless: true,
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
     });
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1280, height: 800 });
 
@@ -474,6 +475,47 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
       assert.ok(zhMockSummary.includes('Apple M5 Pro（48 GB 统一内存）'), zhMockSummary);
       assert.ok(zhMockSummary.includes('70.7 GB'), zhMockSummary);
 
+      // Even a stale report with an installed helper must not advertise a
+      // weights button on an unsupported Mac. Each mock has a distinct summary.
+      const rescan = async (report: LocalH3DoctorReport, text: string) => {
+        mockedDoctorReport = report;
+        await page.click('[data-testid="local-h3-rescan-btn"]');
+        await page.waitForFunction((needle: string) =>
+          document.querySelector('[data-testid="local-h3-summary"]')?.textContent?.includes(needle),
+          { timeout: 10_000 }, text);
+      };
+      const apple = mockedDoctorReport.hardware;
+      for (const [arch, ram, code, text] of [
+        ['x64', 32, 'hardware_below_threshold', 'Intel Mac'],
+        ['arm64', 16, 'hardware_below_threshold', '16 GB'],
+        ['arm64', 48, 'apple_h3c_os_unsupported', 'macOS 15'],
+      ] as const) {
+        await rescan(makeReport({
+          ...apple, arch, totalRamGb: ram, cpuModel: 'Intel Mac', appleSilicon: arch === 'arm64',
+        }, {
+          recommendationCode: code, services: makeServices({ h3c: { installed: true, weightsReady: false } }),
+        }), text);
+        const cardText = await page.$eval('[data-testid="local-h3-card"]', el => el.textContent);
+        assert.match(cardText, /推荐使用云端/);
+        assert.doesNotMatch(cardText, /缺模型权重|下载权重并启用/);
+        for (const selector of ['start-btn', 'guidance', 'cn-mirror-toggle']) {
+          assert.equal(await page.$('[data-testid="local-h3-' + selector + '"]'), null);
+        }
+      }
+      await rescan(makeReport({
+        ...apple, platform: 'win32', arch: 'x64', appleSilicon: false,
+        gpuVendor: 'nvidia', gpuName: 'NVIDIA RTX 4090', vramGb: 24, computeCapability: '8.9',
+      }, {
+        recommendedEngine: 'freevideo', recommendationCode: 'nvidia_freevideo_recommended', canRunLocally: true,
+      }), 'RTX 4090');
+      const mirrorSelector = '[data-testid="local-h3-cn-mirror-toggle"]';
+      const checked = () => page.$eval(mirrorSelector, el => (el as HTMLInputElement).checked);
+      const previous = await checked();
+      await page.click(mirrorSelector);
+      assert.equal(await checked(), !previous);
+      assert.equal(await page.$('[data-testid="local-h3-folder"]'), null);
+      assert.ok(await page.$('[data-testid="local-h3-start-btn"]'));
+
       // Verify narrow viewport (<= 720px): search bar stays un-squished and empty-state row keeps icon beside title
       await page.setViewport({ width: 640, height: 800 });
       await page.click('[data-testid="settings-nav-search-input"]');
@@ -532,9 +574,6 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
 
       assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
-    } finally {
-      await browser.close().catch(() => undefined);
-      await handle.close();
     }
   });
 });

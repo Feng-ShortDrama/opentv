@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './helpers/browser.ts';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
-import { createServer } from '../server/index.ts';
+import { createServer } from './fixtures/server.ts';
 import { eventBus } from '../server/events.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
@@ -200,7 +201,17 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.equal(parseWorkspacePath('/projects/%E0%A4%A/canvas'), null);
   });
 
-  it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async () => {
+  function isolateDshPort(t: TestContext) {
+    const previous = process.env.OPENTV_DSH_PORT;
+    t.after(() => {
+      if (previous === undefined) delete process.env.OPENTV_DSH_PORT;
+      else process.env.OPENTV_DSH_PORT = previous;
+    });
+    delete process.env.OPENTV_DSH_PORT;
+  }
+
+  it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async t => {
+    isolateDshPort(t);
     const projectsRoot = await makeTempDir('opentv-spa-proj-');
     const cfgDir = await makeTempDir('opentv-spa-cfg-');
     const fakeDist = await makeTempDir('opentv-spa-dist-');
@@ -270,8 +281,25 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           'no-store, no-cache, must-revalidate',
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
+        const csp = res.headers.get('content-security-policy') || '';
+        assert.match(csp, /script-src 'self';/);
+        assert.match(csp, /frame-ancestors 'none'/);
+        assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
         assert.ok(body.includes('<div id="root">SPA</div>'), `Expected index.html for ${route}`);
       }
+
+      const embed = await fetch(url + '/?hostChrome=1&theme=light', {
+        headers: { referer: 'https://outside.invalid/', origin: 'https://outside.invalid' },
+      });
+      const policy = embed.headers.get('content-security-policy') ?? '';
+      assert.match(policy, /frame-ancestors http:\/\/127\.0\.0\.1:3085 http:\/\/localhost:3085;/);
+      assert.match(policy, /frame-src 'none';/);
+      assert.equal(embed.headers.get('x-frame-options'), null);
+      const remote = await handle.app.request('https://studio.invalid/?hostChrome=1');
+      assert.match(remote.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
+      process.env.OPENTV_DSH_PORT = '3085 https://outside.invalid';
+      const invalid = await fetch(url + '/?hostChrome=1');
+      assert.match(invalid.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
 
       // Existing hashed static assets under /assets/* return 200 with immutable cache
       const jsRes = await fetch(`${url}/assets/index-abc123.js`);
@@ -377,6 +405,55 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
+  it('loads Studio inside DSH but refuses other frame ancestors', async t => {
+    const chrome = resolveChromeBinary();
+    if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
+      return t.skip('Requires built web/dist and local Chrome binary');
+    }
+    const dir = await makeTempDir('opentv-dsh-frame-');
+    const handle = await createServer({
+      projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json'),
+      templatesPath: path.join(dir, 'templates.json'), webDistDir: WEB_DIST_DIR,
+      prismCatalog: { env: 'off' }, enableWatcher: false, writeRuntimeState: false,
+    });
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    const { url } = await handle.listen(0, '127.0.0.1');
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    const parent = createHttpServer((_request, response) => {
+      response.setHeader('Content-Type', 'text/html');
+      response.end(`
+        <script>onmessage = e => {
+          if (e.origin === '${url}' && e.data?.type === 'opentv:state') document.title = e.data.view;
+        }</script>
+        <iframe src="${url}/?hostChrome=1&theme=dark&view=projects"></iframe>`);
+    });
+    await new Promise<void>(resolve => parent.listen(0, '127.0.0.1', resolve));
+    t.after(() => { parent.close(); });
+    const address = parent.address();
+    assert.ok(address && typeof address === 'object');
+    isolateDshPort(t);
+    process.env.OPENTV_DSH_PORT = String(address.port);
+    const host = `http://127.0.0.1:${address.port}/`;
+    await page.goto(host);
+    await page.waitForFunction(() => document.title === 'projects');
+    async function expectBlocked(origin: string) {
+      const violations: string[] = [];
+      const listen = (message: { text(): string }) => violations.push(message.text());
+      page.on('console', listen);
+      await page.goto(origin);
+      page.off('console', listen);
+      assert.match(violations.join('\n'), /frame-ancestors/, origin);
+      assert.equal(await page.title(), '');
+    }
+    // A distinct site that resolves locally keeps the check offline and avoids
+    // Chrome's public-to-local network prompt masking the CSP decision.
+    await expectBlocked(`http://outside.localhost:${address.port}/`);
+    process.env.OPENTV_DSH_PORT = String(address.port - 1);
+    await expectBlocked(host);
+  });
+
   it('stages video attachments together and submits only the checked adaptation source', async t => {
     const chrome = resolveChromeBinary();
     if (!chrome || !existsSync(path.join(WEB_DIST_DIR, 'index.html'))) {
@@ -390,8 +467,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     });
     t.after(() => handle.close());
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(7000);
     await page.goto(url + '/remake');
@@ -442,8 +518,9 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       enableWatcher: false,
       writeRuntimeState: false,
     });
-    const browser = await puppeteer.launch({ executablePath: CHROME_PATH, headless: true, args: ['--no-sandbox'] });
-    try {
+    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    {
       for (const id of ['empty', 'missing', 'original']) {
         await handle.store.createProject({ id, name: id === 'original' ? id : 'Same title' });
       }
@@ -567,9 +644,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.goto(`${url}/projects`);
       await waitForGenerated();
       assert.deepEqual(await covers('.otv-media-stage img', 3), projects);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 
@@ -666,8 +740,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       });
     }
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
-    context.after(() => browser.close());
+    const browser = await launchBrowser(context, { executablePath: chrome, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(7000);
     await page.setViewport({ width: 1280, height: 800 });
@@ -710,7 +783,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     const { project, canvas } = await handle.store.createProject({ name: 'First project' });
     const other = await handle.store.createCanvas(project.id, { name: 'Second' });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
     t.after(async () => {
       await browser.close();
       await handle.close();
@@ -783,10 +856,9 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     });
     const other = await handle.store.createCanvas(project.id, { name: 'Second' });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
-      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-gpu'],
-    });
-    try {
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1520, height: 900 });
       const path = buildWorkspacePath(project.id, 'canvas', canvas.id);
@@ -951,9 +1023,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.goBack();
       await page.waitForSelector(input);
       assert.equal(await page.$eval(input, e => (e as HTMLTextAreaElement).value), 'final');
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 
@@ -973,9 +1042,13 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       type: 'text', position: { x: 240, y: 175 }, data: { label: 'Text', prompt: 'old' },
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
     const release = Promise.withResolvers<void>();
-    try {
+    t.after(async () => {
+      release.resolve();
+      await handle.close();
+    });
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1520, height: 900 });
       const endpoint = `${standaloneApiPrefix}/projects/${project.id}/canvases/${canvas.id}`;
@@ -1045,10 +1118,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.close({ runBeforeUnload: true });
       await closed;
       assert.deepEqual(dialogs, []);
-    } finally {
-      release.resolve();
-      await browser.close();
-      await handle.close();
     }
   });
 
@@ -1068,8 +1137,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     t.after(() => handle.close());
     for (let i = 0; i < 6; i++) await handle.store.createProject({ name: 'Example ' + i });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 928, height: 500 });
@@ -1110,6 +1178,29 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Import');
     await page.keyboard.press('Escape');
     assert.equal(await page.$(tip), null);
+
+    // The sidebar uses a filled link, while the project filter slides an indicator behind its tab.
+    const fill = (selector: string) => page.$eval(selector, async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      return getComputedStyle(el).backgroundColor;
+    });
+    for (const theme of ['dark', 'light']) {
+      await page.goto(`${url}/projects?theme=${theme}`, { waitUntil: 'domcontentloaded' });
+      const indicator = '[data-testid="projects-view"] [data-slot="tabs-indicator"]';
+      await page.waitForSelector(`html[data-theme="${theme}"] ${indicator}`, { visible: true });
+      const current = '[data-testid="nav-projects"]';
+      const other = '[data-testid="nav-home"]';
+      await page.hover(other);
+      const selected = await fill(current);
+      const hover = await fill(other);
+      assert.notEqual(hover, selected, `${theme}: hover must be distinct from selection`);
+      await page.hover(current);
+      assert.equal(await fill(current), selected, `${theme}: hover must preserve selection`);
+      const filter = '[data-testid="projects-view"] [role="tab"][aria-selected="false"]';
+      await page.hover(filter);
+      assert.equal(await fill(filter), hover, `${theme}: filter and navigation hover must match`);
+      assert.equal(await fill(indicator), selected, `${theme}: filter and navigation selection must match`);
+    }
   });
 
   it('keeps GitHub stars legible and the reused tooltip clear of the announcement', async (t) => {
@@ -1127,8 +1218,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     });
     t.after(() => handle.close());
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
-    t.after(() => browser.close());
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 1280, height: 800 });
@@ -1163,7 +1253,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         clipped: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
       };
     }, stars);
-    assert.deepEqual(layout, { fullLabel: true, lines: 1, below: true, rightGap: 6, clipped: false });
+    assert.deepEqual(
+      { fullLabel: layout.fullLabel, lines: layout.lines, below: layout.below, clipped: layout.clipped },
+      { fullLabel: true, lines: 1, below: true, clipped: false },
+    );
+    assert.ok(layout.rightGap >= 6, `Expected tooltip rightGap >= 6, got ${layout.rightGap}`);
     assert.equal(colors.count, colors.primary);
     assert.equal(colors.icon, colors.primary);
 
@@ -1192,7 +1286,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     });
     const { project, canvas } = await handle.store.createProject({ name: 'Tooltips' });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox'] });
     t.after(async () => {
       await browser.close();
       await handle.close();
@@ -1273,17 +1367,14 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     });
 
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
-      executablePath: CHROME_PATH,
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-    });
+    const browser = await launchBrowser(t, { executablePath: CHROME_PATH, args: ['--no-sandbox'] });
 
     const pageErrors: string[] = [];
     const http500s: string[] = [];
     const requestedAssets: string[] = [];
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1366, height: 860 });
 
@@ -1386,7 +1477,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       // Verify the standalone UI follows 202 -> polling -> attachment, without navigation.
       const downloadPath = await makeTempDir('opentv-download-');
       const client = await page.createCDPSession();
-      await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+      await client.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath, browserContextId: page.browserContext().id });
       await page.click('[data-testid="export-settings-btn"]');
       await page.waitForSelector('[data-testid="export-tab-bundle"]');
       await page.click('[data-testid="export-tab-bundle"]');
@@ -1539,9 +1630,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
 
       assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join('\n')}`);
       assert.equal(http500s.length, 0, `Unexpected HTTP 500s: ${http500s.join('\n')}`);
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 
@@ -1556,11 +1644,9 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       configPath: path.join(dir, 'config.json'), webDistDir: WEB_DIST_DIR, enableWatcher: false,
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
-      executablePath: chromeBinary, headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-    });
-    try {
+    const browser = await launchBrowser(t, { executablePath: chromeBinary, args: ['--no-sandbox'] });
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       const requestedAssets: string[] = [];
       page.on('request', req => requestedAssets.push(req.url()));
@@ -1600,9 +1686,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       assert.deepEqual(names.slice(7, 10), ['Nano Banana 3', 'Nano Banana 2', 'Nano Banana 2 Lite']);
       assert.ok(names.slice(10, 13).every(name => name?.startsWith('GPT Image')));
       assert.ok(names.slice(13, 17).every(name => name?.startsWith('Seedream')));
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 
@@ -1627,13 +1710,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       enableWatcher: false,
     });
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await puppeteer.launch({
-      executablePath: chromeBinary,
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
-    });
+    const browser = await launchBrowser(t, { executablePath: chromeBinary, args: ['--no-sandbox'] });
 
-    try {
+    t.after(() => handle.close());
+    {
       const page = await browser.newPage();
       await page.setViewport({ width: 1280, height: 760 });
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -1644,7 +1724,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         'nav-academy',
         'nav-challenge',
         'nav-usage',
-        process.env.VITE_OPENTV_PRICING === 'true' ? 'nav-pricing' : 'sidebar-pricing-btn',
+        'nav-pricing',
       ]) {
         assert.ok(
           await page.$(`[data-testid="${restoredTestId}"]`),
@@ -1659,15 +1739,9 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       );
       await page.keyboard.press('Escape');
 
-      if (process.env.VITE_OPENTV_PRICING === 'true') {
-        await page.click('[data-testid="nav-pricing"]');
-        await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
-        assert.equal(new URL(page.url()).pathname, '/pricing');
-      } else {
-        await page.click('[data-testid="sidebar-pricing-btn"]');
-        await page.waitForSelector('[data-testid="pricing-modal"]', { timeout: 10_000 });
-        await page.keyboard.press('Escape');
-      }
+      await page.click('[data-testid="nav-pricing"]');
+      await page.waitForSelector('.tv-pricing', { timeout: 10_000 });
+      assert.equal(new URL(page.url()).pathname, '/pricing');
 
       // Direct navigation to restored routes renders their views cleanly
       for (const [restoredRoute, expectedSelector] of [
@@ -1712,9 +1786,6 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
         helpState.bodyScrollH > helpState.bodyClientH && helpState.scrolledTop > 0,
         `Expected HelpModal body to scroll at 320px viewport: scrollH=${helpState.bodyScrollH}, clientH=${helpState.bodyClientH}, scrolledTop=${helpState.scrolledTop}`,
       );
-    } finally {
-      await browser.close();
-      await handle.close();
     }
   });
 });

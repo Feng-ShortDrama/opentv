@@ -7,6 +7,7 @@ import path from 'node:path';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { canvasWrites, type TurnGuard } from '../agents/turn-guard.ts';
+import { healthVersion } from '../diagnostics.ts';
 import { REPO_ROOT } from '../paths.ts';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
@@ -51,12 +52,14 @@ import {
   renderScultaGlbView,
   SCULTA_PRESETS,
 } from '../media/sculta.ts';
+import { resolveInputAsset, singleProjectInputs } from '../projects/source-access.ts';
 import { exportProjectZip } from '../projects/archive.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import {
   CANVAS_REVISION_PATTERN,
   CanvasRevisionConflictError,
   ProjectStore,
+  isCanonicalProjectId,
   clientProject,
   sanitizeFilename,
   sanitizeId,
@@ -71,11 +74,8 @@ import {
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
-import {
-  getLocalH3LaunchStatus,
-  launchLocalH3StartScript,
-  runLocalH3Doctor,
-} from '../providers/local-video.ts';
+import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../providers/h3-install.ts';
+import { runLocalH3Doctor } from '../providers/local-video.ts';
 import {
   createWorkflowProviderAdapter,
   getProviderService,
@@ -104,14 +104,16 @@ function buildStudioPreviewUrl(
 ): string {
   if (opts.projectId) {
     const base = `${origin}/projects/${encodeURIComponent(opts.projectId)}/canvas`;
-    return opts.canvasId ? `${base}?canvasId=${encodeURIComponent(opts.canvasId)}` : base;
+    return opts.canvasId
+      ? `${base}/${encodeURIComponent(opts.canvasId)}?canvasId=${encodeURIComponent(opts.canvasId)}`
+      : base;
   }
   const viewPaths: Record<string, string> = {
     home: '/',
     projects: '/projects',
     assets: '/assets',
     plugins: '/plugins',
-    featured: '/community/featured',
+    featured: '/featured',
     settings: '/settings/providers',
     canvas: '/',
   };
@@ -120,20 +122,30 @@ function buildStudioPreviewUrl(
 
 function openExternalBrowserDetached(url: string): boolean {
   try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const safeUrl = parsed.toString();
     const isWin = process.platform === 'win32';
     const isMac = process.platform === 'darwin';
-    const cmd = isMac ? 'open' : isWin ? 'cmd' : 'xdg-open';
-    const args = isWin ? ['/c', 'start', '', url] : [url];
+    const cmd = isMac ? 'open' : isWin ? 'rundll32.exe' : 'xdg-open';
+    const args = isWin ? ['url.dll,FileProtocolHandler', safeUrl] : [safeUrl];
     const child = spawn(cmd, args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+    });
+    child.on('error', () => {
+      // Ignore ENOENT (e.g. headless Linux without xdg-open) so the server never crashes.
     });
     child.unref();
     return true;
   } catch {
     return false;
   }
+}
+
+export function mcpServerInfo() {
+  return { name: 'opentv', version: healthVersion() };
 }
 
 export const OPENTV_MCP_INSTRUCTIONS =
@@ -145,6 +157,7 @@ export interface McpSessionState {
 }
 
 export interface McpDeps {
+  onFailure?: (error: unknown) => void;
   canAccessProject?: (id: string) => boolean;
   /** Host-owned scope for calls originating in an embedded agent turn. */
   conversationKey?: string;
@@ -170,11 +183,42 @@ export interface McpDeps {
   locale?: string;
 }
 
+function projectAccess(deps: McpDeps) {
+  return (id: string) => isCanonicalProjectId(id) &&
+    (!deps.projectScope || id === deps.projectScope.id) &&
+    (!deps.turn || id === deps.turn.binding.projectId) &&
+    (deps.canAccessProject?.(id) ?? true);
+}
+
 function projectAccessFor(deps: McpDeps, projectId: string) {
-  const scope = deps.projectScope?.id ?? deps.turn?.binding.projectId;
-  const allowed = (id: string) => (!scope || id === scope) && (deps.canAccessProject?.(id) ?? true);
+  const allowed = projectAccess(deps);
   if (!allowed(projectId)) throw new Error('Project not found');
   return allowed;
+}
+
+function workflowAccess(deps: McpDeps, projectId: string) {
+  const allowed = projectAccessFor(deps, projectId);
+  return deps.projectScope || deps.turn ? singleProjectInputs(projectId, allowed) : allowed;
+}
+
+function hasProjectRestrictions(deps: McpDeps) {
+  return Boolean(deps.canAccessProject || deps.projectScope || deps.turn);
+}
+
+function withProjectAccess<T>(deps: McpDeps, run: () => T): T {
+  if (!hasProjectRestrictions(deps)) return run();
+  const scoped = () => deps.projectStore.withProjectAccess(projectAccess(deps), run);
+  // Direct MCP integrations may only supply project permissions. Never fall
+  // back to the standalone library if there is no enclosing host identity.
+  if (deps.canAccessProject && deps.projectStore.userDataRoot === deps.projectStore.projectsRoot) {
+    return deps.projectStore.withUserDataScope(undefined, scoped);
+  }
+  return scoped();
+}
+
+function createMcpProject<T>(deps: McpDeps, initialize: () => Promise<T>) {
+  if (deps.projectScope || deps.turn) throw new Error('Cannot create a project in project-scoped mode.');
+  return deps.projectStore.withProjectCreation(initialize);
 }
 
 export function createDefaultMcpDeps(options: {
@@ -381,8 +425,8 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     title: 'Current OpenDesign TV Project Canvas',
     description: 'Live JSON snapshot of the active or most recently updated OpenDesign TV project and its active canvas.',
     mimeType: 'application/json',
-    read: async (deps) => {
-      let projectId = deps.state?.currentProjectId;
+    read: async (deps) => withProjectAccess(deps, async () => {
+      const projectId = deps.state?.currentProjectId;
       let project: ProjectMetadata | undefined;
       if (projectId) {
         try {
@@ -408,11 +452,11 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
       }
       const canvas = await deps.projectStore.getCanvas(
         project.id,
-        deps.state?.currentCanvasId || project.activeCanvasId,
+        project.id === projectId ? deps.state?.currentCanvasId || project.activeCanvasId : project.activeCanvasId,
       );
       rememberCurrent(deps, project.id, canvas.id);
       return JSON.stringify({ project: clientProject(project), canvas }, null, 2);
-    },
+    }),
   },
 ];
 
@@ -1043,21 +1087,15 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           audio: models.filter((m) => m.modality === 'audio').length,
         };
       }
-      const activeProjectId = deps.state?.currentProjectId ?? projects[0]?.id ?? null;
-      const activeProject = activeProjectId
-        ? projects.find((p) => p.id === activeProjectId)
-        : projects[0];
-      const activeCanvasId =
-        deps.state?.currentProjectId &&
-        deps.state.currentProjectId === activeProjectId &&
-        deps.state.currentCanvasId
-          ? deps.state.currentCanvasId
-          : activeProject?.activeCanvasId ?? null;
+      const currentProject = projects.find(p => p.id === deps.state?.currentProjectId);
+      const currentCanvas = currentProject?.canvases.find(c => c.id === deps.state?.currentCanvasId);
+      const activeProject = currentProject ?? projects[0];
+      const activeProjectId = activeProject?.id ?? null;
+      const activeCanvasId = currentCanvas?.id ?? activeProject?.activeCanvasId ?? null;
       return {
         ok: true,
         server: {
-          name: 'opentv',
-          version: '0.1.0',
+          ...mcpServerInfo(),
           nodeVersion: process.version,
           platform: process.platform,
         },
@@ -1136,13 +1174,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             kind: args.kind,
             aspectRatio: args.aspectRatio,
           })
-        : await deps.projectStore.createProject({
+        : await createMcpProject(deps, () => deps.projectStore.createProject({
             name: String(args.name),
             description: args.description,
             kind: args.kind,
             aspectRatio: args.aspectRatio,
             tags: args.tags,
-          });
+          }));
       rememberCurrent(deps, result.project.id, result.canvas.id);
       emitEvent({
         type: 'project:updated',
@@ -1604,13 +1642,10 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             const enrichedOutputs = await enrichAssetRefsWithDimensions(
               {
                 resolveAssetAbsolutePath: (pid, rel) => {
-                  if (deps.projectScope && pid !== deps.projectScope.id) {
-                    throw new Error('Cross-project asset probing is not permitted in scoped mode');
-                  }
                   if (hasCallerTakeHistory && pid !== projectId) {
                     throw new Error('Cross-project asset probing is not permitted for caller-supplied takes');
                   }
-                  return deps.projectStore.resolveAssetAbsolutePath(pid, rel);
+                  return resolveInputAsset(deps.projectStore, pid, rel, projectAccess(deps));
                 },
                 probeVideoDimensions: async (absPath) => {
                   const probe = await ffmpegMedia.probeMedia(absPath);
@@ -2211,7 +2246,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
-          canAccessProject: projectAccessFor(deps, String(args.projectId)),
+          canAccessProject: workflowAccess(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
@@ -2267,7 +2302,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
-          canAccessProject: projectAccessFor(deps, String(args.projectId)),
+          canAccessProject: workflowAccess(deps, String(args.projectId)),
           conversationKey: deps.conversationKey,
           signal: deps.signal,
           tracking: {
@@ -2961,11 +2996,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         });
         return res;
       }
-      const res = await tplStore.instantiateProject(
+      const res = await createMcpProject(deps, () => tplStore.instantiateProject(
         deps.projectStore,
         templateId,
         { name: args.name, providers: deps.providers },
-      );
+      ));
       rememberCurrent(deps, res.project.id, res.canvas.id);
       emitEvent({
         type: 'project:updated',
@@ -2997,7 +3032,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const jobId = String(args.jobId);
-      const job = deps.executor.getJob(jobId) ?? null;
+      const found = deps.executor.getJob(jobId);
+      const job = found && projectAccess(deps)(found.projectId) ? found : null;
       return {
         found: Boolean(job),
         jobId,
@@ -3017,7 +3053,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       limit: z.number().int().positive().max(200).optional(),
     },
     handler: async (args, deps) => {
-      let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined);
+      const allowed = projectAccess(deps);
+      let jobs = deps.executor.listJobs(args.projectId ? String(args.projectId) : undefined)
+        .filter(job => allowed(job.projectId));
       const guard = deps.turn;
       if (guard) jobs = jobs.filter(job => guard.canAccessJob(job));
       if (args.status) {
@@ -3041,6 +3079,8 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (args, deps) => {
       const jobId = String(args.jobId);
+      const current = deps.executor.getJob(jobId);
+      if (!current || !projectAccess(deps)(current.projectId)) return { ok: true, jobId, cancelled: false };
       const cancelled = deps.executor.cancelJob(jobId);
       const job = deps.executor.getJob(jobId);
       return {
@@ -3233,13 +3273,32 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         payload: { view, studioUrl },
       });
 
+      let desktopIpcSent = false;
+      if (process.env.OPENTV_DESKTOP_APP === '1' && typeof process.send === 'function') {
+        try {
+          process.send({
+            type: 'opentv:focus-studio',
+            studioUrl,
+            ...(projectId ? { projectId } : {}),
+            ...(canvasId ? { canvasId } : {}),
+            view,
+            activeClients,
+          });
+          desktopIpcSent = true;
+        } catch {
+          // Ignore IPC disconnect when sidecar is shutting down.
+        }
+      }
+
       const isDshHost = process.env.OPENTV_HOST === 'dsh';
       const isHeadlessTest = Boolean(process.env.CI || process.env.NODE_TEST_CONTEXT);
       const shouldOpenOsBrowser =
-        activeClients === 0 && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
+        activeClients === 0 && !desktopIpcSent && args.openBrowser !== false && !isDshHost && !isHeadlessTest;
 
-      let mode: 'in-place-sse' | 'os-browser' | 'url-only' = 'url-only';
-      if (activeClients > 0) {
+      let mode: 'in-place-sse' | 'desktop-focus' | 'os-browser' | 'url-only' = 'url-only';
+      if (desktopIpcSent) {
+        mode = 'desktop-focus';
+      } else if (activeClients > 0) {
         mode = 'in-place-sse';
       } else if (shouldOpenOsBrowser && openExternalBrowserDetached(studioUrl)) {
         mode = 'os-browser';
@@ -3263,27 +3322,28 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_local_h3_status',
     title: 'Check or Start Local MiniMax H3 & Sculta Readiness',
     description:
-      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, GB downloaded, MB/s speed, ETA, and log tail), running endpoints, and Sculta 3D engine availability. Pass action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
+      'Inspect local GPU/Apple Silicon hardware readiness, live MiniMax H3 background download/startup progress (running state, verified download progress and log tail), running endpoints, and Sculta 3D engine availability. Pass action="cancel" to stop setup or action="start" (with optional mirror="cn") to trigger resumable background setup/weight download.',
     inputShape: {
       refresh: z.boolean().optional(),
       action: z
-        .enum(['status', 'start'])
+        .enum(['status', 'start', 'cancel'])
         .optional()
         .describe('Default "status" (read-only). Pass "start" to launch resumable background MiniMax H3 setup/weight download.'),
       mirror: z
         .enum(['default', 'cn'])
         .optional()
-        .describe('Mirror to use when action="start". "cn" prefers ModelScope domestic CDN with HuggingFace fallback.'),
+        .describe('Mirror to use when action="start". "cn" prefers hf-mirror.com with Hugging Face fallback for FL2VA.'),
       engine: z
         .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
         .optional()
         .describe('Local H3 engine override when action="start" (defaults to "auto").'),
     },
-    handler: async (args) => {
-      const action = args.action === 'start' ? 'start' : 'status';
-      let startedResult: Awaited<ReturnType<typeof launchLocalH3StartScript>> | undefined;
+    handler: async (args, deps) => {
+      const action = args.action;
+      const cancelled = action === 'cancel' ? cancelLocalH3() : undefined;
+      let startedResult: Awaited<ReturnType<typeof startLocalH3>> | undefined;
       if (action === 'start') {
-        startedResult = await launchLocalH3StartScript(REPO_ROOT, {
+        startedResult = startLocalH3(deps.providers, {
           mirror: args.mirror === 'cn' ? 'cn' : 'default',
           engine:
             args.engine === 'freevideo' ||
@@ -3299,6 +3359,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         getScultaStatus(),
       ]);
       return {
+        ...(cancelled !== undefined ? { cancelled } : {}),
         ...(startedResult ? { startResult: startedResult } : {}),
         localH3,
         launch,
@@ -3685,10 +3746,15 @@ export async function callOpenTvMcpTool(
   rawArgs: unknown,
   deps: McpDeps,
 ): Promise<McpToolResultPayload> {
+  return withProjectAccess(deps, () => invokeMcpTool(name, rawArgs, deps));
+}
+
+async function invokeMcpTool(name: string, rawArgs: unknown, deps: McpDeps): Promise<McpToolResultPayload> {
   const startedAt = Date.now();
   const transport = deps.transport ?? 'stdio';
   const tool = deps.turn && name === readTurnResult.name ? readTurnResult : OPENTV_MCP_TOOL_MAP.get(name);
   if (!tool) {
+    deps.onFailure?.('Invalid tool');
     if (!deps.skipToolCallTracking) {
       deps.tracker?.trackToolCallFinished({
         toolName: name,
@@ -3710,6 +3776,11 @@ export async function callOpenTvMcpTool(
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {},
     );
     deps.signal?.throwIfAborted();
+    // Restricted clients cannot select server filesystem paths for reads or writes.
+    if (hasProjectRestrictions(deps)) {
+      if (parsed.sourcePath || parsed.filePath) throw new Error('Use a project asset instead of a local file path.');
+      if (parsed.outputPath) throw new Error('Omit outputPath to export to the managed project location.');
+    }
     const { turn } = deps;
     // Outside Studio, the last active tab is not a turn binding. A single canvas is unambiguous.
     const projectId = parsed.projectId || deps.state?.currentProjectId;
@@ -3744,6 +3815,7 @@ export async function callOpenTvMcpTool(
     const message = needsLogin(error)
       ? accountHint(deps)
       : redactSecrets(rawMessage) + (error instanceof MissingProviderCredentialsError ? ' ' + accountHint(deps) : '');
+    deps.onFailure?.(error);
     deps.turn?.progress.recordToolFailure(name, message);
     if (!deps.skipToolCallTracking) {
       deps.tracker?.trackToolCallFinished({
@@ -3789,12 +3861,9 @@ export async function callOpenTvMcpTool(
   }
 }
 
-export function createOpenTvMcpServer(deps: McpDeps): McpServer {
+export function createOpenTvMcpServer(deps: McpDeps, beforeTool?: () => Promise<void>): McpServer {
   const server = new McpServer(
-    {
-      name: 'opentv',
-      version: '0.1.0',
-    },
+    mcpServerInfo(),
     {
       capabilities: {
         tools: {},
@@ -3819,6 +3888,7 @@ export function createOpenTvMcpServer(deps: McpDeps): McpServer {
         },
       },
       async (args) => {
+        await beforeTool?.();
         const res = await callOpenTvMcpTool(tool.name, args, deps);
         return res;
       },

@@ -1,13 +1,13 @@
 import React from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
-import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
+import RiFileList3Line from 'open-design-ui/icons/file-list-3-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
-import RiScissorsCutLine from 'open-design-ui/icons/scissors-cut-line';
 import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import { Button } from 'open-design-ui/button';
 import type { NodeType } from '@shared/types';
 import { useAppStore } from '@/store/useAppStore';
@@ -41,7 +41,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '结构化分镜脚本（镜头/台词/时长）',
     descEn: 'Structured shotlist with camera & dialogue',
     isNew: true,
-    icon: <RiClapperboardLine size={16} aria-hidden="true" />,
+    icon: <RiFileList3Line size={16} aria-hidden="true" />,
   },
   {
     type: 'image',
@@ -75,7 +75,7 @@ export const LIBTV_NODE_MENU: NodeMenuItem[] = [
     descZh: '多轨时间线可视化剪辑、字幕与成片导出',
     descEn: 'Multi-track timeline NLE, subtitles & export',
     isNew: true,
-    icon: <RiScissorsCutLine size={16} aria-hidden="true" />,
+    icon: <RiTimelineView size={16} aria-hidden="true" />,
   },
   {
     type: 'audio',

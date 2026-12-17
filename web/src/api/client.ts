@@ -135,7 +135,7 @@ export interface McpClientConfig {
   id: string;
   hostId?: string;
   name: string;
-  format: 'json' | 'toml';
+  format: 'json' | 'toml' | 'yaml';
   configText: string;
   stdioConfigText?: string;
   httpConfigText?: string;
@@ -183,6 +183,8 @@ export interface McpConfigResponse {
   lastSyncedAt?: string;
   lastAutoConnectAt?: string;
   autoConnectedHosts?: string[];
+  failedHosts?: string[];
+  newHosts?: string[];
   dismissedHosts?: string[];
   hostStatuses?: Record<string, McpHostStatusSummary>;
   clients: McpClientConfig[];
@@ -253,6 +255,7 @@ export interface McpSyncResponse {
     reason?: string;
     launcherUpdated: boolean;
     updatedHosts: string[];
+    failedHosts?: string[];
     updatedSkills: string[];
     skippedSkills: string[];
   };
@@ -558,6 +561,15 @@ export const api = {
 
   getAssetFileUrl(projectId: string | null | undefined, asset: Parameters<typeof buildAssetUrl>[1]) {
     return buildAssetUrl(projectId, asset, apiUrl());
+  },
+
+  async assetFileExists(projectId: string, relativePath: string, signal?: AbortSignal): Promise<boolean> {
+    const url = buildAssetUrl(projectId, { relativePath }, apiUrl());
+    if (!url) return false;
+    const response = await apiFetch(url, { method: 'HEAD', cache: 'no-store', signal });
+    if (response.status === 403 || response.status === 404) return false;
+    if (!response.ok) throw new ApiError('Could not check media', response.status);
+    return true;
   },
 
   async reviewRun(projectId: string, canvasId: string, scope: WorkflowScope, expectedRevision: string): Promise<RunReview> {
@@ -1308,7 +1320,12 @@ export const api = {
     );
   },
 
+  async cancelLocalH3(): Promise<{ cancelled: boolean }> {
+    return request('/local-h3/cancel', { method: 'POST', body: '{}' });
+  },
+
   async startLocalH3(input?: {
+    modelFolder?: string;
     mirror?: 'default' | 'cn';
     engine?: 'auto' | 'freevideo' | 'comfyui' | 'h3c';
     port?: number;
@@ -1331,11 +1348,17 @@ export const api = {
     });
   },
 
+  async stopLocalH3(): Promise<{ stopped: boolean }> {
+    return request('/local-h3/stop', { method: 'POST' });
+  },
+
   async getLocalH3Logs(): Promise<{
+    managed: boolean;
     running: boolean;
     pid?: number;
     exitCode: number | null;
-    failureReason?: 'disk' | 'sdk' | 'build';
+    cancellable?: boolean;
+    failureReason?: 'disk' | 'cancelled';
     command?: string;
     logPath: string;
     startedAt?: string;
@@ -1375,6 +1398,13 @@ export const api = {
     return request<McpUninstallResponse>('/mcp/uninstall', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  async cleanupLocalIntegrations() {
+    return request<{ ok: boolean; failedHosts: string[] }>('/mcp/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
     });
   },
 

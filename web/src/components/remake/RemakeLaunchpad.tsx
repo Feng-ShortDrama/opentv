@@ -47,6 +47,7 @@ interface PickedVideo {
   /** Stays null while probing, and when the browser cannot decode the file. */
   durationSec: number | null;
   ratio: number | null;
+  poster?: string;
   previewable: boolean;
 }
 
@@ -85,25 +86,47 @@ function parseLink(raw: string): ParsedLink | null {
   return { url: url.toString(), host, platform };
 }
 
-function probeVideo(url: string): Promise<{ durationSec: number; ratio: number } | null> {
+type VideoProbe = { durationSec: number; ratio: number; poster?: string };
+
+function probeVideo(url: string): Promise<VideoProbe | null> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
-    video.preload = 'metadata';
     video.muted = true;
-    const finish = (value: { durationSec: number; ratio: number } | null) => {
+    let metadata: VideoProbe | null = null;
+    const finish = () => {
       window.clearTimeout(timer);
-      video.onloadedmetadata = null;
-      video.onerror = null;
+      video.onloadedmetadata = video.onloadeddata = video.onerror = null;
       video.removeAttribute('src');
       video.load();
-      resolve(value);
+      resolve(metadata);
     };
-    const timer = window.setTimeout(() => finish(null), 8000);
+    const timer = window.setTimeout(finish, 8000);
     video.onloadedmetadata = () => {
-      const readable = Number.isFinite(video.duration) && video.videoWidth > 0 && video.videoHeight > 0;
-      finish(readable ? { durationSec: video.duration, ratio: video.videoWidth / video.videoHeight } : null);
+      if (Number.isFinite(video.duration) && video.videoWidth > 0 && video.videoHeight > 0) {
+        metadata = { durationSec: video.duration, ratio: video.videoWidth / video.videoHeight };
+      } else {
+        finish();
+      }
     };
-    video.onerror = () => finish(null);
+    // Uploads are still blob URLs. Reuse the one probe for both static previews.
+    video.onloadeddata = () => {
+      try {
+        if (!metadata) return;
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 480 / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        metadata.poster = canvas.toDataURL('image/jpeg', 0.8);
+      } catch {
+        // Keep the measured duration even if the frame cannot be drawn.
+      } finally {
+        finish();
+      }
+    };
+    video.onerror = finish;
     video.src = url;
   });
 }
@@ -152,18 +175,9 @@ function SampleCard({
   disabled: boolean;
   onSelect: () => void;
 }) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-
-  const play = () => {
-    void videoRef.current?.play().catch(() => undefined);
-  };
-  const stop = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.pause();
-    // load() drops the decoded frame and brings the poster back.
-    video.load();
-  };
+  const [playing, setPlaying] = useState(false);
+  const play = () => setPlaying(true);
+  const stop = () => setPlaying(false);
 
   return (
     <Button
@@ -181,16 +195,11 @@ function SampleCard({
     >
       <span className="rmk-sample-poster">
         <img className="rmk-ambient" src={sample.coverUrl} alt="" aria-hidden="true" />
-        <video
-          ref={videoRef}
-          className="rmk-sample-media"
-          src={sample.videoUrl}
-          poster={sample.coverUrl}
-          muted
-          loop
-          playsInline
-          preload="none"
-        />
+        {playing ? (
+          <video className="rmk-sample-media" src={sample.videoUrl} poster={sample.coverUrl} muted loop playsInline autoPlay />
+        ) : (
+          <img className="rmk-sample-media" src={sample.coverUrl} alt="" loading="lazy" decoding="async" />
+        )}
         <span className="rmk-sample-pills">
           <span className="rmk-media-pill">{sample.aspectRatio}</span>
           <span className="rmk-media-pill">{durationLabel}</span>
@@ -331,7 +340,8 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
               ...current,
               durationSec: meta?.durationSec ?? null,
               ratio: meta?.ratio ?? null,
-              previewable: Boolean(meta),
+              poster: meta?.poster,
+              previewable: Boolean(meta?.poster),
             }
           : current,
       );
@@ -493,8 +503,8 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
 
   let sourceVisual: ReactNode = null;
   if (sourceTab === 'upload' && video) {
-    sourceVisual = video.previewable ? (
-      <video src={`${video.previewUrl}#t=0.1`} muted playsInline preload="metadata" />
+    sourceVisual = video.poster ? (
+      <img src={video.poster} alt="" decoding="async" />
     ) : (
       <Film size={20} aria-hidden="true" />
     );
@@ -570,8 +580,8 @@ export function RemakeLaunchpad({ onCreated, onOpenSession }: RemakeLaunchpadPro
                       className="rmk-file-thumb"
                       style={video.ratio ? ({ '--rmk-ratio': String(video.ratio) } as CSSProperties) : undefined}
                     >
-                      {video.previewable ? (
-                        <video src={`${video.previewUrl}#t=0.1`} muted playsInline preload="metadata" />
+                      {video.poster ? (
+                        <img src={video.poster} alt="" decoding="async" />
                       ) : (
                         <span className="rmk-file-thumb-fallback">
                           <Film size={22} aria-hidden="true" />

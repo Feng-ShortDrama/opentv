@@ -1403,7 +1403,7 @@ test('account status syncs workspaces and balances, switches to team workspace, 
   for (const prefix of ['/api', '/api/opentv']) {
     for (const action of ['run', 'nodes/stale/run']) {
       const stale = await fetch(`${url}${prefix}/projects/stale/canvases/stale/${action}`, {
-        method: 'POST', headers: { 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': switchedBody.account.accountScope },
       });
       assert.equal(stale.status, 409);
       assert.equal((await stale.json()).code, 'account_changed');
@@ -1582,7 +1582,7 @@ test('OPEND-7175: account scope guards return account_changed when credentials r
     await signInAs('bob', false);
     const response = await fetch(`${url}/api/projects/stale/canvases/stale/${action}`, {
       method: 'POST',
-      headers: { 'X-OpenTV-Account-Scope': status.accountScope! },
+      headers: { 'Content-Type': 'application/json', 'X-OpenTV-Account-Scope': status.accountScope! },
     });
     release.resolve();
     await assert.rejects(refreshing, /account changed/);
@@ -1746,7 +1746,7 @@ test('headless browser verifies Account workspace switch, Usage cloud balance se
 
   const browser = await runtime.launchBrowser({
     executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    args: ['--no-sandbox', '--disable-gpu'],
   });
 
   const { url } = await studio.listen(0, '127.0.0.1');
@@ -1925,8 +1925,13 @@ test('OPEND-7176/7229/7243/7238: pricing, saved tier failures and delayed checko
   await page.evaluateOnNewDocument(() => {
     if (!localStorage.getItem('od.opentv.v1.locale')) localStorage.setItem('od.opentv.v1.locale', 'en-US');
   });
+  const openCanvasSettings = async () => {
+    await page.click('[data-testid="canvas-cost-pill"]');
+    await page.waitForSelector('[data-testid="canvas-billing-popover"] .otv-row1-billing-action-btn', { visible: true });
+    await page.click('[data-testid="canvas-billing-popover"] .otv-row1-billing-action-btn');
+  };
   await openCanvas();
-  await page.click('[data-testid="open-pricing-btn"]');
+  await openCanvasSettings();
   await openPlans();
   assert.equal(await text(pill), 'Current · Go');
   assert.equal(await text(tag), 'Multimodal');
@@ -1944,7 +1949,7 @@ test('OPEND-7176/7229/7243/7238: pricing, saved tier failures and delayed checko
   await page.evaluate(() => localStorage.setItem('od.opentv.v1.locale', 'zh-CN'));
   await openCanvas();
   assert.match(await text(cta), /升级 Plus/);
-  await page.click('[data-testid="open-pricing-btn"]');
+  await openCanvasSettings();
   await openPlans();
   assert.match(await text('.otv-member-pass-metrics'), /仅视频，12 镜 × 5 秒 = 60 秒，按 \$0.015\/秒估算/);
   await signInAs('bob');
@@ -1952,7 +1957,7 @@ test('OPEND-7176/7229/7243/7238: pricing, saved tier failures and delayed checko
   assert.match(await text('.otv-node-error-strip'), /上次生成/);
   assert.equal(await page.$(cta), null);
   assert.equal((await studio.store.getCanvas(project.id, canvas.id))?.nodes[0].data.errorCode, 'tier_limit_exceeded');
-  await page.click('[data-testid="open-pricing-btn"]');
+  await openCanvasSettings();
   await openPlans();
   assert.equal(await text(pill), '当前 · Plus');
   assert.equal(await text(tag), '当前权益');

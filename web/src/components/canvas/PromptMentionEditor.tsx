@@ -1,3 +1,4 @@
+import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
@@ -44,10 +45,13 @@ import {
   type Spread,
 } from 'lexical';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
+import RiFileList3Line from 'open-design-ui/icons/file-list-3-line';
 import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
+import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import React, {
   createContext,
   forwardRef,
@@ -110,8 +114,13 @@ function renderKindIcon(kind: PromptMentionKind): ReactElement {
   switch (kind) {
     case 'image':
       return <RiImageLine size={11} aria-hidden="true" />;
-    case 'video':
+    case 'script':
+      return <RiFileList3Line size={11} aria-hidden="true" />;
+    case 'director':
+      return <RiMegaphoneLine size={11} aria-hidden="true" />;
     case 'editor':
+      return <RiTimelineView size={11} aria-hidden="true" />;
+    case 'video':
       return <RiFilmLine size={11} aria-hidden="true" />;
     case 'audio':
       return <RiMusic2Line size={11} aria-hidden="true" />;
@@ -158,20 +167,9 @@ function PromptMentionChipView({ token }: { token: string }) {
       }}
     >
       {resolved?.thumbUrl ? (
-        <img
-          className="otv-mention-chip-thumb"
-          src={resolved.thumbUrl}
-          alt=""
-          draggable={false}
-        />
+        <MediaThumbnail className="otv-mention-chip-thumb" src={resolved.thumbUrl} />
       ) : resolved?.kind === 'video' && resolved?.mediaUrl ? (
-        <video
-          className="otv-mention-chip-thumb"
-          src={resolved.mediaUrl}
-          muted
-          playsInline
-          preload="metadata"
-        />
+        <MediaThumbnail className="otv-mention-chip-thumb" src={resolved.mediaUrl} kind="video" />
       ) : (
         <span className="otv-mention-chip-icon" aria-hidden="true">
           {renderKindIcon(kind)}
