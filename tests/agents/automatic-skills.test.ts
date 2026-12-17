@@ -60,6 +60,7 @@ for (const kind of ['symlink', 'file', 'directory', 'empty', 'dangling']) {
     const { hosts } = await inspectMcpHostStatuses(options);
     assert.equal(hosts.codex.status, 'connected');
     assert.equal(hosts.claude.status, 'connected');
+    assert.equal(hosts.codex.installedSkills.includes('opentv-director'), kind === 'symlink' || kind === 'directory');
     assert.match(await readFile(config, 'utf8'), /mcp_servers.opentv/);
     assert.equal(await readFile(other, 'utf8'), 'bundled');
     assert.ok(log.mock.calls.some(call => call.arguments.join(' ').includes('opentv-director')));
@@ -198,4 +199,30 @@ test('a failed first file rename leaves no empty destination blocking the next s
   assert.ok(!existsSync(other));
   assert.deepEqual((await bootstrapDetectedMcpHosts(options)).updatedSkills, ['another', 'opentv-director']);
   assert.equal(await readFile(other, 'utf8'), 'bundled');
+});
+
+test('recovery recognizes the temporary file left by an interruption before the first rename', async t => {
+  const { options, other } = await fixture(t);
+  const { InstallTransaction } = await import('../../server/mcp/install-transaction.ts');
+  const rename = fs.rename;
+  let staged = '';
+  const fail = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to !== other) return rename(from, to);
+    staged = from;
+    throw new Error('Interrupted before first rename');
+  });
+  const interrupt = t.mock.method(InstallTransaction.prototype, 'rollback', async () => {
+    throw new Error('Stopped before rollback');
+  });
+  assert.deepEqual((await bootstrapDetectedMcpHosts(options)).failedHosts, ['codex']);
+  fail.mock.restore();
+  interrupt.mock.restore();
+  // Reproduce an abrupt exit, which cannot run atomicWrite's finally block.
+  assert.ok(staged.startsWith(other + '.tmp-'));
+  await mkdir(path.dirname(other), { recursive: true });
+  await writeFile(staged, 'bundled');
+  const retry = await bootstrapDetectedMcpHosts(options);
+  assert.deepEqual(retry.updatedSkills, ['another', 'opentv-director']);
+  assert.equal(await readFile(other, 'utf8'), 'bundled');
+  assert.ok(!existsSync(staged));
 });

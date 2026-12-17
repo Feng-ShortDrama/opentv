@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { readdir, rm, rmdir } from 'node:fs/promises';
 import { z } from 'zod';
@@ -43,6 +44,7 @@ const intent = z.object({
   after: checksum.nullable(),
   snapshot: z.string(),
   newParentCount: z.number().int().positive().optional(),
+  tempId: z.string().uuid().optional(),
   private: z.boolean().optional(),
 }).strict().refine(i => i.before === null ? i.snapshot === '' || i.snapshot === hash(i.file) + '-null'
   : i.snapshot === hash(i.file) + '-' + i.before);
@@ -184,6 +186,15 @@ export class Transaction {
       assertLocked();
       try {
         const current = digest(await readBytes(record.file));
+        // A process can stop after creating the skill directory and staging
+        // the first file, before its rename. Never glob for other temp files.
+        if (current === null && record.before === null && record.newParentCount && record.tempId) {
+          const temp = record.file + '.tmp-' + record.tempId;
+          assertLocked();
+          await rm(temp, { force: true });
+          await removeNewParents(record);
+          continue;
+        }
         // Never clobber a concurrent external edit during recovery.
         if (current !== record.after || current === record.before) continue;
         const check = async () => {
@@ -228,7 +239,8 @@ export class Transaction {
           }
         }
         pending.push({ file, before: digest(before), after: after === null ? null : hash(after),
-          snapshot, private: change.private, newParentCount: change.newParentCount });
+          snapshot, private: change.private, newParentCount: change.newParentCount,
+          tempId: change.newParentCount ? randomUUID() : undefined });
       }
       await this.save({ agents, pending });
       intentSaved = true;
@@ -241,7 +253,7 @@ export class Transaction {
           await check();
           await rm(file, { force: true });
         } else {
-          await atomicWrite(file, after, check, isPrivate);
+          await atomicWrite(file, after, check, isPrivate, undefined, pending[applied].tempId);
         }
         applied++;
       }

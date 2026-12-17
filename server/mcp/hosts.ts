@@ -954,7 +954,11 @@ async function inspectManagedSkillsInDir(options: {
   for (const skillName of options.availableSkills) {
     const targetDir = path.join(options.skillsDirectory, skillName);
     const marker = await inspectSkillTarget(targetDir);
-    if (marker === 'conflict') continue;
+    if (marker === 'conflict') {
+      // Linked user skills are visible to the host, but never automatic write targets.
+      if (existsSync(path.join(targetDir, 'SKILL.md'))) installedSkills.push(skillName);
+      continue;
+    }
     if (marker === 'unavailable') { upToDate = false; continue; }
     if (marker === 'missing' || !existsSync(path.join(targetDir, 'SKILL.md'))) {
       if (marker === 'missing' || marker?.managedBy === OPENTV_INSTALLER_OWNER) upToDate = false;
