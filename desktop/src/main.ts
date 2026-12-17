@@ -6,7 +6,7 @@ import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { uploadBundle } from './import-bundle.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
 import { isUiUrl, secureWindow } from './window-security.ts';
-import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, desktopCapturer, Notification, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, screen, shell, systemPreferences, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
@@ -29,6 +29,26 @@ import { startDiagnostics } from './observability.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
+import type { PermissionPane } from './permissionGuide.ts';
+
+type PermissionGuideModule = typeof import('./permissionGuide.ts');
+let permissionGuideMod: PermissionGuideModule | null = null;
+let permissionGuideLoading: Promise<PermissionGuideModule> | null = null;
+function loadPermissionGuide(): Promise<PermissionGuideModule> {
+  if (permissionGuideMod) return Promise.resolve(permissionGuideMod);
+  if (!permissionGuideLoading) {
+    permissionGuideLoading = import('./permissionGuide.ts').then(mod => {
+      permissionGuideMod = mod;
+      return mod;
+    });
+  }
+  return permissionGuideLoading;
+}
+
+// Keep the launch setting for sidecar restarts. Remove it before Electron
+// creates windows or the main process starts any other children.
+const extraCa = process.env.OPENTV_EXTRA_CA_CERTS;
+delete process.env.OPENTV_EXTRA_CA_CERTS;
 
 const __filename = fileURLToPath(import.meta.url);
 const srcDir = path.dirname(__filename);
@@ -166,6 +186,7 @@ const diagnostics = startDiagnostics({
   archive: client => sidecar.archive(client),
 });
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
+  extraCa,
   diagnostics: diagnostics.sidecar,
   storage: safeStorage,
   cacheDir,
@@ -542,6 +563,65 @@ function registerIpc(): void {
     if (strings() !== menuStrings) installMenu();
   });
 
+  // Native macOS permission status, real .app icon drag-and-drop, and floating System Settings drag guide.
+  // Allow either the verified app main frame or our own native floating permission guide window.
+  function handleOrGuide<Args extends unknown[]>(channel: string, run: (...args: Args) => unknown) {
+    ipcMain.handle(channel, (event, ...args: Args) => {
+      if (permissionGuideMod?.isPermissionGuideSender(event.sender)) {
+        return run(...args);
+      }
+      const win = mainWindow;
+      const frame = event.senderFrame;
+      if (!win || win.isDestroyed() || !sidecarAppUrl || event.sender !== win.webContents ||
+          !frame || frame !== win.webContents.mainFrame) return;
+      if (!isUiUrl(frame.url, sidecarAppUrl)) return;
+      return run(...args);
+    });
+  }
+
+  handle('opentv:get-native-permissions', async () => {
+    const mod = await loadPermissionGuide();
+    return mod.readNativeMacPermissions(systemPreferences);
+  });
+  handleOrGuide('opentv:open-permission-guide', async (pane: PermissionPane = 'accessibility', locale?: string) => {
+    const mod = await loadPermissionGuide();
+    return mod.openPermissionGuideWindow({
+      pane: pane === 'screen' ? 'screen' : 'accessibility',
+      locale,
+      preloadPath: path.join(srcDir, 'preload.cjs'),
+      electronApi: { BrowserWindow, nativeImage, screen, shell, systemPreferences },
+      iconPath: resolveDesktopIconPath(),
+      onBothGranted: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          focusMainWindow(mainWindow);
+        }
+      },
+    });
+  });
+  handleOrGuide('opentv:close-permission-guide', () => {
+    permissionGuideMod?.closePermissionGuideWindow();
+  });
+  ipcMain.on?.('opentv:start-app-drag', (event) => {
+    const win = mainWindow;
+    const isMain = Boolean(
+      win && !win.isDestroyed() && sidecarAppUrl && event.sender === win.webContents &&
+      event.senderFrame && event.senderFrame === win.webContents.mainFrame && isUiUrl(event.senderFrame.url, sidecarAppUrl),
+    );
+    if (!isMain && !permissionGuideMod?.isPermissionGuideSender(event.sender)) return;
+    if (permissionGuideMod) {
+      permissionGuideMod.startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
+    } else {
+      void loadPermissionGuide().then(mod => {
+        mod.startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
+      });
+    }
+  });
+  handleOrGuide('opentv:relaunch-app', () => {
+    permissionGuideMod?.closePermissionGuideWindow();
+    app.relaunch();
+    app.exit(0);
+  });
+
   handle(
     'opentv:set-theme',
     (_win, theme: 'light' | 'dark', themeSource?: 'light' | 'dark' | 'system') => {
@@ -728,7 +808,28 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   timing.mark('window_shown');
-  secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url));
+  secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
+    onPermissionRequest(permission, callback) {
+      if (platform === 'darwin' && permission === 'media') {
+        void systemPreferences
+          .askForMediaAccess('microphone')
+          .then((granted) => callback(granted))
+          .catch(() => callback(false));
+        return;
+      }
+      callback(true);
+    },
+    onDisplayMediaRequest(_request, callback) {
+      void desktopCapturer
+        .getSources({ types: ['window', 'screen'] })
+        .then((sources) => {
+          const selfWin = sources.find((s) => /OpenDesign TV|OpenTV/i.test(s.name));
+          const chosen = selfWin || sources[0];
+          callback(chosen ? { video: chosen } : {});
+        })
+        .catch(() => callback({}));
+    },
+  });
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
@@ -1071,6 +1172,7 @@ void app.whenReady().then(async () => {
   health?.electronReady();
   if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
+
   updates = createUpdates();
   diagnostics.ready();
   registerIpc();

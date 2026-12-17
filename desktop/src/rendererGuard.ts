@@ -28,6 +28,9 @@ export function guardRenderer(win: BrowserWindow, options: {
   reload: () => void;
   crashed: (reason: string, exitCode: number, pause: boolean) => void;
 }) {
+  const contents = win.webContents;
+  let disposed = false;
+  const active = () => !disposed && options.active() && win.webContents === contents;
   let breaker = new RendererCrashLoopBreaker();
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
@@ -38,14 +41,19 @@ export function guardRenderer(win: BrowserWindow, options: {
     timeout = undefined;
     generation++;
   }
+  function dispose() {
+    disposed = true;
+    reset();
+  }
   win.on('responsive', reset);
-  win.on('closed', reset);
+  win.on('closed', dispose);
+  contents.on('destroyed', dispose);
   function promptIfHung() {
-    if (timeout || !options.active()) return;
+    if (timeout || !active()) return;
     const attempt = generation;
     timeout = setTimeout(async () => {
       timeout = undefined;
-      if (!options.active()) return;
+      if (!active()) return;
       // A previous dialog may outlive a responsive → unresponsive transition.
       if (prompting) return promptIfHung();
       prompting = true;
@@ -56,14 +64,14 @@ export function guardRenderer(win: BrowserWindow, options: {
           type: 'info', message: t.unresponsive, detail: t.largeCanvas,
           buttons: [t.keepWaiting, t.reload], defaultId: 0, cancelId: 0,
         });
-        if (attempt !== generation || !options.active()) return;
+        if (attempt !== generation || !active()) return;
         if (response !== 1) return promptIfHung();
         await options.afterCanvasSave('reload', () => {
-          if (!options.active()) return;
+          if (!active()) return;
           // A wedged process may never service a plain reload.
           if (generation !== attempt) return options.reload();
           forced = true;
-          win.webContents.forcefullyCrashRenderer();
+          contents.forcefullyCrashRenderer();
         });
       } catch {
         forced = false;
@@ -73,17 +81,19 @@ export function guardRenderer(win: BrowserWindow, options: {
     }, 10_000);
   }
   win.on('unresponsive', promptIfHung);
-  win.webContents.on('render-process-gone', (_event, details) => {
+  contents.on('render-process-gone', (_event, details) => {
     reset();
-    if (!options.active()) return;
+    if (!active()) return;
     if (forced) {
       forced = false;
       options.reload();
       return;
     }
-    if (details.reason === 'clean-exit' || details.reason === 'killed') return;
+    // Electron also reports external termination (including SIGKILL) as
+    // 'killed'. Only an explicit teardown or requested reload owns that exit.
+    if (details.reason === 'clean-exit') return;
     const action = breaker.record(Date.now());
     if (action !== 'suppress') options.crashed(details.reason, details.exitCode, action === 'pause');
   });
-  return () => { breaker = new RendererCrashLoopBreaker(); };
+  return { dispose, resetBreaker() { breaker = new RendererCrashLoopBreaker(); } };
 }

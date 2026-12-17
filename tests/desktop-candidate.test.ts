@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -178,7 +178,40 @@ test('only the approved runners for the signed main production matrix can mint a
   ]) assert.equal(allow(override), 'false');
   const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
   assert.match(verify.run, /certificate leaf\[subject\.OU\].*APPLE_TEAM_ID/);
-  assert.match(verify.run, /identifier "io\.opentv\.desktop" and .*developer_id/);
+});
+
+test('Mac verification binds the plist and Developer ID requirement to the packaged channel', {
+  skip: process.platform === 'win32',
+}, () => {
+  const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
+  // Execute the identity checks with the actual builder config and mock Apple tools.
+  const checks = verify.run.split('[[ "$(plutil -extract CFBundleExecutable')[0];
+  const stable = 'io.opentv.desktop';
+  const candidate = 'io.opentv.desktop.candidate';
+  for (const [api, channel, expected] of [
+    ['prod', 'stable', stable], ['prod', 'none', stable], ['prod', 'test', candidate],
+    ['test', 'test', candidate], ['test', 'none', candidate],
+  ]) {
+    for (const id of [stable, candidate, 'io.opentv.desktop.other']) {
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `
+        plutil() { [[ "$2" == CFBundleIdentifier ]] && echo "$PLIST_ID"; }
+        codesign() { echo "$*"; }
+        ${checks}
+      `], {
+        cwd: verify['working-directory'], encoding: 'utf8',
+        env: { ...process.env, OPENTV_API_ENV: api, OPENTV_UPDATE_CHANNEL: channel, PLIST_ID: id, APPLE_TEAM_ID: 'ABCD123456' },
+      });
+      const context = api + '/' + channel + ' ' + id;
+      if (id === expected) {
+        assert.equal(result.status, 0, context + result.stderr);
+        assert.ok(result.stdout.includes('--verify --deep --strict -R=identifier "' + expected + '" and anchor apple generic'), context);
+        assert.ok(result.stdout.includes('certificate leaf[subject.OU] = "ABCD123456"'), context);
+      } else {
+        assert.equal(result.status, 1, context);
+        assert.equal(result.stdout, '', context);
+      }
+    }
+  }
 });
 
 test('candidate guide matches the default Apple silicon runner and signing requirements', () => {

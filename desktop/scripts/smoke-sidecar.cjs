@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { cpSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
+const { cpSync, existsSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -177,12 +177,14 @@ module.exports = async ({ appOutDir, electronPlatformName, packager }) => {
     // Apple scans nested archives. Drop only the two prebuilt iOS test tools,
     // keeping all OpenH264 build sources and notices for offline rebuilds.
     const archive = join(app, 'Contents/Resources/app-server/media/sources/openh264-source.tar.gz');
-    const filtered = archive + '.filtered';
-    const ios = 'openh264-*/autotest/performanceTest/ios';
-    // macOS bsdtar reads @archive directly without extracting to disk.
-    execFileSync('tar', ['-czf', filtered, '--exclude', ios + '/fruitstrap',
-      '--exclude', ios + '/iFileTransfer', '@' + archive]);
-    renameSync(filtered, archive);
+    if (existsSync(archive)) {
+      const filtered = archive + '.filtered';
+      const ios = 'openh264-*/autotest/performanceTest/ios';
+      // macOS bsdtar reads @archive directly without extracting to disk.
+      execFileSync('tar', ['-czf', filtered, '--exclude', ios + '/fruitstrap',
+        '--exclude', ios + '/iFileTransfer', '@' + archive]);
+      renameSync(filtered, archive);
+    }
     return smokeMac(app);
   }
   smoke(join(appOutDir, executable), join(appOutDir, 'resources'));

@@ -53,6 +53,7 @@ import { LocalIntegrationCleanup } from './LocalIntegrationCleanup';
 import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
+import { OpenSkydiveSettingsSection } from './OpenSkydiveSettingsSection';
 import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
@@ -217,6 +218,9 @@ export function SettingsCenter() {
           </div>
         </div>
       );
+    }
+    if (section === 'openskydive') {
+      return <OpenSkydiveSettingsSection />;
     }
     if (section === 'local') {
       return <LocalAgentsSection />;

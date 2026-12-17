@@ -630,6 +630,9 @@ jobs:
           apps=(release/mac*/"OpenDesign TV.app")
           app="${apps[0]}"
           plist="$app/Contents/Info.plist"
+          bundle_id="$(node -p 'require("./scripts/channel.cjs")().appId')"
+          [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$bundle_id" ]]
+          codesign --verify --deep --strict -R="identifier \"$bundle_id\" and $developer_id" "$app"
           [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OpenTV ]]
           [[ "$(plutil -extract CFBundleName raw "$plist")" == "OpenDesign TV" ]]
           [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "OpenDesign TV" ]]
@@ -644,7 +647,6 @@ jobs:
           done
           node scripts/security.cjs "$app"
           node scripts/smoke-sidecar.cjs "$app"
-          codesign --verify --deep --strict -R='identifier "io.opentv.desktop" and '"$developer_id" "$app"
           if [[ "$NOTARIZE" == "true" ]]; then
             xcrun stapler validate "$app"
             spctl --assess --type execute -vv "$app" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.log"

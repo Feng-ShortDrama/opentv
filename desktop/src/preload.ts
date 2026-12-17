@@ -44,6 +44,23 @@ export interface OpenTVDesktopBridge {
   windowToggleMaximize: () => Promise<void>;
   windowClose: () => Promise<void>;
   subscribeMenuActions: (callback: (action: DesktopMenuAction) => void) => () => void;
+  getNativePermissions: () => Promise<{
+    supported: boolean;
+    accessibility: boolean;
+    screenCapture: boolean;
+    microphone: boolean;
+    appPath: string | null;
+  }>;
+  openPermissionGuide: (pane: 'accessibility' | 'screen', locale?: string) => Promise<{
+    supported: boolean;
+    accessibility: boolean;
+    screenCapture: boolean;
+    microphone: boolean;
+    appPath: string | null;
+  }>;
+  closePermissionGuide: () => Promise<void>;
+  startAppDrag: () => void;
+  relaunchApp: () => Promise<void>;
 }
 
 const rawPlatform = typeof process !== 'undefined' ? process.platform : 'linux';
@@ -99,6 +116,11 @@ const bridge: OpenTVDesktopBridge = {
       ipcRenderer.removeListener('opentv:menu-action', handler);
     };
   },
+  getNativePermissions: () => ipcRenderer.invoke('opentv:get-native-permissions'),
+  openPermissionGuide: (pane, locale) => ipcRenderer.invoke('opentv:open-permission-guide', pane, locale),
+  closePermissionGuide: () => ipcRenderer.invoke('opentv:close-permission-guide'),
+  startAppDrag: () => ipcRenderer.send('opentv:start-app-drag'),
+  relaunchApp: () => ipcRenderer.invoke('opentv:relaunch-app'),
 };
 
 contextBridge.exposeInMainWorld('__OPENTV_DESKTOP__', bridge);

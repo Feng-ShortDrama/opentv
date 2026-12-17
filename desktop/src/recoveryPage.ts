@@ -54,8 +54,8 @@ export function showRecoveryPage(
       busy = false;
     }
   }
-  // Programmatic destroy() on successful recovery does not emit close.
-  page.once('close', () => page.once('closed', onDismiss));
+  // A renderer-initiated window.close() can skip the native 'close' event.
+  page.once('closed', onDismiss);
   page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   page.webContents.on('will-redirect', event => event.preventDefault());
   page.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -66,6 +66,8 @@ export function showRecoveryPage(
   // Never start another automatic reload loop if even the offline page fails.
   const fallback = async () => {
     if (parent.isDestroyed() || page.isDestroyed()) return;
+    // The native dialog takes over dismissal until the user chooses an action.
+    page.off('closed', onDismiss);
     page.destroy();
     const result = await dialogs.showMessageBox(parent, {
       type: 'info', message: title, detail: detail + '\n' + diagnostics.incidentId,

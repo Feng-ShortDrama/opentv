@@ -9,14 +9,18 @@ import { _electron } from 'playwright';
 import { serveUpdate, versionParts } from './feed.mjs';
 import { alive } from './fixture.mjs';
 import { checkMacUser, json, readRuntime, until } from './lifecycle.mjs';
-import { desktop, installation, reports, seedProject, verifyProject, win } from './install.mjs';
+import { windowAction as macWindowAction, windowTool } from './window.mjs';
+import { installation, reports, seedProject, verifyProject, win } from './install.mjs';
 
 const [baseline, candidateDir, mode = 'restart'] = process.argv.slice(2);
 assert.ok(['restart', 'quit'].includes(mode));
 const previous = /^OpenDesign-TV-(\d+\.\d+\.\d+)-/.exec(basename(baseline))?.[1];
 versionParts(previous);
 assert.equal((await readFile(join(candidateDir, 'candidate-api-env.txt'), 'utf8')).trim(), 'prod');
-if (process.platform === 'darwin') checkMacUser(homedir());
+if (process.platform === 'darwin') {
+  checkMacUser(homedir());
+  await windowTool();
+}
 const target = await installation(resolve(baseline), process.argv.includes('--legacy'));
 const { root, executable, work, windows } = target;
 const state = join(homedir(), '.opentv');
@@ -32,10 +36,10 @@ const options = {
   args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--noerrdialogs'],
 };
 
-function windowAction(action, pid) {
+async function windowAction(action, pid) {
   if (win) return windows(action, pid);
   const parent = execFileSync('ps', ['-p', String(pid), '-o', 'ppid='], { encoding: 'utf8' }).trim();
-  execFileSync('swift', [join(desktop, 'e2e/window.swift'), parent, executable, action], { timeout: 30_000 });
+  await macWindowAction(parent, executable, action, 30_000);
 }
 
 function installedVersion() {
@@ -126,7 +130,7 @@ try {
     assert.equal(current.origin, 'http://127.0.0.1:' + current.port);
     assert.equal(current.projectsDir, projects);
     assert.notEqual(current.pid, before.pid);
-    windowAction('Window', current.pid);
+    await windowAction('Window', current.pid);
     return current;
   });
   await verifyProject(seed, config, updated.origin);
@@ -137,7 +141,7 @@ try {
 } finally {
   feed.close();
   if (app) await app.close();
-  else if (updated) windowAction('Close', updated.pid);
+  else if (updated) await windowAction('Close', updated.pid);
   if (updated) await until(() => assert.ok(!alive(updated.pid) && !existsSync(runtime)));
   if (existsSync(executable) && !existsSync(runtime)) {
     await target.remove();

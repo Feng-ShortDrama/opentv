@@ -29,17 +29,65 @@ export function guardNavigation(win: BrowserWindow, currentUrl: () => string | u
   win.webContents.on('will-redirect', guard);
 }
 
-export function secureWindow(win: BrowserWindow, currentUrl: () => string | null, defaultSession: Session,
-  openExternal: (url: string) => Promise<void>) {
+export interface SecureWindowMediaOptions {
+  onPermissionRequest?: (
+    permission: 'media' | 'display-capture',
+    callback: (granted: boolean) => void,
+  ) => void;
+  onDisplayMediaRequest?: (
+    request: { frame?: { url?: string } | null },
+    callback: (streams: { video?: unknown; audio?: unknown }) => void,
+  ) => void;
+}
+
+export function secureWindow(
+  win: BrowserWindow,
+  currentUrl: () => string | null,
+  defaultSession: Session,
+  openExternal: (url: string) => Promise<void>,
+  mediaOptions?: SecureWindowMediaOptions,
+) {
   const contents = win.webContents;
-  const permitted = (permission: string) => permission === 'clipboard-sanitized-write' || permission === 'fullscreen';
+  const allowMedia = Boolean(mediaOptions);
+  const isMediaPermission = (permission: string): permission is 'media' | 'display-capture' =>
+    permission === 'media' || permission === 'display-capture';
+  const permitted = (permission: string) =>
+    permission === 'clipboard-sanitized-write' ||
+    permission === 'fullscreen' ||
+    (allowMedia && isMediaPermission(permission));
   for (const session of new Set([defaultSession, contents.session])) {
     session.setDevicePermissionHandler(() => false);
     session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
       sender === contents && details.isMainFrame && permitted(permission) && isUiUrl(requestingOrigin, currentUrl()));
-    session.setPermissionRequestHandler((sender, permission, callback, details) =>
-      callback(sender === contents && permitted(permission) &&
-        details.isMainFrame && isUiUrl(details.requestingUrl, currentUrl())));
+    session.setPermissionRequestHandler((sender, permission, callback, details) => {
+      const allowed = sender === contents && permitted(permission) &&
+        details.isMainFrame && isUiUrl(details.requestingUrl, currentUrl());
+      if (allowed && mediaOptions?.onPermissionRequest && isMediaPermission(permission)) {
+        mediaOptions.onPermissionRequest(permission, callback);
+        return;
+      }
+      callback(allowed);
+    });
+    if (mediaOptions?.onDisplayMediaRequest) {
+      const sesWithDisplay = session as Session & {
+        setDisplayMediaRequestHandler?: (
+          handler: (
+            request: { frame?: { url?: string } | null },
+            callback: (streams: { video?: unknown; audio?: unknown }) => void,
+          ) => void,
+        ) => void;
+      };
+      sesWithDisplay.setDisplayMediaRequestHandler?.((request, callback) => {
+        const frameUrl = request?.frame?.url;
+        if (typeof frameUrl === 'string' && !isUiUrl(frameUrl, currentUrl())) {
+          callback({});
+          return;
+        }
+        mediaOptions.onDisplayMediaRequest!(request, (streams) => {
+          callback(streams as never);
+        });
+      });
+    }
   }
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(({ url }) => {

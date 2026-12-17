@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -27,6 +27,80 @@ test('pre-sign fuses keep RunAsNode, leave newer options untouched and detect dr
   assert.equal(Object.values(wire).slice(0, 9).map(n => String.fromCharCode(n)).join(''), '100011001');
   await flipFuses(binary, { version: FuseVersion.V1, [FuseV1Options.EnableNodeCliInspectArguments]: true });
   await assert.rejects(security.verify(binary, 'linux'), /EnableNodeCliInspectArguments/);
+});
+
+const sentinel = 'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x09101100011';
+
+// A minimal unsigned-or-signed app bundle with the Electron framework layout.
+async function macFixture(dir, writeBinary) {
+  const app = join(dir, 'Test.app');
+  const resources = join(app, 'Contents', 'Resources');
+  const input = join(dir, 'input');
+  const framework = join(app, 'Contents', 'Frameworks', 'Electron Framework.framework');
+  const version = join(framework, 'Versions', 'A');
+  await mkdir(resources, { recursive: true });
+  await mkdir(input, { recursive: true });
+  await mkdir(join(version, 'Helpers'), { recursive: true });
+  await mkdir(join(version, 'Resources'));
+  await writeFile(join(input, 'main.js'), 'main');
+  await createPackage(input, join(resources, 'app.asar'));
+  const { header } = await readAsarHeader(join(resources, 'app.asar'));
+  const hash = createHash('sha256').update(header).digest('hex');
+  await savePlistFile(join(app, 'Contents', 'Info.plist'), {
+    NSCameraUsageDescription: 'unused', ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash } },
+  });
+  await savePlistFile(join(version, 'Resources', 'Info.plist'), {
+    CFBundleIdentifier: 'com.github.Electron.framework', CFBundleExecutable: 'Electron Framework', CFBundlePackageType: 'FMWK',
+  });
+  await writeBinary(join(version, 'Electron Framework'), join(version, 'Helpers', 'chrome_crashpad_handler'));
+  await symlink('A', join(framework, 'Versions', 'Current'));
+  for (const name of ['Electron Framework', 'Helpers', 'Resources']) {
+    await symlink(join('Versions', 'Current', name), join(framework, name));
+  }
+  return { app, framework };
+}
+
+test('macOS hardening only repairs an ad-hoc framework signature that already existed', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'opentv-adhoc-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const signed of [false, true]) {
+    const { app, framework } = await macFixture(join(dir, String(signed)),
+      (binary, helper) => Promise.all([writeFile(binary, sentinel), writeFile(helper, 'helper')]));
+    const calls = [];
+    await security.harden(app, 'darwin', (command, args) => {
+      calls.push([command, ...args]);
+      if (args[0] === '--display' && !signed) throw new Error('code object is not signed at all');
+    });
+    assert.deepEqual(calls, [['codesign', '--display', framework],
+      ...signed ? [['codesign', '--force', '--sign', '-', framework]] : []]);
+    await security.verify(app, 'darwin');
+  }
+});
+
+test('real x64 and arm64 Electron framework layouts harden with codesign', {
+  skip: process.platform !== 'darwin' && 'requires macOS codesign',
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'opentv-codesign-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'fuse.c');
+  await writeFile(source, `__attribute__((used)) const char fuses[] = "dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\\001\\011" "101100011";\nint main(void) { return 0; }\n`);
+  // Official Electron x64 builds ship unsigned; arm64 builds are linker-signed ad-hoc.
+  for (const arch of ['x86_64', 'arm64']) {
+    const { app, framework } = await macFixture(join(dir, arch), async (binary, helper) => {
+      const cc = (...args) => execFileSync('cc', ['-arch', arch, '-Wl,-no_adhoc_codesign', source, ...args]);
+      cc('-dynamiclib', '-o', binary);
+      cc('-o', helper);
+      if (arch === 'arm64') for (const file of [helper, binary]) execFileSync('codesign', ['--sign', '-', file]);
+    });
+    await security.harden(app, 'darwin');
+    const display = () => execFileSync('codesign', ['--display', framework], { stdio: 'pipe' });
+    if (arch === 'arm64') {
+      display();
+      execFileSync('codesign', ['--verify', '--strict', framework]);
+    } else {
+      assert.throws(display, /not signed at all/);
+    }
+  }
 });
 
 test('verify macOS plist and Windows PE integrity against the actual ASAR header', async t => {
@@ -154,6 +228,49 @@ test('default and candidate sessions reject devices, foreign requests, redirects
   current = 'http://127.0.0.1:50123/';
   assert.equal(check(origin), false);
   assert.equal(check(current), true);
+});
+
+test('secureWindow media options gate media and display-capture strictly to the trusted main frame', () => {
+  const origin = 'http://127.0.0.1:45678';
+  const session = () => ({
+    setPermissionRequestHandler(fn) { this.request = fn; },
+    setPermissionCheckHandler(fn) { this.check = fn; },
+    setDevicePermissionHandler(fn) { this.device = fn; },
+    setDisplayMediaRequestHandler(fn) { this.display = fn; },
+  });
+  const standard = session();
+  const webContents = Object.assign(new EventEmitter(), {
+    session: session(), setWindowOpenHandler() {},
+  });
+  const delegated = [];
+  secureWindow({ webContents }, () => origin, standard, async () => {}, {
+    onPermissionRequest(permission, callback) {
+      delegated.push(permission);
+      callback(true);
+    },
+    onDisplayMediaRequest(_req, callback) {
+      callback({ video: { id: 'window:1' } });
+    },
+  });
+  for (const permission of ['media', 'display-capture']) {
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: true }), true);
+    assert.equal(standard.check(webContents, permission, origin, { isMainFrame: false }), false);
+    assert.equal(standard.check(webContents, permission, 'https://elsewhere.invalid', { isMainFrame: true }), false);
+    assert.equal(standard.check({}, permission, origin, { isMainFrame: true }), false);
+    let granted = false;
+    standard.request(webContents, permission, ok => { granted = ok; }, { isMainFrame: true, requestingUrl: origin });
+    assert.equal(granted, true);
+    let foreignGranted = true;
+    standard.request(webContents, permission, ok => { foreignGranted = ok; }, { isMainFrame: true, requestingUrl: 'https://elsewhere.invalid' });
+    assert.equal(foreignGranted, false);
+  }
+  assert.deepEqual(delegated, ['media', 'display-capture']);
+  let allowedDisplay = null;
+  standard.display({ frame: { url: origin } }, res => { allowedDisplay = res; });
+  assert.deepEqual(allowedDisplay, { video: { id: 'window:1' } });
+  let deniedDisplay = null;
+  standard.display({ frame: { url: 'https://elsewhere.invalid' } }, res => { deniedDisplay = res; });
+  assert.deepEqual(deniedDisplay, {});
 });
 
 test('a locked keychain never echoes input or native exceptions to the child', async () => {
