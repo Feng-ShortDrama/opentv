@@ -787,9 +787,10 @@ export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; deferred: boolean }>();
+  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; deferred: boolean; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
   private modelCatalogEpoch = 0;
+  private catalogRequest = 0;
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
@@ -1476,13 +1477,14 @@ export class ProviderService {
     if (!opts.refresh && !opts.signal) {
       if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
         (!cached.deferred || opts.retry === 'background')) {
-        return { models: cached.result.models, warnings: cached.result.warnings };
+        return cached.result;
       }
       const inFlight = this.modelCatalogInFlight.get(flightKey);
       if (inFlight) return inFlight;
     }
 
     const epoch = this.modelCatalogEpoch;
+    const request = ++this.catalogRequest;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
       let incomplete = false;
@@ -1494,9 +1496,9 @@ export class ProviderService {
         });
       }
       // A slower partial lookup must not overwrite a recovered catalog.
-      if (incomplete && this.modelCatalogCache.get(cacheKey) !== cached) return result;
+      if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
       if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result, deferred: incomplete && opts.retry === 'background' });
+        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, deferred: incomplete && opts.retry === 'background' });
       }
       return result;
     })();
@@ -1505,9 +1507,7 @@ export class ProviderService {
     try {
       return await promise;
     } finally {
-      if (this.modelCatalogInFlight.get(flightKey) === promise) {
-        this.modelCatalogInFlight.delete(flightKey);
-      }
+      if (this.modelCatalogInFlight.get(flightKey) === promise) this.modelCatalogInFlight.delete(flightKey);
     }
   }
 

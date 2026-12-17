@@ -273,3 +273,39 @@ for (const retry of ['automatic', 'background'] as const) {
     assert.ok((await api.providers.listModelsFast()).some(m => m.id === 'recovered'));
   });
 }
+
+test('a newer manual refresh can cache a recovered provider while another stays offline', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'offline', enabled: true, kind: 'openai-compatible', baseUrl: 'https://offline.invalid' });
+  await api.save({ id: 'fal', enabled: true, apiKey: 'mock', baseUrl: 'https://slow.invalid' });
+  const started = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  const automatic = Promise.withResolvers<Response>();
+  const manual = Promise.withResolvers<Response>();
+  const recovered = Promise.withResolvers<void>();
+  let fal = 0;
+  let ready = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (ready && url.includes('saved.invalid')) {
+      recovered.resolve();
+      return Response.json({ data: [{ id: 'recovered' }] });
+    }
+    if (url.includes('slow.invalid')) {
+      started.resolve();
+      return ++fal === 1 ? automatic.promise : manual.promise;
+    }
+    return new Response(null, { status: 502 });
+  });
+  for (const providerId of ['relay', 'offline']) await api.providers.listModels({ providerId });
+  const first = api.providers.listModels();
+  await started.promise;
+  ready = true;
+  const refresh = api.providers.listModels({ refresh: true, retry: 'manual' });
+  await recovered.promise;
+  automatic.resolve(new Response(null, { status: 502 }));
+  await first;
+  manual.resolve(new Response(null, { status: 502 }));
+  assert.ok((await refresh).some(m => m.id === 'recovered'));
+  assert.ok((await api.providers.listModelsFast()).some(m => m.id === 'recovered'));
+});
