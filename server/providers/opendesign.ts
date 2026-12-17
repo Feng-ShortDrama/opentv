@@ -1,5 +1,5 @@
 import { LOGIN_TIMEOUT_MS, safeAuthorizationUrl, type LoginError, type AuthStage } from '../../shared/account-login.ts';
-import { VelaLoginProgress } from './vela-login.ts';
+import { loginFields, type PendingLoginState, VelaLoginProgress } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
@@ -164,20 +164,12 @@ export interface StartLoginOptions {
   readonly accountScope?: GetAccountStatusOptions;
 }
 
-interface PendingLoginState {
-  id: string;
-  cleanup: Promise<void>;
-  progress: VelaLoginProgress;
-  authUrl?: string;
-  error?: LoginError;
-  stop: (reason: LoginError) => void;
-}
-
 let cachedStatus: {
   fetchedAt: number;
   status: AccountStatus;
   token?: string;
   tokenHash?: string;
+  runtimeHash?: string;
   apiUrl: string;
   selectionKey: string;
 } | null = null;
@@ -309,13 +301,6 @@ let pendingLogin: PendingLoginState | null = null;
 // separate from account errors, which would break unrelated BYOK operations.
 let lastLoginError: LoginError | undefined;
 
-function loginFields(login: PendingLoginState) {
-  return {
-    loginPending: true, loginId: login.id,
-    ...(login.authUrl ? { authUrl: login.authUrl } : {}),
-    ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
-  };
-}
 // Only paired catalog 401s from the same account can disprove the local fallback.
 // Keep this evidence in memory, scoped to the credentials that were rejected.
 let rejectedCatalog: { tokenHash: string; runtimeHash: string; confirmed: boolean } | undefined;
@@ -1185,6 +1170,7 @@ export async function getOpenDesignBearer(options?: GetAccountStatusOptions, exp
 export async function getAccountStatus(
   forceRefresh = false,
   options?: GetAccountStatusOptions,
+  reauthorize = false,
 ): Promise<AccountStatus> {
   const bound = workflowAccount.getStore();
   if (bound && !forceRefresh) return (await bound()).status;
@@ -1257,7 +1243,12 @@ export async function getAccountStatus(
   const nextTokenHash = hashToken(token);
   const rejection = rejectedCatalog;
   const sameCredentials = rejection && rejection.tokenHash === nextTokenHash && rejection.runtimeHash === runtimeHash;
-  const reauthRequired = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  const catalogRejected = sameCredentials && !identityVerified && (identityFailed || rejection.confirmed);
+  // A generation can reject the runtime key even when whoami still succeeds.
+  // Polls must not complete an explicit sign-in with the unchanged credentials.
+  const previous = pendingLogin?.previous;
+  const reauthRequired = catalogRejected || (reauthorize && signedIn) ||
+    (previous && previous.tokenHash === nextTokenHash && previous.runtimeHash === runtimeHash);
   if (reauthRequired) signedIn = false;
 
   const { workspaceId: preferredWorkspaceId, unresolved: unresolvedSelection } = signedIn
@@ -1317,7 +1308,7 @@ export async function getAccountStatus(
   }
   appliedStatusRequest = request;
   if (rejection && rejection === rejectedCatalog) {
-    if (reauthRequired) rejection.confirmed = true;
+    if (catalogRejected) rejection.confirmed = true;
     else if (identityVerified || (!sameCredentials && !pendingLogin)) rejectedCatalog = undefined;
   }
   const identityOrScopeChanged =
@@ -1344,6 +1335,7 @@ export async function getAccountStatus(
     status,
     token,
     tokenHash: nextTokenHash,
+    runtimeHash,
     apiUrl,
     selectionKey,
   };
@@ -1434,13 +1426,17 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   };
 
   const generation = loginGeneration;
-  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
+  const reauthorize = hookId === 'session_expired_401';
+  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope, reauthorize);
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
     finishOnce('cancelled', 'cancelled');
     return current;
   }
   if (pendingLogin) return { ...current, ...loginFields(pendingLogin) };
+  const previous = reauthorize && cachedStatus?.tokenHash
+    ? { tokenHash: cachedStatus.tokenHash, runtimeHash: cachedStatus.runtimeHash }
+    : undefined;
   lastLoginError = undefined;
   const bin = await resolveVelaBinary();
   const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
@@ -1482,6 +1478,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   const cleanup = Promise.withResolvers<void>();
   const state: PendingLoginState = {
     id: randomUUID(),
+    previous,
     progress,
     cleanup: cleanup.promise,
     stop(reason) {
@@ -3610,9 +3607,11 @@ export async function validateOpenDesignSpeechVoice(
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
   const modelId = stripProviderPrefix(model.id);
   const resolved = await loadSpeechModel(auth, modelId, model, signal);
-  if (!resolveSpeechVoice(resolved, requested)) {
-    throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
-  }
+  if (!resolveSpeechVoice(resolved, requested)) missingSpeechVoice(modelId);
+}
+
+function missingSpeechVoice(modelId: string): never {
+  throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
 }
 
 export async function generateOpenDesignAudio(opts: {
@@ -3667,9 +3666,7 @@ export async function generateOpenDesignAudio(opts: {
       model = await loadSpeechModel(auth, modelId, catalogModel, opts.signal);
     }
     voice = resolveSpeechVoice(model, requested, catalogDefault);
-    if (!model || !voice) {
-      throw new Error(`OpenDesign ${modelId}: no supported voice selected. Choose a voice for this shot. 请为本镜选择可用音色。`);
-    }
+    if (!model || !voice) missingSpeechVoice(modelId);
     const max = model.capabilities?.maxTextLength ?? catalogModel?.capabilities?.maxTextLength;
     if (max && Array.from(text).length > max) {
       throw new Error(`OpenDesign ${modelId}: parameters.text exceeds ${max} characters.`);

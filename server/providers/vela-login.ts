@@ -54,3 +54,21 @@ export class VelaLoginProgress {
     return this.browserFailed ? 'browser_open_error' : 'runtime';
   }
 }
+
+export interface PendingLoginState {
+  id: string;
+  previous?: { tokenHash: string; runtimeHash?: string };
+  cleanup: Promise<void>;
+  progress: VelaLoginProgress;
+  authUrl?: string;
+  error?: LoginError;
+  stop: (reason: LoginError) => void;
+}
+
+export function loginFields(login: PendingLoginState) {
+  return {
+    loginPending: true, loginId: login.id,
+    ...(login.authUrl ? { authUrl: login.authUrl } : {}),
+    ...(login.progress.browserFailed ? { browserOpenFailed: true } : {}),
+  };
+}
