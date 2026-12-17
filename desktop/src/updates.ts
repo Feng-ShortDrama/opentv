@@ -307,6 +307,14 @@ export function createDesktopUpdates({
     }
   }
 
+  // A plain relaunch keeps a downloaded update for a later quit. Stop further
+  // checks and disarm the NSIS quit hook now, even for a download that is still
+  // in progress and finishes during shutdown, so no installer races app.relaunch().
+  function prepareRelaunch() {
+    closing = true;
+    if (updater) updater.autoInstallOnAppQuit = false;
+  }
+
   async function enforce(target: string) {
     if (!required || closing) return;
     const choice = await required(target, downloaded === target, installer);
@@ -511,7 +519,7 @@ export function createDesktopUpdates({
   }
 
   return {
-    check, start, prepareInstall,
+    check, start, prepareInstall, prepareRelaunch,
     get mandatory() { return Boolean(mandatoryTarget); },
     get manual() { return manual; },
     get staged() {

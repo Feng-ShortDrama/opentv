@@ -25,6 +25,7 @@ import { DesktopSidecarManager, resolveSidecarRuntimeBinary } from '../src/sidec
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, updateReadiness, validPayload } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
+import { prepareInstallUnlessRelaunching } from '../src/relaunch.ts';
 import { ownsUpdateProtocol, toastRequest } from '../src/windowsUpdateToast.ts';
 
 const toastId = '4b2fa79e-7624-412d-a5bb-1a62063932e8';
@@ -209,6 +210,25 @@ test('a rejected sidecar stop disarms the real NSIS exit hook before quitting', 
   await shutdown.restartAndInstall(updater);
   assert.deepEqual(calls, ['error', 'quit']);
   assert.equal(updater.autoInstallOnAppQuit, false);
+});
+
+test('a plain relaunch disarms an NSIS download that is still verifying when shutdown starts', async t => {
+  const fixture = await nsisFixture(t);
+  const [verifying, verified, stopping] = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+  fixture.updater.verifyUpdateCodeSignature = async () => { verifying.resolve(); await verified.promise; return null; };
+  const check = fixture.updates.check('startup');
+  await verifying.promise;
+  assert.equal(fixture.updates.staged, undefined);
+  const shutdown = createShutdown(async () => { await stopping.promise; }, () => fixture.quit?.(0), assert.fail, {
+    staged: () => fixture.updates.staged, report() {}, flush: async () => {},
+  }, prepareInstallUnlessRelaunching(() => true, () => fixture.updates));
+  const quitting = shutdown.quit();
+  verified.resolve();
+  await check;
+  stopping.resolve();
+  await quitting;
+  assert.equal(fixture.updater.autoInstallOnAppQuit, false);
+  assert.ok(!fixture.calls.some(call => Array.isArray(call)), 'no installer launched');
 });
 
 test('normal quit records only the pinned installer, including late errors from the quit hook', async t => {
@@ -923,7 +943,7 @@ describe('desktop update entry points', () => {
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
-        desktopEnvironment: testApi ? { candidate: { home, velaHome: home } } : undefined,
+        desktopEnvironment: testApi ? { candidate: { home, velaHome: home, saveSelection: next => actions.push('select ' + next) } } : undefined,
       },
       './updatePolicy.ts': { updateReadiness: async () => readiness.shift() ?? 'idle' },
       './desktopTracking.ts': { createDesktopTracker: () => ({
@@ -1215,6 +1235,28 @@ describe('desktop update entry points', () => {
     assert.equal(await restart, true);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+  });
+
+  test('a failed sidecar stop still completes a permission relaunch and logs it', async t => {
+    const stopping = Promise.withResolvers();
+    const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { stopping });
+    stopping.reject(new Error('still running'));
+    assert.equal(await f.bridge.relaunchApp(), true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.actions, ['save', 'hide', 'stop', 'relaunch', 'quit']);
+    assert.match(await readFile(path.join(f.logs, 'main.log'), 'utf8'), /relaunch_after_failed_sidecar_stop/);
+  });
+
+  test('an API environment switch relaunches only after the sidecar stops', async t => {
+    for (const failed of [false, true]) {
+      const stopping = Promise.withResolvers();
+      const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'system', { channel: 'none', testApi: true, stopping, responses: [1] });
+      if (failed) stopping.reject(new Error('still running'));
+      else stopping.resolve();
+      await f.handlers.get('opentv:switch-api-environment')(f.event, 'prod');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.actions, failed ? ['save', 'hide', 'stop', 'quit'] : ['save', 'hide', 'stop', 'select prod', 'relaunch', 'quit']);
+    }
   });
 
   // Opens the real guide module through main so its window is the trusted guide sender.
@@ -1931,6 +1973,24 @@ describe('desktop update entry points', () => {
       assert.equal(f.checks, checks, platform);
       assert.equal(f.updates.staged?.target, '0.1.1', platform);
       assert.ok(!f.reports.some(event => event.type === 'install_started'), platform);
+    }
+  });
+
+  test('a normal quit still hands a downloaded update to Squirrel or NSIS', async t => {
+    for (const platform of ['darwin', 'win32']) {
+      const f = await readyFixture(t, platform, 'silent');
+      f.result.resolve(readyOffer);
+      await f.updates.check('startup');
+      await tick();
+      f.native.checkForUpdates = function () { f.actions.push('squirrel-staged'); this.emit('update-downloaded'); };
+      const quit = f.app.quit;
+      f.app.quit = function () { f.actions.push('armed:' + f.updater.autoInstallOnAppQuit); return quit.call(this); };
+      f.app.quit();
+      await tick();
+      await tick();
+      const staged = platform === 'darwin' ? ['squirrel-staged'] : [];
+      assert.deepEqual(f.actions.slice(-(staged.length + 4)), ['hide', ...staged, 'stop', 'armed:true', 'quit'], platform);
+      assert.ok(f.reports.some(event => event.type === 'install_started' && event.mode === 'quit'), platform);
     }
   });
 

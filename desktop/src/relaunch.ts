@@ -1,6 +1,6 @@
 type PendingUpdates<R> = {
   prepareInstall(mode: 'quit' | 'restart'): Promise<R>;
-  readonly staged?: { updater: { autoInstallOnAppQuit: boolean } };
+  prepareRelaunch(): void;
 };
 
 // A plain relaunch keeps a downloaded update for a later quit. Handing it to
@@ -8,9 +8,23 @@ type PendingUpdates<R> = {
 export function prepareInstallUnlessRelaunching<R>(relaunching: () => boolean, updates: () => PendingUpdates<R> | undefined) {
   return async (mode: 'quit' | 'restart'): Promise<R | { status: 'withdrawn' }> => {
     const current = updates();
-    if (current && !relaunching()) return current.prepareInstall(mode);
-    // NSIS checks this flag from its own quit hook.
-    if (current?.staged) current.staged.updater.autoInstallOnAppQuit = false;
+    if (!relaunching()) return current ? current.prepareInstall(mode) : { status: 'withdrawn' };
+    current?.prepareRelaunch();
     return { status: 'withdrawn' };
   };
+}
+
+export type PendingRelaunch = { run(): void; afterFailedStop: boolean };
+
+// A plain relaunch still restarts after a failed sidecar stop, as the permission
+// guide's direct app.relaunch() did. An environment switch does not: no connector
+// may still be writing to the outgoing candidate session when the next one starts.
+export async function stopThenRelaunch(stop: () => Promise<void>, pending: () => PendingRelaunch | undefined, logFailedStop: () => void) {
+  try {
+    await stop();
+  } catch (error) {
+    if (!pending()?.afterFailedStop) throw error;
+    logFailedStop();
+  }
+  pending()?.run();
 }

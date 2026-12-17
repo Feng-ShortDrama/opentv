@@ -17,7 +17,7 @@ import { parseUiLocale, type UiLocale } from '../../shared/ui-preferences.ts';
 import { isAllowedExternalUrl } from '../../shared/external-urls.ts';
 import { updateReadiness, type UpdateChannel } from './updatePolicy.ts';
 import { createDesktopUpdates, createShutdown } from './updates.ts';
-import { prepareInstallUnlessRelaunching } from './relaunch.ts';
+import { prepareInstallUnlessRelaunching, stopThenRelaunch, type PendingRelaunch } from './relaunch.ts';
 import { ownsUpdateProtocol, toastRequest, updateProtocolFor } from './windowsUpdateToast.ts';
 import { createDesktopTracker } from './desktopTracking.ts';
 import { createSessionHealth } from './sessionHealth.ts';
@@ -315,7 +315,7 @@ async function reportHome(win: BrowserWindow) {
   if (performanceTracker.isActive()) timing.home(performanceTracker, warmProfile);
 }
 
-let relaunchAfterStop: (() => void) | undefined;
+let relaunchAfterStop: PendingRelaunch | undefined;
 const recovery = desktopRecovery({
   diagnostics, Window: BrowserWindow, dialogs: dialog, manager: sidecar,
   locale: currentLocale, shuttingDown: () => startupFailed || shutdown.active,
@@ -332,9 +332,8 @@ shutdown = createShutdown(
     // Shutdown has been approved. Stopping the sidecar can reject startup
     // before Electron emits quit, while the final telemetry flush is pending.
     health?.cancelLaunch();
-    await recovery.stop();
-    // No connector may still be writing to the outgoing candidate session.
-    relaunchAfterStop?.();
+    await stopThenRelaunch(() => recovery.stop(), () => relaunchAfterStop,
+      () => diagnostics.logger.log('main', 'warn', 'relaunch_after_failed_sidecar_stop'));
   },
   () => app.quit(),
   reason => {
@@ -357,9 +356,9 @@ void recovery.start().then(started => {
 }, () => {});
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
-async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch = () => {}) {
+async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch?: () => void) {
   const proceed = () => {
-    relaunchAfterStop = () => { beforeRelaunch(); app.relaunch(); };
+    relaunchAfterStop = { afterFailedStop: !beforeRelaunch, run() { beforeRelaunch?.(); app.relaunch(); } };
     if (win && !win.isDestroyed()) win.hide();
     void shutdown.quit();
   };
