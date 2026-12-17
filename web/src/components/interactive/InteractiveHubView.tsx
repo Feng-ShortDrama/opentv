@@ -246,7 +246,7 @@ export function InteractiveHubView() {
                 {HUB_POSTERS.map(({ name, focus }) => (
                   <img
                     key={name}
-                    src={productMediaUrl(`/interactive-posters/${name}.webp`)}
+                    src={productMediaUrl(`/stills/ig-${name}.webp`)}
                     style={{ objectPosition: focus }}
                     alt=""
                     decoding="async"

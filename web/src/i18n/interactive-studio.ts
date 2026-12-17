@@ -558,7 +558,7 @@ const messages = {
       runAllCount: (count: number) => `Run All (${count})`,
     },
     chrome: {
-      defaultTemplateName: (name: string) => `${name} 模板`,
+      defaultTemplateName: (name: string) => `${name} Template`,
       saveFailed: 'Save failed',
       exportHint: 'Add a node to the canvas first',
       switchProject: 'Switch project',

@@ -46,8 +46,7 @@ const overlay: CSSProperties = { ...fill, display: 'grid', justifyItems: 'center
   gap: 'var(--od-space-12)', padding: 'var(--od-space-16)', overflow: 'auto', boxSizing: 'border-box' };
 
 function readSave(preferences: Preferences, storyId: string) {
-  // Standalone preferences also recognize saves written with the old opentv. prefix.
-  return preferences.get(`homeDraft.interactive.${storyId}`) ?? preferences.get(`interactive.save:${storyId}`);
+  return preferences.get(`homeDraft.interactive.${storyId}`);
 }
 
 function loadPlayer({ story, mode, initialStartNodeId, initialVariables }: InteractivePlayerProps, preferences: Preferences) {

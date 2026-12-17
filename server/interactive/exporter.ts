@@ -44,35 +44,47 @@ function portableJson(value: unknown, external?: Set<string>) {
   }).replaceAll('<', '\\u003c');
 }
 
+function safeCodePoint(codePoint: number): string {
+  return Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
+    ? String.fromCodePoint(codePoint)
+    : '';
+}
+
 function decodeEntities(raw: string): string {
   return raw
-    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);?/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => safeCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);?/g, (_, dec) => safeCodePoint(parseInt(dec, 10)));
 }
 
 function sanitizeSvgBytes(bytes: Buffer): Buffer {
   let cleaned = bytes.toString('utf8');
-  // Strip active/scriptable SVG elements (including whitespace before '>' in closing tags) and SMIL animations.
-  cleaned = cleaned
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
-    .replace(/<foreignObject\b[^>]*\/?>/gi, '')
-    .replace(/<(?:animate|animateTransform|animateMotion|set)\b[\s\S]*?(?:<\/(?:animate|animateTransform|animateMotion|set)\s*>|\/>)/gi, '')
-    .replace(/<iframe\b[\s\S]*?(?:<\/iframe\s*>|\/>)/gi, '')
-    .replace(/[\s/]+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '');
-  // Scrub href / xlink:href attributes whose decoded target is javascript:, vbscript:, or active data: URI.
-  cleaned = cleaned.replace(
-    /(\b(?:xlink:)?href\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/gi,
-    (match, prefix: string, dq?: string, sq?: string, bare?: string) => {
-      const value = dq ?? sq ?? bare ?? '';
-      const normalized = decodeEntities(value).replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-      if (/^(?:javascript:|vbscript:|data:(?!image\/(?:png|jpe?g|webp|gif)))/.test(normalized)) {
-        return `${prefix}""`;
-      }
-      return match;
-    },
-  );
+  // Iterate to a fixed point so nested tag smuggling (e.g. <sc<script/>ript>) cannot reassemble active tags.
+  for (let pass = 0; pass < 16; pass++) {
+    const next = cleaned
+      .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<script\b[^>]*\/?>/gi, '')
+      .replace(/<\/script\s*>/gi, '')
+      .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
+      .replace(/<foreignObject\b[^>]*\/?>/gi, '')
+      .replace(/<\/foreignObject\s*>/gi, '')
+      .replace(/<(?:animate|animateTransform|animateMotion|set)\b[\s\S]*?(?:<\/(?:animate|animateTransform|animateMotion|set)\s*>|\/>)/gi, '')
+      .replace(/<(?:iframe|object|embed)\b[\s\S]*?(?:<\/(?:iframe|object|embed)\s*>|\/>)/gi, '')
+      .replace(/<(?:iframe|object|embed)\b[^>]*\/?>/gi, '')
+      .replace(/[\s/]+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
+      .replace(
+        /(\b(?:xlink:)?href\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/gi,
+        (match, prefix: string, dq?: string, sq?: string, bare?: string) => {
+          const value = dq ?? sq ?? bare ?? '';
+          const normalized = decodeEntities(value).replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+          if (/^(?:javascript:|vbscript:|data:(?!image\/(?:png|jpe?g|webp|gif)))/.test(normalized)) {
+            return `${prefix}""`;
+          }
+          return match;
+        },
+      );
+    if (next === cleaned) break;
+    cleaned = next;
+  }
   return Buffer.from(cleaned, 'utf8');
 }
 

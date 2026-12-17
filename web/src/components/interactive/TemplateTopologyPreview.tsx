@@ -37,7 +37,7 @@ export function TemplateTopologyPreview({ template, zh }: { template: Interactiv
     {backdrop && (
       <img
         className="otv-ig-topology-bg"
-        src={productMediaUrl(`/interactive-posters/${backdrop.name}.webp`)}
+        src={productMediaUrl(`/stills/ig-${backdrop.name}.webp`)}
         style={{ objectPosition: backdrop.focus }}
         alt=""
         loading="lazy"

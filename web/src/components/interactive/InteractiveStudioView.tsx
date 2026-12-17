@@ -582,7 +582,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                   <DropdownItem icon={<RiFilmLine size={14} />} data-testid="studio-import-canvas" onClick={() => create({ mode: 'canvas' })}>
                     {studio.fromCanvas}
                   </DropdownItem>
-                  <DropdownItem icon={<RiFileTextLine size={14} />} onClick={() => { setMode('edit'); setShowScript(v => !v); }}>
+                  <DropdownItem icon={<RiFileTextLine size={14} />} onClick={() => { setMode('edit'); syncModeParam('edit'); setShowScript(v => !v); }}>
                     {studio.importScript}
                   </DropdownItem>
                   <DropdownItem icon={<RiUploadLine size={14} />} data-testid="studio-import-manifest"
@@ -615,7 +615,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                 <span role="status" className="otv-ig-save-hint" data-testid="studio-save-status">{saveLabel[saving]}</span>
               )}
               <Button size="sm" variant="ghost" data-testid="studio-validation"
-                title={saveLabel[saving]} onClick={() => { setMode('edit'); setShowIssues(!showIssues); }}>
+                title={saveLabel[saving]} onClick={() => { setMode('edit'); syncModeParam('edit'); setShowIssues(!showIssues); }}>
                 <Badge dot variant={validation?.valid ? 'success' : 'warning'} />
                 {validation?.budgetExceeded ? studio.partial
                   : issues.length ? studio.issues(issues.length) : studio.valid}

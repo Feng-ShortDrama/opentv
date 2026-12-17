@@ -386,7 +386,14 @@ test('P0/P1 hardening: canAccessProject scopes GET /interactive/stories, hosted 
   assert.equal(stories[0].projectId, projectId);
 
   // Hosted /api/opentv prefix rewrites local asset URLs cleanly
-  const imgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>alert(1)</script><rect width="64" height="64" onclick="alert(2)"/></svg>');
+  const imgBytes = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+    + '<script>alert(1)</script>'
+    + '<sc<script/>ript>alert(2)</sc<script/>ript>'
+    + '<scr<iframe/>ipt>alert(3)</scr<iframe/>ipt>'
+    + '<foreignObjec<iframe/>t><body>x</body></foreignObjec<iframe/>t>'
+    + '<a href="&#x99999999;"><rect width="64" height="64" onclick="alert(4)"/></a></svg>',
+  );
   const savedAsset = await store.saveAssetBuffer(projectId, {
     buffer: imgBytes,
     filename: 'panel.svg',
@@ -414,5 +421,8 @@ test('P0/P1 hardening: canAccessProject scopes GET /interactive/stories, hosted 
   const svgEntry = Object.keys(zip.files).find(name => name.startsWith('assets/') && name.endsWith('.svg'));
   assert.ok(svgEntry, 'Expected deduped SVG asset in ZIP');
   const svgContent = await zip.file(svgEntry!)!.async('string');
-  assert.ok(!/<script/i.test(svgContent) && !/onclick=/i.test(svgContent), `SVG asset must strip scripts/event handlers: ${svgContent}`);
+  assert.ok(
+    !/<(?:script|iframe|foreignObject)/i.test(svgContent) && !/onclick=/i.test(svgContent),
+    `SVG asset must strip nested scripts, iframes, foreignObject and event handlers: ${svgContent}`,
+  );
 });
