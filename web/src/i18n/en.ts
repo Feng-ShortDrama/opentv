@@ -1,5 +1,4 @@
 import { credentialsEn } from './credentials.ts';
-import { enCanvasDraft } from './canvas-draft.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { openskydiveEn } from './openskydive.ts';
@@ -8,7 +7,6 @@ export const en = {
   exportTask: enExportTask,
   editorSave: enEditorSave,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
-  canvasDraft: enCanvasDraft,
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',
     modelsFailed: 'Failed to load models.',
