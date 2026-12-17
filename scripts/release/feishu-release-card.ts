@@ -13,7 +13,7 @@ const publicUrl = /(https?:\/\/[^\s<>，。！？、]+)/gi;
 function removeReferences(text: string) {
   return text
     .replace(/(?<![\w-])(?:OPEND|OPENTV|TV|BUG)-\d+\b/gi, '')
-    .replace(/\bPR\s*#?\d+\b|\b(?:Actions\s+)?run\s*(?:#\d+|\d{5,})\b/gi, '')
+    .replace(/\bPR\s*#?\d+\b|\bActions\s+run\s*#?\d+\b|\brun(?:\s*#\d+|\s+\d{5,})\b/gi, '')
     .replace(/(?<![\w#])#(\d+)\b/g, (token, digits: string, offset: number, line: string) => {
       // Six/eight digit colors and numbered tracks or shots are user-facing.
       if ([6, 8].includes(digits.length) || /(?:轨道|镜头|场景|track|shot|scene|颜色|背景色)\s*$/i.test(line.slice(0, offset))) return token;
@@ -22,7 +22,7 @@ function removeReferences(text: string) {
     .replace(/(?:\bcommit\s+)?(?<!#)\b([\da-f]{40}|[\da-f]{7,12})\b/gi, (token, hex: string) => {
       // Abbreviations must contain both a digit and a letter to distinguish
       // them from numbers, dates and words like "defaced".
-      return hex.length === 40 || (/\d/.test(hex) && /[a-f]/i.test(hex)) ? '' : token;
+      return /^commit\s/i.test(token) || hex.length === 40 || (/\d/.test(hex) && /[a-f]/i.test(hex)) ? '' : token;
     })
     .replace(/\*\*\s*\*\*|`\s*`/g, '')
     .replace(/\(\s*\)|（\s*）/g, '');
@@ -52,7 +52,7 @@ function withoutCodeBlocks(body: string) {
   }).join('\n');
 }
 
-function releaseItems(notes: string) {
+function releaseItems(notes: string, requireSummary: boolean) {
   const body = withoutCodeBlocks(notes);
   const summary = /<!--\s*feishu-summary\s*-->([\s\S]*?)<!--\s*\/feishu-summary\s*-->/.exec(body);
   const bullet = /^\s*(?:[-*+]|\d+[.)])\s+(.+)/;
@@ -61,6 +61,7 @@ function releaseItems(notes: string) {
     if (curated.length) return curated;
   }
 
+  if (requireSummary) throw new Error('Missing or empty feishu-summary in stable release notes');
   const chinese: string[] = [];
   const english: string[] = [];
   let section: string[] | undefined;
@@ -84,8 +85,8 @@ function releaseItems(notes: string) {
 
 const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 
-function highlights(body: string, releaseUrl: string) {
-  const items = releaseItems(body);
+export function highlights(body: string, releaseUrl: string, requireSummary = false) {
+  const items = releaseItems(body, requireSummary);
   let truncated = items.length > 6;
   const lines = items.slice(0, 6).map(item => {
     // Remove inline formatting before truncation so it cannot span other bullets.
@@ -103,7 +104,8 @@ function highlights(body: string, releaseUrl: string) {
     prefix = prefix.trimEnd();
     return prefix ? '- ' + prefix + '…' : '';
   }).filter(Boolean);
-  if (truncated || !lines.length) lines.push(`[查看完整说明](${releaseUrl})`);
+  if (requireSummary && !lines.length) throw new Error('No displayable feishu-summary items');
+  if (requireSummary || truncated || !lines.length) lines.push(`[查看完整说明](${releaseUrl})`);
   return ['**本次更新**', ...lines].join('\n');
 }
 

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate_run:
-        description: Successful main Desktop candidates run ID for upgrade (empty checks public installers only)
+        description: Successful matching Desktop candidates run ID for upgrade (empty checks public installers only)
         type: string
       mode:
         description: Install immediately or on quit
@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   baseline:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -33,11 +33,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
           sparse-checkout: scripts/release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Verify protected release tag before upgrade
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
       - name: Pin the public installer release for both platforms
         id: latest
         env:
@@ -53,7 +61,6 @@ jobs:
   verify:
     needs: baseline
     name: Verify ${{ matrix.os }} from release ${{ needs.baseline.outputs.id }} ${{ needs.baseline.outputs.key }}
-    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -85,7 +92,7 @@ jobs:
       - name: Verify upgrade driver for hardened Electron
         if: inputs.candidate_run != ''
         run: node scripts/release/check-upgrade-driver.ts
-      - name: Select latest stable release and optional main candidate
+      - name: Select latest stable release and optional candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,7 +115,10 @@ jobs:
           import run from './run.json' with { type: 'json' };
           import result from './jobs.json' with { type: 'json' };
           candidateCommit(run, process.env.GITHUB_REPOSITORY, process.env.CANDIDATE_RUN);
-          if (run.head_branch !== 'main') throw new Error('Expected main candidate');
+          if (run.head_branch !== process.env.GITHUB_REF_NAME ||
+              (process.env.GITHUB_REF_TYPE === 'tag' && run.head_sha !== process.env.GITHUB_SHA)) {
+            throw new Error('Expected a candidate for this ref');
+          }
           // Release candidates include Intel. Smaller rehearsals can omit that build.
           const verified = (arch, name) => result.jobs.some(job =>
             job.name.endsWith(', ' + arch + ')') && job.conclusion === 'success' &&

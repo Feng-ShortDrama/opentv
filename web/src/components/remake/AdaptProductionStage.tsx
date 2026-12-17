@@ -34,6 +34,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
 import { ProductionSettings, useProductionModels } from './ProductionSettings';
+import { isNodeDone, nodePrimaryAssetUrl, ShotOrderChoice, shotRecoveries, switchedOrderError, switchedShotOrder, type ShotRecovery } from './ShotOrderChoice';
 
 interface AdaptProductionStageProps {
   analysisId?: string;
@@ -97,23 +98,13 @@ function humanizeNodeError(raw?: string): string {
 
 function submissionError(err: unknown) {
   if (err instanceof ProductionAccountError) return err.message;
+  const switched = switchedOrderError(err);
+  if (switched) return switched;
   if (err instanceof ApiError && (err.body as { code?: string } | null)?.code === 'account_changed') {
     void useAppStore.getState().refreshAccount(true);
     return '提交时未能确认账号和工作区，本次未提交。请核对当前账号后再试。';
   }
   return humanizeNodeError(err instanceof Error ? err.message : undefined);
-}
-
-function isNodeDone(node?: CanvasNode): boolean {
-  if (!node) return false;
-  return node.data.status === 'completed' && Boolean(node.data.outputAssets?.length || node.data.outputText);
-}
-
-function nodePrimaryAssetUrl(projectId: string, node?: CanvasNode): string | null {
-  const rel = node?.data.outputAssets?.[0]?.relativePath;
-  if (!rel) return null;
-  const rev = node?.data.takeHistory?.length ?? 1;
-  return `${api.getAssetFileUrl(projectId, rel)}&v=${rev}`;
 }
 
 export function AdaptProductionStage({
@@ -148,7 +139,7 @@ export function AdaptProductionStage({
   const [frameQueue, setFrameQueue] = useState<QueuedFrame[]>([]);
   const [frameEdits, setFrameEdits] = useState<Record<string, string>>({});
   const [jobStarted, setJobStarted] = useState<number>();
-  const [recoveries, setRecoveries] = useState<{ id: string; jobId: string; label: string; pending: boolean }[]>([]);
+  const [recoveries, setRecoveries] = useState<ShotRecovery[]>([]);
   const recovery = recoveries[0];
   const [retrieving, setRetrieving] = useState(false);
   const [nodeProgress, setNodeProgress] = useState<string>();
@@ -243,11 +234,7 @@ export function AdaptProductionStage({
     if (!candidates.length) return;
     void api.getProject(workflow.projectId).then(({ project }) => {
       if (!current) return;
-      setRecoveries(candidates.flatMap(node => {
-        const order = project.videoOrders?.find(o => o.canvasId === workflow.canvasId &&
-          o.nodeId === node.id && (o.jobId ?? o.id) === node.data.lastJobId && (o.status === 'succeeded' || o.status === 'pending'));
-        return order ? [{ id: order.id, jobId: order.jobId ?? order.id, label: node.data.label, pending: order.status === 'pending' }] : [];
-      }));
+      setRecoveries(shotRecoveries(project, workflow.canvasId, candidates));
     }).catch(() => {});
     return () => { current = false; };
   }, [canvas, isGenerating, workflow.projectId, workflow.canvasId]);
@@ -583,7 +570,7 @@ export function AdaptProductionStage({
   };
 
   const handleRunSingleNode = async (
-    nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string },
+    nodeId: string, overrides?: Record<string, unknown>, verified?: { scope: string; revision: string }, confirmedVideoOrderId?: string,
   ) => {
     if (autoRisk && nodeMap.get(nodeId)?.type === 'video' && !overrides?.model) return setStageError(t.editedPortraitAuto);
     setStageError(null);
@@ -618,7 +605,7 @@ export function AdaptProductionStage({
         expectedRevision = saved.revision;
         if (mountedRef.current) setCanvas(saved);
       }
-      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope);
+      const res = await api.runNode(workflow.projectId, workflow.canvasId, nodeId, overrides, expectedRevision, accountScope, undefined, undefined, confirmedVideoOrderId);
       if (mountedRef.current && res.canvas) setCanvas(res.canvas);
       else await refreshCanvas();
     } catch (err) {
@@ -1126,7 +1113,8 @@ export function AdaptProductionStage({
             const reviewingShot = adjustable && revision?.number === num;
             const direction = vidNode?.data.adaptDirection;
             const shotLabel = direction ? '改拍 · ' + direction.summary : direct ? '原分镜 · ' + shot.title : shot.title;
-            const original = recoveries.find(order => order.jobId === vidNode?.data.lastJobId);
+            const original = recoveries.find(order => order.nodeId === vidNode?.id);
+            const switched = switchedShotOrder(original, vidNode, canvas, activeVideoModel);
             const checkingOrder = isGenerating && errNode === vidNode &&
               vidNode?.data.errorMessage?.includes('still pending confirmation');
             const policyHold = needsRevision(errNode);
@@ -1236,7 +1224,7 @@ export function AdaptProductionStage({
                     </div>
                   ) : checkingOrder ? (
                     <p className="adp-note">本轮结束后可查询原订单，暂时无需重拍。</p>
-                  ) : original ? (
+                  ) : switched ? null : original ? (
                     <p className="adp-note">{original.pending ? '订单待确认，查询后可取回已生成的视频。' : '云端已生成，取回原视频即可继续。'}</p>
                   ) : !redrawn && errNode ? (
                     <p className="adp-prod-shot-err">{humanizeNodeError(errNode.data.errorMessage)}</p>
@@ -1287,7 +1275,10 @@ export function AdaptProductionStage({
                         disabled={busy || revision?.generating} icon={<Wand2 size={12} aria-hidden="true" />}
                         onClick={() => setRevision({ number: num, note: '' })}>导演调整这一镜</Button>
                     )}
-                    {checkingOrder ? null : original ? (
+                    {checkingOrder ? null : switched && vidNode ? (
+                      <ShotOrderChoice number={num} order={switched.order} busy={busy} onCheck={() => retrieveOriginal(switched.id)}
+                        onConfirmNew={() => void handleRunSingleNode(vidNode.id, switched.overrides, undefined, switched.id)} />
+                    ) : original ? (
                       <Button type="button" variant="secondary" size="sm" disabled={busy}
                         data-testid={'adapt-recover-video-' + num}
                         aria-label={'第 ' + num + ' 镜' + (original.pending ? '查询原订单' : '取回原视频')}
