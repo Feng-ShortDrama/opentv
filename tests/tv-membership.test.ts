@@ -3,15 +3,15 @@ import { test } from 'node:test';
 import { activeGrants, activePeriod, campaignRate, outputCount, confirmedWaiver, equivalentRate, membershipConfig } from '../shared/tv-membership.ts';
 import fixture from './fixtures/tv-membership.json' with { type: 'json' };
 
-test('Member campaign dates are half open and each tier shares one resolution cap across intervals', () => {
+test('Member campaign dates are half open and the launch grants a discount only', () => {
   const event = membershipConfig.parse(fixture).campaign!;
   assert.ok(activePeriod(event, Date.parse(event.startsAt)));
   assert.ok(!activePeriod(event, Date.parse(event.endsBefore)));
-  for (const id of event.models) {
-    const caps = event.terms.filter(t => t.model === id).map(t => t.unlimited!);
-    assert.deepEqual(caps.map(c => [c.resolution, c.durationSeconds, c.month, c.year]), [
-      ['720p', 5, 7, 14], ['720p', 10, 7, 30], ['1080p', 20, 14, 90],
-    ]);
+  assert.equal(event.terms.length, 3);
+  for (const term of event.terms) {
+    assert.equal(term.discountDays, 7);
+    assert.equal(term.discountPercent, 50);
+    assert.ok(!('unlimited' in term));
   }
 });
 

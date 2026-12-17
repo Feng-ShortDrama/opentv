@@ -13,10 +13,6 @@ const terms = z.object({
   tier: id, model: id,
   discountPercent: z.number().int().min(1).max(99).optional(),
   discountDays: z.number().int().positive().optional(),
-  unlimited: z.object({
-    resolution: id, durationSeconds: z.number().int().positive(),
-    month: z.number().int().positive(), year: z.number().int().positive(),
-  }).optional(),
 }).refine(t => !!t.discountPercent === !!t.discountDays);
 
 // Public merchandising only. No authenticated balances, URLs or checkout amounts.
@@ -26,7 +22,10 @@ export const membershipConfig = z.object({
   // Regular monthly capacity is independent of promotional grants and API top-ups.
   outputExamples: z.array(z.object({
     name: id, specification: id, unit: z.enum(['second', 'image']),
-    microsPerUnit: z.number().int().positive(), showOnCard: z.boolean().optional(),
+    microsPerUnit: z.number().int().positive(), model: id.optional(),
+    otherSpecs: z.array(z.object({
+      specification: id, microsPerUnit: z.number().int().positive(),
+    })).max(16).optional(),
   })).max(32).optional(),
   campaign: period.and(z.object({
     id, title: id, subtitle: id, models: z.array(id).min(1).max(32),
@@ -104,10 +103,14 @@ export function activeGrants(grants: MediaGrant[], now: number) {
 }
 
 export function equivalentRate(offer: PlanOption, quote: ComparisonQuote, renewal = false) {
-  if (!offer.mediaUsd || offer.mediaUsd <= 0 || !Number.isFinite(offer.mediaUsd)) return;
+  return effectiveUnitPrice(offer, quote.memberPerSecondUsd, renewal);
+}
+
+export function effectiveUnitPrice(offer: PlanOption | undefined, unitUsd: number, renewal = false) {
+  if (!offer?.mediaUsd || offer.mediaUsd <= 0 || !Number.isFinite(offer.mediaUsd)) return;
   const perMonth = (renewal ? offer.renewalUsd : offer.dueUsd) / (offer.interval === 'year' ? 12 : 1);
-  if (perMonth <= 0) return;
-  return quote.memberPerSecondUsd * perMonth / offer.mediaUsd;
+  const rate = unitUsd * perMonth / offer.mediaUsd;
+  return rate > 0 && Number.isFinite(rate) ? rate : undefined;
 }
 
 export function outputCount(mediaUsd: number | undefined, microsPerUnit: number) {

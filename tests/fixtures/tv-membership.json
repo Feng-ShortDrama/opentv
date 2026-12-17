@@ -29,7 +29,7 @@
   "campaign": {
     "id": "example-launch",
     "title": "Seedance 2.6 上线",
-    "subtitle": "指定规格无限用仅限云端和 TV 桌面端，每个工作区一次生成一条。按量充值不参与本活动。",
+    "subtitle": "按量充值不参与本活动。",
     "startsAt": "2026-12-18T00:00:00+08:00",
     "endsBefore": "2026-12-25T00:00:00+08:00",
     "models": [
@@ -40,37 +40,19 @@
         "tier": "pro",
         "model": "example-standard",
         "discountPercent": 50,
-        "discountDays": 7,
-        "unlimited": {
-          "resolution": "720p",
-          "durationSeconds": 5,
-          "month": 7,
-          "year": 14
-        }
+        "discountDays": 7
       },
       {
         "tier": "max",
         "model": "example-standard",
         "discountPercent": 50,
-        "discountDays": 7,
-        "unlimited": {
-          "resolution": "720p",
-          "durationSeconds": 10,
-          "month": 7,
-          "year": 30
-        }
+        "discountDays": 7
       },
       {
         "tier": "ultra_200",
         "model": "example-standard",
         "discountPercent": 50,
-        "discountDays": 7,
-        "unlimited": {
-          "resolution": "1080p",
-          "durationSeconds": 20,
-          "month": 14,
-          "year": 90
-        }
+        "discountDays": 7
       }
     ]
   },
@@ -79,14 +61,14 @@
       "name": "Seedance 2.6",
       "specification": "1080p · 16:9 · 24 fps · 无视频输入",
       "unit": "second",
-      "microsPerUnit": 602640
+      "microsPerUnit": 602640,
+      "model": "example-standard"
     },
     {
       "name": "Seedance 2.5",
       "specification": "720p · 参考视频",
       "unit": "second",
-      "microsPerUnit": 138240,
-      "showOnCard": true
+      "microsPerUnit": 138240
     },
     {
       "name": "MAGI-2",
@@ -98,19 +80,49 @@
       "name": "HappyWan",
       "specification": "720p",
       "unit": "second",
-      "microsPerUnit": 82513
+      "microsPerUnit": 82513,
+      "otherSpecs": [
+        {
+          "specification": "480p",
+          "microsPerUnit": 41256
+        },
+        {
+          "specification": "1080p",
+          "microsPerUnit": 165025
+        }
+      ]
     },
     {
       "name": "Kling 4.5",
       "specification": "480p",
       "unit": "second",
-      "microsPerUnit": 55600
+      "microsPerUnit": 55600,
+      "otherSpecs": [
+        {
+          "specification": "1080p",
+          "microsPerUnit": 208300
+        }
+      ]
     },
     {
       "name": "Nano Banana 3",
       "specification": "1K",
       "unit": "image",
-      "microsPerUnit": 33600
+      "microsPerUnit": 33600,
+      "otherSpecs": [
+        {
+          "specification": "2K",
+          "microsPerUnit": 50400
+        },
+        {
+          "specification": "4K",
+          "microsPerUnit": 113000
+        },
+        {
+          "specification": "8K",
+          "microsPerUnit": 340200
+        }
+      ]
     },
     {
       "name": "GPT Image 2.6",
@@ -122,7 +134,13 @@
       "name": "Seedream 5.5",
       "specification": "1K · 1:1",
       "unit": "image",
-      "microsPerUnit": 20000
+      "microsPerUnit": 20000,
+      "otherSpecs": [
+        {
+          "specification": "2K · 1:1",
+          "microsPerUnit": 35000
+        }
+      ]
     },
     {
       "name": "Seedream 5.0",

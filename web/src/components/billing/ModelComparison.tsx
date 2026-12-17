@@ -1,0 +1,101 @@
+import { useState } from 'react';
+import { Button } from 'open-design-ui/button';
+import RiInformationLine from 'open-design-ui/icons/information-line';
+import {
+  campaignRate, effectiveUnitPrice, outputCount,
+  type ComparisonQuote, type Interval, type MembershipConfig, type PlanOption,
+} from '@shared/tv-membership';
+import type { useMembership } from './useMembership';
+
+type Plan = MembershipConfig['plans'][number] & {
+  offer?: PlanOption;
+  terms: NonNullable<MembershipConfig['campaign']>['terms'];
+};
+type Row = {
+  name: string;
+  specification: string;
+  unit: 'second' | 'image';
+  values: (number | undefined)[];
+  promo?: ComparisonQuote;
+};
+
+export function ModelComparison({ plans, config, quotes, period, text: t }: {
+  plans: Plan[]; config: MembershipConfig; quotes: ComparisonQuote[]; period: Interval;
+  text: ReturnType<typeof useMembership>['text'];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (!plans.some(p => p.offer?.mediaUsd)) return null;
+  const examples = config.outputExamples ?? [];
+  const outputs: Row[] = examples.map(row => ({
+    ...row, values: plans.map(p => outputCount(p.offer?.mediaUsd, row.microsPerUnit)),
+  }));
+  const prices: Row[] = [];
+  for (const quote of quotes) {
+    const model = config.models.find(m => m.id === quote.model);
+    if (!model) continue;
+    const values = plans.map(p => campaignRate(p.offer, quote,
+      p.terms.find(term => term.model === quote.model)?.discountPercent)?.rate);
+    if (values.some(v => v != null)) prices.push({
+      name: model.name, unit: 'second', specification: quote.resolution, promo: quote, values,
+    });
+  }
+  // A regular output example must never stand in for a missing campaign quote.
+  const promoIds = new Set(plans.flatMap(p => p.terms.map(term => term.model)));
+  const promoNames = new Set(config.models.filter(m => promoIds.has(m.id)).map(m => m.name));
+  const regular = examples.filter(row => !(row.model ? promoIds.has(row.model) : promoNames.has(row.name)));
+  for (const row of regular) {
+    const specs = expanded && row.otherSpecs
+      ? [row, ...row.otherSpecs].sort((a, b) => a.specification.localeCompare(b.specification, 'en', { numeric: true }))
+      : [row];
+    for (const spec of specs) {
+      prices.push({
+        name: row.name, unit: row.unit, specification: spec.specification,
+        values: plans.map(p => effectiveUnitPrice(p.offer, spec.microsPerUnit / 1e6)),
+      });
+    }
+  }
+
+  function table(rows: Row[], pricing: boolean) {
+    if (!rows.length) return null;
+    const title = pricing ? t.prices : t.capacity;
+    return <section className={pricing ? 'tm-table tm-prices' : 'tm-table tm-output'}>
+      <header>
+        <h2>{title}</h2>
+        {pricing && regular.some(r => r.otherSpecs?.length) &&
+          <Button variant="plain" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? t.less : t.specs}
+          </Button>}
+      </header>
+      <div className="tm-output-scroll"><table aria-label={title}>
+        <thead><tr>
+          <th>{pricing ? (period === 'year' ? t.firstYear : t.firstMonth) + ' · ' + t.useAll : t.budget}</th>
+          {plans.map(p => <th key={p.tier} scope="col">{p.name}
+            {!pricing && <b>{p.offer?.mediaUsd ? '$' + p.offer.mediaUsd.toLocaleString() : '—'}</b>}
+          </th>)}
+        </tr></thead>
+        {(['second', 'image'] as const).map(unit => {
+          const group = rows.filter(row => row.unit === unit);
+          const suffix = pricing ? (unit === 'second' ? t.second : t.perImage) : (unit === 'second' ? t.secs : t.imgs);
+          return group.length > 0 && <tbody key={unit}>
+            <tr><th colSpan={plans.length + 1} scope="rowgroup">{unit === 'second' ? t.video : t.image}</th></tr>
+            {group.map(({ name, specification, promo, values }) =>
+              <tr key={JSON.stringify([name, specification, promo?.specification])} data-promo={promo ? true : undefined}>
+                <th scope="row">{name} <small>{specification}</small>
+                  {promo && <><b>{t.promoRate}</b>
+                    <Button variant="plain" className="tv-info" aria-label={promo.specification}
+                      data-icon-tooltip={[promo.specification, t.price + ' $' + promo.officialPerSecondUsd,
+                        t.member + ' $' + promo.memberPerSecondUsd].join(' · ')}>
+                      <RiInformationLine size={14} aria-hidden="true" />
+                    </Button></>}
+                </th>
+                {values.map((value, i) => <td key={plans[i].tier}>
+                  {value == null ? '—' : (pricing ? '$' + value.toFixed(4) : value.toLocaleString()) + suffix}
+                </td>)}
+              </tr>)}
+          </tbody>;
+        })}
+      </table></div>
+    </section>;
+  }
+  return <>{table(prices, true)}{table(outputs, false)}</>;
+}
