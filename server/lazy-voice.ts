@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import type { ProviderService } from './providers/store.ts';
 
-export function mountLazyVoice(app: Hono, providers: ProviderService) {
+export function mountLazyVoice(app: Hono, providers: ProviderService, env: NodeJS.ProcessEnv) {
   const prefix = standaloneApiPrefix + '/voice-companion';
   async function load() {
     const [{ voiceCompanionRoutes }, { stopLocalModelProcesses }] = await Promise.all([
@@ -23,7 +23,11 @@ export function mountLazyVoice(app: Hono, providers: ProviderService) {
   app.all(prefix + '/*', dispatch);
   // guardApiRequests checks the last registered pattern before dispatch.
   app.post(prefix + '/transcribe', dispatch);
-  return async () => {
-    if (pending) await (await pending).stopLocalModelProcesses();
+  return {
+    // Keep the CSP in sync with voice-companion without importing the engine.
+    asrWsUrl: (env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082').replace(/^http/, 'ws'),
+    async stopLocalModelProcesses() {
+      if (pending) await (await pending).stopLocalModelProcesses();
+    },
   };
 }

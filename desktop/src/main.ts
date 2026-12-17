@@ -141,10 +141,8 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   storage: safeStorage,
   cacheDir,
   onSpawn: () => timing.mark('sidecar_spawn'),
-  resolveProxy: async url => {
-    await app.whenReady();
-    return session.defaultSession.resolveProxy(url);
-  },
+  proxyOptions: { ready: app.whenReady() },
+  resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot,
   packaged: app.isPackaged,
   projectsDir,

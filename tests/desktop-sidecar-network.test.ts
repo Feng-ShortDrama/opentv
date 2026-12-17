@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
 import { localCertificates, tunnelProxy } from './fixtures/byok-tls.ts';
@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { buildExternalAgentEnv } from '../server/agents/environment.ts';
+import { installDesktopNetwork } from '../server/desktop-proxy.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { mergeProxyAwareEnv, parseMacosScutilProxyOutput, parseWindowsInternetSettingsProxyOutput } from '../desktop/src/proxy-env.ts';
 import { prepareNetwork, sidecarNetworkEnv } from '../desktop/src/sidecar-proxy.ts';
@@ -61,7 +62,7 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   await writeFile(extraCa, tls.rootCertificates[0]);
   isolateNetwork(t);
   const manager = new DesktopSidecarManager({
-    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, extraCa,
+    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, proxyOptions: { readSystem: noSettings }, extraCa,
     resolveProxy: async () => 'PROXY 127.0.0.1:7890; DIRECT',
   });
   t.after(() => manager.stop());
@@ -484,8 +485,13 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
   await writeFile(path.join(root, 'server', 'index.mjs'), `
     import http from 'node:http';
     const { HOST, PORT } = process.env;
+    const ready = (await import('${module.href}')).installDesktopNetwork(process);
+    let waiting = false;
     http.createServer(async (req, res) => {
       if (req.url === '/probe') {
+        waiting = true;
+        await ready;
+        waiting = false;
         await fetch('https://proxy-check.invalid/').catch(() => {});
         await new Promise(resolve => http.get('http://proxy-check.invalid/', response => {
           response.resume();
@@ -493,16 +499,15 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
         }).on('error', resolve));
       }
       res.end(JSON.stringify({ ok: true, pid: process.pid, proxy: process.env.HTTPS_PROXY,
-        lower: process.env.https_proxy, bypass: process.env.NO_PROXY }));
+        waiting, lower: process.env.https_proxy, bypass: process.env.NO_PROXY }));
     }).listen(+PORT, HOST, () => process.send({ type: 'opentv:ready', url: 'http://' + HOST + ':' + PORT }));
     process.on('message', msg => { if (msg === 'opentv:shutdown') process.exit(0); });
-    (await import('${module.href}')).installDesktopNetwork(process);
   `);
   isolateNetwork(t);
   const pending = Promise.withResolvers<string>();
   let route = pending.promise;
   const manager = new DesktopSidecarManager({
-    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true,
+    appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, proxyOptions: { readSystem: noSettings },
     resolveProxy: () => route,
   });
   t.after(() => manager.stop());
@@ -510,7 +515,11 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
   const status = async (suffix = '') => (await fetch(apiOrigin + '/' + suffix)).json();
   const initial = await status();
   assert.equal(initial.proxy, undefined);
+  const firstRequest = status('probe');
+  for (let i = 0; i < 50 && !(await status()).waiting; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await status()).waiting, true, 'first outbound request must wait for PAC');
   pending.resolve('PROXY ' + first);
+  assert.equal((await firstRequest).proxy, 'http://' + first);
   const waitProxy = async (proxy?: string) => {
     for (let i = 0; i < 100; i++) {
       const state = await status();
@@ -525,7 +534,6 @@ test('stalled PAC cannot block readiness and the same sidecar follows proxy chan
     assert.fail('stale proxy');
   };
   await waitProxy('http://' + first);
-  await status('probe');
   route = Promise.resolve('PROXY ' + second);
   manager.refreshProxy();
   await waitProxy('http://' + second);
@@ -575,7 +583,7 @@ for (const override of [false, true]) {
     }
     isolateNetwork(t, { HTTPS_PROXY: 'http://proxy.invalid:8080', OPENTV_NODE_BINARY: override ? process.execPath : undefined });
     const manager = new DesktopSidecarManager({
-      appRoot: root, projectsDir: root, preferredPort: 0, packaged: true,
+      appRoot: root, projectsDir: root, preferredPort: 0, packaged: true, proxyOptions: { readSystem: noSettings },
       resolveProxy: async () => {
         await new Promise(resolve => setTimeout(resolve, 150));
         return 'PROXY delayed.invalid:8080';
@@ -597,7 +605,7 @@ test('a failed split PAC comparison retains the last working provider route', {
     if (!url.includes('api.openai.com')) return 'DIRECT';
     if (fail && url.startsWith('https:')) throw new Error('temporary lookup failure');
     return 'PROXY provider.invalid:8080';
-  });
+  }, { readSystem: noSettings });
   const received: Array<string | undefined> = [];
   const first = Promise.withResolvers<void>();
   network.connect(value => {
@@ -614,7 +622,7 @@ test('overlapping PAC lookups keep the newest successful result', {
   skip: !('setGlobalProxyFromEnv' in http),
 }, async () => {
   let route = async () => 'PROXY first.invalid:8080';
-  const network = prepareNetwork({}, () => route());
+  const network = prepareNetwork({}, () => route(), { readSystem: noSettings });
   const first = Promise.withResolvers<void>();
   const received: Array<string | undefined> = [];
   network.connect(value => {
@@ -635,4 +643,83 @@ test('overlapping PAC lookups keep the newest successful result', {
     await earlier;
   }
   assert.deepEqual(received, ['http://first.invalid:8080', 'http://earlier.invalid:8080', 'http://newest.invalid:8080']);
+});
+
+test('PAC deadline starts at Chromium readiness and a timeout retries before releasing outbound work', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  const ready = Promise.withResolvers<void>();
+  let queries = 0;
+  let reads = 0;
+  const network = prepareNetwork({}, async () => {
+    if (++queries <= 2) return new Promise<string>(() => {});
+    return 'PROXY retry.invalid:8282';
+  }, {
+    ready: ready.promise, timeoutMs: 20,
+    readSystem: async () => { reads++; return { HTTP_PROXY: 'http://fixed.invalid:80' }; },
+  });
+  const snapshot = network.snapshot(await network.startup);
+  assert.equal(snapshot.HTTP_PROXY, 'http://fixed.invalid');
+  assert.equal(snapshot.OPENTV_PROXY_PENDING, '1');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(queries, 0);
+  assert.equal(reads, 1);
+  const delivered = Promise.withResolvers<NodeJS.ProcessEnv>();
+  network.connect(delivered.resolve);
+  ready.resolve();
+  assert.equal((await delivered.promise).HTTPS_PROXY, 'http://retry.invalid:8282');
+  assert.equal(queries, 4);
+});
+
+test('an explicit PAC timeout releases the static route and a direct launch needs no IPC wait', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  const network = prepareNetwork({}, () => new Promise(() => {}), {
+    readSystem: async () => ({ HTTPS_PROXY: 'http://fixed.invalid:8080' }), timeoutMs: 10,
+  });
+  const fallback = Promise.withResolvers<NodeJS.ProcessEnv>();
+  network.connect(fallback.resolve);
+  assert.equal((await fallback.promise).HTTPS_PROXY, 'http://fixed.invalid:8080');
+  for (const resolve of [undefined, async () => 'DIRECT']) {
+    const direct = prepareNetwork({}, resolve, { readSystem: noSettings });
+    const base = await direct.startup;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(direct.snapshot(base).OPENTV_PROXY_PENDING, undefined);
+  }
+});
+
+test('proxy installation errors roll back the last working route without leaking details', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async t => {
+  const env: NodeJS.ProcessEnv = { OPENTV_DESKTOP_APP: '1', NODE_USE_ENV_PROXY: '1', OPENTV_PROXY_PENDING: '1' };
+  const parent = Object.assign(new EventEmitter(), { connected: true, env });
+  const warnings = t.mock.method(console, 'warn', () => {});
+  let active: string | undefined;
+  const api = http as typeof http & { setGlobalProxyFromEnv: (value: NodeJS.ProcessEnv) => () => void };
+  t.mock.method(api, 'setGlobalProxyFromEnv', (value: NodeJS.ProcessEnv) => {
+    if (value.HTTPS_PROXY?.includes('broken')) throw new Error('private proxy details');
+    active = value.HTTPS_PROXY;
+    return () => { active = undefined; };
+  });
+  const ready = installDesktopNetwork(parent as unknown as NodeJS.Process);
+  const update = (host: string) => parent.emit('message', {
+    type: 'opentv:proxy', HTTPS_PROXY: 'http://' + host, NO_PROXY: 'localhost',
+  });
+  update('working');
+  await ready;
+  update('broken');
+  assert.equal(active, 'http://working');
+  assert.equal(env.HTTPS_PROXY, active);
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls[0].arguments), /private|broken/);
+  update('next');
+  assert.equal(active, 'http://next');
+});
+
+test('a proxy IPC disconnect is reported without exposing the route or throwing', async t => {
+  const { sendProxy } = await import('../desktop/src/sidecar-proxy.ts');
+  const warnings = t.mock.method(console, 'warn', () => {});
+  sendProxy({ send() { throw new Error('sensitive'); } }, { HTTPS_PROXY: 'http://private' });
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls[0].arguments), /private|sensitive/);
 });

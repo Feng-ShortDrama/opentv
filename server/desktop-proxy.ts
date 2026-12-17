@@ -1,3 +1,5 @@
+import type { Hono } from 'hono';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import http from 'node:http';
 import { installDesktopExtraCa } from './desktop-extra-ca.ts';
 
@@ -21,12 +23,9 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
   };
   if (!setGlobalProxyFromEnv && env.NODE_USE_ENV_PROXY === '1') return;
   const install = () => env.NODE_USE_ENV_PROXY === '1' ? setGlobalProxyFromEnv?.(env) : undefined;
-  let restore = install();
-  parent.on('message', message => {
-    if (!message || typeof message !== 'object' || !('type' in message) || message.type !== 'opentv:proxy') return;
-    const next = message as NodeJS.ProcessEnv;
-    if (!next.NO_PROXY || keys.every(key => env[key] === next[key])) return;
-    restore?.();
+  const pending = env.OPENTV_PROXY_PENDING === '1' ? Promise.withResolvers<void>() : undefined;
+  delete env.OPENTV_PROXY_PENDING;
+  function apply(next: NodeJS.ProcessEnv) {
     for (const key of keys) {
       const value = next[key];
       for (const name of parent.platform === 'win32' ? [key] : [key, key.toLowerCase()]) {
@@ -34,7 +33,74 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
         else env[name] = value;
       }
     }
+  }
+  const warn = () => console.warn('[opentv-sidecar] proxy installation failed');
+  let restore: ReturnType<typeof install>;
+  try {
     restore = install();
+  } catch {
+    warn();
+  }
+  parent.on('message', message => {
+    if (!message || typeof message !== 'object' || !('type' in message) || message.type !== 'opentv:proxy') return;
+    const next = message as NodeJS.ProcessEnv;
+    if (!next.NO_PROXY) return;
+    if (!restore || keys.some(key => env[key] !== next[key])) {
+      const previous = Object.fromEntries(keys.map(key => [key, env[key]]));
+      try {
+        restore?.();
+        apply(next);
+        restore = install();
+      } catch {
+        warn();
+        apply(previous);
+        try {
+          restore = install();
+        } catch {
+          restore = undefined;
+          warn();
+        }
+      }
+    }
+    pending?.resolve();
   });
-  parent.send?.({ type: 'opentv:proxy-ready' }, () => {});
+  // The parent owns the deadline, which starts only after app.whenReady().
+  // Repeat the handshake if the initial reply was lost on the IPC channel.
+  const failed = () => console.warn('[opentv-sidecar] proxy IPC failed');
+  const request = () => {
+    try {
+      parent.send?.({ type: 'opentv:proxy-ready' }, error => { if (error) failed(); });
+    } catch {
+      failed();
+    }
+  };
+  request();
+  if (pending) {
+    const timer = setInterval(request, 2500).unref();
+    void pending.promise.then(() => clearInterval(timer));
+    return pending.promise;
+  }
+}
+
+export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>) {
+  // Keep static files, local Studio reads and readiness independent of PAC.
+  // Queue every other API (including CLI-backed routes) before it can cache
+  // a network failure or spawn a child with the wrong proxy environment.
+  if (initialProxy) {
+    void initialProxy.then(() => { initialProxy = undefined; });
+    const local = new Set(['/health', '/projects', '/settings', '/providers', '/tracking/config', '/events', '/update-readiness']);
+    app.use('*', async (c, next) => {
+      const path = c.req.path;
+      if (initialProxy && (path.startsWith(standaloneApiPrefix + '/') || path === '/mcp')) {
+        const route = path.slice(standaloneApiPrefix.length);
+        const read = c.req.method === 'GET' && (local.has(route) || (route === '/runtime-config' && c.req.query('wake') !== '1'));
+        if (!read) await initialProxy;
+      }
+      await next();
+    });
+  }
+  return (signal: AbortSignal, start: () => void) => {
+    if (!initialProxy) return start();
+    void initialProxy.then(() => { if (!signal.aborted) start(); });
+  };
 }

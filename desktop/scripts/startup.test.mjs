@@ -299,3 +299,33 @@ test('bundled BYOK transport loads Undici and streams text through a real CONNEC
   assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions']);
   assert.ok(tunnels.length > 0 && tunnels.every(host => host === 'api.example.invalid:443'));
 });
+
+test('desktop PAC queues outbound bootstrap work while local Studio stays available', async t => {
+  const home = await temporary(t);
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const runtimeConfig = {
+    current: () => ({}), start() { calls.push('config'); }, close() {},
+    refresh() { calls.push('wake'); },
+  };
+  const server = await createServer({
+    projectsDir: join(home, 'projects'), configPath: join(home, 'config.json'), enableWatcher: false,
+    initialProxy: gate.promise, runtimeConfig,
+  });
+  t.after(async () => { gate.resolve(); await server.close(); });
+  server.providers.listModelsWithWarnings = async () => { calls.push('models'); return { models: [], warnings: [] }; };
+  server.providers.getAccountStatus = async () => { calls.push('account'); return {}; };
+  server.agentRuntime.refreshAgentAccount = async () => {};
+  server.templateStore.listTemplates = async () => { calls.push('templates'); return []; };
+  server.templateStore.getCatalogStatus = async () => ({});
+  await server.listen(0);
+  const remote = ['models', 'account/status', 'templates', 'runtime-config?wake=1']
+    .map(route => server.app.request('/api/' + route));
+  for (const route of ['health?media=0', 'projects', 'settings', 'runtime-config']) {
+    assert.equal((await server.app.request('/api/' + route)).status, 200);
+  }
+  assert.deepEqual(calls, []);
+  gate.resolve();
+  for (const response of await Promise.all(remote)) assert.equal(response.status, 200);
+  assert.deepEqual(calls.sort(), ['account', 'config', 'models', 'templates', 'wake']);
+});

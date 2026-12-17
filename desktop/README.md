@@ -28,7 +28,11 @@ can fall back to Electron in Node mode while the installation is available.
 
 The local server starts with shell and fixed system proxy settings while
 Electron resolves the active API host's HTTP and HTTPS routes, including
-PAC. Requests made before that lookup completes use the initial settings.
+PAC. IPC readiness, the local UI, settings and project list do not wait.
+When Chromium has not answered yet, remote API work and signed configuration
+refresh wait for a routing decision. The two-second lookup deadline starts
+after Electron is ready. An incomplete first lookup retries immediately
+before falling back to available routes and the initial settings.
 Electron refreshes routes on focus, resume and once a minute. Changes apply
 to new requests and newly launched tools. Already running external tools
 keep their launch environment. Live agent updates use the bundled Node

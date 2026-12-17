@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import http from 'node:http';
 import { readableExtraCa } from './extra-ca.ts';
 import { endpoints } from '../../shared/api-environment.ts';
@@ -117,14 +118,30 @@ export async function sidecarNetworkEnv(
   return merged;
 }
 
+export interface ProxyOptions {
+  ready?: Promise<void>;
+  readSystem?: typeof resolveSystemProxyEnv;
+  timeoutMs?: number;
+}
+
+export function sendProxy(child: Pick<ChildProcess, 'send'>, { HTTP_PROXY, HTTPS_PROXY, NO_PROXY }: NodeJS.ProcessEnv) {
+  const warn = () => console.warn('[opentv-sidecar] proxy IPC failed');
+  try {
+    child.send({ type: 'opentv:proxy', HTTP_PROXY, HTTPS_PROXY, NO_PROXY }, error => { if (error) warn(); });
+  } catch {
+    warn();
+  }
+}
+
 // Share one OS read. Use a PAC answer that arrives during port/path/CA
 // setup. Only legacy or external runtimes need the bounded startup snapshot.
-export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolveProxy) {
+export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolveProxy,
+  { ready, readSystem = resolveSystemProxyEnv, timeoutMs = 2000 }: ProxyOptions = {}) {
   const live = !env.OPENTV_NODE_BINARY?.trim() &&
     'setGlobalProxyFromEnv' in http && typeof http.setGlobalProxyFromEnv === 'function';
   const enabled = live && env.OPENTV_NO_SYSTEM_PROXY !== '1' && resolveProxy;
-  const fixed = enabled && resolveSystemProxyEnv();
-  const read = fixed ? () => fixed : resolveSystemProxyEnv;
+  const fixed = enabled && readSystem();
+  const read = fixed ? () => fixed : readSystem;
   let latest: NodeJS.ProcessEnv | undefined;
   let generation = 0;
   let applied = 0;
@@ -132,7 +149,11 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
   async function probe(initial: boolean) {
     if (!enabled) return;
     const current = ++generation;
-    const result = await proxyEnvironment(env, enabled, initial ? read : resolveSystemProxyEnv, 2000, !initial);
+    if (ready) await ready;
+    let result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, true);
+    // Retry an incomplete first lookup immediately, before any account or
+    // catalog failure can be cached. Only the second timeout uses fallback.
+    if (!result && initial && !latest) result = await proxyEnvironment(env, enabled, read, timeoutMs);
     // A newer failed probe must not invalidate an earlier working answer.
     if (result && current > applied) {
       applied = current;
@@ -143,9 +164,14 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
   void probe(true);
   return {
     live,
-    startup: sidecarNetworkEnv(env, live ? undefined : resolveProxy, read),
+    startup: live ? sidecarNetworkEnv(env, undefined, read)
+      : Promise.resolve(ready).then(() => sidecarNetworkEnv(env, resolveProxy, read, timeoutMs)),
     snapshot(base: NodeJS.ProcessEnv) {
-      if (!latest) return base;
+      delete base.OPENTV_PROXY_PENDING;
+      if (!latest) {
+        if (enabled) base.OPENTV_PROXY_PENDING = '1';
+        return base;
+      }
       for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']) {
         if (latest[key] === undefined) delete base[key];
         else base[key] = latest[key];
