@@ -255,3 +255,88 @@ test('rendered installer validates the bundle and signature before removing quar
     assert.ok(readdirSync(dir).includes(name));
   }
 });
+
+const owners = '@PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen';
+
+function codeOwners(path: string) {
+  let match: string[] = [];
+  for (const line of read('.github/CODEOWNERS').split('\n')) {
+    const [pattern, ...rest] = line.trim().split(/\s+/);
+    if (!pattern || pattern.startsWith('#')) continue;
+    assert.ok(pattern.startsWith('/'), 'CODEOWNERS patterns are anchored: ' + pattern);
+    const rule = pattern.slice(1);
+    if (rule.endsWith('/') ? path.startsWith(rule) : path === rule) match = rest;
+  }
+  return match.join(' ');
+}
+
+test('code owners review every desktop and release trust root', () => {
+  for (const path of [
+    '.github/CODEOWNERS', '.github/workflows/desktop-candidate.yml', '.github/dependabot.yml',
+    'desktop/config/runtime-config-roots.json', 'desktop/config/runtime-config/stable.payload.json',
+    'desktop/build/entitlements.mac.plist', 'desktop/build/installer.nsh', 'desktop/electron-builder.yml',
+    'server/signed-config/verifier.ts', 'server/signed-config/canonical.ts', 'server/desktop-extra-ca.ts',
+    'shared/runtime-config.ts', 'scripts/sign-desktop-config.ts', 'scripts/ci/r2-cache.ts', 'scripts/release/sbom.ts',
+    '.npmrc', 'desktop/.npmrc', 'packages/opentv/.npmrc', 'integrations/dsh/.npmrc',
+  ]) assert.equal(codeOwners(path), owners, path);
+});
+
+function runsOnMacMini(job: object) {
+  return JSON.stringify(job).includes('opentv-macos-arm64');
+}
+
+test('the persistent Mac mini never writes the release cache channel outside guarded candidate jobs', () => {
+  let checked = 0;
+  for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml') && name !== 'desktop-candidate.yml')) {
+    const { jobs } = parse(read(workflows + file));
+    for (const [name, job] of Object.entries<{ environment?: unknown }>(jobs)) {
+      if (!runsOnMacMini(job)) continue;
+      checked++;
+      const text = JSON.stringify(job);
+      assert.doesNotMatch(text, /CLOUDFLARE_R2_CI_CACHE_WRITE|r2-cache\.ts save/, `${file} ${name}`);
+      assert.doesNotMatch(String(job.environment ?? ''), /ci-cache-write/, `${file} ${name}`);
+    }
+  }
+  assert.ok(checked > 0, 'the Mac mini still runs main-only model tests');
+  const warm = parse(read(workflows + 'cache-maintenance.yml')).jobs['warm-media-cache'];
+  assert.equal(runsOnMacMini(warm), false);
+  assert.ok(warm.strategy.matrix.include.some((entry: { runner: string; arch: string }) =>
+    entry.runner === 'macos-15' && entry.arch === 'arm64'));
+});
+
+test('signed candidates never use the persistent Mac mini and it cannot write release caches', () => {
+  const workflow = parse(read(workflows + 'desktop-candidate.yml'));
+  const { validate, package: pkg } = workflow.jobs;
+  const plan = validate.steps.find((step: { id?: string }) => step.id === 'plan');
+  const run = (env: Record<string, string>) => spawnSync('bash', ['-eo', 'pipefail', '-c', plan.run.replace('>> "$GITHUB_OUTPUT"', '')], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, PROFILE: 'release', SIGN: 'true', NOTARIZE: 'false', WINDOWS_SIGNER: 'none',
+      MAC_ARM64_RUNNER: 'opentv-macos-arm64', INCLUDE_MAC_X64: 'false', INCLUDE_LINUX: 'false', TEST_PLATFORM: 'windows', ...env,
+    },
+  });
+  const signed = run({});
+  assert.notEqual(signed.status, 0);
+  assert.match(signed.stderr, /persistent Mac mini/);
+  assert.notEqual(run({ PROFILE: 'test', TEST_PLATFORM: 'mac-arm64' }).status, 0);
+  // The host is irrelevant when the selected test platform does not build on it.
+  assert.equal(run({ PROFILE: 'test', TEST_PLATFORM: 'windows' }).status, 0);
+  const unsigned = run({ SIGN: 'false' });
+  assert.equal(unsigned.status, 0, unsigned.stderr);
+  assert.match(unsigned.stdout, /"host":"opentv-macos-arm64"/);
+  for (const host of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
+    assert.equal(run({ MAC_ARM64_RUNNER: host }).status, 0, host);
+  }
+
+  const environment = (host: string) => runInNewContext(pkg.environment.slice(3, -2), {
+    matrix: { runner: 'macos-15', host, arch: 'arm64' },
+    needs: { validate: { outputs: { signing_ready: 'true' } } },
+    inputs: { profile: 'release' }, github: { ref: 'refs/heads/main' },
+  });
+  assert.equal(environment('blacksmith-6vcpu-macos-15'), 'ci-cache-write');
+  assert.equal(environment('opentv-macos-arm64'), '');
+  for (const name of ['Save native media tools to R2', 'Save Electron cache to R2']) {
+    const step = pkg.steps.find((s: { name?: string }) => s.name === name);
+    assert.match(step.if, /matrix\.host != 'opentv-macos-arm64'/, name);
+  }
+});

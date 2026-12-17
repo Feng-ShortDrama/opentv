@@ -138,7 +138,7 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 手动构建 Apple 芯片包时，`mac_arm64_runner` 默认使用 `macos-15`，也可改选 GitHub 托管的 `macos-26`。只有这两个 GitHub 托管标签可用于正式版证明；Blacksmith 的 `blacksmith-6vcpu-macos-15` 仍可构建候选包，但不签发证明。切换后重新核对 main SHA 和 run ID，勿混用两次产物。PR 预览仍使用 `macos-15`。
 
-正式版证明作业在检出和签名前核对实际运行环境，要求 `runner.environment` 为 `github-hosted`，因此所有公开证明都能通过 `--deny-self-hosted-runners` 校验。常驻的 `opentv-macos-arm64` Mac mini 不签发证明。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
+正式版证明作业在检出和签名前核对实际运行环境，要求 `runner.environment` 为 `github-hosted`，因此所有公开证明都能通过 `--deny-self-hosted-runners` 校验。常驻的 `opentv-macos-arm64` Mac mini 不签发证明，拒绝签名且不写 R2 release 缓存。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
 
 正式发版需启用 `include_mac_x64`、签名、公证和 `WINDOWS_SIGNER=ssign`。只有本仓库 main 上符合上述条件且更新渠道为 stable 的 `release · prod` 手动构建才会在各打包作业内签发公开来源证明和 SBOM 证明。正式发布拒绝缺少证明的候选，历史包仍可预演。
 

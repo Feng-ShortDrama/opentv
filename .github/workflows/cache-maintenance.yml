@@ -82,7 +82,7 @@ jobs:
         github.event_name == 'push' ||
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.warm_media_cache == true)
       )
-    name: warm-media (${{ matrix.host || matrix.runner }}, ${{ matrix.arch }})
+    name: warm-media (${{ matrix.runner }}, ${{ matrix.arch }})
     environment: ci-cache-write
     strategy:
       fail-fast: false
@@ -92,20 +92,16 @@ jobs:
             arch: x64
           - runner: windows-2025
             arch: x64
+          # Release candidates restore this entry before signing and attesting.
+          # Build it on an ephemeral hosted runner, never the persistent Mac mini.
           - runner: macos-15
-            host: opentv-macos-arm64
             arch: arm64
           # Signed release builds can select macos-26 and never write R2 themselves.
           - runner: macos-26
             arch: arm64
           - runner: macos-15-intel
             arch: x64
-    runs-on: >-
-      ${{
-        (matrix.host || matrix.runner) == 'opentv-macos-arm64' &&
-        ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'opentv-macos-arm64' || 'macos-15') ||
-        (matrix.host || matrix.runner)
-      }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
