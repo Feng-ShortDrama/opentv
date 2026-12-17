@@ -68,6 +68,7 @@ jobs:
           trap 'rm -rf "$dir"' EXIT
           printf '%s' "$KEY_PEM" > "$dir/key.pem"
           printf '%s' "$CERT_JSON" > "$dir/cert.json"
+          # Bash 3.2 treats an empty array as unset under nounset.
           extra=()
           if [[ -n "$REVOCATIONS_JSON" ]]; then
             printf '%s' "$REVOCATIONS_JSON" > "$dir/revocations.json"
@@ -76,7 +77,7 @@ jobs:
           unset KEY_PEM CERT_JSON REVOCATIONS_JSON
           node --experimental-strip-types scripts/sign-desktop-config.ts sign \
             --channel "$CHANNEL" --sequence "$NEXT" --payload "desktop/config/runtime-config/$CHANNEL.payload.json" \
-            --daily-key "$dir/key.pem" --cert "$dir/cert.json" "${extra[@]}" --out "$RUNNER_TEMP/$CHANNEL.json"
+            --daily-key "$dir/key.pem" --cert "$dir/cert.json" ${extra[@]+"${extra[@]}"} --out "$RUNNER_TEMP/$CHANNEL.json"
 
       - name: Verify with the desktop pin
         env:

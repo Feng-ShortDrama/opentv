@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readBoundedResponse } from '../../server/projects/prism-templates.ts';
 import roots from '../../desktop/config/runtime-config-roots.json' with { type: 'json' };
@@ -45,8 +45,9 @@ export function publishConfig(channel: Channel, pin: string | null, dir: string,
   const previous = join(dir, 'previous.json');
   const etag = store.get(key, previous);
   if (etag) {
-    const live = readFileSync(join(dir, 'live.json'));
-    if (!live.equals(readFileSync(previous))) throw new Error('Public and R2 configs differ. Retry after propagation.');
+    const snapshot = join(dir, 'live.json');
+    const live = existsSync(snapshot) ? readFileSync(snapshot) : undefined;
+    if (!live?.equals(readFileSync(previous))) throw new Error('Public and R2 configs differ. Retry after propagation.');
     const old = envelopeSchema.parse(JSON.parse(live.toString('utf8')));
     if (candidate.sequence !== old.sequence + 1) throw new Error('Unexpected next sequence');
     if (old.revocations?.revokedKeyIds.some(id => !revoked.has(id))) {

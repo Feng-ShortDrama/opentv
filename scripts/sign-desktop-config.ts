@@ -1,6 +1,7 @@
 // OpenMotion v1 signing bodies. Only this offline/CI tool handles private keys.
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { canonicalJsonBytes } from '../server/signed-config/canonical.ts';
 import {
@@ -69,15 +70,19 @@ function run() {
 
   const now = Date.now();
   if (command === 'keygen') {
-    required('public-out');
-    required('spki-out');
+    const paths = ['private-out', 'public-out', 'spki-out'].map(name => resolve(required(name)));
+    if (new Set(paths).size !== paths.length || paths.some(path => lstatSync(path, { throwIfNoEntry: false }))) {
+      throw new UsageError('Choose three distinct, unused key output paths.');
+    }
     const phrase = passphrase();
     const pair = generateKeyPairSync('ed25519');
-    write('private-out', pair.privateKey.export({
+    const pem = pair.privateKey.export({
       type: 'pkcs8', format: 'pem', ...(phrase && { cipher: 'aes-256-cbc', passphrase: phrase }),
-    }));
+    });
+    // Keep exclusive creation and write the private key only after both public outputs succeed.
     write('public-out', pair.publicKey.export({ type: 'spki', format: 'pem' }));
     write('spki-out', spki(pair.publicKey) + '\n');
+    write('private-out', pem);
     return;
   }
 

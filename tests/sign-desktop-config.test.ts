@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createPublicKey, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -17,7 +17,7 @@ const workflow = parse(readFileSync('.github/workflows/desktop-signed-config.yml
 const payload = { product: 'opentv', channel: 'test', ...defaultRuntimeConfig, notices: [{ en: 'Hello', zh: '你好' }] };
 
 function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'opentv-sign-'));
+  const dir = mkdtempSync(join(tmpdir(), 'opentv sign-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const read = (name: string) => readFileSync(join(dir, name), 'utf8');
   const save = (name: string, data: unknown) => writeFileSync(join(dir, name), JSON.stringify(data));
@@ -92,6 +92,19 @@ test('channel payloads ship the exact built-in defaults', () => {
   }
 });
 
+test('keygen rejects occupied and overlapping paths without leaving a private key', t => {
+  const { dir, run, read } = fixture(t);
+  const original = read('root.spki');
+  for (const spki of ['root.spki', './new-key', 'new.pub']) {
+    run(false, 'keygen', '--private-out', 'new-key', '--public-out', 'new.pub', '--spki-out', spki);
+    assert.equal(existsSync(join(dir, 'new-key')), false);
+    assert.equal(existsSync(join(dir, 'new.pub')), false);
+  }
+  assert.equal(read('root.spki'), original);
+  run(false, 'keygen', '--private-out', 'new-key', '--public-out', 'new.pub', '--spki-out', 'missing/key.spki');
+  assert.equal(existsSync(join(dir, 'new-key')), false);
+});
+
 test('encrypted root and daily CLI round trip through the desktop store and verifier', async t => {
   const { dir, read, save, run, keygen, pin, issue, revoke, sign, encrypted } = fixture(t);
   keygen('daily', true);
@@ -102,6 +115,7 @@ test('encrypted root and daily CLI round trip through the desktop store and veri
   }
   keygen('root', false, false);
   run(false, 'sign-revocations', '--root-key', 'root', '--revoked', 'day-0', '--out', 'bad.json');
+  run(false, ...issue.map(s => s === 'daily.pub' ? 'root.pub' : s), '--out', 'same-key.json');
   run(true, ...issue, '--ttl-hours', '24', '--out', 'cert.json');
   run(true, ...revoke, '--revoked', 'day-0', '--out', 'old.json');
   run(true, ...sign, ...encrypted, '--revocations', 'old.json');
@@ -192,16 +206,23 @@ test('manual publication is main-only, dry by default, and checks the channel pi
 });
 
 test('workflow signs without exposing the private file and conditionally puts only the verified JSON', t => {
-  const { dir, read, run, keygen, issue, save, pin } = fixture(t);
+  const { dir, read, run, keygen, issue, revoke, save, pin } = fixture(t);
   keygen('daily', false);
   run(true, ...issue, '--out', 'cert.json');
   const env = { ...process.env, CHANNEL: 'test', RUNNER_TEMP: dir, KEY_PEM: read('daily'),
     CERT_JSON: read('cert.json'), REVOCATIONS_JSON: '', NEXT: '1' };
   const steps: { run?: string }[] = workflow.jobs.sign.steps;
   const shell = (command: string) => spawnSync('bash', ['-eo', 'pipefail', '-c', command], { env, encoding: 'utf8' });
-  const signing = shell(steps.find(s => s.run?.includes('sign-desktop-config.ts sign'))!.run!);
-  assert.ok(!(signing.stdout + signing.stderr).includes('PRIVATE KEY'));
-  assert.equal(signing.status, 0);
+  const signCommand = steps.find(s => s.run?.includes('sign-desktop-config.ts sign'))!.run!;
+  // Newer CI shells tolerate a bare empty array under set -u, unlike macOS Bash 3.2.
+  assert.ok(signCommand.includes('${extra[@]+"${extra[@]}"}'));
+  function signStep() {
+    const signing = shell(signCommand);
+    assert.ok(!(signing.stdout + signing.stderr).includes('PRIVATE KEY'));
+    assert.equal(signing.status, 0);
+  }
+  signStep();
+  assert.equal(JSON.parse(read('test.json')).revocations, undefined);
   const verify = steps.find(s => s.run?.includes('sign-desktop-config.ts verify'))!.run!;
   assert.equal(shell(verify.replace('desktop/config/runtime-config-roots.json', '"$RUNNER_TEMP/roots.json"')).status, 0);
   const written: unknown[] = [];
@@ -209,10 +230,28 @@ test('workflow signs without exposing the private file and conditionally puts on
   publishConfig('test', pin, dir, { get: () => undefined, put });
   assert.deepEqual(written, [['opentv/desktop/config/test.json', join(dir, 'test.json'), undefined,
     { contentType: 'application/json', cacheControl: 'no-cache' }]]);
+  // A cached public 404 can race a successful first write at the origin.
+  assert.throws(() => publishConfig('test', pin, dir, { get: () => 'etag', put }), /Public and R2 configs differ/);
   save('live.json', JSON.parse(read('test.json')));
   save('previous.json', {});
   assert.throws(() => publishConfig('test', pin, dir, { get: () => 'etag', put }), /differ/);
   save('previous.json', JSON.parse(read('test.json')));
   assert.throws(() => publishConfig('test', pin, dir, { get: () => 'etag', put }), /sequence/);
+  run(true, ...revoke, '--revoked', 'day-0', '--out', 'revocations.json');
+  env.REVOCATIONS_JSON = read('revocations.json');
+  env.NEXT = '2';
+  rmSync(join(dir, 'test.json'));
+  signStep();
+  const next = JSON.parse(read('test.json'));
+  assert.deepEqual(next.revocations, JSON.parse(env.REVOCATIONS_JSON));
+  assert.throws(() => publishConfig('test', pin, dir, { get: () => undefined, put }), /disappeared/);
+
+  // Revocations have their own root signature, independent of the payload.
+  const old = { ...JSON.parse(read('live.json')), revocations: next.revocations };
+  save('live.json', old);
+  save('previous.json', old);
+  delete next.revocations;
+  save('test.json', next);
+  assert.throws(() => publishConfig('test', pin, dir, { get: () => 'etag', put }), /Preserve all previously revoked/);
   assert.equal(written.length, 1);
 });
