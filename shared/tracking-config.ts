@@ -1,3 +1,4 @@
+import { structuredTrackingError } from './tracking-error.ts';
 /**
  * Shared Tracert tracking configuration, validation, and sanitization helpers.
  * Strictly erasable TypeScript with zero Node-only imports so both server and web can share it.
@@ -717,70 +718,39 @@ export function sanitizeTrackingProperties(
 }
 
 export function classifyTrackingError(error: unknown): string {
-  if (error instanceof Error && error.name === 'NodeValidationError') {
-    return 'validation';
-  }
-  if (error && typeof error === 'object') {
-    const rec = error as {
-      code?: unknown;
-      status?: unknown;
-      statusCode?: unknown;
-      linkStatus?: unknown;
-      authExpired?: unknown;
-      billing?: { code?: unknown };
-    };
-    const billingCode = typeof rec.billing?.code === 'string' ? rec.billing.code.toLowerCase() : '';
-    const errCode = typeof rec.code === 'string' ? rec.code.toLowerCase() : '';
-    const status = typeof rec.status === 'number' ? rec.status : typeof rec.statusCode === 'number' ? rec.statusCode : undefined;
-    if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || status === 402) {
-      return 'insufficient_balance';
-    }
-    if (billingCode === 'tier_limit_exceeded' || errCode === 'tier_limit_exceeded') {
-      return 'tier_limit_exceeded';
-    }
-    if (rec.authExpired === true || errCode === 'not_signed_in' || errCode === 'auth_error' || status === 401) {
-      return 'auth_expired';
-    }
-    if (errCode === 'aborted' || errCode === 'cancelled') return 'cancelled';
-    // AgentTurnError uses rate_limited for both 429 and 503 but retains the HTTP status.
-    const httpStatus = status ?? rec.linkStatus;
-    if (typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus >= 500 && httpStatus < 600) {
-      return 'server_error';
-    }
-    if (errCode === 'rate_limited' || status === 429) return 'rate_limit';
-    if (status === 403) return 'tier_limit_exceeded';
-  }
+  const structured = structuredTrackingError(error);
+  if (structured) return structured;
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (!message) return 'unknown';
-  if (message.includes('abort') || message.includes('cancel')) return 'cancelled';
+  if (/abort|cancel/.test(message)) return 'cancelled';
   // An explicit status takes precedence over gateway wording and numbers in the response body.
   const statusMatch = /\b(?:http(?:\/\d(?:\.\d)?)?|status(?: code)?)[\s:=]+([45]\d{2})\b|\b(?:failed to (?:fetch|download) [^()]+|error) \(([45]\d{2})\)/.exec(message);
   const textStatus = statusMatch?.[1] ?? statusMatch?.[2];
   const gatewayError = /\b(?:internal server error|bad gateway|service unavailable|gateway time-?out)\b/.test(message);
   if (textStatus?.startsWith('5') || (!textStatus && gatewayError)) return 'server_error';
   const hasStatus = (code: string) => textStatus ? textStatus === code : message.includes(code);
-  if (!gatewayError && (message.includes('timeout') || message.includes('timed out'))) return 'timeout';
+  if (!gatewayError && /timeout|timed out/.test(message)) return 'timeout';
   if (message.includes('insufficient_balance') || message.includes('insufficient balance') || hasStatus('402')) {
     return 'insufficient_balance';
   }
   if (message.includes('tier_limit_exceeded') || message.includes('plan limit')) {
     return 'tier_limit_exceeded';
   }
-  if (hasStatus('401') || message.includes('unauthorized') || message.includes('session expired')) {
+  if (hasStatus('401') || /unauthorized|session expired/.test(message)) {
     return 'auth_expired';
   }
   if (hasStatus('403') || message.includes('api key')) {
     return 'auth';
   }
-  if (hasStatus('429') || message.includes('rate limit') || message.includes('quota') || message.includes('balance')) {
+  if (hasStatus('429') || /rate limit|quota|balance/.test(message)) {
     return 'rate_limit';
   }
-  if (message.includes('ffmpeg') || message.includes('ffprobe')) return 'media_tool';
-  if (message.includes('not found') || message.includes('enoent')) return 'not_found';
-  if (message.includes('invalid') || message.includes('required') || message.includes('validation')) {
+  if (/ffmpeg|ffprobe/.test(message)) return 'media_tool';
+  if (/not found|enoent/.test(message)) return 'not_found';
+  if (/invalid|required|validation/.test(message)) {
     return 'validation';
   }
-  if (message.includes('fetch') || message.includes('network') || message.includes('econn')) {
+  if (/fetch|network|econn/.test(message)) {
     return 'network';
   }
   return 'runtime';
