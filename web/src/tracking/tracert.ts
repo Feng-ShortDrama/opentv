@@ -323,10 +323,11 @@ export function detectClientSurface(): ClientSurface {
 }
 
 export function isBrowserDntEnabled(): boolean {
-  if (mounted) return false;
+  if (mounted || typeof navigator === 'undefined') return false;
   try {
-    if (typeof navigator === 'undefined') return false;
+    const config = navigator.webdriver ? runtimeConfig ?? readTrackingRuntimeConfigFromDocument() : null;
     return (
+      (navigator.webdriver && config?.tracert?.environment !== 'test') ||
       navigator.doNotTrack === '1' ||
       (window as { doNotTrack?: string }).doNotTrack === '1' ||
       (navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true
@@ -368,12 +369,8 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
 }
 
 function isViteDevBlockedForProd(cfg: BrowserTrackingRuntimeConfig | null | undefined): boolean {
-  try {
-    const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
-    return Boolean(metaEnv?.DEV && cfg?.tracert?.environment === 'prod');
-  } catch {
-    return false;
-  }
+  const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
+  return Boolean(metaEnv?.DEV && cfg?.tracert?.environment === 'prod');
 }
 
 function shouldCollectNow(): boolean {

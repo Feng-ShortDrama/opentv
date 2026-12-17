@@ -22,7 +22,7 @@
 | `OPENTV_TRACERT_SPM_A` | Tracert 站点标识（正整数或 1–256 字符非空串）；非空时覆盖 `shared/tracking-config.json`（默认 `9`）。留空沿用默认配置；如需停用请设 `OPENTV_TELEMETRY=0` 或 `DO_NOT_TRACK=1` | 留空（走默认 `9`） | 同左 |
 | `OPENTV_TRACERT_ENV` | 上报环境标签（`prod` / `production` 归一为 `prod`，`test` 为测试） | `prod` | `test`（必填，显式放行本地开发联调并隔离生产数仓） |
 | `OPENTV_TRACERT_ENDPOINT` | 可选，覆盖采集地址（服务端仅允许绝对 `https://` 或 loopback `http://`；浏览器额外允许同源相对路径如 `/t/events`） | 留空（走默认地址） | 留空或指向本地 Mock Collector |
-| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅在**未显式设置 `OPENTV_TRACERT_ENV`** 时关闭上报，防止研发本地启动污染 `prod` 数仓；浏览器端叠加 `import.meta.env.DEV && environment === 'prod'` 防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
+| `OPENTV_DEV_MODE` / `--dev` | 本地开发静默标记（`npm run dev`、`npm run dev:server` 与未打包 Electron sidecar 自动注入）。仅放行 `OPENTV_TRACERT_ENV=test`，防止研发本地启动污染 `prod` 数仓；浏览器端叠加 `import.meta.env.DEV && environment === 'prod'` 防护 | 留空（打包发布与 `npm start` 不设置） | 配合 `OPENTV_TRACERT_ENV=test` 放行 |
 | `OPENTV_APP_VERSION` | 可选，覆盖上报 `context.app_version`（默认回退 `package.json` 版本，上限 128 字符） | Electron 桌面端或发版脚本注入 | 留空 |
 | `OPENTV_TELEMETRY` | 设为 `0` / `false` / `off` 时强制关闭全部端上报，锁定设置页隐私开关，且禁止一切 UTM 落盘 | 留空 | 留空 |
 | `DO_NOT_TRACK` | 设为 `1` / `true` 时同 `OPENTV_TELEMETRY=0`，强制关闭并锁定开关 | 留空 | 留空 |
@@ -58,8 +58,9 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
    - 若启动期拉取 `/api/settings` 失败或本地 `config.json` 损坏，均 **fail-closed（不采集、不写 `localStorage`/`sessionStorage`/`tracking-identity.json`、不覆写已有 `denied` 决定）**。
 2. **DNT / GPC 联动**：浏览器检测到 `navigator.doNotTrack === '1'` 或 `navigator.globalPrivacyControl === true` 时暂停前端采集、清除/禁写 UTM 存储、退化出站链接为干净 URL、锁定设置页开关，并向 API 附带 `X-OpenTV-DNT: 1`；服务端识别 `DNT: 1`、`Sec-GPC: 1`、`X-OpenTV-DNT: 1` 并跳过对应请求的上报。
 3. **测试、CI 与本地开发静默隔离**：
-   - 检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。
-   - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在未显式设置 `OPENTV_TRACERT_ENV` 时自动静默（`lockReason: 'dev_mode'`），前端额外拦截 `import.meta.env.DEV && environment === 'prod'`；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
+   - 检测到 `NODE_ENV=test`、`NODE_TEST_CONTEXT`、`JEST_WORKER_ID`、`VITEST`、Playwright 的 `TEST_WORKER_INDEX`、`CI=true|1` 或 `process.execArgv` 含 `--test` / `--test-*` 时自动关闭上报，且禁用/未配置状态下**不会向磁盘写入 `tracking-identity.json`**。
+   - 本地开发模式（`npm run dev` / `npm run dev:server` 传入 `--dev`，或未打包 Electron sidecar 注入 `OPENTV_DEV_MODE=1`）在上报环境不为 `test` 时自动静默（`lockReason: 'dev_mode'`），前端额外拦截 `import.meta.env.DEV && environment === 'prod'`；研发联调需显式设置 `OPENTV_TRACERT_ENV=test`。
+   - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。浏览器识别到 `navigator.webdriver=true` 且尚未确认上报环境为 `test` 时，按 DNT 处理，禁用 SDK 并随 API 请求发送 `X-OpenTV-DNT: 1`，登录终态等关联事件同步停报。
    - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
 4. **字段脱敏与自由命名白名单红线**：
    - 前后端统一经过 [`sanitizeTrackingProperties`](../shared/tracking-config.ts) 递归过滤，**严禁采集**以下敏感键名（忽略大小写）：

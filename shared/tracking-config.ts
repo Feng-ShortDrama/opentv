@@ -421,10 +421,7 @@ export function isTelemetryForceDisabled(
     return true;
   }
   const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
-  if (dnt === '1' || dnt === 'true') {
-    return true;
-  }
-  return false;
+  return dnt === '1' || dnt === 'true';
 }
 
 export function isAutomatedTestRuntime(
@@ -432,9 +429,8 @@ export function isAutomatedTestRuntime(
   execArgv: readonly string[] = [],
 ): boolean {
   if (env.NODE_ENV?.trim().toLowerCase() === 'test') return true;
-  if (env.NODE_TEST_CONTEXT) return true;
-  if (env.JEST_WORKER_ID) return true;
-  if (env.VITEST) return true;
+  if (env.NODE_TEST_CONTEXT || env.JEST_WORKER_ID) return true;
+  if (env.VITEST || env.TEST_WORKER_INDEX) return true;
   const ci = env.CI?.trim().toLowerCase();
   if (ci === '1' || ci === 'true') return true;
   return execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-'));
@@ -443,8 +439,10 @@ export function isAutomatedTestRuntime(
 export function isDevModeTelemetryDisabled(
   env: Readonly<Record<string, string | undefined>>,
   argv: readonly string[] = [],
+  environment = normalizeTracertEnvironment(env.OPENTV_TRACERT_ENV),
 ): boolean {
-  if (env.OPENTV_TRACERT_ENV?.trim()) return false;
+  if (environment === 'test') return false;
+  if (env.OPENTV_DESKTOP_PACKAGED === '0') return true;
   const rawDev = env.OPENTV_DEV_MODE?.trim().toLowerCase();
   if (rawDev === '1' || rawDev === 'true') return true;
   return argv.includes('--dev');

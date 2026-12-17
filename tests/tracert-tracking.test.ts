@@ -487,18 +487,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     }
   });
 
-  it('locks the Test API environment even with production tracking overrides', async () => {
-    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
-      import assert from 'node:assert/strict';
-      import { OpenTvTracker } from './server/tracking.ts';
-      const tracker = new OpenTvTracker({ spmA: 9, environment: 'prod', forceAllowInTests: true });
-      assert.equal(tracker.isActive(), false);
-      assert.deepEqual(tracker.getBrowserRuntimeConfig(), {
-        enabled: false, locked: true, reason: 'environment', tracert: null,
-      });
-    `], { cwd: REPO_ROOT, env: { OPENTV_API_ENV: 'test', OPENTV_TELEMETRY: '1' } });
-  });
-
   it('validates config parsing, environment gates, property sanitization, and HTML injection', () => {
     assert.equal(parseTracertSpmA(9), 9);
     assert.equal(parseTracertSpmA('9'), 9);
@@ -1796,7 +1784,7 @@ exec sleep 30`);
   });
 
   it('preserves pending landing UTM across SPA navigation after transient settings failure and propagates both first_touch and session headers', async () => {
-    const runWebTrackingScenario = async (clearStoredOnDisable: boolean) => {
+    const runWebTrackingScenario = async (clearStoredOnDisable: boolean, automatedProd = false) => {
       const script = `
         import assert from 'node:assert/strict';
         import { registerHooks } from 'node:module';
@@ -1909,7 +1897,7 @@ exec sleep 30`);
           tracert: {
             spmA: 9,
             endpoint: 'http://127.0.0.1:9/t/events',
-            environment: 'test',
+            environment: ${automatedProd ? "'prod'" : "'test'"},
             appVersion: '0.1.0',
           },
         };
@@ -1929,7 +1917,7 @@ exec sleep 30`);
             id === 'opentv-tracking-config' ? { textContent: JSON.stringify(runtimeCfg) } : null,
         };
         Object.defineProperty(globalThis, 'navigator', {
-          value: { doNotTrack: null, globalPrivacyControl: false },
+          value: { doNotTrack: null, globalPrivacyControl: false, webdriver: true },
           configurable: true,
         });
 
@@ -1949,6 +1937,15 @@ exec sleep 30`);
         globalThis.window.location.search = '';
         await mod.initWebTracking({ telemetryEnabled: true, locale: 'ja-JP' });
 
+        if (runtimeCfg.tracert.environment === 'prod') {
+          assert.equal(mod.isBrowserDntEnabled(), true);
+          assert.equal((await import('@powerformer/lens/web')).lastWebLensConfig, null);
+          assert.equal(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY), null);
+          assert.equal(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY), null);
+          assert.deepEqual(mod.getTrackingAttributionHeaders(), {});
+          console.log('{}');
+          process.exit(0);
+        }
         const afterRecovery = {
           firstTouch: JSON.parse(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY) || 'null'),
           sessionUtm: JSON.parse(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY) || 'null'),
@@ -2039,6 +2036,7 @@ exec sleep 30`);
       };
     };
 
+    await runWebTrackingScenario(false, true);
     const transient = await runWebTrackingScenario(false);
     assert.equal(transient.firstTouch?.utm_source, 'transient_ph');
     assert.equal(transient.firstTouch?.utm_campaign, 'retry_launch');

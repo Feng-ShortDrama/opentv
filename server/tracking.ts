@@ -493,21 +493,6 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
     };
   }
 
-  const hasExplicitOverride = options.spmA !== undefined || options.forceAllowInTests === true;
-  const devDisabled = !hasExplicitOverride && isDevModeTelemetryDisabled(env, argv);
-  if (devDisabled || (!hasExplicitOverride && isAutomatedTestRuntime(env, execArgv))) {
-    return {
-      spmA: null,
-      browserEndpoint: null,
-      nodeEndpoint: null,
-      environment: null,
-      appVersion,
-      locked: false,
-      reason: devDisabled ? 'dev_mode' : 'unconfigured',
-      configured: false,
-    };
-  }
-
   const fileCfg = DEFAULT_TRACKING_CONFIG;
   const envSpmA = env.OPENTV_TRACERT_SPM_A?.trim();
   const envEndpoint = env.OPENTV_TRACERT_ENDPOINT?.trim();
@@ -537,7 +522,11 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   const nodeEndpoint = parseTracertEndpoint(rawEndpoint, { allowRelative: false });
   const environment = normalizeTracertEnvironment(rawEnv);
 
-  if (spmA === null || browserEndpoint === null || environment === null) {
+  // A site ID or test fixture override must never opt automation into production.
+  const devDisabled = isDevModeTelemetryDisabled(env, argv, environment);
+  const allowTest = environment === 'test' && options.forceAllowInTests === true;
+  const testDisabled = !allowTest && isAutomatedTestRuntime(env, execArgv);
+  if (devDisabled || testDisabled || spmA === null || browserEndpoint === null || environment === null) {
     return {
       spmA: null,
       browserEndpoint: null,
@@ -545,7 +534,7 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
       environment: null,
       appVersion,
       locked: false,
-      reason: 'unconfigured',
+      reason: devDisabled ? 'dev_mode' : 'unconfigured',
       configured: false,
     };
   }
