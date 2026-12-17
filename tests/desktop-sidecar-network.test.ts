@@ -1044,3 +1044,30 @@ test('a fixed proxy fallback follows system changes during a persistent PAC outa
   assert.equal(latest.HTTP_PROXY, undefined);
   assert.equal(latest.HTTPS_PROXY, undefined);
 });
+
+test('a failed focus comparison cannot release startup before the provider PAC answer', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  const queried = Promise.withResolvers<void>();
+  const provider = Promise.withResolvers<string>();
+  let focusing = false;
+  const network = prepareNetwork({}, async url => {
+    if (!url.includes('api.openai.com')) return 'DIRECT';
+    if (focusing) throw new Error('comparison unavailable');
+    queried.resolve();
+    return provider.promise;
+  }, { readSystem: noSettings });
+  const ready = Promise.withResolvers<void>();
+  const routes: Array<string | undefined> = [];
+  network.connect(env => {
+    routes.push(env.HTTPS_PROXY);
+    ready.resolve();
+  });
+  await queried.promise;
+  focusing = true;
+  await network.refresh();
+  assert.deepEqual(routes, []);
+  provider.resolve('PROXY provider.invalid:8080');
+  await ready.promise;
+  assert.deepEqual(routes, ['http://provider.invalid:8080']);
+});

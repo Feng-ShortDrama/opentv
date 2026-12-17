@@ -41,11 +41,11 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
-type Route = { partial?: boolean; direct: boolean; proxy?: string | null; generation: number };
+type Route = { api: number; direct: boolean; provider: number; proxy?: string | null };
 type Routes = {
   http?: Route;
   https?: Route;
-  system?: { generation: number; env: NodeJS.ProcessEnv };
+  system?: { id: number; env: NodeJS.ProcessEnv };
 };
 
 async function proxyEnvironment(
@@ -54,7 +54,7 @@ async function proxyEnvironment(
   readSystem = resolveSystemProxyEnv,
   timeoutMs = 2000,
   previous?: Routes,
-  generation = 0,
+  generation = 1,
 ) {
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
@@ -62,7 +62,7 @@ async function proxyEnvironment(
     // question, preserving a working route even if the other protocol stalls.
     const routes = async (protocol: 'http' | 'https') => {
       let deadline = Date.now() + timeoutMs;
-      let retry = generation === 1;
+      let retry = !!previous && generation === 1;
       async function query(url: string) {
         if (!resolveProxy) return;
         const remaining = deadline - Date.now();
@@ -79,8 +79,8 @@ async function proxyEnvironment(
     const [settings, plain, secure] = await Promise.all([readSystem(), routes('http'), routes('https')]);
     // Both OS parsers supply NO_PROXY (even an empty list). An empty
     // object means discovery failed, not that the user removed exceptions.
-    if (previous && Object.keys(settings).length && generation > (previous.system?.generation ?? 0)) {
-      previous.system = { generation, env: settings };
+    if (previous && Object.keys(settings).length && generation > (previous.system?.id ?? 0)) {
+      previous.system = { id: generation, env: settings };
     }
     const fixed = previous?.system?.env ?? settings;
     const host = new URL(endpoints.api).hostname;
@@ -89,18 +89,23 @@ async function proxyEnvironment(
     function accept(protocol: 'http' | 'https', { route, sample }: typeof plain,
       explicit: string | undefined, port: number) {
       const last = previous?.[protocol];
-      if (last && last.generation > generation) return last;
       if (generation > 1 && route === undefined) return last;
       const direct = route === null && !explicit;
-      // An unanswered comparison affects only the provider, not the API.
-      const partial = direct && sample === undefined;
+      // Keep the API and provider generations independent. A focus event
+      // can confirm DIRECT while an earlier provider lookup is still live.
+      const keepApi = last && last.api > generation;
+      const provider = generation > 1 && direct && sample === undefined ? 0 : generation;
+      const keepProvider = last && last.provider > provider;
       // Only an OS exception explains two DIRECT results with a manual proxy.
       // Cache a fallback as null so the next OS read can change or remove
       // the manual proxy without replacing a successful PAC decision.
       const proxy = direct && sample !== undefined
         ? sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, port) ? null : undefined)
         : route ?? null;
-      const decision = { direct, proxy: partial && last ? last.proxy : proxy, generation, partial };
+      const decision = {
+        api: keepApi ? last.api : generation, direct: keepApi ? last.direct : direct,
+        provider: keepProvider ? last.provider : provider, proxy: keepProvider ? last.proxy : proxy,
+      };
       if (previous) previous[protocol] = decision;
       return decision;
     }
@@ -108,7 +113,7 @@ async function proxyEnvironment(
     const https = env.https_proxy || env.HTTPS_PROXY || (fixed.HTTPS_PROXY ? undefined : http);
     const httpRoute = accept('http', plain, http, 80);
     const httpsRoute = accept('https', secure, https, 443);
-    if (!httpRoute || !httpsRoute) return;
+    if (!httpRoute?.provider || !httpsRoute?.provider) return;
     system = {
       ...fixed,
       HTTP_PROXY: httpRoute.proxy === null ? fixed.HTTP_PROXY : httpRoute.proxy,
@@ -182,7 +187,7 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
     const result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, previous, current);
     // Re-send complete snapshots after transient delivery/installation errors.
     // The child compares them with the configuration it actually installed.
-    const complete = [previous.http, previous.https].every(route => route?.generation === current && !route.partial);
+    const complete = [previous.http, previous.https].every(route => route?.provider === current);
     if (result && (complete || !latest || keys.some(key => result[key] !== latest?.[key]))) {
       latest = result;
       publish?.(result);
