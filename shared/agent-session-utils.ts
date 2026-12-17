@@ -49,7 +49,7 @@ export function summarizeAgentSession(session: AgentSession, projectName?: strin
     messageCount: visibleMessages.length,
     ...(session.queuedMessages?.length ? { queuedCount: session.queuedMessages.length } : {}),
     ...(lastTurnId ? { lastTurnId } : {}),
-    ...(session.readTurnId ? { readTurnId: session.readTurnId } : {}),
+    ...(lastTurnId && session.readTurnId === lastTurnId ? { readTurnId: lastTurnId } : {}),
     ...(session.turnActivity?.label ? { activeLabel: session.turnActivity.label } : {}),
     updatedAt: session.updatedAt,
     createdAt: session.createdAt,

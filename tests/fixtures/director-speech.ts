@@ -19,6 +19,14 @@ export const speechRows = [
 ];
 
 export async function checkDirectorVoices(providers: ProviderService, home: string) {
+  const model = 'opendesign:byteplus-tts-2';
+  const binding = await providers.resolveNodeModelBinding({ nodeType: 'audio', mode: 'text-to-speech', model });
+  const selected = { voiceId: 'bp1', speakerVoice: 'bp1', voiceSource: 'selected' };
+  assert.deepEqual({ ...selected, ...binding.reconciledParams }, selected);
+  const noDefault = await providers.resolveNodeModelBinding({
+    nodeType: 'audio', mode: 'text-to-speech', model: 'opendesign:elevenlabs-v3', initializeVoice: true,
+  });
+  assert.equal(noDefault.reconciledParams, undefined);
   const adapter = createWorkflowProviderAdapter(providers);
   const store = new ProjectStore(path.join(home, 'projects'));
   const { project, canvas } = await store.createProject({ name: 'Director' });

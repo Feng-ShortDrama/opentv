@@ -1551,7 +1551,14 @@ export class AgentRuntime {
 
   private async readSession(root: string, projectId: string, id: string): Promise<AgentSession | null> {
     const file = path.join(root, RUNTIME_SESSIONS, `${id}.json`);
-    return this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+    const session = await this.withSessionFile(file, () => this.readSessionFile(root, projectId, id));
+    if (!session) return null;
+    const receipt = await readJsonFile<unknown>(this.receiptPath(root, id)).catch(error => {
+      if (error?.code !== 'ENOENT') console.warn('Could not load agent read receipt');
+      return undefined;
+    });
+    if (typeof receipt === 'string' && receipt === summarizeAgentSession(session).lastTurnId) session.readTurnId = receipt;
+    return session;
   }
 
   private async readSessionFile(root: string, projectId: string, id: string): Promise<AgentSession | null> {
@@ -1563,6 +1570,7 @@ export class AgentRuntime {
         if (session?.id !== id || !Array.isArray(session.messages)) continue;
         // A linked or imported folder may have been assigned a different ID.
         session.projectId = projectId;
+        delete session.readTurnId;
         // Keep legacy files untouched. The first explicit save writes the
         // current format atomically and shadows the original on later reads.
         return await this.normalizeSession(session, dir === RUNTIME_SESSIONS ? file : undefined);
@@ -1573,8 +1581,7 @@ export class AgentRuntime {
     return null;
   }
 
-  // Keep receipts separate from transcripts so a read cannot overwrite a concurrent
-  // turn, shadow a portable session or change the order of the history drawer.
+  // Separate receipts preserve portable transcripts, concurrent turns and history order.
   private receiptPath(root: string, id: string) {
     return path.join(root, 'agent', 'reads', sanitizeId(id) + '.json');
   }
@@ -1610,12 +1617,7 @@ export class AgentRuntime {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
         if (!session || (session.accountOwner && session.accountOwner !== owner)) continue;
         if (targetCanvasId && !sessionBelongsToCanvas(session, targetCanvasId, legacyCanvasId)) continue;
-        const receipt = await readJsonFile<unknown>(this.receiptPath(root, id)).catch(error => {
-          if (error?.code !== 'ENOENT') console.warn('Could not load agent read receipt');
-          return undefined;
-        });
-        list.push(typeof receipt === 'string' && receipt === summarizeAgentSession(session).lastTurnId
-          ? { ...session, readTurnId: receipt } : session);
+        list.push(session);
       }
       return list.sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
@@ -1657,7 +1659,7 @@ export class AgentRuntime {
     const active = this.activeRuns.get(runKey(session.projectId, session.id));
     if (active?.session === session) active.guard.advanceQueue(session);
     const file = path.join(root, RUNTIME_SESSIONS, `${sanitizeId(session.id)}.json`);
-    await this.withSessionFile(file, () => writeJsonAtomic(file, session));
+    await this.withSessionFile(file, () => writeJsonAtomic(file, { ...session, readTurnId: undefined }));
     return session;
   }
 

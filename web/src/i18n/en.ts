@@ -1,3 +1,4 @@
+import { enAgentToolTitles } from './agent-tool-titles.ts';
 import { credentialsEn } from './credentials.ts';
 import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
@@ -19,18 +20,7 @@ export const en = {
     providerReady: 'Model provider ready',
     sendFailed: 'Could not send the message.',
     chooseModel: 'Choose a model',
-    toolTitles: {
-      opentv_write_canvas_file: 'Write or replace a canvas script',
-      opentv_build_3d_sculta: 'Run Sculta locally (may download software)',
-      opentv_render_3d_views: 'Render 3D views (may download and run Sculta)',
-      opentv_stage_update: 'Update the 3D stage (may download and run Sculta)',
-      opentv_run_node: 'Run Canvas Node',
-      opentv_run_workflow: 'Run Canvas Workflow',
-      opentv_extract_entities: 'Extract Story Entities',
-      opentv_delete_node: 'Delete Canvas Node',
-      opentv_disconnect_nodes: 'Disconnect Nodes',
-      opentv_batch_build_workflow: 'Replace Existing Workflow',
-    },
+    toolTitles: enAgentToolTitles,
     openFailed: 'Could not open the top-up page',
     stopped: 'Generation stopped.',
     dshMissingProvider: 'Select a provider and model for the agent and try again.',

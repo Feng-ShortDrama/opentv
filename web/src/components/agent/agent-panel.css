@@ -103,6 +103,7 @@
 }
 
 .otv-unread-badge {
+  white-space: nowrap;
   margin-inline-start: var(--od-space-4);
   height: 16px;
   padding: 0 var(--od-space-4);

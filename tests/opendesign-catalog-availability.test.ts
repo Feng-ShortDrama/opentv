@@ -316,7 +316,7 @@ test('media models expose only declared positive character limits for the main p
 
 test('OPEND-7433: director shots persist the model default and blank legacy shots pass voice preflight', async t => {
   const { state, signIn, providers, home } = await createCatalogFixture(t);
-  state.mediaModels = [speechRows[1]];
+  state.mediaModels = [speechRows[1], speechRows[0]];
   await signIn();
   await checkDirectorVoices(providers, home);
 });

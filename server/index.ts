@@ -3017,8 +3017,11 @@ export async function createServer(
   });
 
   api.post('/projects/:id/agent/sessions/:sid/read', async (c) => {
-    const body = await c.req.json<{ turnId?: unknown }>();
-    if (typeof body?.turnId !== 'string' || !body.turnId) return c.json({ error: 'Invalid turn' }, 400);
+    const body = await c.req.json<{ turnId?: unknown }>().catch((error: unknown) => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
+    if (typeof body?.turnId !== 'string' || !body.turnId.trim()) return c.json({ error: 'Invalid turn' }, 400);
     const ok = await agentRuntime.markSessionRead(c.req.param('id'), c.req.param('sid'), body.turnId);
     return c.json({ ok });
   });

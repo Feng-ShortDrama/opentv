@@ -2426,7 +2426,8 @@ export class ProviderService {
     ): NodeModelBindingResult['reconciledParams'] => {
       // Only new shots opt in. A model change must never replace a user's voice.
       if (input.initializeVoice && input.nodeType === 'audio' && effectiveMode === 'text-to-speech') {
-        return reconcileNodeParamsForModel('audio', { mode: effectiveMode }, picked);
+        const patch = reconcileNodeParamsForModel('audio', { mode: effectiveMode }, picked);
+        return Object.keys(patch).length ? patch : undefined;
       }
       if (input.nodeType !== 'image' && input.nodeType !== 'video') return undefined;
       const { aspectRatio, resolution, durationSec } = input;

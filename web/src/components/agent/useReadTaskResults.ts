@@ -26,12 +26,14 @@ function cachedTurn(task: AgentTaskSummary, cache: Record<string, string>) {
 
 export function useReadTaskResults(tasks: AgentTaskSummary[]) {
   const synced = useRef(new Map<string, string>());
-  const [readMap, setReadMap] = useState<Record<string, string>>(() => readStoredMap());
+  const [stored, setStored] = useState(readStoredMap);
+  // A different tab can replace browser storage without knowing any of our disk receipts.
+  const [confirmed, setConfirmed] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY) {
-        setReadMap(readStoredMap());
+        setStored(readStoredMap());
       }
     };
     window.addEventListener('storage', onStorage);
@@ -44,18 +46,19 @@ export function useReadTaskResults(tasks: AgentTaskSummary[]) {
     const session = key(task);
     if (synced.current.get(session) === turn) return;
     synced.current.set(session, turn);
-    const next = { ...readStoredMap(), [session]: turn };
-    setReadMap(prev => prev[session] === turn ? prev : { ...prev, [session]: turn });
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Disk persistence still works when browser storage is unavailable.
-    }
     const retry = () => {
       if (synced.current.get(session) === turn) synced.current.delete(session);
     };
     void api.markAgentSessionRead(projectId, id, turn).then(({ ok }) => {
-      if (!ok) retry();
+      if (!ok) return retry();
+      if (synced.current.get(session) !== turn) return;
+      setConfirmed(prev => ({ ...prev, [session]: turn }));
+      const next = { ...readStoredMap(), [session]: turn };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // The server receipt is sufficient when browser storage is unavailable.
+      }
     }, retry);
   }, []);
 
@@ -64,17 +67,18 @@ export function useReadTaskResults(tasks: AgentTaskSummary[]) {
     const receipts: Record<string, string> = {};
     // Migrate only visible, matching turns. Never infer that an unknown result was read.
     for (const task of tasks) {
-      if (!task.lastTurnId) continue;
-      if (cachedTurn(task, readMap) === task.lastTurnId) markRead(task);
-      else if (task.readTurnId === task.lastTurnId) receipts[key(task)] = task.lastTurnId;
+      if (!task.lastTurnId || confirmed[key(task)] === task.lastTurnId) continue;
+      if (task.readTurnId === task.lastTurnId) receipts[key(task)] = task.lastTurnId;
+      else if (cachedTurn(task, stored) === task.lastTurnId) markRead(task);
     }
-    if (Object.keys(receipts).length) setReadMap(prev => ({ ...prev, ...receipts }));
-  }, [tasks, readMap, markRead]);
+    if (Object.keys(receipts).length) setConfirmed(prev => ({ ...prev, ...receipts }));
+  }, [tasks, stored, confirmed, markRead]);
 
   const isUnread = useCallback(
     (task: AgentTaskSummary) => Boolean(task.lastTurnId && task.state !== 'running' &&
-      task.readTurnId !== task.lastTurnId && cachedTurn(task, readMap) !== task.lastTurnId),
-    [readMap],
+      task.readTurnId !== task.lastTurnId && confirmed[key(task)] !== task.lastTurnId &&
+      cachedTurn(task, stored) !== task.lastTurnId),
+    [stored, confirmed],
   );
 
   return { markRead, isUnread };
