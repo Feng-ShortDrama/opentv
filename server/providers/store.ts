@@ -1470,6 +1470,7 @@ export class ProviderService {
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
     const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
+    const flightKey = (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey;
     const now = Date.now();
     if (!opts.refresh && !opts.signal) {
       const cached = this.modelCatalogCache.get(cacheKey);
@@ -1477,7 +1478,7 @@ export class ProviderService {
         (!cached.deferred || opts.retry === 'background')) {
         return { models: cached.result.models, warnings: cached.result.warnings };
       }
-      const inFlight = this.modelCatalogInFlight.get(cacheKey);
+      const inFlight = this.modelCatalogInFlight.get(flightKey);
       if (inFlight) return inFlight;
     }
 
@@ -1499,13 +1500,13 @@ export class ProviderService {
     })();
 
     if (!opts.refresh) {
-      this.modelCatalogInFlight.set(cacheKey, promise);
+      this.modelCatalogInFlight.set(flightKey, promise);
     }
     try {
       return await promise;
     } finally {
-      if (this.modelCatalogInFlight.get(cacheKey) === promise) {
-        this.modelCatalogInFlight.delete(cacheKey);
+      if (this.modelCatalogInFlight.get(flightKey) === promise) {
+        this.modelCatalogInFlight.delete(flightKey);
       }
     }
   }

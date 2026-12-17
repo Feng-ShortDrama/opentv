@@ -180,24 +180,30 @@ test('OPEND-7289 a rejected compatible sync reports failure even with saved cust
   assert.equal(result.warnings?.[0].providerId, 'relay');
 });
 
-test('a hidden catalog lookup cannot delay a recovered endpoint on return to the foreground', async t => {
-  const api = await fixture(t);
-  await api.save({ id: 'relay', enabled: true });
-  t.mock.timers.enable({ apis: ['Date'], now: 1 });
-  let calls = 0;
-  t.mock.method(globalThis, 'fetch', async () => {
-    if (++calls === 1) throw Error('offline');
-    return Response.json({ data: [{ id: 'available' }] });
+for (const overlap of [false, true]) {
+  test(`a hidden catalog lookup cannot block foreground recovery (overlap=${overlap})`, async t => {
+    const api = await fixture(t);
+    await api.save({ id: 'relay', enabled: true });
+    t.mock.timers.enable({ apis: ['Date'], now: 1 });
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      if (++calls === 1) throw Error('offline');
+      return Response.json({ data: [{ id: 'available' }] });
+    });
+    const opts = { providerId: 'relay' };
+    await api.providers.listModels(opts);
+    t.mock.timers.tick(31_000);
+    const background = api.providers.listModels({ ...opts, retry: 'background' });
+    if (!overlap) {
+      await background;
+      assert.equal(calls, 1);
+    }
+    const models = await api.providers.listModels(opts);
+    await background;
+    assert.equal(models[0]?.id, 'available');
+    assert.equal(calls, 2);
   });
-  const opts = { providerId: 'relay' };
-  await api.providers.listModels(opts);
-  t.mock.timers.tick(31_000);
-  await api.providers.listModels({ ...opts, retry: 'background' });
-  assert.equal(calls, 1);
-  const models = await api.providers.listModels(opts);
-  assert.equal(models[0]?.id, 'available');
-  assert.equal(calls, 2);
-});
+}
 
 test('an explicit MCP catalog refresh can recover a failed provider immediately', async t => {
   const api = await fixture(t);
