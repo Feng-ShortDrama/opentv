@@ -699,7 +699,8 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   // Expired order stops polling on first check with no toast.
   await pollPage.click('.tv-packs .tv-pay');
   await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
-  await pollPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await webPage.bringToFront();
+  await pollPage.bringToFront();
   await pollPage.waitForFunction(() => true);
   await new Promise(resolve => setTimeout(resolve, 120));
   assert.equal(statusPollCount, 1);
@@ -711,7 +712,8 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await pollPage.evaluate(() => { delete document.documentElement.dataset.opened; });
   await pollPage.click('.tv-packs .tv-pay');
   await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
-  await pollPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await webPage.bringToFront();
+  await pollPage.bringToFront();
   await pollPage.waitForSelector('.otv-toast[data-variant="info"]');
   assert.match(await pollPage.$eval('.otv-toast[data-variant="info"]', el => el.textContent ?? ''), /Payment is being confirmed/);
   assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
@@ -894,9 +896,10 @@ test('Pricing preserves idempotency across failed amount switches, clears cancel
   // Cancel the async login via the notice cancel button.
   await asyncPage.click('[data-testid="login-notice"] button');
   await asyncPage.waitForSelector('[data-testid="login-notice"][data-state="cancelled"]');
-  // Later the user signs in separately (focus refresh picks up signed_in).
+  // Later the user signs in separately (returning focus picks up signed_in).
   accountState = 'signed_in';
-  await asyncPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.bringToFront();
+  await asyncPage.bringToFront();
   await asyncPage.waitForSelector('.tv-wallet strong');
   await asyncPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
   await new Promise(resolve => setTimeout(resolve, 150));

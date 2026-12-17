@@ -641,23 +641,16 @@ function buildSelectionKey(options?: GetAccountStatusOptions): string {
   ]);
 }
 
-type AccountRequestOptions = {
-  signal?: AbortSignal;
-  method?: 'GET' | 'POST';
-  body?: unknown;
-  headers?: Record<string, string>;
-  intent?: { target: string };
-};
+type AccountRequestOptions = { signal?: AbortSignal; method?: 'GET' | 'POST'; body?: unknown; headers?: Record<string, string>; intent?: { target: string } };
 
 function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url: string; token: string } & AccountRequestOptions)) {
   const account = input.kind === 'account' ? input : undefined;
   const payload = account?.body !== undefined ? account.body : account?.intent;
-  const method = account?.method ?? (payload !== undefined ? 'POST' : 'GET');
   return fetch(account?.url ?? 'https://go.open-design.ai/models/', {
-    method,
+    method: account?.method ?? (payload !== undefined ? 'POST' : 'GET'),
     body: payload !== undefined ? JSON.stringify(payload) : undefined,
     headers: account ? {
-      ...(account.headers ?? {}),
+      ...account.headers,
       Authorization: `Bearer ${account.token}`,
       Accept: 'application/json',
       ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -681,9 +674,7 @@ export async function fetchOpenDesignJson(
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
     const parsed = await res.json().catch(() => undefined);
-    if (!res.ok) {
-      return { ok: false, status: res.status, ...(parsed !== undefined ? { errorData: parsed } : {}) };
-    }
+    if (!res.ok) return { ok: false, status: res.status, ...(parsed !== undefined ? { errorData: parsed } : {}) };
     return { ok: true, status: res.status, data: parsed };
   } catch {
     return { ok: false, status: 0, networkError: true };
@@ -1146,8 +1137,7 @@ export async function getRechargeCredentials(expectedScope: string): Promise<{ a
       token !== current.token || apiUrl !== current.apiUrl || (profileUserId && profileUserId !== current.status.userId)) {
     throw Object.assign(new Error('OpenDesign account changed. Refresh and try again.'), { status: 409 });
   }
-  const userId = nonEmptyString(current.status.userId) ?? profileUserId;
-  return { apiUrl, token, ...(userId ? { userId } : {}) };
+  return { apiUrl, token, ...(nonEmptyString(current.status.userId) ?? profileUserId ? { userId: nonEmptyString(current.status.userId) ?? profileUserId } : {}) };
 }
 
 export async function getOpenDesignBearer(options?: GetAccountStatusOptions, expectedScope?: string, generation = false): Promise<{

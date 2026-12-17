@@ -128,25 +128,28 @@ export default function PricingPage() {
     pendingRecharge.amount >= minCustomUsd &&
     (max == null || pendingRecharge.amount <= max),
   );
+  const resumeHandlersRef = useRef({ bonusFor, startCheckout, clearPendingRecharge });
+  resumeHandlersRef.current = { bonusFor, startCheckout, clearPendingRecharge };
   useEffect(() => {
     if (!pendingRecharge || !signedIn || !wallet?.canRecharge || stale || warning || busy) return;
+    const { bonusFor: readBonus, startCheckout: launchCheckout, clearPendingRecharge: clearPending } = resumeHandlersRef.current;
     if (Date.now() >= pendingRecharge.expiresAt) {
-      clearPendingRecharge();
+      clearPending();
       return;
     }
     const exceedsMax = max != null && pendingRecharge.amount > max;
     if (pendingRecharge.amount < minCustomUsd || exceedsMax) {
       if (pendingRecharge.kind === 'custom') setCustom(String(pendingRecharge.amount));
-      clearPendingRecharge();
+      clearPending();
       return;
     }
     if (nativeExternal) {
       if (resumedRef.current === pendingRecharge) return;
       resumedRef.current = pendingRecharge;
-      clearPendingRecharge();
+      clearPending();
       if (pendingRecharge.kind === 'custom') setCustom(String(pendingRecharge.amount));
-      const bonus = bonusFor(pendingRecharge.amount);
-      void startCheckout(pendingRecharge.kind === 'custom' ? 'custom' : pendingRecharge.amount, bonus, pendingRecharge.amount);
+      const bonus = readBonus(pendingRecharge.amount);
+      void launchCheckout(pendingRecharge.kind === 'custom' ? 'custom' : pendingRecharge.amount, bonus, pendingRecharge.amount);
       return;
     }
     if (pendingRecharge.kind === 'custom' && prefilledRef.current !== pendingRecharge) {

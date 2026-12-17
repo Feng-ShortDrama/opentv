@@ -495,7 +495,10 @@ function useWallet() {
           return 'selectionInvalid';
         }
         if (res.status === 502) {
-          const payload: unknown = await res.json().catch(() => null);
+          const payload: unknown = await res.json().catch(() => {
+            // fail-open: treat non-JSON 502 bodies as transient upstream errors and preserve order idempotency.
+            return null;
+          });
           const badResponseCode =
             payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
               ? payload.error
