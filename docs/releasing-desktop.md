@@ -271,7 +271,7 @@ gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workfl
 gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
 ```
 
-CycloneDX 1.6 清单记录构建输入，包含根目录和 desktop 锁文件中的开发、运行时和跨平台可选依赖，以及 `.media/SOURCES.txt` 中 FFmpeg、OpenH264 和 zlib 的源码版本与摘要。它没有枚举操作系统和编译器的全部组件。
+CycloneDX 1.6 清单记录构建输入，包含根目录和 desktop 锁文件中的开发、运行时和跨平台可选依赖，以及 `.media/SOURCES.txt` 中 FFmpeg、OpenH264 和 zlib 的源码版本与摘要。Mac 清单另含 `desktop/scripts/build-h3.mjs` 固定的 `antirez/h3.c` 源码版本与摘要。每个组件带许可证和 `scope`（随包为 `required`，仅构建用为 `excluded`），`dependencies` 记录锁文件解析出的依赖关系。`serialNumber` 是由清单内容生成的 UUIDv5，同样的输入得到同样的编号。它没有枚举操作系统和编译器的全部组件。
 
 自动同步缺少 R2 配置或未确认写入成功时会报错，不清理附件、不发通知。此时 GitHub Release 已发布，修复配置后单独重试同步。手动补写缺配置时仍可跳过 R2，此时只能预览卡片，不更新正文、不发卡。同步不再提供删除附件的开关。
 
