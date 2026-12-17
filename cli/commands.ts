@@ -21,6 +21,7 @@ import {
   CliError,
   getBoolFlag,
   getNumberFlag,
+  getQuickAudioFlags,
   getStringFlag,
   getStringListFlag,
   hasFlag,
@@ -42,6 +43,7 @@ export interface CommandRuntime {
   env: NodeJS.ProcessEnv;
   client: CliClient;
   stdinReader?: () => Promise<string>;
+  writeStderr: (chunk: string) => Promise<void>;
 }
 
 const VALID_VIEWS = new Set<OpenStudioView>([
@@ -365,8 +367,7 @@ async function handleQuickGenerate(
   const durationSec = getNumberFlag(parsed, 'duration', 'duration-sec');
   const explicitMode = getStringFlag(parsed, 'mode');
   const label = getStringFlag(parsed, 'label');
-  const voiceId = getStringFlag(parsed, 'voice', 'voice-id');
-  const audioTrackKind = (getStringFlag(parsed, 'kind', 'track-kind') as 'voiceover' | 'bgm' | 'sfx' | undefined) ?? 'voiceover';
+  const { voiceId, audioTrackKind, quickSpeech } = getQuickAudioFlags(parsed, kind);
   const generateAudio = hasFlag(parsed, 'audio', 'no-audio')
     ? getBoolFlag(parsed, 'audio', true)
     : undefined;
@@ -469,9 +470,8 @@ async function handleQuickGenerate(
     ...(canvasId ? { canvasId } : {}),
     type: kind,
     label: label || `CLI ${kind.toUpperCase()} · ${prompt.slice(0, 24)}`,
-    ...(kind === 'audio' && audioTrackKind === 'voiceover'
-      ? { dialogueText: prompt, prompt }
-      : { prompt }),
+    prompt,
+    ...(quickSpeech ? { dialogueText: prompt, autoSelectVoice: true } : {}),
     ...(model ? { model } : {}),
     ...(providerId ? { providerId } : {}),
     ...(mode ? { mode } : {}),
@@ -699,7 +699,7 @@ export async function dispatchCommand(
         return { ...loginRes, waited: false };
       }
       if (loginRes.authUrl) {
-        process.stderr.write(`Open this URL in your browser to sign in: ${loginRes.authUrl}\n`);
+        await rt.writeStderr(`Open this URL in your browser to sign in: ${loginRes.authUrl}\n`);
       }
       const deadline = Date.now() + Math.max(5, timeoutSec) * 1000;
       let latest: Record<string, unknown> = loginRes;

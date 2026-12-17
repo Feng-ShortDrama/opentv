@@ -17,6 +17,7 @@ import {
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
+  resolveSpeechVoice,
   speechVoicePatch,
   speechVoiceState,
 } from '../../shared/model-capabilities.ts';
@@ -334,7 +335,56 @@ export async function loadGraphModels(
   return { bind, report, select };
 }
 
-export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
+export async function bindNewNodeModel(
+  service: ProviderService,
+  nodeType: NodeType,
+  dataPatch: Partial<CanvasNodeData>,
+  options: { autoSelectVoice?: boolean; signal?: AbortSignal },
+) {
+  const routing = await loadGraphModels(service, [{ ...dataPatch, type: nodeType }]);
+  const binding = await service.resolveNodeModelBinding({
+    graphMedia: routing?.select,
+    nodeType,
+    model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
+    providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
+    mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
+    audioTrackKind: audioTrackForBinding(dataPatch),
+    aspectRatio: dataPatch.aspectRatio,
+    resolution: dataPatch.resolution,
+    durationSec: dataPatch.durationSec,
+  });
+  if (binding.clearModel) {
+    dataPatch.model = undefined;
+    dataPatch.providerId = undefined;
+  } else {
+    if (binding.model !== undefined) dataPatch.model = binding.model;
+    if (binding.providerId !== undefined) dataPatch.providerId = binding.providerId;
+    if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
+  }
+  if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
+  if (options.autoSelectVoice && nodeType === 'audio' &&
+      canonicalizeAudioRequest(dataPatch.mode, dataPatch.audioTrackKind) === 'text-to-speech') {
+    const { model } = await service.resolveModel(dataPatch.model, 'audio', dataPatch.providerId, options.signal, {
+      mode: dataPatch.mode, audioTrackKind: dataPatch.audioTrackKind,
+    });
+    const voice = selectQuickVoice(model, dataPatch);
+    if (voice && !dataPatch.voiceId && !dataPatch.speakerVoice) {
+      Object.assign(dataPatch, { voiceId: voice, speakerVoice: voice, voiceSource: 'default' });
+    }
+  }
+  return routing;
+}
+
+// Only a new, one-shot voiceover opts into using the first choice when the
+// catalog has no default. Never replace an explicit ID or reconfirm an old take.
+export function selectQuickVoice(model: ModelDescriptor, data: Partial<CanvasNodeData>): string | undefined {
+  const state = speechVoiceState(model, data);
+  if (state.needsConfirmation) return undefined;
+  if (state.requested && state.blocked && state.voices.length) {
+    throw new Error(`Unsupported voice "${state.requested}" for ${model.id}. Supported voices: ${state.voices.join(', ')}`);
+  }
+  return state.voice ?? (!state.requested ? resolveSpeechVoice(model, state.voices[0]) : undefined);
+}
 
 export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeData['audioTrackKind'] {
   const role = data.audioTrackKind;
@@ -352,6 +402,8 @@ export function modelUpdateModes(
   }
   return { mode: mode ?? node.data.mode, audioTrackKind: audioTrackKind ?? node.data.audioTrackKind };
 }
+
+export type AudioModelSource = Partial<Pick<ProviderService, 'listModels'>>;
 
 export async function prepareAudioModelUpdate(
   service: AudioModelSource,
