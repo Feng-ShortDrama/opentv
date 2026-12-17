@@ -10,6 +10,12 @@ This test matrix maps capabilities from all 8 reference ecosystems (**BeefTV**, 
 
 OpenTV CI reports native Node line, branch and function coverage for server and desktop source files loaded by the unit, update and startup suites. Download the `unit-coverage-*` LCOV artifact for file-level results. This sample has no minimum and excludes unloaded modules.
 
+## CI timing and intermittent failures
+
+The OpenTV checks summary lists the 14 most recent successful or failed runs from the last 50 completed runs with the same trigger. Elapsed time runs from workflow start to the last update. Each offline job also reports its own last ten test durations and uploads `flaky-events.json` for 14 days, including on clean runs.
+
+The per-file rate counts browser files that passed an isolated retry divided by attempts that selected that file in the same pool and shard. Persistent retry failures stay red. Jobs keep up to 100 samples over 14 days in an Actions cache scoped to the ref with base-branch fallback. Cache eviction, concurrent writers or a shard change can shorten the history. Download individual artifacts to investigate gaps. Confirm recurring failures and link an open issue before editing `scripts/test-quarantine.mjs`. Nothing is quarantined automatically.
+
 ---
 
 ## Scenario Mapping Matrix

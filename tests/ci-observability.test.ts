@@ -37,3 +37,41 @@ test('native LCOV covers server and desktop code without a threshold and release
   assert.match(verify, /\['test'\].*live/);
   assert.doesNotMatch(readFileSync('docs/TEST_CASES.md', 'utf8'), /16\/16/);
 });
+
+test('required checks support merge groups without sharing a Windows concurrency key', () => {
+  for (const workflow of [ci, windows]) assert.deepEqual(workflow.on.merge_group.types, ['checks_requested']);
+  assert.match(windows.concurrency.group, /github.run_id/);
+  assert.match(ci.jobs.scope.steps.find((s: Step) => s.name === 'Detect changed scope').env.PUSH_BEFORE_SHA,
+    /merge_group.base_sha/);
+});
+
+test('CI reports duration and retains browser and agent recovery history after failed suites', () => {
+  const checks = ci.jobs.checks;
+  const trend = checks.steps.find((s: Step) => s.run?.includes('actions/workflows/ci.yml/runs'));
+  assert.equal(trend?.['continue-on-error'], true);
+  assert.equal(checks.permissions.actions, 'read');
+  for (const job of [ci.jobs.core, ci.jobs.browser, windows.jobs.windows, workflow('agent-models-test').jobs.test]) {
+    const history = job.steps.find((s: Step) => s.uses === './.github/actions/offline-history');
+    assert.match(history.if, /!cancelled/);
+    assert.equal(history['continue-on-error'], true);
+  }
+  const action = parse(readFileSync('.github/actions/offline-history/action.yml', 'utf8'));
+  const steps = action.runs.steps;
+  assert.ok(steps.some((s: Step) => s.uses?.startsWith('actions/cache/restore@')));
+  assert.ok(steps.some((s: Step) => s.uses?.startsWith('actions/cache/save@')));
+  assert.ok(steps.some((s: Step) => s.uses?.startsWith('actions/upload-artifact@')));
+});
+
+test('history excludes stale samples and unexecuted files, deduplicates attempts and escapes filenames', async () => {
+  const { rollup } = await import('../scripts/ci/offline-history.ts');
+  const files = ['tests/a.test.ts', 'tests/<b>|.test.ts'];
+  const current = { id: '3-1', time: Date.now(), durationMs: 4000, files, recovered: [files[1]], persistent: [files[0]] };
+  const old = { ...current, id: '0-1', time: current.time - 15 * 86400000 };
+  const failed = { ...current, id: '1-1', recovered: [], persistent: files };
+  const shifted = { ...current, id: '2-1', files: [files[0]], recovered: [], persistent: [] };
+  const { runs, summary } = rollup([old, failed, shifted, current], current);
+  assert.deepEqual(runs, [failed, shifted, current]);
+  assert.match(summary, /1\/2.*50\.0%/);
+  assert.match(summary, /4\.0 s/);
+  assert.doesNotMatch(summary, /<b>/);
+});

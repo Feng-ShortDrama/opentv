@@ -1,6 +1,8 @@
 name: Windows PR tests
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -8,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-tests-${{ github.event.pull_request.number }}
+  group: windows-tests-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -29,7 +31,7 @@ jobs:
           persist-credentials: false
       - id: diff
         run: |
-          if git diff --quiet --no-renames HEAD^1 HEAD -- \
+          if [[ "$GITHUB_EVENT_NAME" != merge_group ]] && git diff --quiet --no-renames HEAD^1 HEAD -- \
             desktop server shared packages/opentv mcp integrations/dsh \
             package.json package-lock.json scripts/local-h3 scripts/windows-signing \
             'scripts/*mcp.ts' 'scripts/test-*.mjs' tests/agents tests/agent-models tests/fixtures \
@@ -155,6 +157,12 @@ jobs:
           node -e "for (const name of ['HOME','APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','AMR_HOME']) require('node:fs').mkdirSync(process.env[name], { recursive: true })"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/test-offline.mjs --agents
+      - name: Report offline test history
+        if: ${{ !cancelled() && steps.media.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/offline-history
+        with:
+          suite: windows-agents
       - name: Upload Windows test diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
