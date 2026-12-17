@@ -32,6 +32,9 @@ test('a desktop project deep link opens its local canvas while account startup w
   server.agentRuntime.refreshAgentAccount = async () => {};
 
   const { project, canvas } = await server.store.createProject({ name: 'Local startup' });
+  const image = await server.store.importAssetFile(project.id, resolve('examples/short-drama-neon-rain/thumb-1.webp'), {
+    filename: 'startup image.webp', kind: 'image',
+  });
   const { url } = await server.listen(0, '127.0.0.1');
   const page = await browser.newPage();
   let released = false;
@@ -47,6 +50,14 @@ test('a desktop project deep link opens its local canvas while account startup w
   await page.goto(url + '/?projectId=' + project.id + '&canvasId=' + canvas.id, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(id => location.pathname.includes(id), { timeout: 15000 }, project.id);
   await page.waitForSelector('.react-flow', { timeout: 15000 });
+  const asset = '/api/projects/' + project.id + '/assets/file?path=' + encodeURIComponent(image.relativePath);
+  await page.evaluate(src => {
+    const img = new Image();
+    img.id = 'local-startup';
+    img.src = src;
+    document.body.append(img);
+  }, asset);
+  await page.waitForFunction(() => document.querySelector<HTMLImageElement>('#local-startup')!.naturalWidth > 0, { timeout: 5000 });
   assert.equal(pendingReads, 1, 'only one connection should be held for PAC');
   assert.equal(accounts, 0);
   const account = page.waitForResponse(res => res.url().includes('/api/account/status'));

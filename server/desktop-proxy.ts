@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import http from 'node:http';
-import { localStartupRead } from '../shared/desktop-startup.ts';
+import { localStartupRead, waitForProxyOrAbort } from '../shared/desktop-startup.ts';
 import { installDesktopExtraCa } from './desktop-extra-ca.ts';
 
 const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'] as const;
@@ -99,9 +99,14 @@ export function deferDesktopNetwork(app: Hono, initialProxy?: Promise<void>) {
       const path = c.req.path;
       if (initialProxy && (path.startsWith(standaloneApiPrefix + '/') || path === '/mcp')) {
         const route = path.slice(standaloneApiPrefix.length);
-        const read = c.req.method === 'GET' && c.req.query('waitForProxy') !== '1' && (localStartupRead(route) ||
-          (route === '/runtime-config' && c.req.query('wake') !== '1'));
-        if (!read) await initialProxy;
+        const read = (c.req.method === 'GET' || c.req.method === 'HEAD') &&
+          c.req.query('waitForProxy') !== '1' && (localStartupRead(route) ||
+            (route === '/runtime-config' && c.req.query('wake') !== '1'));
+        if (!read) {
+          const { signal } = c.req.raw;
+          await waitForProxyOrAbort(initialProxy, signal);
+          if (signal.aborted) return new Response(null, { status: 499 });
+        }
       }
       await next();
     });

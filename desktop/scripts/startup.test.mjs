@@ -329,3 +329,58 @@ test('desktop PAC queues outbound bootstrap work while local Studio stays availa
   for (const response of await Promise.all(remote)) assert.equal(response.status, 200);
   assert.deepEqual(calls.sort(), ['account', 'config', 'models', 'templates', 'wake']);
 });
+
+test('PAC cannot resume an abandoned mutation or block local project media', async () => {
+  const { Hono } = await import('hono');
+  const { deferDesktopNetwork } = await import('../../server/desktop-proxy.ts');
+  const gate = Promise.withResolvers();
+  const app = new Hono();
+  deferDesktopNetwork(app, gate.promise);
+  const actions = [];
+  app.all('*', c => {
+    actions.push(c.req.method);
+    return c.text('local');
+  });
+  const controller = new AbortController();
+  const deleted = app.request('/api/projects/example?deleteFiles=true', { method: 'DELETE', signal: controller.signal });
+  controller.abort();
+  const reads = await Promise.race([
+    Promise.all(['file', 'thumb'].flatMap(asset => ['GET', 'HEAD'].map(method =>
+      app.request('/api/projects/example/assets/' + asset + '?path=assets/still.png', { method })))),
+    new Promise(resolve => setImmediate(resolve)),
+  ]);
+  gate.resolve();
+  assert.equal((await deleted).status, 499);
+  assert.deepEqual(reads?.map(response => response.status), [200, 200, 200, 200]);
+  assert.deepEqual(actions, ['GET', 'HEAD', 'GET', 'HEAD']);
+});
+
+test('a renderer request can cancel without releasing the shared PAC wait', async t => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    if (url.includes('waitForProxy')) await gate.promise;
+    return new Response(null);
+  });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: { proxyPending: '' } } } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
+  const { apiFetch } = await import('../../web/src/api/transport.ts?pac');
+  const controller = new AbortController();
+  const models = apiFetch('/models');
+  const request = apiFetch('/templates', { signal: controller.signal });
+  controller.abort();
+  const aborted = await Promise.race([
+    request.then(() => false, error => error.name === 'AbortError'),
+    new Promise(resolve => setImmediate(() => resolve(false))),
+  ]);
+  assert.deepEqual(calls, ['/api/health?media=0&waitForProxy=1']);
+  gate.resolve();
+  await models;
+  assert.equal(aborted, true);
+  assert.deepEqual(calls, ['/api/health?media=0&waitForProxy=1', '/api/models']);
+});

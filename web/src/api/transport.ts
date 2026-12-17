@@ -2,7 +2,7 @@ import { BRAND } from '../../../shared/brand.ts';
 import { productApiPrefix, type AuthFailure, type SessionAccount } from '@opendesignai/contracts';
 import { shellFetch, type ShellSdk } from '@opendesignai/shell-sdk';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../../shared/api-prefix.ts';
-import { localStartupRead } from '../../../shared/desktop-startup.ts';
+import { localStartupRead, waitForProxyOrAbort } from '../../../shared/desktop-startup.ts';
 import { abortJobRequests } from './job-poll.ts';
 
 interface ApiMount {
@@ -106,7 +106,8 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         .then(response => response.body?.cancel())
         .catch(() => { /* fail-open: the server still gates every remote operation */ })
         .finally(() => { waitForProxy = false; });
-      await pendingProxy;
+      await waitForProxyOrAbort(pendingProxy, init?.signal);
+      init?.signal?.throwIfAborted();
     }
     return standaloneFetch(url, init);
   }
