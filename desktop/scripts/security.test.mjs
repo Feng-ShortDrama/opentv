@@ -141,7 +141,7 @@ test('default and candidate sessions reject devices, foreign requests, redirects
     }
   }
   const allowed = ['https://www.youtube.com/watch?v=example', 'http://www.bilibili.com/', 'https://platform.openai.com/',
-    'https://amr-feature.powerformer.net/login', 'https://docs.example.org/a#b', origin + '/api/export'];
+    'https://feature-web.example.invalid/login', 'https://docs.example.org/a#b', origin + '/api/export'];
   for (const url of [...allowed, origin + '/home', 'https://other@github.com/', 'https://bad\n.test', 'javascript:void(0)',
     'file:///home', 'invalid']) {
     assert.deepEqual(webContents.popup({ url }), { action: 'deny' });

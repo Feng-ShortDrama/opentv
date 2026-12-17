@@ -195,7 +195,11 @@ test('verification covers promotion and rollback before notes or delivery and ru
   const steps = workflow.jobs.sync.steps;
   assert.doesNotMatch(JSON.stringify(steps), /verify-mirror\.ts/);
   const verify = steps.findIndex((step: { id?: string }) => step.id === 'verify');
-  assert.ok(verify > steps.findIndex((step: { id?: string }) => step.id === 'upload'));
+  const upload = steps.findIndex((step: { id?: string }) => step.id === 'upload');
+  assert.ok(upload >= 0 && verify > upload);
+  assert.equal(steps[upload].env.APPLE_TEAM_ID, '${{ secrets.APPLE_TEAM_ID }}');
+  assert.deepEqual(steps.filter((step: { env?: object }) => step.env && 'OPENTV_MIRROR_URL' in step.env)
+    .map((step: { run: string }) => step.run), ['node scripts/release/sync.ts notify']);
   assert.equal(steps[verify].run, 'node scripts/release/verify-public.ts');
   assert.equal(steps[verify].if, "env.DRY_RUN == 'false' && steps.upload.outputs.synced == 'true'");
   assert.deepEqual(steps[verify].env, {

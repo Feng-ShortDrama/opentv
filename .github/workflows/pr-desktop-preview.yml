@@ -30,6 +30,13 @@ jobs:
   # No PR checkout, forwarded secrets, packaging or comment in this job.
   contract:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Both callers must cover every declared job in the reusable workflow.
+    # Only manual stable releases can attest. Validation and previews run read-only.
+    permissions: &candidate_permissions
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/desktop-candidate.yml
     with:
       preview_sha: ${{ github.event.pull_request.head.sha }}
@@ -76,12 +83,15 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.request.outputs.platforms) }}
+    permissions: *candidate_permissions
     uses: ./.github/workflows/desktop-candidate.yml
     with:
       preview_sha: ${{ needs.request.outputs.sha }}
       preview_id: ${{ needs.request.outputs.id }}
       test_platform: ${{ matrix.platform }}
     secrets:
+      OPENTV_TEST_ENDPOINTS: ${{ secrets.OPENTV_TEST_ENDPOINTS }}
+      APPLE_TEAM_ID: ${{ matrix.platform == 'mac-arm64' && secrets.APPLE_TEAM_ID || '' }}
       APPLE_SIGNING_CERTIFICATE_BASE64: ${{ matrix.platform == 'mac-arm64' && secrets.APPLE_SIGNING_CERTIFICATE_BASE64 || '' }}
       APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ matrix.platform == 'mac-arm64' && secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD || '' }}
       CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN: ${{ secrets.CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN }}

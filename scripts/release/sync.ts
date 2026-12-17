@@ -53,6 +53,13 @@ function showPlan(manifest: Manifest, { copies, feeds }: ReturnType<typeof chann
   }
 }
 
+function releaseCard(mirrorBase?: string) {
+  const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
+  const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
+  const rollbackFrom = env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined;
+  return buildCard(manifest, env.SYNCED === 'true', release.body, rollbackFrom, mirrorBase);
+}
+
 switch (process.argv[2]) {
   case 'pointers': {
     const feedsOnly = env.FEEDS_ONLY === 'true';
@@ -136,9 +143,7 @@ switch (process.argv[2]) {
     break;
   }
   case 'card': {
-    const manifest: Manifest = JSON.parse(readFileSync(latest, 'utf8'));
-    const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
-    const payload = json(buildCard(manifest, env.SYNCED === 'true', release.body, env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined));
+    const payload = json(releaseCard());
     writeFileSync(card, payload);
     summary('### Feishu card\n\n```json\n' + payload + '```');
     break;
@@ -148,7 +153,8 @@ switch (process.argv[2]) {
       summary('Feishu delivery skipped — dry run, notifications disabled or webhook missing.');
       break;
     }
-    await send(JSON.parse(readFileSync(card, 'utf8')), env.WEBHOOK, env.SIGNING_SECRET);
+    // Keep private links out of the public preview artifact and job summary.
+    await send(releaseCard(env.OPENTV_MIRROR_URL), env.WEBHOOK, env.SIGNING_SECRET);
     summary('Feishu card sent.');
     break;
   }

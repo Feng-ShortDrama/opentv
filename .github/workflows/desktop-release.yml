@@ -132,6 +132,8 @@ jobs:
       windows_percentage: ${{ inputs.windows_percentage }}
       require_sync: true
     secrets:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
       CLOUDFLARE_R2_RELEASES_AK: ${{ secrets.CLOUDFLARE_R2_RELEASES_AK }}
       CLOUDFLARE_R2_RELEASES_SK: ${{ secrets.CLOUDFLARE_R2_RELEASES_SK }}
       FEISHU_DESKTOP_NOTIFY_WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}

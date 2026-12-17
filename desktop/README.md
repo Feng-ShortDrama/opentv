@@ -61,15 +61,27 @@ same executable names for signing. Use a disposable VM for installer tests.
 
 For source development, run `OPENTV_API_ENV=test npm run dev`. For a local
 candidate, run `OPENTV_API_ENV=test npm --prefix desktop run pack:dir`.
-Set the variable in the shell before starting either command.
+Export `OPENTV_TEST_ENDPOINTS` in the same shell before either command.
+Use a JSON object with the five Test keys below, each a non-production
+HTTPS origin without a trailing slash. For example,
+
+```sh
+export OPENTV_TEST_ENDPOINTS='{"api":"https://api.example.invalid","link":"https://link.example.invalid","web":"https://web.example.invalid","go":"https://go.example.invalid","prism":"https://prism.example.invalid"}'
+```
+
+Replace these placeholders with your QA services. For the optional source
+`feature-test` profile, also supply `featureApi`, `featureLink` and `featureWeb`.
+The candidate workflow reads the repository secret of the same name only for
+test builds. The URLs become visible to recipients of the build. Never include
+credentials. Production desktop builds ignore these overrides.
 
 | Destination | Prod | Test |
 | --- | --- | --- |
-| Vela API, media, billing | amr-api.open-design.ai | vela-api.powerformer.net |
-| Link models and generation | amr-link.open-design.ai | vela-link.powerformer.net |
-| Activation, pricing, dashboard and top-up | open-design.ai | open-design.powerformer.net |
-| Go | go.open-design.ai | corouter.powerformer.net |
-| Prism templates | r.open-design.ai | r.powerformer.net |
+| Vela API, media, billing | amr-api.open-design.ai | `api` |
+| Link models and generation | amr-link.open-design.ai | `link` |
+| Activation, pricing, dashboard and top-up | open-design.ai | `web` |
+| Go | go.open-design.ai | `go` |
+| Prism templates | r.open-design.ai | `prism` |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
 | OpenDesign TV Tracert | tracert-analytics.com | Disabled |
@@ -396,18 +408,24 @@ artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Apple silicon builds default to `opentv-macos-arm64` (self-hosted Mac minis).
-If the runner is offline or cannot build media tools on a cache miss, select
-`blacksmith-6vcpu-macos-15` in `mac_arm64_runner` or use GitHub-hosted
-`macos-15` or `macos-26`. All macOS 15 arm64 hosts share R2 keys and artifact names.
+Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
+For manual stable releases, `mac_arm64_runner` can also select GitHub's
+`macos-15` or `macos-26`. Before checkout and signing, those GitHub labels
+require `runner.environment` to be `github-hosted`. The Blacksmith option
+requires a self-hosted macOS ARM64 runner whose name starts with
+`blacksmith-6vcpu-macos-15-`. The persistent `opentv-macos-arm64` Mac minis
+are excluded from public attestations. PR previews keep
+GitHub's `macos-15`. [Verify release attestations](../docs/releasing-desktop.md#验证安装包来源和-sbom)
+against the candidate workflow and the main branch.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 
 For a single internal download, choose `profile=test` and `test_platform`
 (`windows`, `mac-arm64` or `linux`). Windows skips signing and approval.
-Mac requires signing and skips notarization. Intel is excluded. This choice
-is independent of `api_env`. A newer dispatch replaces the previous candidate
-on the same non-main branch, even when the platforms differ.
+Mac requires signing, including the `APPLE_TEAM_ID` secret, and skips
+notarization. Intel is excluded. This choice is independent of `api_env`.
+A newer dispatch replaces the previous candidate on the same non-main
+branch, even when the platforms differ.
 
 The following settings apply to the default `profile=release`. Stable releases
 require `include_mac_x64`, `sign` and `notarize` enabled. Both signing options
@@ -420,8 +438,12 @@ for internal testers.
 | `sign` | `notarize` | macOS package | Required Apple secrets |
 | --- | --- | --- | --- |
 | false | false | Unsigned | None |
-| true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD` |
-| true | true | Signed and notarized | Both signing secrets plus `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` |
+| true | false | Developer ID signed | `APPLE_SIGNING_CERTIFICATE_BASE64`, `APPLE_SIGNING_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID` |
+| true | true | Signed and notarized | All three signing secrets plus `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` |
+
+Set `APPLE_TEAM_ID` as a repository secret so signed test builds and
+test-channel sync can also read it outside a GitHub environment. The
+Team ID must contain exactly ten uppercase letters or digits.
 
 Requesting notarization without signing fails before any platform builds.
 Both signed modes use the hardened runtime and verify the Developer ID

@@ -80,11 +80,22 @@ export async function assemble(source: string, output: string, { tag, prerelease
       assets.set(name, join(dir, name));
     }
 
+    function addSbom(platform: string) {
+      const name = prefix + platform + '.cdx.json';
+      if (dryRun && !files.has(name)) return; // Historical dry runs predate SBOMs.
+      add(name);
+      const bom = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      if (bom.bomFormat !== 'CycloneDX' || bom.metadata?.component?.version !== version || !bom.components?.length) {
+        throw new Error(`Invalid SBOM: ${name}`);
+      }
+    }
+
     if (files.delete('latest-mac.yml')) {
       const arch = artifact.split('-').at(-1);
       if (arch !== 'x64' && arch !== 'arm64') throw new Error(`Unknown Mac architecture: ${artifact}`);
       const dmg = prefix + `mac-${arch}.dmg`;
       const zip = prefix + `mac-${arch}.zip`;
+      addSbom('mac-' + arch);
       add(dmg);
       add(zip);
       add(zip + '.blockmap');
@@ -95,6 +106,7 @@ export async function assemble(source: string, output: string, { tag, prerelease
       const name = linux ? 'latest-linux.yml' : 'latest.yml';
       const payload = prefix + (linux ? 'linux-x86_64.AppImage' : 'win-x64-setup.exe');
       add(name);
+      addSbom(linux ? 'linux-x64' : 'win-x64');
       add(payload);
       if (!linux || files.has(payload + '.blockmap')) add(payload + '.blockmap');
       await checkUpdate(dir, name, version, payload);

@@ -10,7 +10,7 @@
 | `/pack mac` | `preview:mac` | Apple Silicon，Developer ID 签名，免公证 |
 | `/pack all` | `preview:all` | 两个独立的单平台任务 |
 
-可在平台后指定当前提交的 7 至 40 位 SHA，例如 `/pack mac a1b2c3d`。签名前建议使用完整 SHA。命令末尾也可加 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。无需新增签名密钥。复用现有 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`，以及可选的缓存公共地址 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
+可在平台后指定当前提交的 7 至 40 位 SHA，例如 `/pack mac a1b2c3d`。签名前建议使用完整 SHA。命令末尾也可加 ` test`。固定使用 `profile=test`、`api_env=test` 和 GitHub 托管的 Windows 2025、macOS 15。两平台都需要 [测试端点配置](../desktop/README.md#api-environment) `OPENTV_TEST_ENDPOINTS`，地址对测试包下载者可见。Mac 还需 `APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD` 和 `APPLE_TEAM_ID`。可选的缓存公共地址为 `CLOUDFLARE_R2_CI_CACHE_PUBLIC_ORIGIN`。管理员可按需创建上表标签。评论入口不依赖标签。
 
 - 标签由 `Desktop preview label` 接收。这个作业不检出代码，也不传递密钥或产物。主分支上的 `Desktop test previews` 在它成功后重新核对仓库、分支、提交、当前标签、触发和重跑账号及签名审批。取包或交接 Plane 时，请使用后者的运行 ID。普通标签会跳过。
 - 修改预览或候选包工作流的同仓 PR 会自动运行 `contract / validate`，检查测试环境、更新渠道和构建矩阵。这次检查不打包、不签名、不回贴。

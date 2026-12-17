@@ -21,7 +21,7 @@ export function candidateCommit(run: Run, repo: string, id: string) {
 
 type Job = { conclusion: string; steps: { name: string; conclusion: string }[] };
 
-export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dryRun: boolean) {
+export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dryRun: boolean, prerelease = false) {
   if ((!dryRun && workflowRef !== 'refs/heads/main') || run.head_branch !== 'main') {
     throw new Error('CI publication requires a main candidate and must run from main');
   }
@@ -31,6 +31,15 @@ export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dry
   if (count('Sign and notarize macOS app and DMG') !== 2 ||
       count('Verify NSIS installer and every installed Windows executable and DLL') !== 1) {
     throw new Error('CI publication requires both notarized Macs and verified Windows signing');
+  }
+  if (!prerelease && !dryRun) {
+    const packages = jobs.filter(job => job.steps.some(step =>
+      step.name === 'Upload candidates and update metadata' && step.conclusion === 'success'));
+    if (packages.length < 3 || packages.some(job =>
+      ['Attest desktop build provenance', 'Attest desktop SBOM'].some(name =>
+        !job.steps.some(step => step.name === name && step.conclusion === 'success')))) {
+      throw new Error('Stable publication requires build provenance and SBOM attestations on every platform');
+    }
   }
 }
 
@@ -48,7 +57,7 @@ if (import.meta.main) {
   const sha = candidateCommit(run, repo, id);
   if (env.PRERELEASE !== 'true' || env.PUBLISH_AND_SYNC === 'true') {
     const { jobs } = JSON.parse(api(`actions/runs/${id}/jobs?per_page=100`));
-    checkPublication(run, jobs, env.GITHUB_REF!, env.DRY_RUN === 'true');
+    checkPublication(run, jobs, env.GITHUB_REF!, env.DRY_RUN === 'true', env.PRERELEASE === 'true');
   }
   const pkg = JSON.parse(api(`contents/desktop/package.json?ref=${sha}`));
   if (JSON.parse(Buffer.from(pkg.content, 'base64').toString()).version !== version) {

@@ -1,3 +1,5 @@
+import { resourceDeliveryOrigin } from '@powerformer/prism-client/contract';
+import { testEndpointDefine } from '../../shared/test-endpoints.ts';
 import assert from 'node:assert/strict';
 import { endpoints } from '../src/sentry.ts';
 import { collectSymbols } from './symbols.mjs';
@@ -6,7 +8,7 @@ import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
-import { access, chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,8 +39,9 @@ const environment = candidate
   ? { inject: ['src/candidate.ts'] }
   : { define: { __OPENTV_DESKTOP_ENV__: JSON.stringify({ environment: 'prod', testChannel: updateChannel(process.env) === 'test' }) } };
 const common = { charset: 'utf8', sourcemap: 'external', platform: 'node', target: 'node22', bundle: true, minifyWhitespace: true, minifySyntax: true };
+const testDefines = testEndpointDefine(process.env);
 const desktopDefines = {
-  ...environment.define, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
+  ...environment.define, ...testDefines, __OPENTV_TEST_BUILD__: JSON.stringify(candidate),
   __OPENTV_UPDATE_CHANNEL__: JSON.stringify(updateChannel(process.env)),
   __OPENTV_NATIVE_REPORTS__: JSON.stringify(process.env.OPENTV_SENTRY_NATIVE_REPORTS === '1'),
 };
@@ -82,6 +85,23 @@ await build({
 const { metafile } = await build({
   ...common,
   metafile: true,
+  // The SDK embeds its own dev and internal CDN origins. Replace only those
+  // literals in the dependency, keeping the production public CDN untouched.
+  plugins: [{
+    name: 'prism-origins',
+    setup(builder) {
+      const { prism } = JSON.parse(testDefines.__OPENTV_TEST_ENDPOINTS__);
+      const dev = resourceDeliveryOrigin('dev');
+      const internal = resourceDeliveryOrigin('prod', 'internal');
+      if ([dev, internal].includes(resourceDeliveryOrigin('prod'))) throw new Error('Unexpected Prism SDK origins');
+      builder.onLoad({ filter: /[\\/]@powerformer[\\/]prism-client[\\/].*\.js$/ }, async ({ path }) => ({
+        contents: (await readFile(path, 'utf8'))
+          .replaceAll(dev, prism)
+          .replaceAll(internal, 'https://internal.example.invalid'),
+        loader: 'js',
+      }));
+    },
+  }],
   entryPoints: ['../server/index.ts', '../mcp/index.ts', '../cli/index.ts', '../server/agents/pi-smoke.ts', '../server/mcp/cleanup-cli.ts'],
   outbase: '..',
   outdir: '.stage',
@@ -94,7 +114,7 @@ const { metafile } = await build({
   // instead of requiring ../dist/babel.cjs relative to a generated chunk.
   ...environment,
   define: {
-    ...environment.define, PI_BUNDLED_NODE: 'true',
+    ...environment.define, ...testDefines, PI_BUNDLED_NODE: 'true',
     __OPENTV_SIGNED_CONFIG__: JSON.stringify(rootSpki ? { channel, rootSpki } : null),
   },
   // Photon reads its WASM relative to its CommonJS __dirname.

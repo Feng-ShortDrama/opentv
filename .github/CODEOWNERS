@@ -1,3 +1,14 @@
-# Protect GitHub Actions workflows, composite actions, and repository config.
-# Enforced by the "Protect .github via CODEOWNERS" repository ruleset on main.
+# CI, desktop trust boundaries, packaging and release infrastructure.
 /.github/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/desktop/electron-builder.yml @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/desktop/src/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/desktop/scripts/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/scripts/release/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/scripts/windows-signing/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/shared/external-urls.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/shared/api-environment.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/shared/test-endpoints.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/server/agent-models/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/server/mcp/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/.npmrc @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen
+/desktop/.npmrc @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen

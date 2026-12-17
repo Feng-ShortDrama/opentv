@@ -24,6 +24,10 @@ on:
         type: boolean
         default: false
     secrets:
+      APPLE_TEAM_ID:
+        required: false
+      OPENTV_MIRROR_URL:
+        required: false
       CLOUDFLARE_R2_RELEASES_AK:
         required: false
       CLOUDFLARE_R2_RELEASES_SK:
@@ -130,6 +134,7 @@ jobs:
         id: upload
         if: env.DRY_RUN == 'false'
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           GH_TOKEN: ${{ github.token }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
@@ -179,6 +184,8 @@ jobs:
       - name: Notify Feishu if configured
         if: env.DRY_RUN == 'false' && (github.event_name == 'release' || inputs.notify || inputs.rollback_to != '') && steps.upload.outputs.full == 'true' && steps.verify.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
         env:
+          OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
+          SYNCED: ${{ steps.upload.outputs.synced }}
           FULL: ${{ steps.upload.outputs.full }}
           NOTIFY_ENABLED: ${{ vars.FEISHU_DESKTOP_NOTIFY_ENABLED }}
           WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
