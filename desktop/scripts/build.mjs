@@ -122,6 +122,7 @@ const { metafile } = await build({
   ...environment,
   define: {
     ...environment.define, ...testDefines, PI_BUNDLED_NODE: 'true',
+    __OPENTV_UPDATE_CHANNEL__: desktopDefines.__OPENTV_UPDATE_CHANNEL__,
     __OPENTV_SIGNED_CONFIG__: JSON.stringify(rootSpki ? { channel, rootSpki } : null),
   },
   // Photon reads its WASM relative to its CommonJS __dirname.

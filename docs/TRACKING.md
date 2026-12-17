@@ -114,6 +114,8 @@ OpenTV 的默认站点标识为 `spmA=9`，配置见 [`shared/tracking-config.js
 | 字段 | 类型 | 枚举 / 说明 | 所在位置 |
 | --- | --- | --- | --- |
 | `product` | `string` | 固定 `'opentv'`（用于数仓与其他 OpenDesign 产品隔离） | `properties.product` / `context.runtime` |
+| `build_channel` | `string` | `source` 源码或未打包开发进程，`stable` 正式更新渠道桌面包，`candidate` 测试渠道或关闭更新的桌面包。按构建配置判定，浏览器沿用服务端来源，外部 MCP 运行打包版时沿用包渠道 | `properties.build_channel` |
+| `is_packaged` | `boolean` | `stable` 和 `candidate` 为 true，`source` 为 false。统计正式包登录时筛选 `build_channel=stable` 且 `context.environment=prod`。旧服务端缺少构建信息时浏览器省略两项，不按源码统计 | `properties.is_packaged` |
 | `surface` | `string` | `'web' \| 'desktop' \| 'external_mcp' \| 'server'` | `properties.surface` / `context.runtime` |
 | `page` | `string` | **全浏览器事件自动注入**（含自动 `page_view` / `page_engagement` / `page_performance` 与全部自定义事件，优先取事件自身 `context.page.path` 防软路由切页串位），17 值闭集：`home \| projects \| canvas \| storyboard \| interactive \| featured \| remake \| academy \| challenge \| skills \| assets \| mcp \| plugins \| pricing \| usage \| settings \| other` | `properties.page` |
 | `scene` | `string` | 可选，多子页路由自动注入的受控子场景（如设置中心 `/settings/models` → `'providers'`、`/settings/feedback` → `'help'`，白名单闭集） | `properties.scene` |

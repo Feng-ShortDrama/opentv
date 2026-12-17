@@ -61,6 +61,7 @@ import {
   type UtmTouch,
 } from '../shared/tracking-config.ts';
 
+declare const __OPENTV_UPDATE_CHANNEL__: 'none' | 'test' | 'stable';
 const DEFAULT_TRACKING_CONFIG: TrackingConfigFile = defaultTrackingConfig;
 const MAX_HEADER_ID_LENGTH = 256;
 const MAX_APP_VERSION_LENGTH = 128;
@@ -587,6 +588,7 @@ function readTelemetryPreferenceFileSync(configFilePath: string): {
 // Desktop needs capture and lifecycle support, but never emits server business events.
 export class OpenTvTrackingClient {
   private readonly runtime: ResolvedTrackerRuntime;
+  private readonly buildChannel: 'source' | 'stable' | 'candidate';
   private readonly configDir: string;
   private readonly configFilePath?: string;
   private readonly processSessionId: string;
@@ -605,13 +607,18 @@ export class OpenTvTrackingClient {
 
   constructor(options: OpenTvTrackerOptions = {}) {
     this.runtime = resolveRuntime(options);
+    // Bundled stdio MCP can run outside Electron. An unpackaged sidecar explicitly opts out.
+    const env = options.env ?? process.env;
+    const unpackaged = env.OPENTV_DESKTOP_PACKAGED === '0';
+    this.buildChannel = unpackaged || typeof __OPENTV_UPDATE_CHANNEL__ === 'undefined'
+      ? 'source' : __OPENTV_UPDATE_CHANNEL__ === 'stable' ? 'stable' : 'candidate';
     this.configFilePath = options.configFilePath;
     this.configDir =
       options.configDir ??
       (options.configFilePath
         ? path.dirname(options.configFilePath)
-        : defaultTrackingConfigDir(options.env ?? process.env));
-    this.startupUtm = resolveStartupInstallUtm(this.configDir, options.env ?? process.env);
+        : defaultTrackingConfigDir(env));
+    this.startupUtm = resolveStartupInstallUtm(this.configDir, env);
     this.processSessionId = randomUUID();
     this.sdkName = options.sdkName ?? 'tracert-node';
     this.fetchImpl = options.fetch;
@@ -724,6 +731,7 @@ export class OpenTvTrackingClient {
         endpoint: this.runtime.browserEndpoint,
         environment: this.runtime.environment,
         appVersion: this.runtime.appVersion,
+        buildChannel: this.buildChannel,
       }),
       ...(installUtm ? { installUtm } : {}),
     });
@@ -805,6 +813,8 @@ export class OpenTvTrackingClient {
         surface: ctx?.surface ?? defaultSurface,
         ...utmProps,
         ...properties,
+        build_channel: this.buildChannel,
+        is_packaged: this.buildChannel !== 'source',
       });
       client.capture({
         event,

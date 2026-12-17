@@ -39,3 +39,31 @@ it('locks the Test API environment even with production tracking overrides', asy
     });
   `], { cwd: REPO_ROOT, env: { OPENTV_API_ENV: 'test', OPENTV_TELEMETRY: '1' } });
 });
+
+it('derives build provenance from the bundled update channel, never the client surface or version', async () => {
+  await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { OpenTvTracker } from './server/tracking.ts';
+    import { parseBrowserTrackingRuntimeConfig } from './shared/tracking-config.ts';
+    for (const [channel, packaged, expected] of [
+      [undefined, undefined, 'source'], ['stable', '0', 'source'], ['stable', '1', 'stable'],
+      ['test', '1', 'candidate'], ['none', undefined, 'candidate'], ['stable', undefined, 'stable'],
+    ]) {
+      globalThis.__OPENTV_UPDATE_CHANNEL__ = channel;
+      const tracker = new OpenTvTracker({
+        env: { OPENTV_DESKTOP_PACKAGED: packaged }, environment: 'test', appVersion: '0.1.0',
+        endpoint: 'http://127.0.0.1:9',
+      });
+      const config = tracker.getBrowserRuntimeConfig();
+      assert.equal(config.tracert.buildChannel, expected);
+      assert.equal(parseBrowserTrackingRuntimeConfig(config).tracert.buildChannel, expected);
+      await tracker.shutdown();
+    }
+    const legacy = { enabled: true, tracert: { spmA: 9, environment: 'test', endpoint: '/events' } };
+    for (const buildChannel of [undefined, 'PRIVATE_VALUE']) {
+      const cfg = parseBrowserTrackingRuntimeConfig({ ...legacy, tracert: { ...legacy.tracert, buildChannel } });
+      assert.equal(cfg.enabled, true);
+      assert.equal(cfg.tracert.buildChannel, undefined);
+    }
+  `], { cwd: REPO_ROOT, env: {} });
+});

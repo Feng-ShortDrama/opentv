@@ -562,6 +562,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                 typeof rawProps.work_id === 'string' && rawProps.work_id.trim()
                   ? toTrackingWorkId(rawProps.work_id)
                   : resolveTrackingWorkIdFromPath(pathname);
+              const { buildChannel } = targetTracert;
               const cleaned = sanitizeTrackingProperties({
                 product: OPENTV_PRODUCT,
                 surface,
@@ -570,6 +571,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
                 ...utmProps,
                 ...rawProps,
+                ...(buildChannel ? { build_channel: buildChannel, is_packaged: buildChannel !== 'source' } : {}),
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
               });
               const nextAttribution = utmContext

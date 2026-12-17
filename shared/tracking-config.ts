@@ -167,6 +167,7 @@ export type TrackingLockReason = 'environment' | 'unconfigured' | 'dev_mode' | n
 export type TrackingSurface = 'web' | 'desktop' | 'external_mcp' | 'server';
 
 export interface BrowserTracertConfig {
+  readonly buildChannel?: 'source' | 'stable' | 'candidate';
   readonly spmA: string | number;
   readonly endpoint: string;
   readonly environment: TracertEnvironment;
@@ -417,9 +418,7 @@ export function isTelemetryForceDisabled(
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
   const rawTelemetry = env.OPENTV_TELEMETRY?.trim().toLowerCase();
-  if (rawTelemetry === '0' || rawTelemetry === 'false' || rawTelemetry === 'off') {
-    return true;
-  }
+  if (rawTelemetry === '0' || rawTelemetry === 'false' || rawTelemetry === 'off') return true;
   const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
   return dnt === '1' || dnt === 'true';
 }
@@ -805,6 +804,7 @@ export function parseBrowserTrackingRuntimeConfig(
   }
 
   const rawTracert = record.tracert as Record<string, unknown>;
+  const { buildChannel } = rawTracert;
   const spmA = parseTracertSpmA(rawTracert.spmA);
   const endpoint = parseTracertEndpoint(rawTracert.endpoint);
   const environment = normalizeTracertEnvironment(rawTracert.environment);
@@ -825,6 +825,7 @@ export function parseBrowserTrackingRuntimeConfig(
     locked,
     reason: null,
     tracert: Object.freeze({
+      ...(buildChannel === 'source' || buildChannel === 'stable' || buildChannel === 'candidate' ? { buildChannel } : {}),
       spmA,
       endpoint,
       environment,
