@@ -21,7 +21,7 @@ interface DockControls {
 
 // Keep the in-memory position across the orb, Suspense fallback and full engine.
 export function useDockPosition() {
-  return useState<{ x: number; y: number } | null>(() => {
+  const [pillPos, setPillPos] = useState<{ x: number; y: number } | null>(() => {
     try {
       const raw = voiceStorage().getItem('otv_openskydive_pos') || voiceStorage().getItem('otv_opendive_pos');
       if (!raw) return null;
@@ -34,6 +34,9 @@ export function useDockPosition() {
     }
     return null;
   });
+  const hudRootRef = useRef<HTMLDivElement | null>(null);
+  const rememberPillPos = useProfilePillPosition(pillPos, setPillPos, hudRootRef);
+  return { pillPos, setPillPos, hudRootRef, rememberPillPos };
 }
 
 export function VoiceDock({ position, compact, orbClass = '', onExpand, children }: {
@@ -45,10 +48,8 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
 }) {
   const t = useI18n();
   const location = useLocation();
-  const [pillPos, setPillPos] = position;
+  const { pillPos, setPillPos, hudRootRef, rememberPillPos } = position;
   const [isDraggingPill, setIsDraggingPill] = useState(false);
-  const hudRootRef = useRef<HTMLDivElement | null>(null);
-  const rememberPillPos = useProfilePillPosition(pillPos, setPillPos, hudRootRef);
   const dragMovedRef = useRef(false);
 
   const resetPosition = () => {
@@ -76,6 +77,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     const origY = rect.top;
     dragMovedRef.current = false;
 
+    let saved: { x: number; y: number } | undefined;
     const onMove = (moveEv: PointerEvent) => {
       const dx = moveEv.clientX - startX;
       const dy = moveEv.clientY - startY;
@@ -87,7 +89,9 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
       const halfW = (root.offsetWidth || 260) / 2;
       const nextCx = Math.max(halfW + 12, Math.min(window.innerWidth - halfW - 12, Math.round(origCx + dx)));
       const nextY = Math.max(8, Math.min(window.innerHeight - 62, Math.round(origY + dy)));
-      setPillPos({ x: nextCx, y: nextY });
+      // A pointerup in the same frame can precede the React layout commit.
+      saved = { x: nextCx, y: nextY };
+      setPillPos(saved);
     };
 
     const onUp = () => {
@@ -95,9 +99,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
       window.removeEventListener('pointerup', onUp);
       if (dragMovedRef.current) {
         setIsDraggingPill(false);
-        const latest = hudRootRef.current?.getBoundingClientRect();
-        if (latest) {
-          const saved = { x: Math.round(latest.left + latest.width / 2), y: Math.round(latest.top) };
+        if (saved) {
           try {
             voiceStorage().setItem('otv_openskydive_pos', JSON.stringify(saved));
           } catch {
@@ -113,7 +115,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-  }, [setPillPos, rememberPillPos]);
+  }, [hudRootRef, setPillPos, rememberPillPos]);
 
   // Keep dragged pill within viewport bounds on window resize.
   useEffect(() => {
@@ -129,7 +131,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [setPillPos]);
+  }, [hudRootRef, setPillPos]);
 
   // Default-docked compact orb: step aside when the bottom-right corner holds a control
   // (e.g. the Agent composer on the canvas page). A dragged position is left untouched.
@@ -192,7 +194,7 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
       window.clearTimeout(timer);
       window.clearTimeout(settleTimer);
     };
-  }, [autoPlaceOrb, location.pathname]);
+  }, [hudRootRef, autoPlaceOrb, location.pathname]);
 
   return (
     <div
