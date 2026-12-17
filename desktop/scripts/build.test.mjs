@@ -520,6 +520,13 @@ test('NSIS discounts only an in-place replacement and the existing cached setup 
   assert.match(body, /fileSizeKiB "\$LOCALAPPDATA\\\$\{APP_INSTALLER_STORE_FILE\}"[\s\S]*IntOp \$3 \$3 - \$[0-9][\s\S]*\$R2 == \$R0/);
 });
 
+test('damaged installations cannot claim the full registered size or follow directory links', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const measure = hook.split('Function measureInstalledFiles')[1]?.split('FunctionEnd')[0] ?? '';
+  assert.match(measure, /GetFileAttributesW[\s\S]*0x400[\s\S]*GetCompressedFileSizeW/);
+  assert.match(hook, /EstimatedSize[\s\S]*Call measureInstalledFiles\s+\$\{If\} \$R4 < \$6\s+StrCpy \$6 \$R4/);
+});
+
 test('NSIS explains failed restart installs and propagates disk-full to the silent UAC parent', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   const fail = hook.split('!macro checkVolume')[1].split('!macroend')[0];

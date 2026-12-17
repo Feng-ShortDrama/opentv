@@ -130,6 +130,48 @@
     SetErrorLevel 112
   FunctionEnd
 
+  # A repair can retain its registry entry after losing most of the files.
+  # Count only the bytes still present, stopping at the credit limit ($6).
+  # Skip reparse points, unreadable files and truncated paths.
+  Function measureInstalledFiles
+    Push $R6
+    Push $R7
+    FindFirst $R6 $R7 "$R5\*"
+    ${DoWhile} $R7 != ""
+      ${If} $R7 != "."
+      ${AndIf} $R7 != ".."
+        StrCpy $9 "$R5\$R7"
+        StrLen $7 $9
+        IntOp $7 $7 + 3
+        ${If} $7 < ${NSIS_MAX_STRLEN}
+          System::Call 'kernel32::GetFileAttributesW(w r9) i.r7'
+          IntOp $8 $7 & 0x400
+          ${If} $8 == 0
+            ${If} $7 & 0x10
+              Push $R5
+              StrCpy $R5 $9
+              Call measureInstalledFiles
+              Pop $R5
+            ${Else}
+              System::Call 'kernel32::GetCompressedFileSizeW(w r9, p 0) i.r7'
+              ${If} $7 != -1
+                IntOp $7 $7 >>> 10
+                IntOp $R4 $R4 + $7
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R4 >= $6
+        ${ExitDo}
+      ${EndIf}
+      FindNext $R6 $R7
+    ${Loop}
+    FindClose $R6
+    Pop $R7
+    Pop $R6
+  FunctionEnd
+
   Function checkInstallSpace
     System::Store S
     # Resolve mount points even for a destination that doesn't exist yet.
@@ -165,6 +207,12 @@
         ${If} $6 > 0
           ${If} $6 > ${APP_64_UNPACKED_SIZE}
             StrCpy $6 ${APP_64_UNPACKED_SIZE}
+          ${EndIf}
+          StrCpy $R4 0
+          StrCpy $R5 $INSTDIR
+          Call measureInstalledFiles
+          ${If} $R4 < $6
+            StrCpy $6 $R4
           ${EndIf}
           IntOp $4 $4 - $6
         ${EndIf}

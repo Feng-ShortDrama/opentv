@@ -307,7 +307,9 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
     });
     t.after(() => handle.close());
     const { url } = await handle.listen(0, '127.0.0.1');
-    const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox'] });
+    const browser = await launchBrowser(t, {
+      executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu'],
+    });
     const page = await browser.newPage();
     await page.evaluateOnNewDocument(() => {
       Object.assign(window, { __OPENTV_DESKTOP__: {
