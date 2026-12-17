@@ -15,9 +15,10 @@ import RiFlagLine from 'open-design-ui/icons/flag-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import RiLayoutGridLine from 'open-design-ui/icons/layout-grid-line';
+import RiLink from 'open-design-ui/icons/link';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiSubtractLine from 'open-design-ui/icons/subtract-line';
-import { autoLayoutStoryNodes, getStoryEdges } from '@shared/interactive-engine';
+import { autoLayoutStoryNodes, getStoryEdges, getStoryNodeProductionStage } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, StoryNode, ValidationReport } from '@shared/interactive-types';
 import { storyMediaUrl } from '@/api/interactive';
 import { LazyStyle } from '../common/LazyStyle';
@@ -31,6 +32,8 @@ export interface StoryGraphCanvasProps {
   onSelectNode: (nodeId: string | null) => void;
   onChangeStory: (next: InteractiveStoryDocument) => void;
   onPlayFromNode?: (nodeId: string) => void;
+  onProduceNode?: (nodeId: string) => void;
+  generatingNodeId?: string | null;
   locale: 'zh-CN' | 'en-US';
 }
 
@@ -43,10 +46,12 @@ type Card = Node<{
   errors: number;
   warnings: number;
   play: StoryGraphCanvasProps['onPlayFromNode'];
+  produce: StoryGraphCanvasProps['onProduceNode'];
+  generating: boolean;
 }, 'scene'>;
 
 function SceneCard({ id, data, selected }: NodeProps<Card>) {
-  const { scene, entry, playing, zh, errors, warnings, play } = data;
+  const { scene, entry, playing, zh, errors, warnings, play, produce, generating } = data;
   const updateHandles = useUpdateNodeInternals();
   const handles = JSON.stringify([scene.role, ...scene.choices.map(choice => choice.id)]);
   const previousHandles = useRef(handles);
@@ -54,7 +59,7 @@ function SceneCard({ id, data, selected }: NodeProps<Card>) {
     if (handles !== previousHandles.current) updateHandles(id);
     previousHandles.current = handles;
   }, [id, handles, updateHandles]);
-  const roles = zh ? { main: '主线', branch: '分支反馈', converge: '汇合', ending: '结局' }
+  const roles = zh ? { main: '主线', branch: '分支', converge: '汇合', ending: '结局' }
     : { main: 'Main', branch: 'Branch', converge: 'Merge', ending: 'Ending' };
   const effects = [
     ...scene.choices.flatMap(choice => choice.effects ?? []),
@@ -63,7 +68,14 @@ function SceneCard({ id, data, selected }: NodeProps<Card>) {
       ...event.qte?.failEffects ?? [], ...event.branches?.flatMap(branch => branch.effects ?? []) ?? [],
     ]),
   ];
-  const playText = zh ? '从此节点试玩' : 'Play from here';
+  const playText = zh ? '从这试玩' : 'Play here';
+  const stage = getStoryNodeProductionStage(scene);
+  const stages = zh ? { draft: '草稿', storyboard: '分镜图', video: '视频' }
+    : { draft: 'Draft', storyboard: 'Storyboard', video: 'Video' };
+  const mode = scene.branchInteraction?.mode;
+  const modes = zh ? { character_walk: '走位', prop_drag: '拖拽', scene_hotspots: '点选' }
+    : { character_walk: 'Walk', prop_drag: 'Drag', scene_hotspots: 'Hotspots' };
+  const linked = zh ? '已连画布' : 'Linked to canvas';
   const VideoIcon = scene.media.kind === 'video' ? RiFilmLine : RiImageLine;
   return (
     <article className="otv-ig-scene" data-role={scene.role} data-selected={selected} data-playing={playing}
@@ -78,15 +90,26 @@ function SceneCard({ id, data, selected }: NodeProps<Card>) {
       </header>
       <div className="otv-ig-thumb">
         {data.poster ? <img loading="lazy" alt="" src={data.poster} /> : <VideoIcon size={28} />}
+        {scene.media.sourceCanvasNodeId && <span role="img" aria-label={linked} title={linked} style={{ top: 'var(--od-space-6)', bottom: 'auto' }}>
+          <RiLink size={14} />
+        </span>}
         <span><VideoIcon size={14} />{scene.media.durationMs / 1000}s</span>
-        {play && <Button className="otv-ig-scene-play nodrag nopan" size="xs" icon={<RiPlayLine />}
-          onClick={event => { event.stopPropagation(); play(id); }}>{playText}</Button>}
+        <span style={{ left: 'var(--od-space-6)', right: 'auto' }} data-stage={stage}>
+          {generating ? (zh ? '生成中…' : 'Generating…') : stages[stage]}
+        </span>
+        <div style={{ position: 'absolute', display: 'flex', gap: 'var(--od-space-6)' }}>
+          {play && <Button className="otv-ig-scene-play nodrag nopan" size="xs" icon={produce ? undefined : <RiPlayLine />}
+            onClick={event => { event.stopPropagation(); play(id); }}>{playText}</Button>}
+          {produce && <Button className="otv-ig-scene-play nodrag nopan" size="xs" variant="secondary"
+            onClick={event => { event.stopPropagation(); produce(id); }}>{zh ? '制作画面' : 'Produce'}</Button>}
+        </div>
       </div>
       <strong className="otv-ig-ellipsis" title={scene.title}>{scene.title || roles[scene.role]}</strong>
       <span className="otv-ig-ellipsis">{scene.dialogue || scene.summary || scene.ending?.summary || '—'}</span>
-      <footer>
+      <footer style={{ flexWrap: 'wrap' }}>
         <RiGitBranchLine size={14} />{scene.choices.length} {zh ? '选项' : 'choices'}
-        {!!effects.length && <span className="otv-ig-chip">{zh ? '变量修改' : 'Effects'} × {effects.length}</span>}
+        {!!scene.choices.length && mode && mode !== 'drama_buttons' && <span className="otv-ig-chip">{modes[mode]}</span>}
+        {!!effects.length && <span className="otv-ig-chip">{zh ? '数值变化' : 'Effects'} × {effects.length}</span>}
       </footer>
       {scene.role !== 'ending' && <>
         {scene.choices.map((choice, index) => (
@@ -113,7 +136,7 @@ function graphEdges(story: InteractiveStoryDocument, validation: ValidationRepor
     diagnostics.set(diagnostic.sourceNodeId, items);
   }
   const names = zh
-    ? { sequential: '顺序', choice: '选项', hidden_route: '条件', hotspot: '热区', timeout: '超时', qte_success: 'QTE 成功', qte_fail: 'QTE 失败' }
+    ? { sequential: '顺序', choice: '选项', hidden_route: '条件', hotspot: '点选', timeout: '超时', qte_success: '连点成功', qte_fail: '连点失败' }
     : { sequential: 'Next', choice: 'Choice', hidden_route: 'Condition', hotspot: 'Hotspot', timeout: 'Timeout', qte_success: 'QTE success', qte_fail: 'QTE failure' };
   const edges: Edge[] = [];
   const missing: Node[] = [];
@@ -155,7 +178,8 @@ function graphEdges(story: InteractiveStoryDocument, validation: ValidationRepor
   return { edges, missing };
 }
 
-function Graph({ story, validation, selectedNodeId, activePlayNodeId, onSelectNode, onChangeStory, onPlayFromNode, locale }: StoryGraphCanvasProps) {
+function Graph({ story, validation, selectedNodeId, activePlayNodeId, onSelectNode, onChangeStory,
+  onPlayFromNode, onProduceNode, generatingNodeId, locale }: StoryGraphCanvasProps) {
   const zh = locale === 'zh-CN';
   const flow = useReactFlow();
   const graph = useRef<HTMLDivElement>(null);
@@ -172,11 +196,12 @@ function Graph({ story, validation, selectedNodeId, activePlayNodeId, onSelectNo
       id: scene.id, position: scene.position, type: 'scene', selected: selectedNodeId === scene.id, measured: sizes.get(scene.id),
       data: {
         scene, zh, poster, play: onPlayFromNode, entry: scene.id === story.startNodeId, playing: scene.id === activePlayNodeId,
+        produce: onProduceNode, generating: generatingNodeId === scene.id,
         errors: issues.filter(issue => issue.severity === 'error').length,
         warnings: issues.filter(issue => issue.severity === 'warning').length,
       },
     };
-  }), [story, validation, selectedNodeId, activePlayNodeId, zh, onPlayFromNode, sizes]);
+  }), [story, validation, selectedNodeId, activePlayNodeId, zh, onPlayFromNode, onProduceNode, generatingNodeId, sizes]);
 
   useEffect(() => {
     const element = graph.current;
@@ -284,8 +309,8 @@ function Graph({ story, validation, selectedNodeId, activePlayNodeId, onSelectNo
         <MiniMap pannable zoomable position="top-left" nodeColor={node => node.selected ? 'var(--otv-accent)' : 'var(--otv-edge-stroke)'}
           bgColor="var(--otv-surface-1)" maskColor="var(--otv-dot-color)" />
         <Panel position="bottom-center" className="otv-ig-tools">
-          <Button size="xs" icon={<RiAddLine />} onClick={() => add(false)}>{zh ? '新增剧情节点' : 'Add scene'}</Button>
-          <Button size="xs" variant="secondary" icon={<RiFlagLine />} onClick={() => add(true)}>{zh ? '新增结局节点' : 'Add ending'}</Button>
+          <Button size="xs" icon={<RiAddLine />} onClick={() => add(false)}>{zh ? '新增片段' : 'Add scene'}</Button>
+          <Button size="xs" variant="secondary" icon={<RiFlagLine />} onClick={() => add(true)}>{zh ? '新增结局' : 'Add ending'}</Button>
           <Divider orientation="vertical" />
           {tools.map(tool => <IconButton key={tool.label} aria-label={tool.label} title={tool.label} icon={tool.icon}
             size="xs" variant="ghost" onClick={tool.action} />)}

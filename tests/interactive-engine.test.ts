@@ -3,9 +3,11 @@ import test from 'node:test';
 import {
   applyEffects, applyMediaSwap, autoLayoutStoryNodes, buildInitialVariables, createPlaySession,
   evaluateCondition, fixOutOfBoundsEvents, getSpoilerSafeTree, getVisibleChoices, parseScriptToStory,
+  getIncomingParentNodeIds, getStoryNodeProductionStage, getTopologicalStoryNodeOrder,
   resolveBranchInteraction, restoreSave, revertMediaSwap, serializeSave, stepPlaySession,
 } from '../shared/interactive-engine.ts';
 import { createBlankStory, createStoryFromTemplate, INTERACTIVE_TEMPLATES } from '../shared/interactive-templates.ts';
+import { STORY_STYLE_PRESETS } from '../shared/interactive-types.ts';
 import type {
   InteractiveStoryDocument, PlayAction, PlaySessionState, StoryConditionGroup, StoryNode, StoryTimedEvent,
 } from '../shared/interactive-types.ts';
@@ -168,20 +170,126 @@ test('interaction validation rejects invalid geometry and unknown choices, but o
 });
 
 test('all built-ins publish cleanly with their intended interaction modes and reachable endings', () => {
-  assert.deepEqual(INTERACTIVE_TEMPLATES.map(item => item.id), ['midnight-station', 'palace-reborn-vertical', 'neon-rain-drama']);
+  const expected = [
+    ['midnight-station', 'playable', '悬疑', 'intermediate', 12, 4, 3],
+    ['palace-reborn-vertical', 'playable', '古风', 'beginner', 6, 2, 2],
+    ['neon-rain-drama', 'playable', '科幻', 'beginner', 6, 2, 2],
+    ['fork-road', 'skeleton', '冒险', 'beginner', 3, 1, 2],
+    ['quiz-gauntlet', 'skeleton', '测评', 'beginner', 5, 3, 2],
+    ['personality-test', 'skeleton', '测评', 'intermediate', 7, 4, 3],
+    ['unboxing-showcase', 'skeleton', '营销', 'beginner', 6, 3, 3],
+  ];
+  assert.deepEqual(INTERACTIVE_TEMPLATES.map(t => [t.id, t.kind, t.category, t.difficulty,
+    t.nodeCount, t.interactionCount, t.endingCount]), expected);
   for (const template of INTERACTIVE_TEMPLATES) {
     const story = createStoryFromTemplate(template.id, options);
     assert.equal(story.defaultBranchMode, template.id === 'midnight-station' ? 'character_walk' : 'drama_buttons');
     const report = validateInteractiveStory(story, { strictMedia: true });
-    assert.deepEqual(report.issues, []);
+    assert.deepEqual(report.issues, [], template.id);
     assert.ok(report.valid && report.publishable);
     assert.equal(report.reachableNodeIds.length, template.nodeCount);
     assert.equal(report.endingRanges.length, template.endingCount);
     assert.ok(report.endingRanges.every(range => range.reachable));
-    assert.equal(simulateInteractiveStory(story, { enumerateAll: true }).reachableEndingIds.length, template.endingCount);
+    const result = simulateInteractiveStory(story, { enumerateAll: true });
+    assert.ok(result.ok && !result.budgetExceeded);
+    assert.deepEqual(result.reachableEndingIds.sort(), report.endingRanges.map(range => range.endingId).sort());
     const modes = story.nodes.filter(node => node.choices.length).map(node => resolveBranchInteraction(story, node).mode);
-    assert.deepEqual(modes, template.id === 'midnight-station'
-      ? ['character_walk', 'scene_hotspots', 'prop_drag'] : ['drama_buttons', 'drama_buttons']);
+    if (template.id === 'midnight-station') assert.deepEqual(modes, ['character_walk', 'scene_hotspots', 'prop_drag']);
+    else if (template.id === 'unboxing-showcase') assert.deepEqual(modes, ['scene_hotspots']);
+    else assert.deepEqual(modes, Array(template.id === 'personality-test' ? 3 : template.interactionCount).fill('drama_buttons'));
+  }
+});
+
+test('template topology matches every distinct transition and all draft shots have production guidance', () => {
+  for (const { id, topology } of INTERACTIVE_TEMPLATES) {
+    const story = createStoryFromTemplate(id, options);
+    assert.ok(topology && topology.nodes.length === story.nodes.length, id);
+    assert.deepEqual(topology.nodes.map(node => node.id).sort(), story.nodes.map(node => node.id).sort());
+    const positions = new Set<string>();
+    for (const { x, y, role, id: nodeId } of topology.nodes) {
+      assert.ok([x, y].every(n => Number.isFinite(n) && n >= 0 && n <= 100));
+      assert.equal(story.nodes.find(node => node.id === nodeId)?.role, role);
+      positions.add([x, y].join());
+    }
+    assert.equal(positions.size, story.nodes.length);
+    const { edgeDiagnostics } = validateInteractiveStory(story);
+    const links = new Set(edgeDiagnostics.map(edge => [edge.sourceNodeId, edge.targetNodeId].join()));
+    assert.deepEqual(topology.edges.map(edge => [edge.from, edge.to].join()).sort(), [...links].sort());
+    assert.ok(STORY_STYLE_PRESETS.some(preset => preset.id === story.production?.stylePreset));
+    assert.ok((story.production?.defaultDurationSec ?? 0) > 0);
+    assert.ok(story.cast?.length && story.cast.every(member => member.description?.trim()));
+    assert.ok(story.nodes.some(node => node.characterIds?.length));
+    for (const node of story.nodes) {
+      assert.ok(node.visualPrompt?.trim(), id + '/' + node.id);
+      assert.ok(node.media.placeholderConfirmed);
+      assert.equal(getStoryNodeProductionStage(node), 'draft');
+      for (const ref of node.characterIds ?? []) assert.ok(story.cast.some(member => member.id === ref));
+    }
+  }
+});
+
+test('production stage follows current media and parent traversal deduplicates parallel edges', () => {
+  const story = createStoryFromTemplate('fork-road', options);
+  const node = story.nodes[0];
+  assert.equal(getStoryNodeProductionStage({ ...node, media: { kind: 'image', url: 'frame.png', durationMs: 5000 } }), 'storyboard');
+  for (const [kind, assetPath, stage] of [
+    ['storyboard', 'frame.png', 'storyboard'], ['image', 'frame.png', 'storyboard'],
+    ['video', 'shot.mp4', 'video'], ['video', '', 'draft'],
+  ] as const) {
+    assert.equal(getStoryNodeProductionStage({ ...node, media: { kind, assetPath, durationMs: 5000 } }), stage);
+  }
+  story.nodes.reverse();
+  assert.deepEqual(getTopologicalStoryNodeOrder(story), ['start', 'city', 'forest']);
+  assert.deepEqual(getIncomingParentNodeIds(midnight(), 'arrival'), ['alone', 'key', 'promise']);
+  assert.deepEqual(getIncomingParentNodeIds(palace(), 'ink'), ['edict']);
+  assert.deepEqual(getIncomingParentNodeIds(story, 'start'), []);
+});
+
+test('quiz awards one point per correct answer and fails on any wrong answer or timeout', () => {
+  const story = createStoryFromTemplate('quiz-gauntlet', options);
+  assert.ok(story.variables.find(v => v.id === 'score')?.showInHud);
+  let state = begin(story);
+  for (const [index, correct] of ['mars', 'eight', 'moon'].entries()) {
+    const node = story.nodes[index];
+    assert.equal(node.choiceTrigger?.countdownMs, 8000);
+    const prompt = play(story, state, end);
+    const wrong = node.choices.find(c => c.id !== correct)!;
+    for (const action of [choose(wrong.id), { type: 'timeout' } as const]) {
+      const failed = play(story, prompt, action);
+      assert.equal(failed.completedEnding?.id, 'fail');
+      assert.equal(failed.variables.score, index);
+    }
+    state = play(story, prompt, choose(correct));
+  }
+  assert.equal(state.variables.score, 3);
+  assert.equal(state.completedEnding?.id, 'champion');
+});
+
+test('personality choices share one route until the hidden score selects the ending', () => {
+  const story = createStoryFromTemplate('personality-test', options);
+  assert.equal(story.variables.find(v => v.id === 'insight')?.showInHud, false);
+  const paths = simulateInteractiveStory(story, { enumerateAll: true }).enumeratedPaths!;
+  assert.equal(paths.length, 8);
+  for (const path of paths) {
+    assert.deepEqual(path.nodeSequence.slice(0, -1), ['commute', 'lunch', 'evening', 'reveal']);
+    assert.equal(path.trace.at(-1)?.trigger, 'condition_route');
+    assert.equal(path.ending?.id, ['guardian', 'strategist', 'strategist', 'explorer'][Number(path.finalVariables.insight)]);
+  }
+});
+
+test('unboxing supports missing the seal and either QTE outcome before choosing a color', () => {
+  const story = createStoryFromTemplate('unboxing-showcase', options);
+  const [box, power, colors] = story.nodes;
+  assert.equal(power.events[0].qte?.requiredTaps, 3);
+  assert.equal(colors.branchInteraction?.allowButtonFallback, true);
+  assert.equal(colors.branchInteraction?.zones?.length, 3);
+  const tapped = play(story, begin(story), tick(box.events[0].triggerAtMs), { type: 'hotspot_click', eventId: box.events[0].id });
+  for (const state of [tapped, play(story, begin(story), end)]) {
+    assert.equal(state.currentNodeId, power.id);
+    for (const success of [true, false]) {
+      const ready = play(story, state, end, { type: 'qte_result', eventId: power.events[0].id, success }, end);
+      for (const color of ['aurora', 'obsidian', 'ivory']) assert.equal(play(story, ready, choose(color)).completedEnding?.id, color);
+    }
   }
 });
 
@@ -349,7 +457,7 @@ test('validator identifies missing entry, dangling edges, dead ends, unreachable
   const impossible = report.issues.find(issue => issue.code === 'unsatisfiable_condition');
   assert.equal(impossible?.nodeId, 'lock');
   assert.equal(impossible?.eventId, 'gate');
-  assert.match(impossible!.message, /trust/);
+  assert.match(impossible!.message, /信任度/);
   assert.deepEqual(report.edgeDiagnostics.filter(edge => edge.status === 'error').map(edge => edge.targetNodeId), ['sunrise']);
 });
 

@@ -303,6 +303,8 @@ export const UI_CLICK_REGISTRY = {
     switch_mode: { tier: 'navigation', navTarget: 'none' },
     play_story: { tier: 'core', navTarget: 'none' },
     swap_media: { tier: 'core', navTarget: 'none' },
+    generate_media: { tier: 'core', navTarget: 'none' },
+    canvas_sync: { tier: 'core', navTarget: 'canvas' },
     run_simulation: { tier: 'core', navTarget: 'none' },
     export_story: { tier: 'core', navTarget: 'none' },
   },

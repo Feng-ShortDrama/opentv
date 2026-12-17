@@ -35,6 +35,13 @@ async function scrubToEnd(page: Page) {
   });
 }
 
+async function selectDropdownOption(page: Page, triggerTestId: string, optionValue: string) {
+  await page.click(`[data-testid="${triggerTestId}"]`);
+  const optionSelector = `[data-testid="${triggerTestId}-option-${optionValue}"]`;
+  await page.waitForSelector(optionSelector);
+  await page.click(optionSelector);
+}
+
 async function waitForChoicesOrEnding(page: Page, timeoutMs = 15000): Promise<'choices' | 'ending'> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -125,7 +132,7 @@ describe('Interactive Film-Game Full-Stack Browser E2E Acceptance', () => {
     await page.waitForSelector('[data-testid="interactive-player"]');
     await page.waitForSelector('[data-testid="player-start-btn"]');
     await page.click('[data-testid="player-start-btn"]');
-    await page.select('[data-testid="player-speed"]', '2');
+    await selectDropdownOption(page, 'player-speed', '2');
 
     // Wait for first choice point and verify button touch target >= 44x44 CSS px & does not overlap subtitles
     assert.equal(await waitForChoicesOrEnding(page), 'choices');
@@ -186,7 +193,7 @@ describe('Interactive Film-Game Full-Stack Browser E2E Acceptance', () => {
 
     // Rewind to last choice via quick rewind button, then pick alternate Route B
     await page.click('[data-testid="tree-rewind-last-choice"]');
-    await page.select('[data-testid="player-speed"]', '2');
+    await selectDropdownOption(page, 'player-speed', '2');
     assert.equal(await waitForChoicesOrEnding(page), 'choices');
     await page.click(`[data-testid="${firstChoiceIds[1]}"]`);
     await new Promise((r) => setTimeout(r, 400));

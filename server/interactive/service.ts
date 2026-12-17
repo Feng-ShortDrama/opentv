@@ -10,13 +10,18 @@ import {
 import { createBlankStory, createStoryFromTemplate, INTERACTIVE_TEMPLATES } from '../../shared/interactive-templates.ts';
 import {
   INTERACTIVE_SCHEMA_VERSION, type InteractiveStoryDocument, type InteractiveStorySummary,
-  type InteractiveTemplateMeta, type SimulationRequest, type StoryMediaSnapshot, type StoryNode,
-  type StoryVideoRenderResult,
+  type InteractiveTemplateMeta, type SimulationRequest, type StoryBatchGenerateResult,
+  type StoryCanvasLinkResult, type StoryCanvasSyncResult, type StoryMediaSnapshot, type StoryNode,
+  type StoryNodeGenerateResult, type StoryVideoRenderResult,
 } from '../../shared/interactive-types.ts';
 import { simulateInteractiveStory, validateInteractiveStory } from '../../shared/interactive-validator.ts';
 import type { CanvasDocument, CanvasNode, ScriptShot } from '../../shared/types.ts';
 import { isCanonicalProjectId, type ProjectStore, readJsonFile, writeJsonAtomic } from '../projects/store.ts';
 import { importExternalStoryManifest } from './importers.ts';
+import {
+  batchGenerateStoryMedia, generateInteractiveNodeMedia, linkStoryNodeToCanvas, syncStoryNodeFromCanvas,
+  type InteractiveMediaProviders,
+} from './production.ts';
 import { synthesizeStoryVideos } from './video-synth.ts';
 
 export const projectIdSchema = z.string().refine(isCanonicalProjectId);
@@ -69,14 +74,27 @@ const branchInteractionSchema = z.object({
   confirmDwellMs: z.number().nonnegative().optional(),
   allowButtonFallback: z.boolean().optional(),
 }).optional();
+const castMemberSchema = z.object({
+  id, name: z.string(), description: text, referenceAssetPath: text, referenceUrl: text,
+});
+const productionSchema = z.object({
+  stylePreset: text, stylePrompt: text, imageModel: text, videoModel: text,
+  defaultDurationSec: z.number().positive().max(60).optional(), generateAudio: z.boolean().optional(),
+}).optional();
+const generationMetaSchema = z.object({
+  stage: z.enum(['draft', 'storyboard', 'video']),
+  lastModelId: text, lastProviderId: text, usedParentLastFrame: z.boolean().optional(),
+  updatedAt: z.string(),
+}).optional();
 const nodeSchema = z.object({
   id, code: z.string(), title: z.string(), role: z.enum(['main', 'branch', 'converge', 'ending']),
-  summary: text, speaker: text, dialogue: text, characterIds: z.array(z.string()).optional(),
+  summary: text, visualPrompt: text, speaker: text, dialogue: text, characterIds: z.array(z.string()).optional(),
   subtitles: z.array(z.object({
     id, startMs: z.number(), endMs: z.number(), speaker: text, text: z.string(),
   })).optional(),
   position: z.object({ x: z.number(), y: z.number() }),
   media: mediaSchema.extend({ previousMedia: mediaSchema.optional() }),
+  generation: generationMetaSchema,
   nextNodeId: target.optional(),
   choices: z.array(z.object({
     id, label: z.string(), targetNodeId: target, condition, effects, lockedHint: text,
@@ -116,7 +134,8 @@ export const storySchema = z.object({
     id, name: z.string(), type: z.enum(['number', 'boolean']), initialValue: value,
     min: z.number().optional(), max: z.number().optional(), showInHud: z.boolean().optional(),
     hudLabel: text, description: text,
-  })), nodes: z.array(nodeSchema), sourceKind: z.enum(['template', 'canvas', 'script', 'blank', 'import']).optional(),
+  })), cast: z.array(castMemberSchema).optional(), production: productionSchema,
+  nodes: z.array(nodeSchema), sourceKind: z.enum(['template', 'canvas', 'script', 'blank', 'import']).optional(),
   templateId: text, revision: text, createdAt: z.string(), updatedAt: z.string(),
 }).refine(story => new Set(story.nodes.map(node => node.id)).size === story.nodes.length);
 export const createSchema = z.object({
@@ -134,6 +153,37 @@ export const renderVideosSchema = z.object({
   nodeIds: z.array(id).min(1).optional(),
   force: z.boolean().optional(),
 });
+export const generateNodeSchema = z.object({
+  nodeId: id,
+  target: z.enum(['image', 'video']),
+  prompt: text,
+  model: text,
+  providerId: text,
+  durationSec: z.number().positive().max(60).optional(),
+  generateAudio: z.boolean().optional(),
+  inheritParentLastFrame: z.boolean().optional(),
+  parentNodeId: id.optional(),
+  useCastReferences: z.boolean().optional(),
+});
+export const batchGenerateSchema = z.object({
+  target: z.enum(['image', 'video']),
+  nodeIds: z.array(id).min(1).optional(),
+  onlyMissing: z.boolean().optional(),
+  model: text,
+  providerId: text,
+  durationSec: z.number().positive().max(60).optional(),
+  generateAudio: z.boolean().optional(),
+  inheritParentLastFrame: z.boolean().optional(),
+  useCastReferences: z.boolean().optional(),
+});
+export const canvasLinkSchema = z.object({
+  nodeId: id,
+  canvasId: id.optional(),
+  nodeType: z.enum(['image', 'video']).optional(),
+});
+export const canvasSyncSchema = z.object({
+  nodeId: id,
+});
 const maxStatesBudget = z.number().int().positive().max(100000).optional();
 export const validationSchema = z.object({ strictMedia: z.boolean().optional(), maxStatesBudget });
 export const simulationSchema = z.object({
@@ -149,7 +199,7 @@ function missing(error: unknown) {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
-function fail(status: 400 | 404 | 422, message: string): never {
+function fail(status: 400 | 404 | 422 | 503, message: string): never {
   throw Object.assign(new Error(message), { status });
 }
 
@@ -168,6 +218,9 @@ export async function interactiveDirectory(root: string, create: boolean, export
 function hydrate(story: InteractiveStoryDocument) {
   const url = (file?: string, current?: string) => file ? buildAssetUrl(story.projectId, file) : current;
   story.coverUrl = url(story.coverAssetPath, story.coverUrl);
+  for (const member of story.cast ?? []) {
+    member.referenceUrl = url(member.referenceAssetPath, member.referenceUrl);
+  }
   for (const node of story.nodes) {
     for (const media of [node.media, node.media.previousMedia]) {
       if (!media) continue;
@@ -278,10 +331,12 @@ async function canvasNodes(store: ProjectStore, canvas: CanvasDocument) {
 
 export class InteractiveStoryService {
   private readonly store: ProjectStore;
+  private readonly providers?: InteractiveMediaProviders;
   private readonly queues = new Map<string, Promise<unknown>>();
 
-  constructor(store: ProjectStore) {
+  constructor(store: ProjectStore, providers?: InteractiveMediaProviders) {
     this.store = store;
+    this.providers = providers;
   }
 
   listTemplates(): InteractiveTemplateMeta[] {
@@ -395,7 +450,12 @@ export class InteractiveStoryService {
     const saved = await this.saveStory(projectId, {
       ...story, id: options.storyId, sourceCanvasId, aspectRatio: aspectRatio ?? story.aspectRatio,
     });
-    if (mode === 'template' && renderVideos !== false) {
+    const templateMeta = mode === 'template'
+      ? INTERACTIVE_TEMPLATES.find(item => item.id === (templateId ?? INTERACTIVE_TEMPLATES.find(t => t.featured)?.id))
+      : undefined;
+    const shouldRenderTemplateVideos = mode === 'template'
+      && (templateMeta?.kind === 'skeleton' ? renderVideos === true : renderVideos !== false);
+    if (shouldRenderTemplateVideos) {
       try {
         const rendered = await this.renderStoryVideos(projectId, saved.story.id);
         return { story: rendered.story, validation: rendered.validation };
@@ -513,5 +573,113 @@ export class InteractiveStoryService {
 
   async simulateStory(projectId: string, storyId: string, request?: SimulationRequest) {
     return simulateInteractiveStory(await this.read(projectId, storyId), request);
+  }
+
+  private mergeGeneratedNode(
+    latest: InteractiveStoryDocument,
+    updated: InteractiveStoryDocument,
+    nodeId: string,
+    promptOverride?: string,
+  ): InteractiveStoryDocument {
+    const fresh = updated.nodes.find(node => node.id === nodeId);
+    if (!fresh) return latest;
+    const explicitPrompt = promptOverride?.trim();
+    const merged: InteractiveStoryDocument = {
+      ...latest,
+      coverAssetPath: latest.coverAssetPath ?? updated.coverAssetPath,
+      nodes: latest.nodes.map(node => {
+        if (node.id !== nodeId) return node;
+        const { previousMedia: _nestedPrevious, ...currentMediaSnapshot } = node.media;
+        return {
+          ...node,
+          media: {
+            ...fresh.media,
+            previousMedia: currentMediaSnapshot,
+            audioPath: node.media.audioPath ?? fresh.media.audioPath,
+            audioUrl: node.media.audioUrl ?? fresh.media.audioUrl,
+            sourceShotId: node.media.sourceShotId ?? fresh.media.sourceShotId,
+            sourceCanvasId: node.media.sourceCanvasId ?? fresh.media.sourceCanvasId,
+            sourceCanvasNodeId: node.media.sourceCanvasNodeId ?? fresh.media.sourceCanvasNodeId,
+          },
+          generation: fresh.generation,
+          visualPrompt: explicitPrompt || node.visualPrompt,
+        };
+      }),
+    };
+    return fresh.media.kind === 'video' ? fixOutOfBoundsEvents(merged, nodeId).story : merged;
+  }
+
+  async generateNodeMedia(
+    projectId: string,
+    storyId: string,
+    input: z.infer<typeof generateNodeSchema>,
+    signal?: AbortSignal,
+  ): Promise<StoryNodeGenerateResult> {
+    if (!this.providers) fail(503, 'Media generation providers are not configured.');
+    const request = generateNodeSchema.parse(input);
+    const story = await this.read(projectId, storyId);
+    const generated = await generateInteractiveNodeMedia({
+      store: this.store, providers: this.providers, projectId, story, request, signal,
+    });
+    const saved = await this.locked(projectId, storyId, async file => {
+      const latest = await this.read(projectId, storyId);
+      return this.write(file, projectId, this.mergeGeneratedNode(latest, generated.story, request.nodeId, request.prompt));
+    });
+    return { ...generated, ...saved };
+  }
+
+  async batchGenerateMedia(
+    projectId: string,
+    storyId: string,
+    input: z.infer<typeof batchGenerateSchema>,
+    signal?: AbortSignal,
+  ): Promise<StoryBatchGenerateResult> {
+    if (!this.providers) fail(503, 'Media generation providers are not configured.');
+    const request = batchGenerateSchema.parse(input);
+    const story = await this.read(projectId, storyId);
+    let lastSaved: { story: InteractiveStoryDocument; validation: ReturnType<typeof validateInteractiveStory> } | undefined;
+    const batch = await batchGenerateStoryMedia({
+      store: this.store, providers: this.providers, projectId, story, request, signal,
+      onNodePersisted: async (nextStory, persistedNodeId) => {
+        lastSaved = await this.locked(projectId, storyId, async file => {
+          const latest = await this.read(projectId, storyId);
+          return this.write(file, projectId, this.mergeGeneratedNode(latest, nextStory, persistedNodeId));
+        });
+      },
+    });
+    const finalState = lastSaved ?? { story: batch.story, validation: validateInteractiveStory(batch.story) };
+    return { ...batch, ...finalState };
+  }
+
+  async linkNodeToCanvas(
+    projectId: string,
+    storyId: string,
+    input: z.infer<typeof canvasLinkSchema>,
+  ): Promise<StoryCanvasLinkResult> {
+    const request = canvasLinkSchema.parse(input);
+    return this.locked(projectId, storyId, async file => {
+      const story = await this.read(projectId, storyId);
+      const linked = await linkStoryNodeToCanvas({ store: this.store, projectId, story, request });
+      const saved = linked.created
+        ? await this.write(file, projectId, linked.story)
+        : { story: linked.story, validation: validateInteractiveStory(linked.story) };
+      return { ...linked, ...saved };
+    });
+  }
+
+  async syncNodeFromCanvas(
+    projectId: string,
+    storyId: string,
+    input: z.infer<typeof canvasSyncSchema>,
+  ): Promise<StoryCanvasSyncResult> {
+    const request = canvasSyncSchema.parse(input);
+    return this.locked(projectId, storyId, async file => {
+      const story = await this.read(projectId, storyId);
+      const synced = await syncStoryNodeFromCanvas({ store: this.store, projectId, story, request });
+      const saved = synced.synced
+        ? await this.write(file, projectId, synced.story)
+        : { story: synced.story, validation: validateInteractiveStory(synced.story) };
+      return { ...synced, ...saved };
+    });
   }
 }

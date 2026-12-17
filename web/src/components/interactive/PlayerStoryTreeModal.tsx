@@ -56,20 +56,16 @@ export function PlayerStoryTreeModal({
     position: node.position,
     sourcePosition: Position.Right,
     targetPosition: Position.Left,
-    style: { padding: 0, width: 200, border: 'none', background: 'var(--otv-surface-1)' },
+    style: { padding: 0, width: 200, border: 'none', background: 'transparent', boxShadow: 'none', borderRadius: 'var(--otv-radius-md)' },
     data: {
       label: node.visibility !== 'unlocked' ? (
         <Button disabled variant="secondary" className="otv-ig-tree-locked" data-testid="player-tree-locked"
-          style={{ height: 118, width: '100%', borderRadius: 'var(--otv-radius-md)' }}
           icon={<RiLockLine />}>{zh ? '未解锁剧情' : 'Locked scene'}</Button>
       ) : (
         <Button className="otv-ig-tree-node" variant="outline"
           data-testid={`player-tree-node-${node.nodeId}`} aria-current={node.isCurrent ? 'step' : undefined}
-          style={{ height: 'auto', width: '100%', minHeight: 118, flexDirection: 'column', whiteSpace: 'normal', pointerEvents: 'auto',
-            padding: 'var(--od-space-8)', borderRadius: 'var(--otv-radius-md)', outline: node.isCurrent ? '3px solid var(--otv-accent)' : undefined }}
           onClick={() => { onRewind(node.nodeId); onClose(); }}>
-          {node.posterUrl && <img src={storyMediaUrl(story.projectId, undefined, node.posterUrl) || node.posterUrl}
-            alt="" style={{ width: '100%', height: 76, objectFit: 'cover' }} />}
+          {node.posterUrl && <img src={storyMediaUrl(story.projectId, undefined, node.posterUrl) || node.posterUrl} alt="" />}
           <small>{node.code} · {roles[node.role]} {node.isCurrent && (zh ? '· 当前播放' : '· Playing now')}</small>
           <strong>{node.title}</strong>
         </Button>
@@ -87,17 +83,17 @@ export function PlayerStoryTreeModal({
         color: 'var(--otv-text-1)', border: '1px solid var(--otv-border)', borderRadius: 'var(--otv-radius-lg)' }}>
       <header className="otv-ig-toolbar" style={{ display: 'flex', gap: 'var(--od-space-10)', flexWrap: 'wrap', alignItems: 'center' }}>
         <strong style={{ marginInlineEnd: 'auto' }}>
-          {zh ? `剧情结构解锁度 ${progress.unlockPercent}% · 已达成 ${progress.unlockedEndings}/${progress.totalEndings} 个结局`
-            : `${progress.unlockPercent}% unlocked · ${progress.unlockedEndings}/${progress.totalEndings} endings reached`}
+          {zh ? `剧情探索度 ${progress.unlockPercent}% · 已解锁 ${progress.unlockedEndings}/${progress.totalEndings} 个结局`
+            : `${progress.unlockPercent}% explored · ${progress.unlockedEndings}/${progress.totalEndings} endings`}
         </strong>
         {authorRevealAll && <Button size="sm" variant="outline" data-testid="tree-toggle-view"
-          onClick={() => setPlayerView(!playerView)}>{reveal ? (zh ? '玩家防剧透视角' : 'Player view') : (zh ? '作者全图' : 'Author view')}</Button>}
+          onClick={() => setPlayerView(!playerView)}>{reveal ? (zh ? '玩家视角' : 'Player view') : (zh ? '完整剧情' : 'Full tree')}</Button>}
         <Button icon={<RiArrowGoBackLine />} disabled={!session.lastChoiceNodeId} data-testid="tree-rewind-last-choice"
           onClick={() => { onRewindLastChoice(); onClose(); }}>{zh ? '回到上次选择' : 'Last choice'}</Button>
         <IconButton variant="ghost" icon={<RiCloseLine />} aria-label={zh ? '关闭' : 'Close'} onClick={onClose} />
       </header>
-      <progress style={{ width: '100%', marginBlock: 'var(--od-space-16)' }} max={100} value={progress.unlockPercent} />
-      <div className="otv-ig-tree-graph" style={{ height: 'min(58dvh, 560px)', background: 'var(--otv-surface-2)' }}>
+      <progress style={{ marginBlock: 'var(--od-space-12)' }} max={100} value={progress.unlockPercent} />
+      <div className="otv-ig-tree-graph" style={{ height: 'min(58dvh, 560px)' }}>
         <LazyStyle id="react-flow" css={reactFlowCss} />
         {ready && <ReactFlow key={reveal ? 'author' : 'player'} nodes={nodes} edges={edges} fitView fitViewOptions={{ padding: 0.06, maxZoom: 1.1 }} minZoom={0.1}
           proOptions={{ hideAttribution: true }}

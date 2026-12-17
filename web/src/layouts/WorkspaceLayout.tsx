@@ -505,7 +505,7 @@ export function WorkspaceLayout() {
   return (
     <>
       <LazyStyle id="workspace-panels" css={workspacePanelsCss} />
-      <CanvasSubBar hostChrome={hostChrome} />
+      {viewMode !== 'interactive' && <CanvasSubBar hostChrome={hostChrome} />}
       <div
         ref={workspaceRef}
         className="otv-workspace"

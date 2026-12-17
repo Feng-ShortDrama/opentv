@@ -24,7 +24,7 @@ function tool<Shape extends McpToolDefinition['inputShape']>(
         && (!deps.turn || projectId === deps.turn.binding.projectId) && (deps.canAccessProject?.(projectId) ?? true);
       if (typeof args.projectId === 'string' && !allowed(args.projectId)) throw new Error('Project not found.');
       return deps.projectStore.withProjectAccess(allowed, () =>
-        run(input, new InteractiveStoryService(deps.projectStore), deps));
+        run(input, new InteractiveStoryService(deps.projectStore, deps.providers), deps));
     },
   };
 }

@@ -4,6 +4,7 @@ import { Divider } from 'open-design-ui/divider';
 import RiBugLine from 'open-design-ui/icons/bug-line';
 import { buildInitialVariables } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, PlaySessionState, StoryVariableMap } from '@shared/interactive-types';
+import { SelectDropdown } from '@/components/common/SelectDropdown';
 import './interactive.css';
 
 export interface InteractiveDebuggerPanelProps {
@@ -27,13 +28,20 @@ export function InteractiveDebuggerPanel({
   const diff = (before: number | boolean, after: number | boolean) => `${value(before)} → ${value(after)}`;
   return (
     <section className="otv-ig-debugger" data-testid="interactive-debugger" style={{ display: 'grid', gap: 'var(--od-space-12)', padding: 'var(--od-space-12)' }}>
-      <strong>{zh ? '自定义起点与初值' : 'Start scene and variables'}</strong>
+      <strong>{zh ? '指定起点试玩' : 'Start scene & values'}</strong>
       <form style={{ display: 'flex', gap: 'var(--od-space-10)', flexWrap: 'wrap', alignItems: 'center' }}
         onSubmit={event => { event.preventDefault(); onLaunchDebug(selected, buildInitialVariables(story.variables, variables)); }}>
-        <select className="otv-ig-select" data-testid="debug-start-node" aria-label={zh ? '起始节点' : 'Start scene'}
-          value={selected} onChange={event => setStart(event.target.value)}>
-          {story.nodes.map(node => <option key={node.id} value={node.id}>{labels.get(node.id)}</option>)}
-        </select>
+        <SelectDropdown
+          testId="debug-start-node"
+          variant="outline"
+          size="sm"
+          ariaLabel={zh ? '起始节点' : 'Start scene'}
+          value={selected}
+          style={{ minWidth: 160, maxWidth: 260 }}
+          menuStyle={{ maxWidth: 320 }}
+          options={story.nodes.map(node => ({ value: node.id, label: labels.get(node.id) ?? node.id }))}
+          onValueChange={setStart}
+        />
         {story.variables.map(variable => {
           const current = variables[variable.id] ?? variable.initialValue;
           return (
@@ -49,11 +57,11 @@ export function InteractiveDebuggerPanel({
           );
         })}
         <Button type="submit" data-testid="debug-launch" icon={<RiBugLine />} disabled={!labels.has(selected)}>
-          {zh ? '从此状态开测' : 'Test from this state'}
+          {zh ? '开始试玩' : 'Start preview'}
         </Button>
       </form>
       <Divider />
-      <strong>{zh ? '实时变量' : 'Live variables'}</strong>
+      <strong>{zh ? '当前数值' : 'Current values'}</strong>
       <div className="otv-ig-debug-vars" style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-12)' }}>
         {story.variables.map(({ id, name }) => {
           const last = traces.find(entry => entry.beforeVars[id] !== entry.afterVars[id]);
@@ -65,11 +73,11 @@ export function InteractiveDebuggerPanel({
           );
         })}
       </div>
-      <strong>{zh ? '判定与跳转记录' : 'Decisions and transitions'}</strong>
+      <strong>{zh ? '跳转记录' : 'History'}</strong>
       <div data-testid="debug-trace" style={{ maxHeight: 280, overflow: 'auto' }}>
         {traces.map(entry => (
           <article key={entry.seq} className="otv-ig-trace-row" style={{ paddingBlock: 'var(--od-space-8)' }}>
-            <small>#{entry.seq} · {entry.trigger} · {Math.round(entry.atMs)} ms</small>
+            <small>#{entry.seq} · {(entry.atMs / 1000).toFixed(1)}s</small>
             <div>
               <Button size="xs" variant="secondary" disabled={!session.nodeSnapshots[entry.fromNodeId]}
                 onClick={() => onRewindNode(entry.fromNodeId)}>{labels.get(entry.fromNodeId) ?? entry.fromNodeId}</Button>

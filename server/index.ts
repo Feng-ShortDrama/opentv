@@ -3700,6 +3700,7 @@ export async function createServer(
 
   registerInteractiveRoutes(app, {
     store,
+    providers,
     canAccessProject: options.canAccessProject ? (c, id) => canReadProject(c, id) : undefined,
   });
 

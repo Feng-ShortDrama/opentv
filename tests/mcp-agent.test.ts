@@ -137,7 +137,7 @@ const publishedTools = {
   opentv_interactive_import_canvas: ['projectId'],
   opentv_interactive_list: [],
   opentv_interactive_save: [
-    'projectId', 'story', 'story.aspectRatio', 'story.createdAt', 'story.id', 'story.nodes',
+    'projectId', 'story', 'story.aspectRatio', 'story.cast[].id', 'story.cast[].name', 'story.createdAt', 'story.id', 'story.nodes',
     'story.nodes[].branchInteraction.actor.name', 'story.nodes[].branchInteraction.actor.startX',
     'story.nodes[].branchInteraction.actor.startY', 'story.nodes[].branchInteraction.dropTarget.xPct',
     'story.nodes[].branchInteraction.dropTarget.yPct', 'story.nodes[].branchInteraction.mode',
@@ -165,7 +165,8 @@ const publishedTools = {
     'story.nodes[].events[].qte.key', 'story.nodes[].events[].qte.prompt',
     'story.nodes[].events[].qte.requiredTaps', 'story.nodes[].events[].qte.successEffects[].op',
     'story.nodes[].events[].qte.successEffects[].variableId', 'story.nodes[].events[].qte.successTargetNodeId',
-    'story.nodes[].events[].qte.windowMs', 'story.nodes[].events[].triggerAtMs', 'story.nodes[].id',
+    'story.nodes[].events[].qte.windowMs', 'story.nodes[].events[].triggerAtMs',
+    'story.nodes[].generation.stage', 'story.nodes[].generation.updatedAt', 'story.nodes[].id',
     'story.nodes[].media', 'story.nodes[].media.durationMs', 'story.nodes[].media.kind',
     'story.nodes[].media.previousMedia.durationMs', 'story.nodes[].media.previousMedia.kind',
     'story.nodes[].position', 'story.nodes[].position.x', 'story.nodes[].position.y', 'story.nodes[].role',

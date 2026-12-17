@@ -217,7 +217,7 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
     issues.push({ id: `${code}-${issues.length + 1}`, code, severity: 'error', message, fixHint, ...details });
   };
   const hasEntry = !!story.startNodeId && graph.has(story.startNodeId);
-  if (!hasEntry) issue('missing_entry', '剧情缺少有效的入口节点', '选择一个已有节点作为开场');
+  if (!hasEntry) issue('missing_entry', '还没有设置开场片段', '任选一个片段设为开场');
   for (const node of story.nodes) {
     const nodeId = node.id;
     if (node.role === 'ending') {
@@ -230,19 +230,20 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
       media.get(assetPath)!.push(nodeId);
     }
     if (kind !== 'placeholder' && !assetPath?.trim() && !url?.trim()) {
-      issue('missing_media', `${node.title} 缺少媒体`, '绑定分镜、视频或图片', { nodeId });
+      issue('missing_media', `「${node.title}」还没有画面`, '生成或替换分镜图、图片或视频', { nodeId });
     } else if (kind === 'placeholder' && opts.strictMedia && !placeholderConfirmed) {
-      issue('unconfirmed_placeholder', `${node.title} 尚未确认占位画面`, '替换素材或确认保留占位画面', { nodeId });
+      issue('unconfirmed_placeholder', `「${node.title}」尚未生成画面`, '生成画面或替换为已有素材', { nodeId });
     }
     const outside = (time?: number) => time !== undefined && (time < 0 || time > durationMs);
+    const durationText = `${Number((durationMs / 1000).toFixed(1))} 秒`;
     for (const event of node.events) {
       if (outside(event.triggerAtMs) || outside(event.endAtMs)) {
-        issue('timing_out_of_bounds', `${event.label ?? event.id} 超出片段范围 0–${durationMs}ms`,
-          '将事件移至片段内', { nodeId, eventId: event.id, autoFixable: true });
+        issue('timing_out_of_bounds', `「${event.label ?? '互动'}」时间超出片段时长 (${durationText})`,
+          '点击自动对齐，或调整互动时间', { nodeId, eventId: event.id, autoFixable: true });
       }
     }
     if (outside(node.choiceTrigger?.triggerAtMs)) {
-      issue('timing_out_of_bounds', `选择时点超出片段范围 0–${durationMs}ms`, '将选择时点移至片段内', { nodeId, autoFixable: true });
+      issue('timing_out_of_bounds', `选项出现时间超出片段时长 (${durationText})`, '点击自动对齐，或调整选项时间', { nodeId, autoFixable: true });
     }
     if (node.branchInteraction && node.choices.length) {
       const { actor, dropTarget } = node.branchInteraction;
@@ -289,10 +290,10 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
     const complete = hasEntry && !search.budgetExceeded;
     if (complete && !reachable.has(nodeId)) {
       issue(node.role === 'ending' ? 'unreachable_ending' : 'unreachable_node',
-        `从开场无法到达「${node.title}」`, '检查上游连线和变量条件', { nodeId });
+        `从开场无法到达「${node.title}」`, '检查上游连线和触发条件', { nodeId });
     }
     if (node.role !== 'ending' && (!edges.some(edge => graph.has(edge.targetNodeId)) || (complete && runtimeDeadEnds.has(nodeId)))) {
-      issue('dead_end', `「${node.title}」存在无有效出口的路径`, '连接下一幕、补充兜底分支或设为结局', { nodeId });
+      issue('dead_end', `「${node.title}」没有后续去向`, '连向下一片段、添加默认分支或设为结局', { nodeId });
     }
     for (const edge of edges) {
       const { kind, targetNodeId, choiceId, branchId, eventId, condition, label } = edge;
@@ -307,17 +308,18 @@ export function validateInteractiveStory(story: InteractiveStoryDocument, opts: 
         issue(code, message, hint, { nodeId, edgeKey: key, choiceId, eventId });
       }
       if (!graph.has(targetNodeId)) {
-        fail('dangling_target', `「${label ?? kind}」的目标 ${targetNodeId || '未设置'} 不存在`, '重新连接有效节点');
+        fail('dangling_target', `「${label ?? kind}」指向的片段不存在`, '重新连向已有片段');
         continue;
       }
       if (roots.has(nodeId) && roots.get(nodeId) === roots.get(targetNodeId)) {
-        fail('illegal_cycle', `从「${node.title}」出发可回到自身`, '断开循环连线，挑战重试请使用重试次数');
+        fail('illegal_cycle', `从「${node.title}」出发会回到自身`, '断开循环连线，挑战失败可设置重试次数');
       }
       if (condition && complete && reachable.has(nodeId)
         && !taken.has(keyFor(nodeId, choiceId ? 'choice' : 'condition_route', choiceId ?? `${eventId}:${branchId}`))) {
-        const clauses = condition.clauses.map(clause => `${clause.variableId} ${clause.op} ${clause.value}`);
-        fail('unsatisfiable_condition', `所有可达状态均未命中「${label ?? branchId ?? choiceId}」的条件 ${clauses.join(condition.mode === 'all' ? ' 且 ' : ' 或 ')}`,
-          '检查变量初值、上游奖励、限值与前序路由优先级');
+        const variableNames = new Map(story.variables.map(item => [item.id, item.name]));
+        const clauses = condition.clauses.map(clause => `${variableNames.get(clause.variableId) ?? clause.variableId} ${clause.op} ${clause.value}`);
+        fail('unsatisfiable_condition', `分支「${label ?? '条件分支'}」的条件（${clauses.join(condition.mode === 'all' ? ' 且 ' : ' 或 ')}）在当前设定下无法满足`,
+          '检查数值初始值、增减幅度或条件顺序');
       }
     }
   }

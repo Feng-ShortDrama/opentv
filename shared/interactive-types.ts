@@ -239,17 +239,94 @@ export interface StoryEndingMeta {
   summary?: string;
 }
 
+export interface StoryStylePreset {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  prompt: string;
+}
+
+export const STORY_STYLE_PRESETS: ReadonlyArray<StoryStylePreset> = [
+  {
+    id: 'cinematic_realism',
+    labelZh: '写实电影感',
+    labelEn: 'Cinematic Realism',
+    prompt: 'cinematic live-action film still, 35mm anamorphic lens, natural motivated lighting, shallow depth of field, rich film grain',
+  },
+  {
+    id: 'anime_2d',
+    labelZh: '日系动漫',
+    labelEn: '2D Anime',
+    prompt: 'high-budget 2D theatrical anime film style, crisp cel shading, expressive lighting, detailed atmospheric background',
+  },
+  {
+    id: 'guofeng_3d',
+    labelZh: '国风 3D',
+    labelEn: 'Guofeng 3D',
+    prompt: 'Chinese guofeng 3D stylized cinematic render, ornate silk textures, warm lantern rim light, misty palace atmosphere',
+  },
+  {
+    id: 'cyberpunk_noir',
+    labelZh: '赛博朋克',
+    labelEn: 'Cyberpunk Noir',
+    prompt: 'rain-slicked cyberpunk neo-noir cinematography, cyan and magenta neon reflections, wet asphalt, moody chiaroscuro',
+  },
+  {
+    id: 'suspense_thriller',
+    labelZh: '悬疑暗调',
+    labelEn: 'Suspense Thriller',
+    prompt: 'atmospheric psychological thriller cinematography, cool teal shadows, warm amber practical accents, high-contrast framing',
+  },
+  {
+    id: 'commercial_clean',
+    labelZh: '质感棚拍',
+    labelEn: 'Studio Commercial',
+    prompt: 'clean luxury studio commercial photography, soft diffused key light, crisp macro product detail, modern editorial palette',
+  },
+];
+
+export interface StoryCastMember {
+  id: string;
+  name: string;
+  description?: string;
+  /** Optional project-relative reference image path (e.g. assets/characters/... or assets/images/...). */
+  referenceAssetPath?: string;
+  referenceUrl?: string;
+}
+
+export interface StoryProductionSettings {
+  stylePreset?: string;
+  stylePrompt?: string;
+  imageModel?: string;
+  videoModel?: string;
+  defaultDurationSec?: number;
+  generateAudio?: boolean;
+}
+
+export type StoryProductionStage = 'draft' | 'storyboard' | 'video';
+
+export interface StoryNodeGenerationMeta {
+  stage: StoryProductionStage;
+  lastModelId?: string;
+  lastProviderId?: string;
+  usedParentLastFrame?: boolean;
+  updatedAt: string;
+}
+
 export interface StoryNode {
   id: string;
   code: string;
   title: string;
   role: StoryNodeRole;
   summary?: string;
+  /** Shot/camera/lighting visual prompt for AI keyframe & video generation. */
+  visualPrompt?: string;
   speaker?: string;
   dialogue?: string;
   subtitles?: StorySubtitleLine[];
   position: { x: number; y: number };
   media: StoryMediaBinding;
+  generation?: StoryNodeGenerationMeta;
   nextNodeId?: string | null;
   choices: StoryChoice[];
   choiceTrigger?: StoryChoiceTrigger;
@@ -275,6 +352,10 @@ export interface InteractiveStoryDocument {
   coverUrl?: string;
   startNodeId: string;
   variables: StoryVariableDef[];
+  /** Global cast library shared across all nodes without cluttering the story graph with reference edges. */
+  cast?: StoryCastMember[];
+  /** Global visual style and default AI generation models for this interactive story. */
+  production?: StoryProductionSettings;
   nodes: StoryNode[];
   sourceKind?: InteractiveStorySourceKind;
   templateId?: string;
@@ -569,6 +650,31 @@ export interface SimulationResult {
   totalEndings: number;
 }
 
+export interface InteractiveTemplateTopologyNode {
+  id: string;
+  /** Normalized horizontal coordinate in 0..100 for vector card preview. */
+  x: number;
+  /** Normalized vertical coordinate in 0..100 for vector card preview. */
+  y: number;
+  role: StoryNodeRole;
+  hasChoice?: boolean;
+}
+
+export interface InteractiveTemplateTopologyEdge {
+  from: string;
+  to: string;
+  dashed?: boolean;
+}
+
+export interface InteractiveTemplateTopology {
+  nodes: InteractiveTemplateTopologyNode[];
+  edges: InteractiveTemplateTopologyEdge[];
+}
+
+export type InteractiveTemplateKind = 'playable' | 'skeleton';
+
+export type InteractiveTemplateDifficulty = 'beginner' | 'intermediate' | 'advanced';
+
 export interface InteractiveTemplateMeta {
   id: string;
   title: string;
@@ -577,8 +683,98 @@ export interface InteractiveTemplateMeta {
   aspectRatio: StoryAspectRatio;
   nodeCount: number;
   endingCount: number;
+  interactionCount?: number;
   tags: string[];
+  kind?: InteractiveTemplateKind;
+  category?: string;
+  difficulty?: InteractiveTemplateDifficulty;
+  topology?: InteractiveTemplateTopology;
   featured?: boolean;
+}
+
+export interface StoryNodeGenerateRequest {
+  nodeId: string;
+  target: 'image' | 'video';
+  prompt?: string;
+  model?: string;
+  providerId?: string;
+  durationSec?: number;
+  generateAudio?: boolean;
+  /** Automatically extract the primary incoming parent's last video frame (or still) for visual continuity. */
+  inheritParentLastFrame?: boolean;
+  /** Explicit parent node ID when a converge node has multiple parents. */
+  parentNodeId?: string;
+  /** Include bound cast member reference images when generating. */
+  useCastReferences?: boolean;
+}
+
+export interface StoryBatchGenerateRequest {
+  target: 'image' | 'video';
+  nodeIds?: string[];
+  /** Skip nodes already at or past the target production stage (default true). */
+  onlyMissing?: boolean;
+  model?: string;
+  providerId?: string;
+  durationSec?: number;
+  generateAudio?: boolean;
+  inheritParentLastFrame?: boolean;
+  useCastReferences?: boolean;
+}
+
+export interface StoryNodeGenerateResult {
+  story: InteractiveStoryDocument;
+  validation: ValidationReport;
+  nodeId: string;
+  target: 'image' | 'video';
+  assetPath: string;
+  posterPath?: string;
+  modelId: string;
+  providerId: string;
+  estimatedCostUsd: number;
+  usedParentLastFrame: boolean;
+  parentNodeId?: string;
+  report: MediaSwapReport;
+}
+
+export interface StoryBatchGenerateResult {
+  story: InteractiveStoryDocument;
+  validation: ValidationReport;
+  target: 'image' | 'video';
+  generatedNodeIds: string[];
+  skippedNodeIds: string[];
+  failedNodes: Array<{ nodeId: string; message: string }>;
+  totalEstimatedCostUsd: number;
+}
+
+export interface StoryCanvasLinkRequest {
+  nodeId: string;
+  canvasId?: string;
+  nodeType?: 'image' | 'video';
+}
+
+export interface StoryCanvasLinkResult {
+  story: InteractiveStoryDocument;
+  validation: ValidationReport;
+  nodeId: string;
+  canvasId: string;
+  canvasNodeId: string;
+  created: boolean;
+}
+
+export interface StoryCanvasSyncRequest {
+  nodeId: string;
+}
+
+export interface StoryCanvasSyncResult {
+  story: InteractiveStoryDocument;
+  validation: ValidationReport;
+  nodeId: string;
+  canvasId: string;
+  canvasNodeId: string;
+  synced: boolean;
+  mediaKind?: StoryMediaKind;
+  report?: MediaSwapReport;
+  reason?: string;
 }
 
 export interface InteractiveExportOptions {

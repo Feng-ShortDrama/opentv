@@ -6,15 +6,22 @@ import RiAddLine from 'open-design-ui/icons/add-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import { buildInitialVariables } from '@shared/interactive-engine';
+import { STORY_STYLE_PRESETS } from '@shared/interactive-types';
 import type {
+  StoryCastMember, StoryProductionSettings,
   InteractiveStoryDocument, SimulationResult, StoryNode, StoryVariableDef, StoryVariableMap,
   ValidationReport,
 } from '@shared/interactive-types';
+import type { AssetItem } from '@shared/types';
+import { storyMediaUrl } from '@/api/interactive';
+import { SelectDropdown } from '@/components/common/SelectDropdown';
+import { modelOption, useProductionModels } from '@/components/remake/ProductionSettings';
 import { englishIssues, RemoveItem, StoryNumber, StoryText } from './StoryNodeInspector';
 import './interactive.css';
 
 export interface StoryVariablesAndDiagnosticsProps {
   story: InteractiveStoryDocument;
+  projectAssets?: AssetItem[];
   validation: ValidationReport | null;
   simulation: SimulationResult | null;
   simulating?: boolean;
@@ -24,6 +31,87 @@ export interface StoryVariablesAndDiagnosticsProps {
   onRunFullSimulation: () => Promise<void>;
   onPlayPath?: (startNodeId: string, initialVars?: StoryVariableMap) => void;
   locale: 'zh-CN' | 'en-US';
+}
+
+function Cast({ story, projectAssets, onChangeStory, onFocusNode, locale }: StoryVariablesAndDiagnosticsProps) {
+  const zh = locale === 'zh-CN';
+  const { production = {}, cast = [] } = story;
+  const models = useProductionModels();
+  const images = (projectAssets ?? []).filter(asset => asset.kind === 'image' && asset.projectId === story.projectId && asset.relativePath);
+  const portraits = new Map(images.map(asset => [asset.relativePath, asset]));
+  const settings = (patch: Partial<StoryProductionSettings>) => onChangeStory({ ...story, production: { ...production, ...patch } });
+  const changeCast = (next: StoryCastMember[]) => onChangeStory({ ...story, cast: next });
+  function remove(id: string) {
+    onChangeStory({
+      ...story, cast: cast.filter(member => member.id !== id),
+      nodes: story.nodes.map(node => node.characterIds?.includes(id)
+        ? { ...node, characterIds: node.characterIds.filter(key => key !== id) } : node),
+    });
+  }
+  function modelField(key: 'imageModel' | 'videoModel', label: string) {
+    const options = models[key].map(modelOption);
+    return <div className="otv-ig-field">{label}
+      <SelectDropdown variant="outline" ariaLabel={label} value={production[key] ?? ''} disabled={!options.length}
+        placeholder={options.length ? (zh ? '请重新选择模型' : 'Select another model') : (zh ? '暂无可用模型' : 'No models available')}
+        options={options.length ? [{ value: '', label: zh ? '自动选择' : 'Automatic' }, ...options] : []}
+        menuStyle={{ maxWidth: 360 }} onValueChange={id => settings({ [key]: id || undefined })} />
+    </div>;
+  }
+  const preset = zh ? '画面风格' : 'Visual style';
+  const portraitLabel = zh ? '角色参考图' : 'Reference portrait';
+  const portraitOptions = [{ value: '', label: zh ? '未绑定' : 'None' },
+    ...Array.from(portraits, ([value, asset]) => ({ value, label: asset.name || value }))];
+  return <>
+    <section className="otv-ig-block">
+      <strong>{zh ? '整体画风与模型' : 'Style & models'}</strong>
+      <div className="otv-ig-field">{preset}
+        <SelectDropdown variant="outline" ariaLabel={preset} value={production.stylePreset ?? ''}
+          options={[{ value: '', label: zh ? '自定义 / 不限' : 'Custom' },
+            ...STORY_STYLE_PRESETS.map(item => ({ value: item.id, label: zh ? item.labelZh : item.labelEn }))]}
+          onValueChange={id => settings({ stylePreset: id || undefined })} />
+      </div>
+      <StoryText label={zh ? '风格补充' : 'Style notes'} multiline value={production.stylePrompt}
+        change={stylePrompt => settings({ stylePrompt })} />
+      {modelField('imageModel', zh ? '默认图片模型' : 'Default image model')}
+      {modelField('videoModel', zh ? '默认视频模型' : 'Default video model')}
+      <label><input type="checkbox" checked={!!production.generateAudio} onChange={event => settings({ generateAudio: event.target.checked })} />
+        {zh ? '视频带原声' : 'Generate video audio'}</label>
+    </section>
+    <header>
+      <strong>{zh ? '角色' : 'Cast'} · {cast.length}</strong>
+      <Button variant="outline" size="xs" icon={<RiAddLine />} onClick={() => changeCast([...cast, {
+        id: crypto.randomUUID(), name: `${zh ? '角色' : 'Character'} ${cast.length + 1}`,
+      }])}>{zh ? '添加角色' : 'Add character'}</Button>
+    </header>
+    {cast.map((member, index) => {
+      const edit = (patch: Partial<StoryCastMember>) => changeCast(cast.with(index, { ...member, ...patch }));
+      const usedBy = story.nodes.filter(node => node.characterIds?.includes(member.id));
+      const src = storyMediaUrl(story.projectId, member.referenceAssetPath, member.referenceUrl);
+      return <section className="otv-ig-block" key={member.id}>
+        <header>
+          <strong>{zh ? '角色' : 'Character'} {index + 1}</strong>
+          <RemoveItem label={zh ? '删除角色' : 'Remove character'} remove={() => remove(member.id)} />
+        </header>
+        <StoryText label={zh ? '角色名称' : 'Name'} value={member.name} change={name => edit({ name })} />
+        <StoryText label={zh ? '外貌与服饰' : 'Appearance & costume'} multiline value={member.description}
+          change={description => edit({ description })} />
+        <div className="otv-ig-field">{portraitLabel}
+          <SelectDropdown variant="outline" ariaLabel={portraitLabel} options={portraitOptions}
+            value={member.referenceAssetPath || member.referenceUrl || ''} menuStyle={{ maxWidth: 300 }}
+            placeholder={zh ? '不在当前素材列表' : 'Outside current library'} onValueChange={value => {
+              const asset = portraits.get(value);
+              edit({ referenceAssetPath: asset?.relativePath || undefined, referenceUrl: asset?.url });
+            }} />
+        </div>
+        {src && <div className="otv-ig-media"><img loading="lazy" src={src} alt={member.name} /></div>}
+        {!!usedBy.length && <div className="otv-ig-links">
+          <small>{zh ? '出场片段' : 'Scenes'}</small>
+          {usedBy.map(node => <Button key={node.id} size="xs" variant="secondary" title={node.title}
+            onClick={() => onFocusNode(node.id)}>{node.code}</Button>)}
+        </div>}
+      </section>;
+    })}
+  </>;
 }
 
 function variableReferences(node: StoryNode) {
@@ -67,29 +155,27 @@ function Variables({ story, onChangeStory, onFocusNode, locale }: StoryVariables
       return <section className="otv-ig-block" key={variable.id}>
         <header>
           <strong>{types[variable.type]} · {index + 1}</strong>
-          <RemoveItem label={zh ? '删除变量' : 'Remove variable'} disabled={used}
+          <RemoveItem label={zh ? '删除属性' : 'Remove stat'} disabled={used}
             remove={() => change(story.variables.toSpliced(index, 1))} />
         </header>
-        <StoryText label={zh ? '变量名称' : 'Name'} value={variable.name} change={name => edit({ name })} />
+        <StoryText label={zh ? '名称' : 'Name'} value={variable.name} change={name => edit({ name })} />
         {variable.type === 'number' ? <>
           <StoryNumber label={zh ? '初值' : 'Initial value'} value={Number(variable.initialValue)}
             change={initialValue => edit({ initialValue })} />
           <div className="otv-ig-pair">
-            <StoryNumber label={zh ? '下限' : 'Minimum'} value={variable.min} max={variable.max}
+            <StoryNumber label={zh ? '下限' : 'Min'} value={variable.min} max={variable.max}
               change={min => edit({ min })} clear={() => edit({ min: undefined })} />
-            <StoryNumber label={zh ? '上限' : 'Maximum'} value={variable.max} min={variable.min}
+            <StoryNumber label={zh ? '上限' : 'Max'} value={variable.max} min={variable.min}
               change={max => edit({ max })} clear={() => edit({ max: undefined })} />
           </div>
-          {buildInitialVariables([variable])[variable.id] !== variable.initialValue &&
-            <small>{zh ? '实际初值会限制在上下限内' : 'Initial value is clamped to these limits'}</small>}
         </> : <label><input type="checkbox" checked={!!variable.initialValue}
           onChange={input => edit({ initialValue: input.target.checked })} /> {zh ? '初始已获得' : 'Initially collected'}</label>}
         <label><input type="checkbox" checked={!!variable.showInHud} onChange={input => edit({ showInHud: input.target.checked })} />
-          {zh ? '在播放器中显示' : 'Show in HUD'}</label>
-        {variable.showInHud && <StoryText label={zh ? '显示名称' : 'HUD label'} value={variable.hudLabel}
+          {zh ? '展示给观众' : 'Show to viewer'}</label>
+        {variable.showInHud && <StoryText label={zh ? '显示名称' : 'Display name'} value={variable.hudLabel}
           change={hudLabel => edit({ hudLabel })} />}
         {used && <div className="otv-ig-links">
-          <small>{zh ? '删除前请先移除以下引用' : 'Remove references before deleting'}</small>
+          <small>{zh ? '使用中' : 'Used in'}</small>
           {usedBy.map(({ node }) => <Button key={node.id} size="xs" variant="ghost"
             onClick={() => onFocusNode(node.id)}>{node.code}</Button>)}
         </div>}
@@ -102,19 +188,18 @@ function Diagnostics({ story, validation, onFocusNode, onFixTiming, locale }: St
   const zh = locale === 'zh-CN';
   const [fixing, setFixing] = useState('');
   const [error, setError] = useState('');
-  if (!validation) return <div className="otv-ig-empty">{zh ? '等待体检结果' : 'Awaiting validation'}</div>;
+  if (!validation) return <div className="otv-ig-empty">{zh ? '暂无检查结果' : 'No check results yet'}</div>;
   const { budgetExceeded, issues, publishable } = validation;
   const errors = issues.filter(issue => issue.severity === 'error').length;
   const shared = validation.stats.sharedMediaAssets;
   const byId = new Map(story.nodes.map(node => [node.id, node]));
-  const status = budgetExceeded ? (zh ? '预算超限，未完整验证' : 'Budget exceeded · incomplete')
-    : publishable ? (zh ? '通过，可发布' : 'Ready to publish') : (zh ? `阻断发布 · ${errors} 项错误` : `Blocked · ${errors} errors`);
+  const status = budgetExceeded ? (zh ? '分支较多，仅检查主要路径' : 'Partial check')
+    : publishable ? (zh ? '检查通过，可导出' : 'Ready to export') : (zh ? `待修复 · ${errors} 项` : `${errors} issues to fix`);
   const severityNames = zh ? { error: '错误', warning: '警告', info: '提示' }
     : { error: 'Errors', warning: 'Warnings', info: 'Info' };
   return <>
     <div className="otv-ig-note" role="status" data-severity={budgetExceeded ? 'warning' : publishable ? 'success' : 'error'}>
       <strong>{status}</strong>
-      <div>{zh ? '已探索状态' : 'States explored'} {validation.exploredStates} / {validation.maxStatesBudget}</div>
     </div>
     {error && <div role="alert">{error}</div>}
     {(['error', 'warning', 'info'] as const).map(severity => {
@@ -146,12 +231,12 @@ function Diagnostics({ story, validation, onFocusNode, onFixTiming, locale }: St
       </section>;
     })}
     <Divider />
-    <strong>{zh ? '共享素材' : 'Shared media'} · {shared.length}</strong>
+    <strong>{zh ? '共用画面' : 'Shared media'} · {shared.length}</strong>
     {shared.map(item => {
       const label = item.assetPath.startsWith('data:image/svg+xml')
-        ? (zh ? '内嵌分镜图 (SVG)' : 'Inline storyboard (SVG)')
+        ? (zh ? '默认分镜图' : 'Default storyboard')
         : item.assetPath.startsWith('data:')
-          ? (zh ? '内嵌媒体数据' : 'Inline media')
+          ? (zh ? '内置画面' : 'Built-in media')
           : (item.assetPath.split('/').at(-1) || item.assetPath);
       return <div key={item.assetPath} className="otv-ig-block">
         <strong>{label} × {item.nodeIds.length}</strong>
@@ -170,12 +255,12 @@ function Endings({ story, validation, simulation, simulating, onRunFullSimulatio
   const codes = new Map(story.nodes.map(node => [node.id, node.code]));
   const display = (value: boolean | number) => typeof value === 'number' ? value : value ? (zh ? '是' : 'Yes') : (zh ? '否' : 'No');
   return <>
-    <strong>{zh ? '结局平衡' : 'Ending balance'}</strong>
+    <strong>{zh ? '结局一览' : 'Endings'}</strong>
     {(validation?.budgetExceeded || simulation?.budgetExceeded) &&
-      <div className="otv-ig-note" data-severity="warning">{zh ? '预算超限，仅展示已探索的路径' : 'Budget exceeded. Partial results only.'}</div>}
+      <div className="otv-ig-note" data-severity="warning">{zh ? '分支较多，仅展示主要路线' : 'Showing primary paths only.'}</div>}
     <div className="otv-ig-table-wrap">
       <table>
-        <thead><tr><th>{zh ? '结局' : 'Ending'}</th><th>{zh ? '可达' : 'Reachable'}</th><th>{zh ? '路径' : 'Paths'}</th>
+        <thead><tr><th>{zh ? '结局' : 'Ending'}</th><th>{zh ? '可达' : 'Reachable'}</th><th>{zh ? '路线数' : 'Paths'}</th>
           {story.variables.map(variable => <th key={variable.id}>{variable.name}</th>)}</tr></thead>
         <tbody>{ranges.map(range => <tr key={range.nodeId}>
           <td><Button variant="ghost" size="xs" onClick={() => onFocusNode(range.nodeId)}>{range.endingTitle}</Button></td>
@@ -194,7 +279,7 @@ function Endings({ story, validation, simulation, simulating, onRunFullSimulatio
       } catch (failure) {
         setError(String(failure));
       }
-    }}>{zh ? '全路径确定性模拟' : 'Simulate all paths'}</Button>
+    }}>{zh ? '模拟全部路线' : 'Simulate all paths'}</Button>
     {error && <div role="alert">{error}</div>}
     {simulation && <>
       <strong>{zh ? '覆盖结局' : 'Endings reached'} {simulation.reachableEndingIds.length}/{simulation.totalEndings}
@@ -216,18 +301,19 @@ function Endings({ story, validation, simulation, simulating, onRunFullSimulatio
 
 export function StoryVariablesAndDiagnostics(props: StoryVariablesAndDiagnosticsProps) {
   const zh = props.locale === 'zh-CN';
-  const [tab, setTab] = useState('variables');
+  const [tab, setTab] = useState('cast');
   const errors = props.validation?.issues.filter(issue => issue.severity === 'error').length ?? 0;
-  const tabs = zh ? { variables: '变量表', diagnostics: '逻辑体检', endings: '结局平衡' }
-    : { variables: 'Variables', diagnostics: 'Checks', endings: 'Endings' };
+  const tabs = zh ? { cast: '画面与角色', variables: '数值与线索', diagnostics: '发布检查', endings: '结局一览' }
+    : { cast: 'Style & cast', variables: 'Variables', diagnostics: 'Checks', endings: 'Endings' };
   return <section className="otv-ig-side" data-testid="story-diagnostics">
-    <nav className="otv-ig-tabs">
+    <nav className="otv-ig-tabs otv-ig-pair" style={{ display: 'grid' }}>
       {Object.entries(tabs).map(([key, text]) => <Button key={key} variant="ghost" size="xs"
         aria-pressed={tab === key} onClick={() => setTab(key)}>
         {text}{key === 'diagnostics' && errors > 0 && <Badge variant="danger" size="sm" count={errors} />}
       </Button>)}
     </nav>
     <div className="otv-ig-scroll" key={tab}>
+      {tab === 'cast' && <Cast {...props} />}
       {tab === 'variables' && <Variables {...props} />}
       {tab === 'diagnostics' && <Diagnostics {...props} />}
       {tab === 'endings' && <Endings {...props} />}

@@ -4,7 +4,7 @@ import type {
   PlayerSpoilerSafeTree, PlaySessionState, PlayStepResult, PlayTransitionTrace,
   PlayTriggerKind, SaveRestoreResult, StoryAspectRatio, StoryBranchInteraction, StoryCharacterActor,
   StoryChoice, StoryChoiceZone, StoryConditionGroup,
-  StoryEdgeKind, StoryEffect, StoryMediaSnapshot, StoryNode, StoryVariableDef, StoryVariableMap,
+  StoryEdgeKind, StoryEffect, StoryMediaSnapshot, StoryNode, StoryProductionStage, StoryVariableDef, StoryVariableMap,
 } from './interactive-types.ts';
 
 export function evaluateCondition(group: StoryConditionGroup | undefined, vars: StoryVariableMap): boolean {
@@ -273,10 +273,10 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
       || state.currentTimeMs < event.triggerAtMs || state.currentTimeMs > (event.endAtMs ?? node.media.durationMs)) return unchanged;
     next.lastFeedback = hotspot.feedbackText ?? null;
     next.activePromptEventId = null;
-    if (hotspot.targetNodeId) return enter(hotspot.targetNodeId, 'hotspot', '点击热区', event.id, hotspot.label, hotspot.effects);
+    if (hotspot.targetNodeId) return enter(hotspot.targetNodeId, 'hotspot', '点击画面', event.id, hotspot.label, hotspot.effects);
     mark(clickKey);
     next.variables = applyEffects(hotspot.effects, state.variables, story.variables);
-    record('hotspot', null, state.variables, '点击热区', event.id, hotspot.label);
+    record('hotspot', null, state.variables, '点击画面', event.id, hotspot.label);
     return finish();
   }
   const ended = action.type === 'clip_end';
@@ -303,19 +303,19 @@ export function stepPlaySession(story: InteractiveStoryDocument, state: PlaySess
     if (event.kind === 'variable_adjust') {
       const before = next.variables;
       next.variables = applyEffects(event.effects, before, story.variables);
-      record('variable_adjust', null, before, '定时调整变量', event.id, event.label);
+      record('variable_adjust', null, before, '调整数值', event.id, event.label);
     } else if (event.kind === 'condition_route') {
       const branch = event.branches?.find(item => !item.isFallback && evaluateCondition(item.condition, next.variables))
         ?? event.branches?.find(item => item.isFallback);
       if (branch) {
         const hasValidTarget = Boolean(branch.targetNodeId && story.nodes.some(item => item.id === branch.targetNodeId));
         if (hasValidTarget) {
-          return enter(branch.targetNodeId, 'condition_route', branch.isFallback ? '兜底分支' : '满足路由条件',
+          return enter(branch.targetNodeId, 'condition_route', branch.isFallback ? '默认分支' : '满足条件',
             `${event.id}:${branch.id}`, branch.label, branch.effects);
         }
         const before = next.variables;
         next.variables = applyEffects(branch.effects, before, story.variables);
-        record('condition_route', null, before, branch.isFallback ? '兜底分支（无有效目标）' : '满足路由条件（无有效目标）', `${event.id}:${branch.id}`, branch.label);
+        record('condition_route', null, before, branch.isFallback ? '默认分支（未连线）' : '满足条件（未连线）', `${event.id}:${branch.id}`, branch.label);
       }
     } else if (event.kind === 'qte' && event.qte) {
       next.activePromptEventId = event.id;
@@ -494,6 +494,52 @@ export function autoLayoutStoryNodes(nodes: StoryNode[], startNodeId: string): S
     const row = occupied[depth]++ + (height - rows[depth]) / 2;
     return { ...node, position: { x: 64 + depth * 360, y: 64 + row * 320 } };
   });
+}
+
+export function getStoryNodeProductionStage(node: StoryNode): StoryProductionStage {
+  const { media } = node;
+  if (media.kind === 'video' && Boolean(media.assetPath || media.url)) return 'video';
+  if (media.kind === 'image' && Boolean(media.assetPath || media.url)) return 'storyboard';
+  if (media.kind === 'storyboard' && Boolean(media.assetPath && !media.assetPath.startsWith('data:'))) return 'storyboard';
+  return 'draft';
+}
+
+export function getIncomingParentNodeIds(story: InteractiveStoryDocument, nodeId: string): string[] {
+  const parents: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of story.nodes) {
+    if (candidate.id === nodeId) continue;
+    if (getStoryEdges(candidate).some(edge => edge.targetNodeId === nodeId) && !seen.has(candidate.id)) {
+      seen.add(candidate.id);
+      parents.push(candidate.id);
+    }
+  }
+  return parents;
+}
+
+export function getTopologicalStoryNodeOrder(story: InteractiveStoryDocument): string[] {
+  const byId = new Map(story.nodes.map(node => [node.id, node]));
+  const visited = new Set<string>();
+  const order: string[] = [];
+  const roots = [story.startNodeId, ...story.nodes.map(node => node.id)];
+  for (const root of roots) {
+    if (!byId.has(root) || visited.has(root)) continue;
+    const queue = [root];
+    visited.add(root);
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      order.push(current);
+      const node = byId.get(current);
+      if (!node) continue;
+      for (const edge of getStoryEdges(node)) {
+        if (byId.has(edge.targetNodeId) && !visited.has(edge.targetNodeId)) {
+          visited.add(edge.targetNodeId);
+          queue.push(edge.targetNodeId);
+        }
+      }
+    }
+  }
+  return order;
 }
 
 export function parseScriptToStory(input: {

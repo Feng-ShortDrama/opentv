@@ -2,7 +2,9 @@ import { buildAssetUrl } from '@shared/asset-urls';
 import type {
   InteractiveExportOptions, InteractiveExportSummary, InteractiveStoryDocument, InteractiveStorySummary,
   InteractiveTemplateMeta, MediaSwapReport, SimulationRequest, SimulationResult, StoryAspectRatio,
-  StoryMediaSnapshot, StoryVideoRenderResult, ValidationReport,
+  StoryBatchGenerateRequest, StoryBatchGenerateResult, StoryCanvasLinkRequest, StoryCanvasLinkResult,
+  StoryCanvasSyncRequest, StoryCanvasSyncResult, StoryMediaSnapshot, StoryNodeGenerateRequest,
+  StoryNodeGenerateResult, StoryVideoRenderResult, ValidationReport,
 } from '@shared/interactive-types';
 import { apiFetch, apiUrl } from './transport';
 
@@ -40,9 +42,10 @@ function item(projectId: string, storyId: string) {
   return `${collection(projectId)}/${encodeURIComponent(storyId)}`;
 }
 
-async function request(path: string, method: string, body?: unknown) {
+async function request(path: string, method: string, body?: unknown, signal?: AbortSignal) {
   const response = await apiFetch(path, {
     method,
+    signal,
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (response.ok) return response;
@@ -55,8 +58,8 @@ async function request(path: string, method: string, body?: unknown) {
   throw new Error(message);
 }
 
-async function json<Result>(path: string, method = 'GET', body?: unknown): Promise<Result> {
-  return (await request(path, method, body)).json();
+async function json<Result>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<Result> {
+  return (await request(path, method, body, signal)).json();
 }
 
 function exportSummary(header: string | null): InteractiveExportSummary | null {
@@ -96,7 +99,37 @@ export function importInteractiveManifest(projectId: string, input: {
   return json(`${collection(projectId)}/import-manifest`, 'POST', input);
 }
 
+export function generateNodeMedia(
+  projectId: string,
+  storyId: string,
+  req: StoryNodeGenerateRequest,
+  signal?: AbortSignal,
+): Promise<StoryNodeGenerateResult> {
+  return json(`${item(projectId, storyId)}/generate-node`, 'POST', req, signal);
+}
+
+export function batchGenerateMedia(
+  projectId: string,
+  storyId: string,
+  req: StoryBatchGenerateRequest,
+  signal?: AbortSignal,
+): Promise<StoryBatchGenerateResult> {
+  return json(`${item(projectId, storyId)}/generate-batch`, 'POST', req, signal);
+}
+
+export function linkNodeToCanvas(projectId: string, storyId: string, req: StoryCanvasLinkRequest): Promise<StoryCanvasLinkResult> {
+  return json(`${item(projectId, storyId)}/canvas-link`, 'POST', req);
+}
+
+export function syncNodeFromCanvas(projectId: string, storyId: string, req: StoryCanvasSyncRequest): Promise<StoryCanvasSyncResult> {
+  return json(`${item(projectId, storyId)}/canvas-sync`, 'POST', req);
+}
+
 export const interactiveApi = {
+  generateNodeMedia,
+  batchGenerateMedia,
+  linkNodeToCanvas,
+  syncNodeFromCanvas,
   renderInteractiveVideos,
   importInteractiveManifest,
   listTemplates: () => json<{ templates: InteractiveTemplateMeta[] }>('/interactive/templates'),

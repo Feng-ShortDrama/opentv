@@ -1,10 +1,15 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts';
+import { NodeValidationError } from '../../shared/node-validation.ts';
+import { sanitizeProviderErrorMessage } from '../../shared/provider-errors.ts';
 import type { ProjectStore } from '../projects/store.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { exportInteractiveStory } from './exporter.ts';
+import type { InteractiveMediaProviders } from './production.ts';
 import {
-  createSchema, exportSchema, importManifestSchema, importSchema, InteractiveStoryService, mediaSchema,
+  batchGenerateSchema, canvasLinkSchema, canvasSyncSchema, createSchema, exportSchema, generateNodeSchema,
+  importManifestSchema, importSchema, InteractiveStoryService, mediaSchema,
   projectIdSchema, renderVideosSchema, simulationSchema, storyIdSchema, storySchema, validationSchema,
 } from './service.ts';
 
@@ -31,7 +36,7 @@ function rewriteHostedUrls<T>(value: T, context: Context): T {
     if (Array.isArray(item)) return item.map(walk);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(item)) {
-      if ((k === 'url' || k === 'posterUrl' || k === 'audioUrl' || k === 'coverUrl') && typeof v === 'string') {
+      if ((k === 'url' || k === 'posterUrl' || k === 'audioUrl' || k === 'coverUrl' || k === 'referenceUrl') && typeof v === 'string') {
         out[k] = rewrite(v);
       } else {
         out[k] = walk(v);
@@ -44,10 +49,11 @@ function rewriteHostedUrls<T>(value: T, context: Context): T {
 
 export function registerInteractiveRoutes(app: Hono, opts: {
   store: ProjectStore;
+  providers?: InteractiveMediaProviders;
   service?: InteractiveStoryService;
   canAccessProject?: (c: Context, projectId: string) => boolean;
 }): InteractiveStoryService {
-  const service = opts.service ?? new InteractiveStoryService(opts.store);
+  const service = opts.service ?? new InteractiveStoryService(opts.store, opts.providers);
   const api = new Hono();
   const collection = '/projects/:projectId/interactive';
   const item = `${collection}/:storyId`;
@@ -70,14 +76,28 @@ export function registerInteractiveRoutes(app: Hono, opts: {
     if (detail.code === 'EXPORT_BLOCKED') {
       return context.json({ error: error.message, code: detail.code, validation: detail.validation }, 422);
     }
-    if (error instanceof z.ZodError || error instanceof SyntaxError || detail.status === 400) {
+    if (error instanceof z.ZodError || error instanceof SyntaxError) {
       return context.json({ error: 'Invalid interactive story request.', code: 'INVALID_INPUT' }, 400);
     }
     if (detail.code === 'ENOENT' || detail.status === 404 || /^(Project|Canvas) not found/.test(error.message)) {
       return context.json({ error: 'Project, canvas, story or node not found.', code: 'NOT_FOUND' }, 404);
     }
+    if (error instanceof MissingProviderCredentialsError) {
+      return context.json({ error: sanitizeProviderErrorMessage(error.message), code: 'MISSING_CREDENTIALS' }, 400);
+    }
+    if (error instanceof NodeValidationError || detail.status === 400) {
+      return context.json({ error: sanitizeProviderErrorMessage(error.message) || 'Invalid interactive story request.', code: 'INVALID_INPUT' }, 400);
+    }
     if (detail.status === 422) return context.json({ error: error.message, code: 'INVALID_STORY' }, 422);
-    return context.json({ error: 'Could not complete the interactive story operation.', code: 'INTERACTIVE_FAILED' }, 500);
+    if (detail.status === 503) return context.json({ error: error.message, code: 'PROVIDER_UNAVAILABLE' }, 503);
+    if (detail.status === 401 || detail.status === 402 || detail.status === 403 || detail.status === 429) {
+      return context.json({ error: sanitizeProviderErrorMessage(error.message), code: 'PROVIDER_REJECTED' }, detail.status);
+    }
+    const safeMsg = error instanceof Error ? sanitizeProviderErrorMessage(error.message) : '';
+    return context.json({
+      error: safeMsg || 'Could not complete the interactive story operation.',
+      code: 'INTERACTIVE_FAILED',
+    }, 500);
   });
   api.get('/interactive/templates', context => context.json({ templates: service.listTemplates() }));
   api.get('/interactive/stories', async context => context.json(rewriteHostedUrls({ stories: await service.listAllStories() }, context)));
@@ -127,6 +147,32 @@ export function registerInteractiveRoutes(app: Hono, opts: {
     const { projectId, storyId } = params.parse(context.req.param());
     const options = renderVideosSchema.strict().parse(await body(context));
     return context.json(rewriteHostedUrls(await service.renderStoryVideos(projectId, storyId, options), context));
+  });
+  api.post(`${item}/generate-node`, async context => {
+    const { projectId, storyId } = params.parse(context.req.param());
+    const input = generateNodeSchema.strict().parse(await body(context));
+    return context.json(rewriteHostedUrls(
+      await service.generateNodeMedia(projectId, storyId, input, context.req.raw.signal),
+      context,
+    ));
+  });
+  api.post(`${item}/generate-batch`, async context => {
+    const { projectId, storyId } = params.parse(context.req.param());
+    const input = batchGenerateSchema.strict().parse(await body(context));
+    return context.json(rewriteHostedUrls(
+      await service.batchGenerateMedia(projectId, storyId, input, context.req.raw.signal),
+      context,
+    ));
+  });
+  api.post(`${item}/canvas-link`, async context => {
+    const { projectId, storyId } = params.parse(context.req.param());
+    const input = canvasLinkSchema.strict().parse(await body(context));
+    return context.json(rewriteHostedUrls(await service.linkNodeToCanvas(projectId, storyId, input), context));
+  });
+  api.post(`${item}/canvas-sync`, async context => {
+    const { projectId, storyId } = params.parse(context.req.param());
+    const input = canvasSyncSchema.strict().parse(await body(context));
+    return context.json(rewriteHostedUrls(await service.syncNodeFromCanvas(projectId, storyId, input), context));
   });
   api.post(`${item}/validate`, async context => {
     const { projectId, storyId } = params.parse(context.req.param());

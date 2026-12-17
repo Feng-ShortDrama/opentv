@@ -8,15 +8,17 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiFileCopyLine from 'open-design-ui/icons/file-copy-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiVideoAddLine from 'open-design-ui/icons/video-add-line';
-import { resolveBranchInteraction } from '@shared/interactive-engine';
+import { getIncomingParentNodeIds, getStoryNodeProductionStage, resolveBranchInteraction } from '@shared/interactive-engine';
 import type {
   BranchInteractionMode, InteractiveStoryDocument, MediaSwapReport, StoryBranchInteraction, StoryCharacterActor,
   StoryChoice, StoryChoiceZone, StoryConditionGroup, StoryEffect,
-  StoryMediaSnapshot, StoryNode, StoryTimedEvent, StoryVariableDef, ValidationIssueCode, ValidationReport,
+  StoryMediaSnapshot, StoryNode, StoryNodeGenerateRequest, StoryTimedEvent, StoryVariableDef, ValidationIssueCode, ValidationReport,
 } from '@shared/interactive-types';
 import type { AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { storyMediaUrl } from '@/api/interactive';
+import { SelectDropdown, type SelectDropdownOption } from '@/components/common/SelectDropdown';
+import { modelOption, useProductionModels } from '@/components/remake/ProductionSettings';
 import './interactive.css';
 
 export interface StoryNodeInspectorProps {
@@ -29,6 +31,11 @@ export interface StoryNodeInspectorProps {
   onSwapMedia: (nodeId: string, media: StoryMediaSnapshot) => Promise<void>;
   onRevertMedia: (nodeId: string) => Promise<void>;
   onFixTiming: (nodeId: string) => Promise<void>;
+  initialTab?: 'basic' | 'media' | 'choices' | 'events';
+  generating?: boolean;
+  onGenerateNodeMedia?: (req: StoryNodeGenerateRequest) => Promise<void>;
+  onLinkNodeToCanvas?: (nodeId: string, nodeType?: 'image' | 'video') => Promise<void>;
+  onSyncNodeFromCanvas?: (nodeId: string) => Promise<void>;
   onRenderNodeVideo?: (nodeId: string) => Promise<void>;
   onPlayFromNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -57,7 +64,7 @@ export function StoryText({ label, value, change, multiline, testId }: {
   label: string; value?: string; change: (text: string) => void; multiline?: boolean; testId?: string;
 }) {
   return <label className="otv-ig-field">{label}
-    {multiline ? <textarea rows={3} value={value ?? ''} onChange={event => change(event.target.value)} />
+    {multiline ? <textarea data-testid={testId} rows={3} value={value ?? ''} onChange={event => change(event.target.value)} />
       : <input data-testid={testId} value={value ?? ''} onChange={event => change(event.target.value)} />}
   </label>;
 }
@@ -85,23 +92,50 @@ export function StoryNumber({ label, value, change, min, max, step = 'any', clea
 function Select<Value extends string>({ label, value, options, change, testId }: {
   label: string; value: Value; options: Partial<Record<Value, string>>; change: (next: Value) => void; testId?: string;
 }) {
-  return <label className="otv-ig-field">{label}
-    <select data-testid={testId} value={value} onChange={event => change(event.target.value as Value)}>
-      {Object.keys(options).map(key => <option key={key} value={key}>{options[key as Value]}</option>)}
-    </select>
-  </label>;
+  const items: SelectDropdownOption[] = Object.keys(options).map(key => ({
+    value: key,
+    label: options[key as Value] ?? key,
+  }));
+  return <div className="otv-ig-field">
+    <span>{label}</span>
+    <SelectDropdown
+      testId={testId}
+      variant="outline"
+      size="sm"
+      ariaLabel={label}
+      value={value}
+      options={items}
+      style={{ width: '100%' }}
+      menuStyle={{ maxWidth: 280 }}
+      onValueChange={next => change(next as Value)}
+    />
+  </div>;
 }
 
 function Target({ story, zh, value, change, label }: Fields & {
   value?: string | null; change: (id: string | null) => void; label?: string;
 }) {
-  return <label className="otv-ig-field">{label ?? (zh ? '目标节点' : 'Target')}
-    <select value={value ?? ''} onChange={event => change(event.target.value || null)}>
-      <option value="">{zh ? '未设置' : 'None'}</option>
-      {value && !story.nodes.some(node => node.id === value) && <option value={value}>{zh ? '目标已丢失' : 'Missing target'}</option>}
-      {story.nodes.map(node => <option key={node.id} value={node.id}>{node.code} · {node.title}</option>)}
-    </select>
-  </label>;
+  const text = label ?? (zh ? '跳转到' : 'Target');
+  const options: SelectDropdownOption[] = [
+    { value: '', label: zh ? '未设置' : 'None' },
+    ...(value && !story.nodes.some(node => node.id === value)
+      ? [{ value, label: zh ? '目标已丢失' : 'Missing target', disabled: true }]
+      : []),
+    ...story.nodes.map(node => ({ value: node.id, label: `${node.code} · ${node.title}` })),
+  ];
+  return <div className="otv-ig-field">
+    <span>{text}</span>
+    <SelectDropdown
+      variant="outline"
+      size="sm"
+      ariaLabel={text}
+      value={value ?? ''}
+      options={options}
+      style={{ width: '100%' }}
+      menuStyle={{ maxWidth: 300 }}
+      onValueChange={next => change(next || null)}
+    />
+  </div>;
 }
 
 export function RemoveItem({ label, remove, disabled }: { label: string; remove: () => void; disabled?: boolean }) {
@@ -110,15 +144,29 @@ export function RemoveItem({ label, remove, disabled }: { label: string; remove:
 }
 
 function VariableInput({ story, zh, id, change }: Fields & { id: string; change: (variable: StoryVariableDef) => void }) {
-  return <label className="otv-ig-field">{zh ? '变量' : 'Variable'}
-    <select value={id} onChange={event => {
-      const found = story.variables.find(item => item.id === event.target.value);
-      if (found) change(found);
-    }}>
-      {!story.variables.some(item => item.id === id) && <option value={id}>{zh ? '变量已丢失' : 'Missing variable'}</option>}
-      {story.variables.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-    </select>
-  </label>;
+  const text = zh ? '属性' : 'Stat';
+  const options: SelectDropdownOption[] = [
+    ...(!story.variables.some(item => item.id === id)
+      ? [{ value: id, label: zh ? '属性已丢失' : 'Missing stat', disabled: true }]
+      : []),
+    ...story.variables.map(item => ({ value: item.id, label: item.name })),
+  ];
+  return <div className="otv-ig-field">
+    <span>{text}</span>
+    <SelectDropdown
+      variant="outline"
+      size="sm"
+      ariaLabel={text}
+      value={id}
+      options={options}
+      style={{ width: '100%' }}
+      menuStyle={{ maxWidth: 260 }}
+      onValueChange={nextId => {
+        const found = story.variables.find(item => item.id === nextId);
+        if (found) change(found);
+      }}
+    />
+  </div>;
 }
 
 function ValueInput({ zh, flag, value, change }: {
@@ -179,9 +227,8 @@ function Effects({ story, zh, effects = [], change }: Fields & {
     })}
     <Button size="xs" variant="secondary" icon={<RiAddLine />} disabled={!first}
       onClick={() => change([...effects, { variableId: first.id, op: 'set', value: first.initialValue }])}>
-      {zh ? '添加变量效果' : 'Add effect'}
+      {zh ? '添加数值变化' : 'Add effect'}
     </Button>
-    {!first && <small>{zh ? '请先在变量表中添加变量' : 'Define a variable first'}</small>}
   </div>;
 }
 
@@ -223,18 +270,18 @@ function BranchEditor({ story, node, zh, branch, change }: Fields & {
         outline: id === active ? '2px solid var(--otv-focus)' : '1px solid var(--otv-border)' }}>{text}</Button>;
   }
   return <section className="otv-ig-block">
-    <strong>{zh ? '分支互动玩法' : 'Branch interaction mode'}</strong>
+    <strong>{zh ? '互动形式' : 'Interaction style'}</strong>
     <Select<BranchInteractionMode> label={zh ? '玩法' : 'Mode'} testId="inspector-branch-mode" value={mode}
-      options={zh ? { drama_buttons: '短剧模式 · 选项按钮', character_walk: '游戏模式 · 角色操控走位',
-        prop_drag: '游戏模式 · 道具拖拽抉择', scene_hotspots: '探索模式 · 画面空间点选' }
-        : { drama_buttons: 'Drama · Choice buttons', character_walk: 'Game · Walk a character',
-          prop_drag: 'Game · Drag props', scene_hotspots: 'Explore · Scene hotspots' }}
+      options={zh ? { drama_buttons: '短剧按钮', character_walk: '角色走位',
+        prop_drag: '道具拖拽', scene_hotspots: '画面点选' }
+        : { drama_buttons: 'Choice buttons', character_walk: 'Character walk',
+          prop_drag: 'Prop drag', scene_hotspots: 'Scene hotspots' }}
       change={next => change({ mode: next,
         ...(next === 'character_walk' && { actor }), ...(next === 'prop_drag' && { dropTarget }) })} />
     {mode !== 'drama_buttons' && <>
       <StoryText label={zh ? '操作提示' : 'Prompt'} testId="inspector-branch-prompt" value={branch.promptText}
         change={promptText => change({ promptText })} />
-      <small>{zh ? '先选点位，再点击画面放置。' : 'Select a marker, then click the frame to place it.'}</small>
+      <small>{zh ? '选中序号，点击画面放置' : 'Select a marker, then click the frame'}</small>
       <div data-testid="inspector-branch-stage" style={{ position: 'relative', cursor: 'crosshair', margin: 'var(--od-space-12) auto',
         width: story.aspectRatio === '9:16' ? 'min(100%, 150px)' : '100%', aspectRatio: story.aspectRatio.replace(':', '/'),
         background: 'var(--otv-accent-soft)', borderRadius: 'var(--otv-radius-md)' }}
@@ -272,7 +319,7 @@ function BranchEditor({ story, node, zh, branch, change }: Fields & {
       {extra && <div className="otv-ig-pair"><Coordinates point={extra} change={moveExtra} /></div>}
       <label><input type="checkbox" checked={branch.allowButtonFallback !== false}
         onChange={event => change({ allowButtonFallback: event.target.checked })} />
-        {zh ? '保留底部快捷按钮兜底' : 'Keep quick-choice buttons below the scene'}</label>
+        {zh ? '同时显示底部选项按钮' : 'Also show choice buttons'}</label>
     </>}
   </section>;
 }
@@ -291,19 +338,21 @@ function Choices({ story, node, update, zh }: Editor) {
   });
   return <>
     <Target story={story} zh={zh} value={node.nextNodeId} change={nextNodeId => update({ nextNodeId })}
-      label={zh ? '无选项时顺序跳转' : 'Next scene without choices'} />
-    <Select label={zh ? '选项触发时机' : 'Show choices'} value={trigger.mode}
+      label={zh ? '播放完跳转' : 'Next scene'} />
+    <Select label={zh ? '选项出现时机' : 'Show choices'} value={trigger.mode}
       options={{ at_end: zh ? '片尾等待' : 'At end', at_time: zh ? '指定时间' : 'At time' }}
       change={mode => setTimer({ mode, triggerAtMs: mode === 'at_time' ? trigger.triggerAtMs ?? 0 : undefined })} />
     <div className="otv-ig-pair">
-      {trigger.mode === 'at_time' && <StoryNumber label={zh ? '触发 (ms)' : 'At (ms)'} min={0}
-        value={trigger.triggerAtMs} change={triggerAtMs => setTimer({ triggerAtMs })} />}
-      <StoryNumber label={zh ? '倒计时 (ms)' : 'Timer (ms)'} min={0} value={trigger.countdownMs}
-        change={setCountdown} clear={() => setCountdown()} />
+      {trigger.mode === 'at_time' && <StoryNumber label={zh ? '出现时间 (秒)' : 'At (s)'} min={0}
+        value={trigger.triggerAtMs != null ? Number((trigger.triggerAtMs / 1000).toFixed(2)) : undefined}
+        change={seconds => setTimer({ triggerAtMs: Math.max(0, Math.round(seconds * 1000)) })} />}
+      <StoryNumber label={zh ? '倒计时 (秒)' : 'Timer (s)'} min={0}
+        value={trigger.countdownMs != null ? Number((trigger.countdownMs / 1000).toFixed(2)) : undefined}
+        change={seconds => setCountdown(Math.max(0, Math.round(seconds * 1000)))} clear={() => setCountdown()} />
     </div>
     {!!trigger.countdownMs && <>
       <Select label={zh ? '超时默认选项' : 'Timeout choice'} value={trigger.timeoutChoiceId ?? ''}
-        options={{ '': zh ? '直接跳转节点' : 'Go to scene', ...Object.fromEntries(choices.map(choice => [choice.id, choice.label])) }}
+        options={{ '': zh ? '直接跳转片段' : 'Go to scene', ...Object.fromEntries(choices.map(choice => [choice.id, choice.label])) }}
         change={id => setTimer({ timeoutChoiceId: id || undefined, timeoutTargetNodeId: undefined })} />
       {!trigger.timeoutChoiceId && <Target story={story} zh={zh} value={trigger.timeoutTargetNodeId}
         label={zh ? '超时默认目标' : 'Timeout target'} change={timeoutTargetNodeId => setTimer({ timeoutTargetNodeId })} />}
@@ -351,8 +400,8 @@ function Choices({ story, node, update, zh }: Editor) {
 }
 
 function eventNames(zh: boolean) {
-  return zh ? { variable_adjust: '变量调整', condition_route: '条件路由', hotspot: '画面热区', qte: 'QTE' }
-    : { variable_adjust: 'Variable', condition_route: 'Routing', hotspot: 'Hotspot', qte: 'QTE' };
+  return zh ? { variable_adjust: '数值变化', condition_route: '自动跳转', hotspot: '画面点击', qte: '快速连点' }
+    : { variable_adjust: 'Variable', condition_route: 'Auto route', hotspot: 'Hotspot', qte: 'QTE' };
 }
 
 function newEvent(kind: StoryTimedEvent['kind'], zh: boolean): StoryTimedEvent {
@@ -381,7 +430,6 @@ function EventFields({ story, zh, event, edit }: Fields & {
   }
   if (event.kind === 'condition_route') {
     return <>
-      <small>{zh ? '从上到下命中第一条，均未命中时走兜底分支。' : 'First match wins. The fallback runs if none match.'}</small>
       {branches.map((branch, index) => {
         const update = (patch: Partial<typeof branch>) => edit({ branches: branches.with(index, { ...branch, ...patch }) });
         return <div key={branch.id} className="otv-ig-stack">
@@ -393,20 +441,20 @@ function EventFields({ story, zh, event, edit }: Fields & {
           <Target story={story} zh={zh} value={branch.targetNodeId} change={targetNodeId => update({ targetNodeId })} />
           <label><input type="checkbox" checked={!!branch.isFallback} onChange={input => edit({
             branches: branches.map(item => ({ ...item, isFallback: item === branch && input.target.checked })),
-          })} /> {zh ? '兜底分支' : 'Fallback'}</label>
+          })} /> {zh ? '默认分支' : 'Default branch'}</label>
           {!branch.isFallback && <Conditions story={story} zh={zh} group={branch.condition} change={condition => update({ condition })} />}
           <Effects story={story} zh={zh} effects={branch.effects} change={effects => update({ effects })} />
         </div>;
       })}
       <Button variant="outline" size="xs" icon={<RiAddLine />} onClick={() => edit({
         branches: [...branches, { id: crypto.randomUUID(), targetNodeId: null }],
-      })}>{zh ? '新增路由分支' : 'Add branch'}</Button>
+      })}>{zh ? '新增分支' : 'Add branch'}</Button>
     </>;
   }
   if (hotspot) {
     const update = (patch: Partial<typeof hotspot>) => edit({ hotspot: { ...hotspot, ...patch } });
     return <>
-      <StoryText label={zh ? '热区文案' : 'Label'} value={hotspot.label} change={label => update({ label })} />
+      <StoryText label={zh ? '点击文案' : 'Label'} value={hotspot.label} change={label => update({ label })} />
       <div className="otv-ig-pair">
         <StoryNumber label="X (%)" min={0} max={100 - hotspot.widthPct} value={hotspot.xPct} change={xPct => update({ xPct })} />
         <StoryNumber label="Y (%)" min={0} max={100 - hotspot.heightPct} value={hotspot.yPct} change={yPct => update({ yPct })} />
@@ -430,7 +478,8 @@ function EventFields({ story, zh, event, edit }: Fields & {
         <StoryText label={zh ? '按键' : 'Key'} value={qte.key} change={key => update({ key })} />
         <StoryNumber label={zh ? '次数' : 'Taps'} min={1} step={1} value={qte.requiredTaps}
           change={requiredTaps => update({ requiredTaps })} />
-        <StoryNumber label={zh ? '时间窗 (ms)' : 'Window (ms)'} min={1} value={qte.windowMs} change={windowMs => update({ windowMs })} />
+        <StoryNumber label={zh ? '限时 (秒)' : 'Window (s)'} min={0.1} value={Number((qte.windowMs / 1000).toFixed(2))}
+          change={seconds => update({ windowMs: Math.max(100, Math.round(seconds * 1000)) })} />
         <StoryNumber label={zh ? '重试次数' : 'Retries'} min={0} step={1} value={qte.maxRetries ?? 0}
           change={maxRetries => update({ maxRetries })} />
       </div>
@@ -449,21 +498,25 @@ function Events({ story, zh, node, update }: Editor) {
   const [kind, setKind] = useState<StoryTimedEvent['kind']>('variable_adjust');
   const names = eventNames(zh);
   return <>
-    <Select label={zh ? '事件类型' : 'Event type'} options={names} value={kind} change={setKind} />
+    <Select label={zh ? '互动类型' : 'Interaction type'} options={names} value={kind} change={setKind} />
     <Button size="sm" variant="outline" icon={<RiAddLine />} onClick={() => update({ events: [...node.events, newEvent(kind, zh)] })}>
-      {zh ? '新增事件' : 'Add event'}
+      {zh ? '添加互动' : 'Add interaction'}
     </Button>
     {node.events.map((event, index) => {
       const edit = (patch: Partial<StoryTimedEvent>) => update({ events: node.events.with(index, { ...event, ...patch }) });
       return <section key={event.id} className="otv-ig-block">
         <header><strong>{names[event.kind]} · {index + 1}</strong>
-          <RemoveItem label={zh ? '删除事件' : 'Remove event'} remove={() => update({ events: node.events.toSpliced(index, 1) })} />
+          <RemoveItem label={zh ? '删除互动' : 'Remove interaction'} remove={() => update({ events: node.events.toSpliced(index, 1) })} />
         </header>
-        <StoryText label={zh ? '事件名' : 'Event name'} value={event.label} change={label => edit({ label })} />
+        <StoryText label={zh ? '名称' : 'Name'} value={event.label} change={label => edit({ label })} />
         <div className="otv-ig-pair">
-          <StoryNumber label={zh ? '触发 (ms)' : 'At (ms)'} min={0} value={event.triggerAtMs} change={triggerAtMs => edit({ triggerAtMs })} />
-          {(event.kind === 'hotspot' || event.endAtMs !== undefined) && <StoryNumber label={zh ? '结束 (ms)' : 'End (ms)'}
-            min={event.triggerAtMs} value={event.endAtMs} change={endAtMs => edit({ endAtMs })} clear={() => edit({ endAtMs: undefined })} />}
+          <StoryNumber label={zh ? '开始 (秒)' : 'At (s)'} min={0} value={Number((event.triggerAtMs / 1000).toFixed(2))}
+            change={seconds => edit({ triggerAtMs: Math.max(0, Math.round(seconds * 1000)) })} />
+          {(event.kind === 'hotspot' || event.endAtMs !== undefined) && <StoryNumber label={zh ? '结束 (秒)' : 'End (s)'}
+            min={Number((event.triggerAtMs / 1000).toFixed(2))}
+            value={event.endAtMs != null ? Number((event.endAtMs / 1000).toFixed(2)) : undefined}
+            change={seconds => edit({ endAtMs: Math.max(event.triggerAtMs, Math.round(seconds * 1000)) })}
+            clear={() => edit({ endAtMs: undefined })} />}
         </div>
         <EventFields story={story} zh={zh} event={event} edit={edit} />
       </section>;
@@ -471,39 +524,146 @@ function Events({ story, zh, node, update }: Editor) {
   </>;
 }
 
+const STORY_DEFAULT = '__story_default__';
+
+function Production({ editor, disabled, onGenerate }: {
+  editor: Editor;
+  disabled: boolean;
+  onGenerate: (request: StoryNodeGenerateRequest) => Promise<void>;
+}) {
+  const { story, node, update, zh } = editor;
+  const { characterIds = [] } = node;
+  const models = useProductionModels();
+  const [image, setImage] = useState(STORY_DEFAULT);
+  const [video, setVideo] = useState(STORY_DEFAULT);
+  const [duration, setDuration] = useState<number>();
+  const [parentId, setParentId] = useState<string>();
+  const [inherit, setInherit] = useState<boolean>();
+  const [useReferences, setUseReferences] = useState(true);
+  const [target, setTarget] = useState<StoryNodeGenerateRequest['target']>();
+  const promptSource = node.dialogue?.trim() || node.summary?.trim();
+  const hasReferences = story.cast?.some(member =>
+    characterIds.includes(member.id) && (member.referenceAssetPath || member.referenceUrl)) ?? false;
+  const incoming = new Set(getIncomingParentNodeIds(story, node.id));
+  const parents = story.nodes.filter(item => incoming.has(item.id));
+  const hasMedia = (item: StoryNode) => getStoryNodeProductionStage(item) !== 'draft';
+  const parent = parents.find(item => item.id === parentId) ?? parents.find(hasMedia) ?? parents[0];
+  const continuing = !!parent && hasMedia(parent) && (inherit ?? true);
+  const durationSec = duration ?? story.production?.defaultDurationSec ?? 5;
+  const modelField = (kind: 'image' | 'video', label: string) => (
+    <div className="otv-ig-field">
+      <span>{label}</span>
+      <SelectDropdown variant="outline" ariaLabel={label} testId={`inspector-${kind}-model`}
+        value={kind === 'image' ? image : video} onValueChange={kind === 'image' ? setImage : setVideo}
+        menuStyle={{ maxWidth: 'min(420px, 90vw)' }}
+        options={[{ value: STORY_DEFAULT, label: zh ? '跟随全局' : 'Default' },
+          ...models[kind === 'image' ? 'imageModel' : 'videoModel'].map(modelOption)]} />
+    </div>
+  );
+  async function generate(kind: StoryNodeGenerateRequest['target']) {
+    const model = kind === 'image' ? image : video;
+    setTarget(kind);
+    try {
+      await onGenerate({
+        nodeId: node.id, target: kind,
+        ...(model !== STORY_DEFAULT && { model }),
+        ...(kind === 'video' && { durationSec }),
+        inheritParentLastFrame: continuing,
+        ...(continuing && { parentNodeId: parent.id }),
+        useCastReferences: hasReferences && useReferences,
+      });
+    } finally {
+      setTarget(undefined);
+    }
+  }
+  return <section className="otv-ig-block">
+    <header>
+      <strong>{zh ? '生成画面' : 'Generate'}</strong>
+      {promptSource && <Button size="xs" variant="ghost" onClick={() => update({ visualPrompt: promptSource })}>
+        {zh ? '用台词填充' : 'Use dialogue'}
+      </Button>}
+    </header>
+    <StoryText label={zh ? '画面描述' : 'Visual prompt'} multiline testId="inspector-visual-prompt"
+      value={node.visualPrompt} change={visualPrompt => update({ visualPrompt })} />
+    {!!story.cast?.length && <div className="otv-ig-field">
+      <span>{zh ? '出场角色' : 'Cast'}</span>
+      <div className="otv-ig-cast-chips">
+        {story.cast.map(member => {
+          const checked = characterIds.includes(member.id);
+          const src = storyMediaUrl(story.projectId, member.referenceAssetPath, member.referenceUrl);
+          return <Button key={member.id} size="xs" variant="outline" aria-pressed={checked}
+            onClick={() => update({ characterIds: checked
+              ? characterIds.filter(id => id !== member.id) : [...characterIds, member.id] })}>
+            {src && <img className="otv-ig-cast-thumb" src={src} alt="" />}
+            <span className="otv-ig-ellipsis">{member.name}</span>
+          </Button>;
+        })}
+      </div>
+    </div>}
+    {modelField('image', zh ? '图片模型' : 'Image model')}
+    <div className="otv-ig-video-settings">
+      {modelField('video', zh ? '视频模型' : 'Video model')}
+      <Select label={zh ? '时长' : 'Length'} value={String(durationSec)}
+        options={{ 5: '5s', 8: '8s', 10: '10s', [durationSec]: `${durationSec}s` }}
+        change={value => setDuration(Number(value))} />
+    </div>
+    {(parent && hasMedia(parent) || hasReferences) && <div className="otv-ig-continuity">
+      {parent && hasMedia(parent) && <>
+        <label><input type="checkbox" checked={continuing}
+          onChange={event => setInherit(event.target.checked)} />{zh ? '衔接上一幕画面' : 'Continue from previous scene'}</label>
+        {parents.filter(hasMedia).length > 1 && <SelectDropdown variant="outline" ariaLabel={zh ? '选择上一幕' : 'Previous scene'}
+          value={parent.id} onValueChange={setParentId} menuStyle={{ maxWidth: 300 }}
+          options={parents.filter(hasMedia).map(item => ({ value: item.id, label: `${item.code} · ${item.title}` }))} />}
+        {continuing && <span className="otv-ig-chip">{zh ? '承接' : 'From'} {parent.code} · {parent.title}</span>}
+      </>}
+      {hasReferences && <label><input type="checkbox" checked={useReferences}
+        onChange={event => setUseReferences(event.target.checked)} />{zh ? '参考角色形象' : 'Use cast portraits'}</label>}
+    </div>}
+    <div className="otv-ig-production-actions">
+      <Button size="sm" variant="secondary" data-testid="inspector-gen-image" disabled={disabled}
+        loading={target === 'image'} onClick={() => generate('image')}>{zh ? '生成分镜图' : 'Generate image'}</Button>
+      <Button size="sm" variant="primary" data-testid="inspector-gen-video" disabled={disabled}
+        loading={target === 'video'} onClick={() => generate('video')}>{zh ? '生成视频' : 'Generate video'}</Button>
+    </div>
+  </section>;
+}
+
 function Media({ editor, props }: { editor: Editor; props: StoryNodeInspectorProps }) {
   const { node, story, zh, update } = editor;
-  const { onRenderNodeVideo } = props;
+  const { onRenderNodeVideo, onGenerateNodeMedia, onLinkNodeToCanvas, onSyncNodeFromCanvas } = props;
+  const stage = getStoryNodeProductionStage(node);
+  const stages = zh ? { draft: '草稿', storyboard: '分镜图', video: '视频' }
+    : { draft: 'Draft', storyboard: 'Storyboard', video: 'Video' };
   const { media } = node;
-  const [pending, setPending] = useState(false);
+  const [working, setWorking] = useState(false);
+  const pending = working || !!props.generating;
   const [error, setError] = useState('');
-  const kinds = zh ? { storyboard: '分镜', video: '视频', image: '图片', placeholder: '占位' }
-    : { storyboard: 'Storyboard', video: 'Video', image: 'Image', placeholder: 'Placeholder' };
+  const kinds = zh ? { storyboard: '分镜', video: '视频', image: '图片', placeholder: '待生成' }
+    : { storyboard: 'Storyboard', video: 'Video', image: 'Image', placeholder: 'Draft' };
   const assets = props.projectAssets.filter(asset => (asset.kind === 'image' || asset.kind === 'video') && asset.projectId === story.projectId);
   const src = storyMediaUrl(story.projectId, media.assetPath, media.url);
   const poster = storyMediaUrl(story.projectId, media.posterPath, media.posterUrl);
   const usage = media.assetPath ? story.nodes.filter(item => item.media.assetPath === media.assetPath).length : 0;
   const setDuration = (durationMs: number) => update({ media: { ...media, durationMs: Math.max(1, Math.round(durationMs)) } });
-  const report = props.lastSwapReport?.nodeId === node.id ? props.lastSwapReport : null;
   const out = (time?: number) => time != null && (time > media.durationMs || time < 0);
   const issues = props.validation?.issues.filter(issue => issue.nodeId === node.id && issue.code === 'timing_out_of_bounds') ?? [];
-  const timesByEvent = new Map(report?.outOfBoundsEvents.map(item => [item.eventId, `${item.label} · ${item.triggerAtMs} ms`]));
+  // Generation can repair timing after the swap report is captured.
+  const bounds: string[] = [];
   for (const item of node.events) {
-    const times = [item.triggerAtMs, item.endAtMs].filter(out);
-    if (times.length) timesByEvent.set(item.id, `${item.label || eventNames(zh)[item.kind]} · ${times.join(' / ')} ms`);
+    const times = [item.triggerAtMs, item.endAtMs].filter((t): t is number => out(t));
+    if (times.length) bounds.push(`${item.label || eventNames(zh)[item.kind]} · ${times.map(t => `${(t / 1000).toFixed(1)}s`).join(' / ')}`);
   }
-  const bounds = [...timesByEvent.values()];
-  const choiceTime = report?.choiceTriggerOutOfBounds?.triggerAtMs ?? node.choiceTrigger?.triggerAtMs;
-  if (out(choiceTime)) bounds.push(`${zh ? '选项' : 'Choices'} · ${choiceTime} ms`);
+  const choiceTime = node.choiceTrigger?.triggerAtMs;
+  if (out(choiceTime) && choiceTime != null) bounds.push(`${zh ? '选项' : 'Choices'} · ${(choiceTime / 1000).toFixed(1)}s`);
   async function run(action: () => Promise<void>) {
-    setPending(true);
+    setWorking(true);
     setError('');
     try {
       await action();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : (zh ? '操作失败' : 'Operation failed'));
     } finally {
-      setPending(false);
+      setWorking(false);
     }
   }
   async function swap(asset: AssetItem) {
@@ -522,43 +682,72 @@ function Media({ editor, props }: { editor: Editor; props: StoryNodeInspectorPro
     });
   }
   return <>
-    <header><strong>{kinds[media.kind]}</strong>
-      {usage > 1 && <span className="otv-ig-chip">{zh ? `此素材被 ${usage} 个节点共用` : `Used by ${usage} scenes`}</span>}
+    <header>
+      <span className="otv-ig-chip" data-stage={stage}>{stages[stage]}</span>
+      <strong>{zh ? '素材' : 'Media'} · {kinds[media.kind]}</strong>
+      {usage > 1 && <span className="otv-ig-chip" data-severity="warning">{zh ? `被 ${usage} 个片段共用` : `Used by ${usage} scenes`}</span>}
     </header>
     <div className="otv-ig-media">
       {media.kind === 'video' && src ? <video controls playsInline muted preload="metadata" src={src} poster={poster || undefined} />
         : src || poster ? <img src={src || poster} alt={node.title} /> : <span>{node.title}</span>}
     </div>
+    {onGenerateNodeMedia && <Production editor={editor} disabled={pending}
+      onGenerate={request => run(() => onGenerateNodeMedia(request))} />}
+    {(onLinkNodeToCanvas || (media.sourceCanvasNodeId && onSyncNodeFromCanvas)) && <section className="otv-ig-block">
+      <header>
+        <strong>{zh ? '高级编辑' : 'Canvas editing'}</strong>
+        {media.sourceCanvasNodeId && <span className="otv-ig-chip" data-severity="success">
+          {zh ? '已连画布' : 'Linked'}
+        </span>}
+      </header>
+      {onLinkNodeToCanvas && <Button size="sm" variant="outline" disabled={pending} data-testid="inspector-link-canvas"
+        onClick={() => run(() => onLinkNodeToCanvas(node.id, 'video'))}>{zh ? '去画布编辑' : 'Edit on canvas'}</Button>}
+      {media.sourceCanvasNodeId && onSyncNodeFromCanvas && <Button size="sm" variant="secondary" disabled={pending}
+        data-testid="inspector-sync-canvas" onClick={() => run(() => onSyncNodeFromCanvas(node.id))}>
+        {zh ? '同步画布成品' : 'Sync canvas output'}
+      </Button>}
+    </section>}
+    <Divider />
+    <strong>{zh ? '素材与时长' : 'Media & duration'}</strong>
     {media.kind !== 'video' && onRenderNodeVideo && <Button size="sm" variant="secondary" icon={<RiVideoAddLine />}
       data-testid="inspector-render-video" disabled={pending} onClick={() => run(() => onRenderNodeVideo(node.id))}>
-      {zh ? '合成动态视频' : 'Render motion video'}
+      {zh ? '生成动态预览' : 'Render preview clip'}
     </Button>}
-    <div className="otv-ig-pair">
-      <StoryNumber label={zh ? '时长 (ms)' : 'Duration (ms)'} min={1} value={media.durationMs} change={setDuration} />
-      <StoryNumber label={zh ? '时长 (s)' : 'Duration (s)'} min={0.001} value={media.durationMs / 1000} change={seconds => setDuration(seconds * 1000)} />
+    <StoryNumber label={zh ? '时长 (秒)' : 'Duration (s)'} min={0.1} value={Number((media.durationMs / 1000).toFixed(2))}
+      change={seconds => setDuration(seconds * 1000)} />
+    <div className="otv-ig-field">
+      <span>{zh ? '替换素材' : 'Replace media'}</span>
+      <SelectDropdown
+        variant="outline"
+        size="sm"
+        ariaLabel={zh ? '替换素材' : 'Replace media'}
+        value=""
+        disabled={pending || !assets.length}
+        placeholder={assets.length ? (zh ? '选择项目素材' : 'Choose a project asset') : (zh ? '暂无图片或视频' : 'No videos or images')}
+        style={{ width: '100%' }}
+        menuStyle={{ maxWidth: 300 }}
+        options={assets.map(asset => ({
+          value: asset.id,
+          label: asset.durationSec ? `${asset.name} · ${asset.durationSec}s` : asset.name,
+        }))}
+        onValueChange={assetId => {
+          const asset = assets.find(item => item.id === assetId);
+          if (asset) void run(() => swap(asset));
+        }}
+      />
     </div>
-    <label className="otv-ig-field">{zh ? '安全换片' : 'Replace media'}
-      <select value="" disabled={pending || !assets.length} onChange={input => {
-        const asset = assets.find(item => item.id === input.target.value);
-        if (asset) void run(() => swap(asset));
-      }}>
-        <option value="">{assets.length ? (zh ? '选择项目素材' : 'Choose a project asset') : (zh ? '没有可用图片或视频' : 'No videos or images')}</option>
-        {assets.map(asset => <option key={asset.id} value={asset.id}>{asset.name} {asset.durationSec ? `· ${asset.durationSec}s` : ''}</option>)}
-      </select>
-    </label>
     {media.previousMedia && <Button size="xs" variant="outline" icon={<RiArrowGoBackLine />} disabled={pending}
-      onClick={() => run(() => props.onRevertMedia(node.id))}>{zh ? '恢复原片' : 'Restore original'}</Button>}
-    {report && <small>{report.previousDurationMs} ms → {report.nextDurationMs} ms</small>}
+      onClick={() => run(() => props.onRevertMedia(node.id))}>{zh ? '撤销替换' : 'Undo replace'}</Button>}
     {(media.kind === 'placeholder' || media.kind === 'storyboard') && <label>
       <input type="checkbox" checked={!!media.placeholderConfirmed}
         onChange={input => update({ media: { ...media, placeholderConfirmed: input.target.checked } })} />
-      {zh ? '确认使用分镜占位发布' : 'Allow storyboard placeholder in export'}
+      {zh ? '允许用分镜图导出' : 'Allow storyboard in export'}
     </label>}
     {(bounds.length > 0 || issues.length > 0) && <div className="otv-ig-block" role="alert" data-severity="error">
-      <strong>{zh ? '时机越界' : 'Out of bounds'} · 0–{media.durationMs} ms</strong>
+      <strong>{zh ? '互动时间超出片段时长' : 'Timing out of bounds'}</strong>
       {(bounds.length ? bounds : issues.map(issue => issue.message)).map((text, index) => <div key={index}>{text}</div>)}
       <Button size="xs" variant="secondary" disabled={pending} onClick={() => run(() => props.onFixTiming(node.id))}>
-        {zh ? '一键修复越界时间' : 'Fix timing'}
+        {zh ? '自动对齐时间' : 'Fix timing'}
       </Button>
     </div>}
     {error && <div role="alert">{error}</div>}
@@ -572,14 +761,14 @@ function Basics({ editor, onChangeStory }: { editor: Editor; onChangeStory: Stor
   return <>
     <div className="otv-ig-pair">
       <StoryText label={zh ? '编号' : 'Code'} value={node.code} change={code => update({ code })} />
-      <Select label={zh ? '角色类型' : 'Role'} value={node.role}
-        options={zh ? { main: '主线', branch: '分支反馈', converge: '汇合', ending: '结局' }
+      <Select label={zh ? '片段类型' : 'Scene type'} value={node.role}
+        options={zh ? { main: '主线', branch: '分支', converge: '汇合', ending: '结局' }
           : { main: 'Main', branch: 'Branch', converge: 'Merge', ending: 'Ending' }}
         change={role => update({ role, ending: role === 'ending' ? ending : undefined })} />
     </div>
     <StoryText label={zh ? '标题' : 'Title'} value={node.title} change={title => update({ title })} />
     <Button size="xs" variant="outline" disabled={entry} onClick={() => onChangeStory({ ...story, startNodeId: node.id })}>
-      {entry ? (zh ? '当前入口' : 'Entry scene') : (zh ? '设为入口' : 'Set as entry')}
+      {entry ? (zh ? '当前开场' : 'Opening scene') : (zh ? '设为开场' : 'Set as opening')}
     </Button>
     <StoryText label={zh ? '说话人' : 'Speaker'} value={node.speaker} change={speaker => update({ speaker })} />
     <StoryText label={zh ? '台词' : 'Dialogue'} multiline value={node.dialogue} change={dialogue => update({ dialogue })} />
@@ -598,16 +787,16 @@ function Basics({ editor, onChangeStory }: { editor: Editor; onChangeStory: Stor
 export function StoryNodeInspector(props: StoryNodeInspectorProps) {
   const { story, node, onChangeStory, locale } = props;
   const zh = locale === 'zh-CN';
-  const [tab, setTab] = useState('basic');
-  if (!node) return <div className="otv-ig-empty">{zh ? '在画布上选择一个节点以编辑' : 'Choose a scene to edit'}</div>;
+  const [tab, setTab] = useState<string>(props.initialTab ?? 'basic');
+  if (!node) return <div className="otv-ig-empty">{zh ? '点击任意片段开始编辑' : 'Select a scene to edit'}</div>;
   const editor: Editor = {
     story, node, zh, update: patch => onChangeStory({
       ...story, nodes: story.nodes.map(item => item.id === node.id ? { ...item, ...patch } : item),
     }),
   };
   const issues = props.validation?.issues.filter(issue => issue.nodeId === node.id) ?? [];
-  const tabs = zh ? { basic: '基本信息', media: '媒体', choices: '选项', events: '事件' }
-    : { basic: 'Scene', media: 'Media', choices: 'Choices', events: 'Events' };
+  const tabs = zh ? { basic: '剧情', media: '画面', choices: '选项', events: '互动' }
+    : { basic: 'Story', media: 'Visual', choices: 'Choices', events: 'Events' };
   const disabled = (key: string) => node.role === 'ending' && (
     (key === 'choices' && !node.choices.length && !node.nextNodeId && !node.choiceTrigger)
     || (key === 'events' && !node.events.length)
@@ -615,10 +804,10 @@ export function StoryNodeInspector(props: StoryNodeInspectorProps) {
   const current = disabled(tab) ? 'basic' : tab;
   return <aside className="otv-ig-side" data-testid="story-inspector">
     <header className="otv-ig-actions">
-      <Button size="xs" icon={<RiPlayLine />} onClick={() => props.onPlayFromNode(node.id)}>{zh ? '从此节点试玩' : 'Play from here'}</Button>
-      <IconButton variant="ghost" size="xs" icon={<RiFileCopyLine />} aria-label={zh ? '复制节点' : 'Duplicate scene'}
+      <Button size="xs" icon={<RiPlayLine />} onClick={() => props.onPlayFromNode(node.id)}>{zh ? '从这试玩' : 'Play here'}</Button>
+      <IconButton variant="ghost" size="xs" icon={<RiFileCopyLine />} aria-label={zh ? '复制片段' : 'Duplicate scene'}
         onClick={() => props.onDuplicateNode(node.id)} />
-      <RemoveItem label={zh ? '删除节点' : 'Delete scene'} remove={() => props.onDeleteNode(node.id)} />
+      <RemoveItem label={zh ? '删除片段' : 'Delete scene'} remove={() => props.onDeleteNode(node.id)} />
     </header>
     <nav className="otv-ig-tabs">
       {Object.entries(tabs).map(([key, label]) => <Button key={key} size="xs" variant="ghost" aria-pressed={key === current}

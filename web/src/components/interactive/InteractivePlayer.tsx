@@ -16,6 +16,7 @@ import RiCloseLine from 'open-design-ui/icons/close-line';
 import { createPlaySession, getSpoilerSafeTree, getStoryEdges, getVisibleChoices, restoreSave, serializeSave, stepPlaySession } from '@shared/interactive-engine';
 import type { InteractiveStoryDocument, PlayAction, PlaySessionState, StoryVariableMap } from '@shared/interactive-types';
 import { storyMediaUrl } from '@/api/interactive';
+import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { PlayerStoryTreeModal } from './PlayerStoryTreeModal';
 import { PlayableDecisionOverlay } from './PlayableDecisionOverlay';
 import './interactive.css';
@@ -245,7 +246,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
   }
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!active || event.repeat || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey
-      || (event.target instanceof HTMLElement && event.target.closest('input,select,textarea,[contenteditable="true"]'))) return;
+      || (event.target instanceof HTMLElement && event.target.closest('input,select,textarea,[contenteditable="true"],[role="menu"],[role="menuitem"]'))) return;
     const key = event.key.toLowerCase();
     if (qte && (key === qte.key.toLowerCase() || event.code.toLowerCase() === qte.key.toLowerCase())) {
       event.preventDefault();
@@ -363,7 +364,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
     }
     dispatch({ type: 'time_update', timeMs, isScrubbing: true });
   }
-  if (!node) return <p role="alert">{zh ? '找不到起始节点，请检查剧情图。' : 'Start scene missing. Check the story graph.'}</p>;
+  if (!node) return <p role="alert">{zh ? '未设置开场片段，请在剧情图中指定开场。' : 'Start scene missing. Check the story graph.'}</p>;
   const title = status === 'title';
   const ended = status === 'ended';
   const ending = session.completedEnding;
@@ -445,8 +446,8 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           <span className="otv-ig-badge">{endingTypes[ending?.kind ?? 'neutral']}</span>
           <h2>{ending?.title ?? node.title}</h2>
           <p>{ending?.summary ?? node.summary}</p>
-          <small>{zh ? `本次路径 ${session.currentPath.length} 个节点 · 剧情结构解锁度 ${percent}%`
-            : `${session.currentPath.length} scenes · ${percent}% unlocked`}</small>
+          <small>{zh ? `本次经过 ${session.currentPath.length} 个片段 · 剧情探索度 ${percent}%`
+            : `${session.currentPath.length} scenes · ${percent}% explored`}</small>
           <div className="otv-ig-ending-actions" style={{ ...row, justifyContent: 'center' }}>
             <Button icon={<RiGitBranchLine />} data-testid="player-ending-tree" onClick={() => setTree(true)}>
               {zh ? '回剧情树改选' : 'Explore another branch'}
@@ -513,10 +514,17 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
             <Slider label={zh ? '播放进度' : 'Seek'} min={0} max={Math.max(1, duration)} step={1}
               value={Math.round(displayTimeMs)} disabled={status !== 'playing'} onPreview={scrub} onCommit={scrub} />
           </div>
-          <select aria-label={zh ? '播放倍速' : 'Speed'} data-testid="player-speed" className="otv-ig-select"
-            value={speed} onChange={event => setSpeed(Number(event.target.value))}>
-            {[1, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
-          </select>
+          <SelectDropdown
+            testId="player-speed"
+            variant="secondary"
+            size="sm"
+            placement="top-end"
+            ariaLabel={zh ? '播放倍速' : 'Speed'}
+            value={String(speed)}
+            style={{ minWidth: 68 }}
+            options={[1, 1.5, 2].map(rate => ({ value: String(rate), label: `${rate}×` }))}
+            onValueChange={next => setSpeed(Number(next))}
+          />
           <IconButton size="sm" variant="ghost" data-testid="player-mute" icon={muted ? <RiVolumeMuteFill /> : <RiVolumeUpFill />}
             aria-label={muted ? (zh ? '取消静音' : 'Unmute') : (zh ? '静音' : 'Mute')} onClick={() => changeMute(!muted)} />
           <div data-testid="player-volume" style={{ width: 72 }}>
