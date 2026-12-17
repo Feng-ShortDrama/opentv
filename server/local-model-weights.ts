@@ -91,16 +91,26 @@ async function removeLocked(model: ModelLocation, signal: AbortSignal) {
 // Rehash legacy installations once per process and again after any change.
 // Concurrent settings polls share the same read of a multi-GB shard.
 const checks = new Map<string, { fingerprint: string; result: Promise<boolean> }>();
+let verification = new AbortController();
+
+// Only service shutdown cancels reads shared by inventory and startup.
+export function stopModelVerification() {
+  verification.abort();
+  verification = new AbortController();
+  checks.clear();
+}
+
 export async function verifiedModel(model: ModelLocation) {
+  const { signal } = verification;
   try {
     for (const item of pins[model.id].files) {
       const target = await targetPath(model, item.path, false);
       const stat = await regularFile(target);
-      if (stat?.size !== item.size) return false;
+      if (signal.aborted || stat?.size !== item.size) return false;
       const fingerprint = [item.sha256, stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs].join(':');
       let check = checks.get(target);
       if (check?.fingerprint !== fingerprint) {
-        check = { fingerprint, result: matchesArtifact(target, item, new AbortController().signal) };
+        check = { fingerprint, result: matchesArtifact(target, item, signal) };
         checks.set(target, check);
       }
       try {
@@ -112,7 +122,7 @@ export async function verifiedModel(model: ModelLocation) {
     }
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Cannot verify local model', model.id, error);
+    if (!signal.aborted && (error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Cannot verify local model', model.id, error);
     return false;
   }
 }

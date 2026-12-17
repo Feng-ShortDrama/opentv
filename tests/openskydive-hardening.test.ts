@@ -625,3 +625,49 @@ test('standalone model transfers honor HTTPS_PROXY without changing other HTTP c
   await waitFor(async () => (await listLocalModels()).models.find(m => m.id === id)?.downloadError, 'proxy rejection');
   assert.deepEqual(tunnels, ['127.0.0.1:18437']);
 });
+
+test('a legacy venv is unavailable for automatic vision selection on a low-memory Mac', async t => {
+  const { getLocalVlmStatus } = await import('../server/local-models.ts');
+  const python = path.join(home, 'mlx-vlm/.venv/bin/python');
+  await mkdir(path.dirname(python), { recursive: true });
+  await writeFile(python, 'legacy');
+  await rm(path.join(home, 'mlx-vlm/.install-pending'), { recursive: true, force: true });
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  const ram = t.mock.method(os, 'totalmem', () => 8 * 1024 ** 3);
+  assert.equal((await getLocalVlmStatus()).runtimeReady, false);
+  ram.mock.mockImplementation(() => 16 * 1024 ** 3);
+  assert.equal((await getLocalVlmStatus()).runtimeReady, true);
+});
+
+test('shutdown cancels a cold shared hash read and a new session can verify again', async t => {
+  const { PassThrough } = await import('node:stream');
+  const { verifiedModel } = await import('../server/local-model-weights.ts');
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const model = { id: 'whisper-base-global', localPath: path.join(home, 'cold') } as const;
+  t.mock.property(pins[model.id], 'files', [{
+    path: 'ggml-base.bin', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(model.localPath, { recursive: true });
+  await writeFile(path.join(model.localPath, 'ggml-base.bin'), 'good');
+  const streams: InstanceType<typeof PassThrough>[] = [];
+  const reader = t.mock.method(fs, 'createReadStream', (_path: string, options: { signal: AbortSignal }) => {
+    const stream = new PassThrough({ signal: options.signal });
+    streams.push(stream);
+    return stream;
+  });
+  syncBuiltinESMExports();
+  const checks = Promise.all([verifiedModel(model), verifiedModel(model)]);
+  try {
+    const stream = await waitFor(async () => streams[0], 'cold verification');
+    await stopLocalModelProcesses();
+    assert.equal(stream.destroyed, true);
+    assert.deepEqual(await checks, [false, false]);
+    assert.equal(streams.length, 1);
+  } finally {
+    reader.mock.restore();
+    syncBuiltinESMExports();
+    for (const stream of streams) stream.end();
+  }
+  assert.equal(await verifiedModel(model), true);
+});

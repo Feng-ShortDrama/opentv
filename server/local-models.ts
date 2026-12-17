@@ -11,7 +11,7 @@ import { AMPHION_LIVE_MODEL_DIR, AMPHION_LIVE_MODEL_SPEC } from './amphion-live.
 import { buildExternalAgentEnv } from './agents/environment.ts';
 import { currentRegistrySignal, spawnManaged, stopChild, withJobSignal } from './child-processes.ts';
 import pins from '../shared/local-models.json' with { type: 'json' };
-import { downloadModel, expectedBytes, modelProgress, modelTransport, removeModelFiles, reserveModelUse, verifiedModel, type ModelLocation } from './local-model-weights.ts';
+import { downloadModel, expectedBytes, modelProgress, modelTransport, removeModelFiles, reserveModelUse, stopModelVerification, verifiedModel, type ModelLocation } from './local-model-weights.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 
 const OPENSKYDIVE_DIR = resolveOpenSkydiveHome();
@@ -510,7 +510,7 @@ export async function selectMlxPython(candidates: string[], probe = runSubproces
 // Preserve working legacy environments, but never treat a venv left by an
 // interrupted or failed installation as ready merely because Python exists.
 function runtimeReady() {
-  return existsSync(BUILTIN_LOCAL_VLM_VENV_PY) && !existsSync(VLM_INSTALL_PENDING);
+  return supportsMlx() && existsSync(BUILTIN_LOCAL_VLM_VENV_PY) && !existsSync(VLM_INSTALL_PENDING);
 }
 
 // Automatically provision <OpenSkydive home>/mlx-vlm/.venv with mlx-vlm when starting on a clean Mac.
@@ -780,6 +780,7 @@ export function stopLocalVlmServer(): { ok: boolean } {
 // their process groups, independent of which request started them.
 export async function stopLocalModelProcesses(): Promise<void> {
   startController?.abort();
+  stopModelVerification();
   const downloads = [...activeDownloads.values()];
   for (const download of downloads) download.controller.abort();
   const stopped = localVlmState.proc && stopChild(localVlmState.proc);
