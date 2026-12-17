@@ -84,7 +84,7 @@ type CatalogRequest = {
 
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
-type CatalogResponse = { status: number; ok: boolean; retryAt?: number; data?: Array<{ id?: string }> };
+type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
 type CatalogFlight = { request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
@@ -106,7 +106,7 @@ function readCatalog(opts: CatalogRequest): Promise<CatalogResponse> {
   // No timer: only a new foreground lookup can spend a retry.
   const failure = failures.get(key);
   if (failure && !opts.preview && (opts.retry === 'background' || (!manual && Date.now() < failure.retryAt))) {
-    return Promise.resolve({ status: 0, ok: false, retryAt: failure.retryAt });
+    return Promise.resolve({ status: 0, ok: false });
   }
   // The shared fetch owns its timeout. Cancelling a waiter cannot abort
   // the request for another caller or count as a provider outage.
@@ -248,11 +248,12 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   onCatalogFailure?: (error?: unknown, retryAt?: number) => void;
 }): Promise<ModelDescriptor[]> {
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
-  const cacheKey = catalogKey(opts) + ':' + customSig;
+  const key = catalogKey(opts);
+  const cacheKey = key + ':' + customSig;
   const now = Date.now();
   const useCache = !opts.preview && !opts.forceRefresh && !opts.signal;
   const cached = compatibleModelsCache.get(cacheKey);
-  if (useCache && cached && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
+  if (useCache && cached && !failures.has(key) && now - cached.fetchedAt < COMPATIBLE_MODELS_TTL_MS) {
     return cached.models;
   }
   const results = new Map<string, ModelDescriptor>();
@@ -270,9 +271,9 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   }
 
   try {
-    const { data, retryAt } = await catalogResponse(opts);
+    const { data } = await catalogResponse(opts);
     if (!data) {
-      opts.onCatalogFailure?.(undefined, retryAt);
+      opts.onCatalogFailure?.(undefined, failures.get(key)?.retryAt);
       return [...results.values()];
     }
     for (const row of data) {
@@ -304,7 +305,7 @@ export async function listCompatibleModels(opts: CatalogRequest & {
     if (!opts.preview) compatibleModelsCache.set(cacheKey, { fetchedAt: Date.now(), models: list });
     return list;
   } catch (error) {
-    opts.onCatalogFailure?.(error);
+    opts.onCatalogFailure?.(error, failures.get(key)?.retryAt);
     return [...results.values()];
   }
 }

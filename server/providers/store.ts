@@ -1561,7 +1561,7 @@ export class ProviderService {
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
         const reportFailure = (_error?: unknown, retryAt?: number) => {
-          onCatalogFailure?.(p.kind === 'openai-compatible' && opts.retry === 'background' ? 0 : retryAt ?? Infinity);
+          onCatalogFailure?.(retryAt ?? Infinity);
           if (opts.refresh) warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });

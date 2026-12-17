@@ -343,3 +343,27 @@ test('a suppressed foreground lookup keeps the original recovery deadline', asyn
   t.mock.timers.tick(4000);
   assert.equal((await api.providers.listModels(opts))[0]?.id, 'available');
 });
+
+test('same-query catalog caching respects retry deadlines for network and HTTP failures', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    if (calls === 2) return new Response(null, { status: 502 });
+    return Response.json({ data: [{ id: 'available' }] });
+  });
+  const lookup = () => api.providers.listModels({ providerId: 'relay' });
+  await lookup();
+  for (const [index, delay] of [5000, 10_000].entries()) {
+    t.mock.timers.tick(delay - 1);
+    await lookup();
+    assert.equal(calls, index + 1);
+    t.mock.timers.tick(1);
+    await lookup();
+    assert.equal(calls, index + 2);
+  }
+  assert.equal((await lookup())[0]?.id, 'available');
+  assert.equal(calls, 3);
+});
