@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { readFile } = require('node:fs/promises');
+const { lstat, readFile } = require('node:fs/promises');
 const { join, dirname } = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options: option } = require('@electron/fuses');
@@ -46,7 +46,18 @@ async function checkIntegrity(binary, mac) {
   }
 }
 
+// Electron first ships electron_wer.dll in 45. Builder renames it alongside
+// the executable. Verify the pair both before signing and after NSIS install.
+async function checkWindowsWer(binary, version = require('electron/package.json').version) {
+  if (parseInt(version, 10) < 45) return;
+  assert.match(binary, /\.exe$/i);
+  const helper = binary.replace(/\.exe$/i, '_wer.dll');
+  const info = await lstat(helper);
+  assert.ok(info.isFile() && info.size > 0, 'Invalid Windows crash helper ' + helper);
+}
+
 async function verify(binary, platform = process.platform) {
+  if (platform === 'win32') await checkWindowsWer(binary);
   const wire = await getCurrentFuseWire(binary);
   assert.equal(wire.version, FuseVersion.V1);
   for (const [id, enabled] of Object.entries({ ...policy, [option.RunAsNode]: true })) {
@@ -85,5 +96,5 @@ async function harden(binary, platform, run = execFileSync) {
   await verify(binary, platform);
 }
 
-module.exports = { harden, verify, checkIntegrity };
+module.exports = { harden, verify, checkIntegrity, checkWindowsWer };
 if (require.main === module) verify(process.argv[2]).catch(error => { console.error(error); process.exitCode = 1; });

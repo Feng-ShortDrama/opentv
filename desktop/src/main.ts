@@ -230,7 +230,7 @@ async function drainActivations(): Promise<void> {
   }
 }
 // Installation errors can arrive after the sidecar has exited.
-const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable');
+const health = tracker && createSessionHealth(tracker, profile, app.getVersion(), isCandidate ? 'candidate' : 'stable', undefined, diagnostics.incidentId);
 app.on('quit', () => health?.end());
 // Launch health and performance are independent of lazy update tracking.
 const performanceTracker = !candidate && updateChannel === 'stable' ? tracker : undefined;
@@ -262,7 +262,7 @@ const recovery = desktopRecovery({
   publish: url => { sidecarAppUrl = url; },
   ready() {
     diagnostics.logger.log('main', 'info', 'window_loaded');
-    if (mainWindow) void reportHome(mainWindow).catch(() => { /* fail-open: timing must not interrupt window recovery */ });
+    if (mainWindow) void reportHome(mainWindow).catch(() => diagnostics.logger.log('main', 'warn', 'home_timing_unavailable'));
     void drainActivations();
   },
 });
@@ -737,7 +737,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   void win.webContents.setVisualZoomLevelLimits(1, 1);
 
   let closing = false;
-  win.on('session-end', () => health?.end());
+  win.on('session-end', () => { health?.end(); diagnostics.endSession(); });
   win.once('ready-to-show', () => {
     if (closing || startupFailed || shutdown.active) return;
     health?.windowRevealed();
@@ -1099,7 +1099,7 @@ function createUpdates() {
 void app.whenReady().then(async () => {
   timing.mark('electron_ready');
   health?.electronReady();
-  if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
+  if (platform !== 'win32') powerMonitor.on('shutdown', () => { health?.end(); diagnostics.endSession(); });
   app.setName(BRAND.displayName);
 
   if (!startupPreferences.locale && nativeLocale === 'system') {

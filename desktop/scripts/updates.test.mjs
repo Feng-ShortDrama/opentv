@@ -6,6 +6,7 @@ import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { installTests } from './update-install.test.mjs';
 import './permissionGuide.test.mjs';
 import { testStorageIpc, testUpdateCache } from './update-cache.test.mjs';
+import { testShutdownHealth } from './shutdown-health.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -738,7 +739,6 @@ test('later checks replace superseded Mac and NSIS downloads and announce new Ap
     assert.deepEqual(downloads, platform === 'linux' ? [] : ['1.2.3', '1.2.4']);
   }
 });
-
 // Execute both entry points against the same in-memory Electron channels.
 describe('desktop update entry points', () => {
   registerIpcContracts(desktopFixture);
@@ -763,7 +763,7 @@ describe('desktop update entry points', () => {
     let sidecarDir;
     let sidecarDiagnostics;
     const ipcRenderer = new EventEmitter();
-    const defaultSession = {
+    const defaultSession = { fetch: startup.sessionFetch,
       async resolveProxy(url) { proxyCalls.push(url); return 'DIRECT'; },
       setDevicePermissionHandler() {}, setPermissionRequestHandler() {}, setPermissionCheckHandler() {},
     };
@@ -944,7 +944,7 @@ describe('desktop update entry points', () => {
     });
     const mocks = {
       get './storage.ts'() { return startup.loadStorage?.(); },
-      electron,
+      electron, ...startup.mocks,
       // The real module snapshots the build host's OPENTV_API_ENV on import.
       '../../shared/api-environment.ts': {
         API_ENV: testApi ? 'test' : 'prod',
@@ -1014,7 +1014,7 @@ describe('desktop update entry points', () => {
           module, require: id => {
             startup.onImport?.(id);
             if (entry === 'saveMedia' && id === 'node:path' && platform === 'win32') return path.win32;
-            return startup.modules?.[id] ?? mocks[id] ?? require(id);
+            return startup.loadModule?.(id) ?? startup.modules?.[id] ?? mocks[id] ?? require(id);
           }, process: runtime, URL, setTimeout,
           setImmediate: entry === 'observability' ? callback => rethrows.push(callback) : setImmediate,
         });
@@ -1102,7 +1102,7 @@ describe('desktop update entry points', () => {
       assert.deepEqual(f.errors, []);
     });
   }
-
+  testShutdownHealth(desktopFixture);
   test('local Crashpad starts before windows and diagnostic IPC rejects foreign frames and origins', async t => {
     const { electron, logs, handlers, event, bridge } = await desktopFixture(t, 'linux', false);
     assert.equal(electron.crashOptions.productName, BRAND.displayName);

@@ -108,6 +108,18 @@ test('real x64 and arm64 Electron framework layouts harden with codesign', {
   }
 });
 
+test('Windows requires a matching WER helper when Electron ships it', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'Open TV-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const binary = join(dir, 'OpenTV.exe');
+  await security.checkWindowsWer(binary, '43.9.2');
+  await writeFile(join(dir, 'electron_wer.dll'), 'unpaired');
+  await assert.rejects(security.checkWindowsWer(binary, '45.7.0'), /OpenTV_wer.dll/);
+  await writeFile(join(dir, 'OpenTV_wer.dll'), 'paired');
+  await security.checkWindowsWer(binary, '45.7.0');
+  await assert.rejects(security.checkWindowsWer(join(dir, 'OpenTV_wer.dll'), '45.7.0'), /exe/);
+});
+
 test('verify macOS plist and Windows PE integrity against the actual ASAR header', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'opentv-asar-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

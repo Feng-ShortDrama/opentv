@@ -322,9 +322,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
   it('reports a single launch and attributes the previous session to its original release', async t => {
     const collector = await startMockCollector();
     const dir = await makeTempDir('opentv-health-');
-    const configFilePath = path.join(dir, 'config.json');
     const tracker = new OpenTvTracker({
-      configFilePath, endpoint: collector.url, environment: 'test', forceAllowInTests: true,
+      configFilePath: path.join(dir, 'config.json'), endpoint: collector.url, environment: 'test', forceAllowInTests: true,
       env: {}, flushIntervalMs: 60_000,
     });
     t.after(async () => {
@@ -332,7 +331,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       await collector.close();
     });
     let ms = 0;
-    const start = (version: string) => createSessionHealth(tracker, dir, version, 'stable', () => ms);
+    const start = (version: string) => createSessionHealth(tracker, dir, version, 'stable', () => ms, 'ABCD-EFGH');
     const first = start('v0.1.0');
     ms = 12;
     first.electronReady();
@@ -347,8 +346,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     first.loaded();
     first.rendererGone('killed');
     first.end();
-
     const next = start('0.2.0');
+    await next.recovered;
     next.electronReady();
     next.sidecarReady();
     next.loaded();
@@ -357,6 +356,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     next.end();
     const failed = start('0.3.0');
     failed.electronReady();
+    await failed.recovered;
     await failed.failed(new Error('timeout /Users/alice/secret'));
     failed.windowRevealed();
     failed.loaded();
@@ -382,7 +382,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.equal(facts[0].window_revealed_ms, 71);
     assert.equal(facts[0].duration_ms, 80);
     assert.equal(facts[1].status, 'exited');
-    assert.equal(facts[3].status, 'crashed');
+    assert.partialDeepStrictEqual(facts[1], { session_duration_ms: 80, process_role: 'main', incident_id: 'ABCD-EFGH' });
+    assert.partialDeepStrictEqual(facts[3], { status: 'crashed', session_duration_ms: 80, process_role: 'renderer', incident_id: 'ABCD-EFGH' });
     assert.equal(facts[4].outcome, 'failure');
     assert.equal(facts[4].failure_stage, 'sidecar');
     assert.equal(facts[4].error_category, 'timeout');
@@ -391,11 +392,9 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     assert.notEqual(events[0].identity?.session_id, events[2].identity?.session_id);
     assert.doesNotMatch(JSON.stringify(events), /alice|secret/);
   });
-
   it('separates interrupted launches, crash evidence and unexplained exits, ignoring untrusted marker data', async () => {
     const dir = await makeTempDir('opentv-exits-');
-    const marker = path.join(dir, 'desktop-session.json');
-    const dumps = path.join(dir, 'Crashpad', 'reports');
+    const marker = path.join(dir, 'desktop-session.json'), dumps = path.join(dir, 'Crashpad', 'reports');
     await mkdir(dumps, { recursive: true });
     const dump = path.join(dumps, 'private.dmp');
     await writeFile(dump, 'secret');
@@ -404,27 +403,28 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       isActive: () => true, flush: async () => null,
       capture: (_event: string, props?: Record<string, unknown>) => { if (props) facts.push(props); },
     };
-    const start = () => createSessionHealth(tracker, dir, '0.1.0', 'candidate', () => 0);
-    const run = () => {
+    const start = () => createSessionHealth(tracker, dir, '0.1.3-test.3', 'candidate', () => 0);
+    const run = async () => {
       const session = start();
+      await session.recovered;
       session.electronReady();
       session.sidecarReady();
       session.windowRevealed();
       session.loaded();
     };
     start().electronReady();
-    run();
+    await run();
     assert.equal(facts[0].failure_stage, 'sidecar');
     assert.equal(facts[0].error_category, 'interrupted');
     await utimes(dump, 1, 1);
-    run();
-    assert.equal(facts[2].status, 'abnormal');
+    await run();
+    assert.partialDeepStrictEqual(facts[2], { status: 'abnormal', process_role: 'unknown', session_duration_ms: null });
     const pending = JSON.parse(await readFile(marker, 'utf8'));
     const now = Date.now();
     await writeFile(marker, JSON.stringify({ ...pending, startedAt: now - 10_000, extra: 'private' }));
     await utimes(dump, new Date(now - 5000), new Date(now - 5000));
-    start().end();
-    assert.equal(facts[4].status, 'crashed');
+    await start().recovered;
+    assert.partialDeepStrictEqual(facts[4], { status: 'crashed', process_role: 'unknown', session_duration_ms: 5000 });
     assert.equal(facts[4].release_channel, 'candidate');
     await utimes(dump, 1, 1);
     const nested = path.join(dir, 'Crashpad', 'upload-candidate-prod', 'pending');
@@ -432,12 +432,12 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     await writeFile(path.join(nested, 'private.dmp'), 'secret');
     await utimes(path.join(nested, 'private.dmp'), new Date(now - 5000), new Date(now - 5000));
     await writeFile(marker, JSON.stringify({ ...pending, startedAt: now - 10_000 }));
-    start().end();
+    await start().recovered;
     assert.equal(facts[5].status, 'crashed');
     for (const bad of [{ arch: 'private' }, { current_version: '1.2.3+private' }, { release_channel: 'stable' },
       { sessionId: 'private' }, { state: 'private' }]) {
       await writeFile(marker, JSON.stringify({ ...pending, ...bad }));
-      start().end();
+      await start().recovered;
     }
     assert.equal(facts.length, 6);
     assert.doesNotMatch(JSON.stringify(facts), /secret|private/);

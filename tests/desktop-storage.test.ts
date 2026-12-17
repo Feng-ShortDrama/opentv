@@ -521,3 +521,52 @@ test('storage labels distinguish unknown usage from an empty folder', async () =
   assert.equal(formatStorage(1024, 'en-US', true), '≥ 1 KiB');
   assert.equal(formatStorage(0, 'en-US'), '0 B');
 });
+
+test('confirmed Crashpad cleanup includes only known upload databases and preserves new dumps', async t => {
+  const { roots, inventory } = await fixture(t);
+  const dump = '00000000-0000-4000-8000-000000000000.dmp';
+  const dirs = ['upload-stable/reports', 'upload-candidate-prod/completed', 'upload-candidate-prod'];
+  const ignored = ['pending', 'upload-stable/pending', 'upload-candidate-prod/pending',
+    'upload-other/reports', 'upload-stable/nested/pending', 'upload-stable/attachments'];
+  const expired = new Date(Date.now() - 8 * 86400000);
+  const file = (dir: string) => path.join(roots.crashes[0], dir, dump);
+  for (const dir of [...dirs, ...ignored]) {
+    await mkdir(path.dirname(file(dir)), { recursive: true });
+    await writeFile(file(dir), 'old');
+    await utimes(file(dir), expired, expired);
+  }
+  const recent = path.join(roots.crashes[0], 'upload-stable', dump);
+  const metadata = path.join(roots.crashes[0], 'upload-stable', 'settings.dat');
+  await writeFile(metadata, 'settings');
+  assert.equal((await inventory.scan()).find(row => row.group === 'crashes')?.reclaimable, 3 * dirs.length);
+  await inventory.clean('crashes', async () => false);
+  await inventory.clean('crashes', async bytes => {
+    assert.equal(bytes, 3 * dirs.length);
+    await writeFile(recent, 'new');
+    await utimes(recent, expired, expired);
+    return true;
+  });
+  for (const dir of dirs) await assert.rejects(lstat(file(dir)), { code: 'ENOENT' });
+  for (const dir of ignored) assert.equal(await readFile(file(dir), 'utf8'), 'old');
+  assert.equal(await readFile(recent, 'utf8'), 'new');
+  assert.equal(await readFile(metadata, 'utf8'), 'settings');
+});
+
+test('Crashpad cleanup protects recent Windows reports and never touches queued uploads', async t => {
+  const { roots, inventory } = await fixture(t);
+  const root = roots.crashes[0];
+  const dump = '00000000-0000-4000-8000-000000000001.dmp';
+  const paths = ['upload-stable/reports', 'upload-candidate-prod', 'upload-stable/completed',
+    'upload-candidate-prod/pending', 'upload-stable/pending'].map(dir => path.join(root, dir, dump));
+  for (const file of paths) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'new');
+    const recent = new Date(Date.now() - 6 * 86400000);
+    await utimes(file, recent, recent);
+  }
+  const row = (await inventory.scan()).find(item => item.group === 'crashes');
+  assert.equal(row?.bytes, paths.length * 3);
+  assert.equal(row?.reclaimable, 0);
+  await inventory.clean('crashes', async () => assert.fail('no expired reports'));
+  for (const file of paths) assert.equal(await readFile(file, 'utf8'), 'new');
+});
