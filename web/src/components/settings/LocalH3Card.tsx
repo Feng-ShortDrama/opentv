@@ -20,12 +20,15 @@ import { folder, getHost } from '../../host';
 import { api } from '../../api/client';
 import {
   formatLocalH3HardwareBadge,
+  formatLocalH3NcnnGuidance,
   formatLocalH3Summary,
+  getLocalH3EngineModeCopy,
   getLocalH3SystemRequirementsCopy,
 } from '../../i18n/local-h3';
 import { useAppStore } from '../../store/useAppStore';
 import { formatUserError } from '../../utils/errorDisplay';
 import { trackUiClick } from '../../tracking/tracert';
+import { LocalH3EngineModePanel } from './LocalH3EngineModePanel';
 
 type LocalH3LaunchLogState = Awaited<ReturnType<typeof api.getLocalH3Logs>>;
 
@@ -39,6 +42,7 @@ export function LocalH3Card() {
   const isZh = locale === 'zh-CN';
   const summaryLocale = isZh ? 'zh-CN' : 'en-US';
   const requirementsCopy = getLocalH3SystemRequirementsCopy(locale);
+  const engineCopy = getLocalH3EngineModeCopy(locale);
 
   const [report, setReport] = useState<LocalH3DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +53,8 @@ export function LocalH3Card() {
   const [showLogs, setShowLogs] = useState(false);
   const [showRequirements, setShowRequirements] = useState(true);
   const [selectedReqPlatform, setSelectedReqPlatform] = useState<'darwin' | 'win32' | 'linux' | null>(null);
+  const [engineModeOverride, setEngineModeOverride] = useState<'standard' | 'h3-ncnn' | null>(null);
+  const [ncnnRoughMode, setNcnnRoughMode] = useState<0 | 2>(2);
   const [useCnMirror, setUseCnMirror] = useState(isZh);
   const [modelFolder, setModelFolder] = useState<string>();
   const chooseFolder = async () => {
@@ -126,26 +132,38 @@ export function LocalH3Card() {
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);
   const runningService = report?.services.find((s) => s.running);
   const h3cService = report?.services.find((s) => s.engine === 'h3c');
+  const h3NcnnService = report?.services.find((s) => s.engine === 'h3-ncnn');
+  const isNcnnDefault = report?.recommendedEngine === 'h3-ncnn';
+  const activeMode: 'standard' | 'h3-ncnn' = engineModeOverride ?? (isNcnnDefault ? 'h3-ncnn' : 'standard');
+  const isNcnnSelected = activeMode === 'h3-ncnn';
   const isRunning = Boolean(report?.activeEndpoint || runningService);
   const isLaunching = Boolean(starting || launchState?.running);
-  const manualStart = report?.recommendedEngine === 'freevideo' &&
+  const manualStart = !isNcnnSelected && report?.recommendedEngine === 'freevideo' &&
     (report.hardware.platform !== 'win32' || report.hardware.arch !== 'x64');
-  const isReadyRunning = isRunning && !isLaunching;
-  const canStart = report?.canRunLocally && !manualStart && !isReadyRunning;
-  const canInstallWeights = canStart && report?.recommendedEngine === 'h3c';
+  const isReadyRunning = isRunning && !isLaunching && (!isNcnnSelected || Boolean(h3NcnnService?.running));
+  const canStart = (Boolean(report?.canRunLocally) || isNcnnSelected) && !manualStart && !isReadyRunning;
+  const activeWeightService = isNcnnSelected ? h3NcnnService : h3cService;
+  const canInstallWeights = canStart && (report?.recommendedEngine === 'h3c' || isNcnnSelected);
   const isEngineReadyMissingWeights = Boolean(
-    canInstallWeights && !isLaunching && h3cService?.installed && !h3cService.weightsReady,
+    canInstallWeights && !isLaunching && activeWeightService?.installed && !activeWeightService.weightsReady,
   );
   const isLowDiskForWeights = Boolean(
     canInstallWeights && !isLaunching &&
-    ((!modelFolder && h3cService?.lowDisk) || launchState?.failureReason === 'disk'),
+    ((!modelFolder && activeWeightService?.lowDisk) || launchState?.failureReason === 'disk'),
   );
+  const showNcnnGuidance = Boolean(
+    isNcnnSelected && !isLaunching && !h3NcnnService?.running,
+  );
+  const ncnnGuidance = formatLocalH3NcnnGuidance(summaryLocale, {
+    isLowDisk: isLowDiskForWeights,
+    installed: Boolean(h3NcnnService?.installed),
+  });
   const launchFailed = Boolean(
     !isLaunching && !isRunning && launchState?.failureReason !== 'cancelled' && launchState?.exitCode !== null && launchState?.exitCode !== undefined && launchState.exitCode !== 0,
   );
   const issue = isLowDiskForWeights ? (isZh ? '磁盘空间不足' : 'Low disk space') : undefined;
-  const activeEngine = report?.activeEngine ?? runningService?.engine;
-  const activeEndpoint = report?.activeEndpoint ?? runningService?.endpoint;
+  const activeEngine = isNcnnSelected && h3NcnnService?.running ? 'h3-ncnn' : (report?.activeEngine ?? runningService?.engine);
+  const activeEndpoint = isNcnnSelected && h3NcnnService?.endpoint ? h3NcnnService.endpoint : (report?.activeEndpoint ?? runningService?.endpoint);
 
   const handleConnect = async () => {
     if (!activeEndpoint && !activeEngine) return;
@@ -157,6 +175,7 @@ export function LocalH3Card() {
       const res = await api.connectLocalH3({
         baseUrl: activeEndpoint,
         engine: activeEngine,
+        ...(activeEngine === 'h3-ncnn' ? { roughMode: ncnnRoughMode } : {}),
       });
       setReport(res.report);
       await Promise.all([refreshProviders(), refreshModels()]);
@@ -188,10 +207,11 @@ export function LocalH3Card() {
   const handleStartScript = async () => {
     setStarting(true);
     try {
-      const engineParam =
-        report?.recommendedEngine === 'comfyui' ||
-        report?.recommendedEngine === 'freevideo' ||
-        report?.recommendedEngine === 'h3c'
+      const engineParam = isNcnnSelected
+        ? 'h3-ncnn'
+        : report?.recommendedEngine === 'comfyui' ||
+            report?.recommendedEngine === 'freevideo' ||
+            report?.recommendedEngine === 'h3c'
           ? report.recommendedEngine
           : 'auto';
       trackUiClick('settings_local_h3', 'start_local_h3', {
@@ -200,7 +220,8 @@ export function LocalH3Card() {
       const res = await api.startLocalH3({
         mirror: useCnMirror ? 'cn' : 'default',
         engine: engineParam,
-        ...(engineParam === 'h3c' && modelFolder ? { modelFolder } : {}),
+        ...((engineParam === 'h3c' || engineParam === 'h3-ncnn') && modelFolder ? { modelFolder } : {}),
+        ...(engineParam === 'h3-ncnn' ? { roughMode: ncnnRoughMode } : {}),
       });
       setShowLogs(true);
       wasLaunchingRef.current = true;
@@ -268,16 +289,20 @@ export function LocalH3Card() {
                         ? `启动异常 (code ${launchState?.exitCode})`
                         : `Launch failed (${launchState?.exitCode})`
                       : isEngineReadyMissingWeights
-                        ? isZh
-                          ? '引擎已编译 · 缺模型权重'
-                          : 'Engine Ready · Weights Missing'
-                        : report.canRunLocally
-                          ? isZh
-                            ? '硬件达标 · 未启动'
-                            : 'Ready · Stopped'
+                        ? isNcnnSelected
+                          ? engineCopy.portableMissingWeightsBadge
                           : isZh
-                            ? '推荐使用云端'
-                            : 'Cloud Recommended')}
+                            ? '引擎已编译 · 缺模型权重'
+                            : 'Engine Ready · Weights Missing'
+                        : isNcnnSelected
+                          ? engineCopy.lowVramReadyBadge
+                          : report.canRunLocally
+                            ? isZh
+                              ? '硬件达标 · 未启动'
+                              : 'Ready · Stopped'
+                            : isZh
+                              ? '推荐使用云端'
+                              : 'Cloud Recommended')}
               </span>
             )}
             {localProvider && isReadyRunning && (
@@ -394,9 +419,11 @@ export function LocalH3Card() {
                       ? isZh
                         ? '下载权重并启用'
                         : 'Download Weights'
-                      : isZh
-                        ? '启动本地 H3'
-                        : 'Launch Local H3'}
+                      : isNcnnSelected
+                        ? engineCopy.oneClickDownloadCta
+                        : isZh
+                          ? '启动本地 H3'
+                          : 'Launch Local H3'}
               </span>
             </Button>
           )}
@@ -426,7 +453,20 @@ export function LocalH3Card() {
         </div>
       )}
 
-      {report && (issue || isEngineReadyMissingWeights) && (
+      {/* Inference Engine Mode Switcher & Low-VRAM Selling Point */}
+      {report && (
+        <LocalH3EngineModePanel
+          report={report}
+          engineCopy={engineCopy}
+          isNcnnDefault={isNcnnDefault}
+          isNcnnSelected={isNcnnSelected}
+          ncnnRoughMode={ncnnRoughMode}
+          onSelectMode={setEngineModeOverride}
+          onSelectRoughMode={setNcnnRoughMode}
+        />
+      )}
+
+      {report && (issue || isEngineReadyMissingWeights || showNcnnGuidance) && (
         <div
           data-testid="local-h3-guidance"
           role="status"
@@ -447,8 +487,10 @@ export function LocalH3Card() {
             style={{ marginTop: 'var(--od-space-2)', flexShrink: 0, color: 'var(--otv-warning)' }}
             aria-hidden="true"
           />
-          <div className="otv-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-            {isLowDiskForWeights ? (
+          <div className="otv-muted" style={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>
+            {isNcnnSelected ? (
+              ncnnGuidance
+            ) : isLowDiskForWeights ? (
               isZh
                 ? 'FL2VA 权重约 135 GB。请预留 140 GB（含缓存），或选择外接盘上的模型文件夹。'
                 : 'Allow 140 GB including cached files for FL2VA, or choose a model folder on an external drive.'
@@ -466,7 +508,7 @@ export function LocalH3Card() {
       )}
 
       {/* Hardware insufficient friendly inline fallback note (no modal / no nag) */}
-      {report && !report.canRunLocally && report.recommendationCode !== 'apple_h3c_os_unsupported' && (
+      {report && !report.canRunLocally && !isNcnnSelected && report.recommendationCode !== 'apple_h3c_os_unsupported' && (
         <div
           style={{
             display: 'flex',

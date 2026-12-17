@@ -54,7 +54,8 @@ interface Preload {
   getNativePermissions?: () => Promise<NativePermissionSnapshot>;
   openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<NativePermissionSnapshot>;
   closePermissionGuide?: () => Promise<void>;
-  relaunchApp?: () => Promise<void>;
+  // Resolves false when the user cancels the restart.
+  relaunchApp?: () => Promise<boolean | void>;
   captureWindow?: () => Promise<string | null>;
   updateCursorOverlay?: (payload: NativeCursorOverlayPayload) => Promise<void>;
 }
@@ -258,10 +259,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
       };
     }
     if (typeof relaunchApp === 'function') {
-      permMethods.relaunch = async () => {
-        await relaunchApp();
-        return hostOk(null);
-      };
+      permMethods.relaunch = async () => hostOk(await relaunchApp() === true);
     }
     if (typeof captureWindow === 'function') {
       permMethods.captureWindow = async () => hostOk(await captureWindow());
@@ -355,4 +353,23 @@ export function bindShellHost(sdk: ShellSdk) {
     invoke: (...args) => bridge.invoke(...args),
     subscribe: (...args) => bridge.subscribe(...args),
   });
+}
+
+// Remember the page before asking: an approved relaunch can exit before the reply arrives.
+// A cancelled restart must not leave the marker for an unrelated later launch.
+let relaunching = 0;
+export async function relaunchAndReturn(host: Pick<ProductHost, 'invoke'>, storage: () => Pick<Storage, 'setItem' | 'removeItem'>, target: string) {
+  const remember = (value?: string) => {
+    try {
+      if (value) storage().setItem('otv_relaunch_return', value);
+      else storage().removeItem('otv_relaunch_return');
+    } catch {
+      // fail-open: storage can be unavailable; the relaunch itself still works.
+    }
+  };
+  remember(target);
+  relaunching++;
+  const result = await host.invoke<boolean>(nativePermissions, 'relaunch').finally(() => relaunching--);
+  // A repeated click is refused while the first request is still saving the canvas.
+  if ((!result.ok || result.data !== true) && !relaunching) remember();
 }
