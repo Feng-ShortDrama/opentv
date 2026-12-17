@@ -55,6 +55,34 @@ test('desktop stalls record only the duration and bounded code, and stop on clos
   }]);
 });
 
+test('internal desktop jobs never count as a renderer and synchronous failures release activity', async t => {
+  const server = new URL('../server/', import.meta.url);
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
+    import { announceDesktopReady } from ${JSON.stringify(new URL('desktop-startup.ts', server).href)};
+    import { eventBus } from ${JSON.stringify(new URL('events.ts', server).href)};
+    import { HttpJobs } from ${JSON.stringify(new URL('workflows/http-jobs.ts', server).href)};
+    announceDesktopReady('http://127.0.0.1:1234', () => process.exit(1));
+    const jobs = new HttpJobs({});
+    const off = eventBus.subscribe(() => {});
+    console.log(eventBus.subscriberCount);
+    off();
+    console.log(eventBus.subscriberCount);
+    await jobs.run({ req: { query: () => '1' } }, { kind: 'stitch' }, async () => {
+      eventBus.emit({ type: 'job:progress', payload: { job: { id: 'raw', kind: 'stitch', status: 'running', progress: 30 } } });
+      throw new Error('failed');
+    }).catch(() => console.log('failed'));
+    process.disconnect();
+  `], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], timeout: 15_000 });
+  t.after(() => { child.kill(); });
+  let output = '';
+  child.stdout!.on('data', chunk => { output += chunk; });
+  const states: string[] = [];
+  child.on('message', (message: { status?: string }) => { if (message.status) states.push(message.status); });
+  assert.equal((await once(child, 'close'))[0], 0);
+  assert.deepEqual(output.trim().split(/\r?\n/), ['1', '0', 'failed']);
+  assert.deepEqual(states, ['running', 'error']);
+});
+
 test('desktop readiness, refresh and RSS share the pre-listen watchdog and one shutdown', async t => {
   const watchdog = new URL('../server/desktop-watchdog.ts', import.meta.url);
   const startup = new URL('../server/desktop-startup.ts', import.meta.url);

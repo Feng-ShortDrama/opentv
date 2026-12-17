@@ -9,13 +9,13 @@ import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask,
-  editorSave: enEditorSave,
-  stageActors: enStageActors,
+  editorSave: enEditorSave, stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentStatus: {
     step: 'Step-by-step', auto: 'Auto-approve', change: 'Change approval mode',
     unread: (count: number) => `${count} unread`,
   },
+  desktopControls: { projects: 'Open projects', model: 'Model name', script: 'Model script' },
   transcriptionUnavailable: 'Speech recognition unavailable. Set OPENTV_VOICE_WHISPER_URL and restart, or use text input.',
   agentFeedback: {
     destinationChanged: 'The canvas or session changed. Return to the original conversation to continue.',

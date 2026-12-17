@@ -29,6 +29,7 @@ const koNavigation = {
 
 export const navigationOverrides = { 'ja-JP': jaNavigation, 'ko-KR': koNavigation };
 const ja = { ...en,
+  desktopControls: { projects: '開いているプロジェクト', model: 'モデル名', script: 'モデリングスクリプト' },
   openskydive: openskydiveJa,
   stageActors: jaStageActors,
   review: { captions: '字幕', version: 'バージョン', download: 'ダウンロード' },
@@ -41,6 +42,7 @@ const ja = { ...en,
   ...jaNavigation,
 } };
 const ko = { ...en,
+  desktopControls: { projects: '열린 프로젝트', model: '모델 이름', script: '모델링 스크립트' },
   openskydive: openskydiveKo,
   stageActors: koStageActors,
   review: { captions: '자막', version: '버전', download: '다운로드' },

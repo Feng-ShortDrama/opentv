@@ -3815,10 +3815,10 @@
   },
   "web/src/main.tsx": {
     "od/no-cjk-literal": {
-      "count": 2
+      "count": 1
     },
     "od/no-locale-branch": {
-      "count": 2
+      "count": 1
     },
     "od/no-window-bus": {
       "count": 2

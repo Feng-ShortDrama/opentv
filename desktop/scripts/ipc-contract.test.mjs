@@ -123,6 +123,7 @@ export function registerIpcContracts(desktopFixture) {
       assert.equal(bridge.isDesktop, true);
       assert.equal(bridge.platform, 'linux');
       assert.equal(bridge.insetLeft, 0);
+      assert.equal(bridge.pageZoom(), 1.25);
       assert.equal(dom.opentvDesktop.selectFolder, bridge.selectFolder);
       f.event.sender.emit('did-navigate', {}, f.event.senderFrame.url);
       const invoke = t.mock.method(ipcRenderer, 'invoke');
@@ -131,7 +132,7 @@ export function registerIpcContracts(desktopFixture) {
       else assert.equal(bridge.switchApiEnvironment, undefined);
       const expected = new Set(['storage', 'update-ready-state', ...cases.map(([, name]) => name)]);
       assert.deepEqual([...handlers.keys()].sort(), [...expected].map(name => 'opentv:' + name).sort());
-      const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag',
+      const methods = new Set([...cases.map(([name]) => name), 'storage', 'startAppDrag', 'pageZoom',
         'subscribeUpdateReady', 'subscribeUpdateStatus', 'subscribeUpdateChecking', 'subscribeMenuActions']);
       assert.deepEqual(Object.keys(bridge).filter(k => typeof bridge[k] === 'function').sort(), [...methods].sort());
 

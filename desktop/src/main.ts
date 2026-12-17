@@ -6,8 +6,8 @@ import { initializeStorage, updateCacheRoot } from './storageLayout.ts';
 import { findActivation, parseLink, type Activation } from './activation.ts';
 import { nativeStrings, resolveNativeLocale } from './i18n.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
-import { mainFrameGuard, secureWindow } from './window-security.ts';
-import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell, type BrowserWindowConstructorOptions, type MessageBoxOptions } from 'electron';
+import { mainFrameGuard, isUiUrl, secureWindow } from './window-security.ts';
+import { app, session, safeStorage, autoUpdater, BrowserWindow, Notification, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, shell, type MessageBoxOptions } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import os from 'node:os';
@@ -135,12 +135,35 @@ const diagnostics = startDiagnostics({
   locale: currentLocale, window: () => mainWindow, stopping: () => startupFailed || !!shutdown?.active,
   archive: client => sidecar.archive(client),
 });
+let refreshTaskProgress: (() => void) | undefined;
 const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
   extraCa,
   diagnostics: diagnostics.sidecar,
   storage: safeStorage,
   cacheDir,
-  onSpawn: () => timing.mark('sidecar_spawn'),
+  onSpawn: child => {
+    timing.mark('sidecar_spawn');
+    const pending: unknown[] = [];
+    const start = (message: { type?: string }) => {
+      if (message?.type !== 'opentv:activity') return;
+      // Keep the first burst in order until the watcher takes over the IPC channel.
+      pending.push(message);
+      if (pending.length > 1) return;
+      void import('./taskActivity.ts').then(({ watchTasks }) => {
+        child.off('message', start);
+        if (!child.connected) return;
+        refreshTaskProgress = watchTasks(child, powerSaveBlocker, Notification, () => mainWindow, () => {
+          if (shutdown.active) return;
+          if (mainWindow) focusMainWindow(mainWindow);
+          else void openMainWindow();
+        }, currentLocale, pending);
+      }).catch(() => {
+        child.off('message', start);
+        console.warn('Desktop task monitoring unavailable');
+      });
+    };
+    child.on('message', start);
+  },
   proxyOptions: { ready: app.whenReady() },
   resolveProxy: url => session.defaultSession.resolveProxy(url),
   appRoot, projectsDir,
@@ -321,54 +344,6 @@ function resolveDesktopIconPath(): string | undefined {
     path.resolve(appRoot, 'web', 'dist', 'icon-512.png'),
   ];
   return candidates.find((p) => existsSync(p));
-}
-
-function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOptions {
-  const backgroundColor = currentTheme === 'light' ? '#f7f7f8' : '#080808';
-  const iconPath = resolveDesktopIconPath();
-  const base: BrowserWindowConstructorOptions = {
-    width: 1440,
-    height: 920,
-    minWidth: 960,
-    minHeight: 620,
-    show: true,
-    title: BRAND.displayName,
-    ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor,
-    webPreferences: {
-      backgroundThrottling: true,
-      preload: preloadPath,
-      additionalArguments: ['--opentv-startup-locale=' + currentLocale(), ...(startup.resume ? ['--opentv-resume-locale'] : [])],
-      ...(candidate ? { partition: 'persist:opentv-candidate-' + API_ENV } : {}),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: false,
-      v8CacheOptions: 'bypassHeatCheck',
-    },
-  };
-
-  if (platform === 'darwin') {
-    return {
-      ...base,
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 16, y: 14 },
-    };
-  }
-
-  if (platform === 'win32') {
-    return {
-      ...base,
-      titleBarStyle: 'hidden',
-      titleBarOverlay: {
-        color: backgroundColor,
-        symbolColor: currentTheme === 'light' ? '#111111' : '#f5f5f5',
-        height: 40,
-      },
-    };
-  }
-
-  return base;
 }
 
 function dispatchMenuAction(action: DesktopMenuAction): void {
@@ -593,6 +568,7 @@ function registerIpc(): void {
 let menuUpdateVersion: string | undefined;
 let menuStrings: ReturnType<typeof strings>;
 function installMenu(): void {
+  const isMac = platform === 'darwin';
   const readyVersion = menuUpdateVersion;
   const t = strings();
   const checkItem = {
@@ -601,7 +577,7 @@ function installMenu(): void {
     click: () => { void checkForUpdates()?.catch(() => diagnostics.logger.log('updater', 'warn', 'check_failed')); },
   };
   const template: Array<Record<string, unknown>> = [
-    ...(platform === 'darwin'
+    ...(isMac
       ? [{
           label: BRAND.displayName,
           submenu: [
@@ -632,17 +608,17 @@ function installMenu(): void {
         {
           label: t.newProject,
           accelerator: 'CmdOrCtrl+N',
-          registerAccelerator: platform === 'darwin',
+          registerAccelerator: isMac,
           click: () => dispatchMenuAction('new-project'),
         },
         {
           label: t.connect,
           accelerator: 'CmdOrCtrl+O',
-          registerAccelerator: platform === 'darwin',
+          registerAccelerator: isMac,
           click: () => dispatchMenuAction('link-folder'),
         },
         { type: 'separator' },
-        ...(platform === 'darwin'
+        ...(isMac
           ? [{ role: 'close', label: t.close }]
           : [{ role: 'quit', label: t.quit }]),
       ],
@@ -663,12 +639,16 @@ function installMenu(): void {
       label: t.view,
       submenu: [
         { label: t.reload, accelerator: 'CmdOrCtrl+R', click: () => dispatchMenuAction('reload-app') },
+        // Reserve canvas shortcuts and avoid Ctrl+Alt (AltGr) on international keyboards.
+        { role: 'zoomIn', accelerator: isMac ? 'Cmd+Alt+=' : 'Ctrl+F10' },
+        { role: 'zoomOut', accelerator: isMac ? 'Cmd+Alt+-' : 'Ctrl+F9' },
+        { role: 'resetZoom', accelerator: isMac ? 'Cmd+Alt+0' : 'Ctrl+F8' },
         { role: 'toggleDevTools', label: t.devTools },
         { type: 'separator' },
         { role: 'togglefullscreen', label: t.fullscreen },
       ],
     },
-    ...(platform === 'darwin' ? [{
+    ...(isMac ? [{
       role: 'windowMenu',
       label: t.window,
       submenu: [
@@ -710,19 +690,15 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   // never has to load code to wait for its pending SQLite removals.
   const { guardCanvasLeave, confirmDiscard } = await import('./canvasLeave.ts');
   if (startupFailed || shutdown.active) return;
-  const preloadPath = path.join(srcDir, 'preload.cjs');
-  const savedTheme = preferences.theme;
-  if (savedTheme === 'system' || savedTheme === undefined) {
-    // Set themeSource to 'system' before sampling shouldUseDarkColors so reopened windows reflect live OS theme.
-    nativeTheme.themeSource = 'system';
-  }
-  const startupTheme = resolveDesktopStartupTheme(
-    savedTheme,
-    Boolean(nativeTheme.shouldUseDarkColors),
-  );
-  currentTheme = startupTheme.resolved;
-  nativeTheme.themeSource = startupTheme.themeSource;
-  const win = new BrowserWindow(buildWindowOptions(preloadPath));
+  const native = await import('./nativeWindow.ts').catch(failStartup);
+  if (!native || startupFailed || shutdown.active) return;
+  const { win, theme } = native.createNativeWindow({
+    srcDir, profile, platform, savedTheme: preferences.theme, iconPath: resolveDesktopIconPath(),
+    additionalArguments: ['--opentv-startup-locale=' + currentLocale(), ...(startup.resume ? ['--opentv-resume-locale'] : [])],
+    partition: candidate ? 'persist:opentv-candidate-' + API_ENV : undefined,
+    isTrusted: url => isUiUrl(url, sidecarAppUrl), strings, resolveTheme: resolveDesktopStartupTheme,
+  });
+  currentTheme = theme;
   timing.mark('window_shown');
   secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
     apiToken: () => sidecar.apiToken,
@@ -733,9 +709,8 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
   });
   mainWindow = win;
   reopenRequested = false;
+  refreshTaskProgress?.();
   win.webContents.on('did-finish-load', sendUpdateStatus);
-  void win.webContents.setVisualZoomLevelLimits(1, 1);
-
   let closing = false;
   win.on('session-end', () => { health?.end(); diagnostics.endSession(); });
   win.once('ready-to-show', () => {
@@ -745,7 +720,7 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
       try {
         win.setWindowButtonPosition({ x: 16, y: 14 });
       } catch {
-        // fail-open: Unsupported window states keep the default controls.
+        console.warn('Window button positioning unavailable');
       }
     }
   });
@@ -755,6 +730,8 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
     canFlush: recovery.canFlush,
     onCloseApproved() {
       closing = true;
+      // The Dock indicator outlives the last window on macOS.
+      if (platform === 'darwin' && !win.isDestroyed()) win.setProgressBar(-1);
       health?.cancelLaunch();
     },
   });

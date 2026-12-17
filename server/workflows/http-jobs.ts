@@ -1,5 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import { projectArchiveExtension } from '../../shared/asset-drop.ts';
+import { eventBus } from '../events.ts';
 import { withJobSignal } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -251,9 +252,26 @@ export class HttpJobs {
     this.active.add(controller);
     if (spec.kind === 'node') this.activeNodes.add(controller);
     if (c.req.query('wait') === '1') {
+      // Synchronous exports do not submit a polled job. Report their lifetime
+      // privately, without changing SSE or the response seen by legacy clients.
+      const id = eventBus.onJobProgress && (spec.kind === 'stitch' || spec.kind === 'export') ? randomUUID() : undefined;
+      const report = (status: WorkflowJob['status'], progress = 0) => {
+        if (id) eventBus.onJobProgress?.({
+          type: 'job:progress', timestamp: new Date().toISOString(),
+          payload: { job: { id, status, progress } },
+        });
+      };
       try {
-        const result = await withJobSignal(controller.signal, () => work({ signal: controller.signal, progress: () => {} }));
-        return result instanceof Response ? result : assetResponse(c, result, status);
+        report('running');
+        const result = await withJobSignal(controller.signal, () => work({
+          signal: controller.signal, progress: percent => report('running', percent),
+        }));
+        const response = result instanceof Response ? result : assetResponse(c, result, status);
+        report(response.ok ? 'completed' : 'error');
+        return response;
+      } catch (error) {
+        report(controller.signal.aborted ? 'cancelled' : 'error');
+        throw error;
       } finally {
         this.active.delete(controller);
         this.activeNodes.delete(controller);

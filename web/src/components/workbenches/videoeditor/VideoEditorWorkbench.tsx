@@ -24,7 +24,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
 import type { AssetItem, AssetRef, CanvasNode, EditorTimelineClip, EditorTimelineState, EditorTrackKind } from '@shared/types';
 import { api } from '@/api/client';
-import { getHost, titleBar } from '@/host';
+import { useWindowInsets } from '@/components/chrome/useWindowInsets';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { displayNodeLabel, openMediaLightbox } from '@/utils/nodeVisuals';
@@ -138,10 +138,10 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isZh = locale === 'zh-CN';
-  const host = getHost();
-  const windowInsets = host.available(titleBar) ? host.insets : undefined;
+  const windowInsets = useWindowInsets();
   const headerInsetStyle: React.CSSProperties | undefined = windowInsets
     ? {
+        minHeight: windowInsets.minHeight,
         ...(windowInsets.paddingLeft ? { paddingLeft: windowInsets.paddingLeft + 8 } : {}),
         ...(windowInsets.paddingRight ? { paddingRight: windowInsets.paddingRight + 8 } : {}),
       }

@@ -39,6 +39,7 @@ interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
   canvasDrafts?: import('../../shared/canvas-drafts.ts').DesktopDrafts;
+  pageZoom?: () => number;
   storage?: StorageAction;
   selectFolder?: SelectFolder;
   saveMedia?: (source: string, title: string) => Promise<string | null | false>;
@@ -105,7 +106,7 @@ export interface ProductHost extends UniversalHostBridge {
   surface: 'web' | 'desktop';
   startupLocale?: UiLocale;
   resumeLocale?: boolean;
-  insets?: { paddingLeft?: number; paddingRight?: number };
+  insets?: { paddingLeft?: number; paddingRight?: number; minHeight?: number };
 }
 
 function clientPlatform(nav?: HostWindow['navigator']): ClientPlatform {
@@ -129,9 +130,16 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   const desktop = win?.__OPENTV_DESKTOP__;
   const select = desktop?.selectFolder ?? win?.opentvDesktop?.selectFolder;
   const platform = desktop?.platform ?? clientPlatform(win?.navigator);
-  const insets = desktop
-    ? desktop.platform === 'win32' ? { paddingRight: 138 } : { paddingLeft: desktop.insetLeft ?? 76 }
-    : undefined;
+  const getInsets = () => {
+    if (!desktop) return;
+    const zoom = desktop.pageZoom?.() || 1;
+    const win = desktop.platform === 'win32';
+    const controls = desktop.pageZoom && (win || desktop.platform === 'darwin')
+      ? { minHeight: Math.ceil((win ? 40 : 36) / zoom) } : {};
+    return win
+      ? { ...controls, paddingRight: Math.ceil(138 / zoom) }
+      : { ...controls, paddingLeft: Math.ceil((desktop.insetLeft ?? 76) / zoom) };
+  };
 
   const providers: Provider[] = [];
   // Electron calls flushCanvasSaves before showing its native discard dialog.
@@ -142,7 +150,6 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   }
   const { getAppInfo, setLocale, setTheme, openExternal, subscribeMenuActions } = desktop ?? {};
   if (typeof select === 'function') providers.push({ id: folder, methods: { selectFolder: async () => hostOk(await select()) } });
-  if (insets) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(insets) } });
   const saveMedia = desktop?.saveMedia;
   if (saveMedia) providers.push({
     id: mediaSave,
@@ -151,6 +158,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
         ? hostOk(await saveMedia(source, title)) : invalid,
     },
   });
+  if (desktop) providers.push({ id: titleBar, methods: { getInsets: () => hostOk(getInsets()) } });
   const switchEnvironment = desktop?.switchApiEnvironment;
   if (switchEnvironment) {
     providers.push({
@@ -291,9 +299,9 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
   if (typeof subscribeMenuActions === 'function') providers.push({ id: menu, methods: {}, events: ['action'] });
 
   return {
-    platform, insets, surface: desktop ? 'desktop' : 'web',
     startupLocale: parseUiLocale(desktop?.startupLocale),
     resumeLocale: desktop?.resumeLocale,
+    platform, get insets() { return getInsets(); }, surface: desktop ? 'desktop' : 'web',
     info: async () => ({
       // A legacy folder picker alone does not establish a desktop surface.
       hostKind: desktop ? 'electron' : 'web',

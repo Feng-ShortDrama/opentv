@@ -133,7 +133,7 @@ export class DesktopSidecarManager {
   readonly isPackaged: boolean;
   private readonly onFocusStudio?: (payload: FocusStudioMessage) => void;
   private readonly cacheDir?: string;
-  private readonly onSpawn?: () => void;
+  private readonly onSpawn?: (child: ChildProcess) => void;
   private readonly extraCa?: string;
   private readonly proxyOptions?: ProxyOptions;
   private readonly resolveProxy?: ResolveProxy;
@@ -154,7 +154,7 @@ export class DesktopSidecarManager {
 
   constructor(options: {
     cacheDir?: string;
-    onSpawn?: () => void;
+    onSpawn?: (child: ChildProcess) => void;
     diagnostics?: SidecarDiagnostics;
     storage?: DesktopStorage;
     extraCa?: string;
@@ -326,7 +326,7 @@ export class DesktopSidecarManager {
     watchSidecarGroups(child);
     this.child = child;
     this.network = network;
-    this.onSpawn?.();
+    this.onSpawn?.(child);
 
     if (this.storage) attachSecretBridge(child, this.storage);
     if (devTools) {
