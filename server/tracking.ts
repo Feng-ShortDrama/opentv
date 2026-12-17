@@ -508,8 +508,10 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   const nodeEndpoint = parseTracertEndpoint(rawEndpoint, { allowRelative: false });
   const environment = normalizeTracertEnvironment(rawEnv);
 
+  // Managed MCP launchers inherit NODE_ENV and omit the sidecar's packaged flag.
+  const bundled = typeof __OPENTV_UPDATE_CHANNEL__ !== 'undefined';
+  const devDisabled = isDevModeTelemetryDisabled(env, argv, environment, bundled);
   // A site ID or test fixture override must never opt automation into production.
-  const devDisabled = isDevModeTelemetryDisabled(env, argv, environment);
   const testDisabled = options.forceAllowInTests === true
     ? environment !== 'test'
     : isAutomatedTestRuntime(env, execArgv);
@@ -574,6 +576,7 @@ function readTelemetryPreferenceFileSync(configFilePath: string): {
 // Desktop needs capture and lifecycle support, but never emits server business events.
 export class OpenTvTrackingClient {
   private readonly runtime: ResolvedTrackerRuntime;
+  private readonly localPackage = typeof __OPENTV_UPDATE_CHANNEL__ !== 'undefined' && __OPENTV_UPDATE_CHANNEL__ === 'none';
   private readonly buildChannel: 'source' | 'stable' | 'candidate';
   private readonly configDir: string;
   private readonly configFilePath?: string;
@@ -656,9 +659,8 @@ export class OpenTvTrackingClient {
   }
 
   isConfigured(): boolean {
-    // Local pack:dir builds also report app.isPackaged=true. Never let their
-    // default collector or a QA channel fall back to production Tracert.
-    return this.runtime.configured && (this.buildChannel !== 'candidate' || this.runtime.environment === 'test');
+    // Local packages and signed test releases share the public candidate label.
+    return this.runtime.configured && (!this.localPackage || this.runtime.environment === 'test');
   }
 
   isLocked(): boolean {
