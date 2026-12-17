@@ -44,6 +44,8 @@ on:
       # Used by manual dispatch only. Preview callers do not forward these.
       APPLE_APP_SPECIFIC_PASSWORD: { required: false }
       APPLE_ID: { required: false }
+      FEISHU_DESKTOP_NOTIFY_WEBHOOK: { required: false }
+      FEISHU_DESKTOP_NOTIFY_SECRET: { required: false }
       CERTUM_EMAIL: { required: false }
       CERTUM_OTP: { required: false }
       CLOUDFLARE_R2_CI_CACHE_BUCKET: { required: false }
@@ -114,17 +116,18 @@ env:
 jobs:
   validate:
     permissions:
+      contents: read
       actions: read
     runs-on: ubuntu-24.04
     outputs:
       # Public attestations are permanent. Limit them to publishable production builds.
-      attest: >-
-        ${{ github.repository_id == '1496612577' && github.ref == 'refs/heads/main' &&
+      attest: &stable_candidate >-
+        ${{ github.repository_id == '1496612577' && github.ref_type == 'tag' && steps.tag.outcome == 'success' &&
             github.event_name == 'workflow_dispatch' && !inputs.preview_sha && !inputs.validate_only &&
             inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
             inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
             vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true' &&
-            (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') && 'true' || 'false' }}
+            (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') }}
       matrix: ${{ steps.plan.outputs.matrix }}
       update_channel: ${{ steps.channel.outputs.channel }}
       signing_ready: ${{ steps.signing.outputs.ready }}
@@ -153,6 +156,31 @@ jobs:
             *) echo "::error::Invalid API environment and update channel combination"; exit 1 ;;
           esac
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref_type == 'tag'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            docs/release-notes
+            shared
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.ref_type == 'tag'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify protected release tag before signing
+        id: tag
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_CHANNEL: ${{ steps.channel.outputs.channel }}
+          SIGNING_READY: ${{ steps.signing.outputs.ready }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
+          [[ "$SIGNING_READY" == true ]]
       - name: Check signing options and build matrix
         id: plan
         env:
@@ -211,6 +239,26 @@ jobs:
             console.log(JSON.stringify({ include }));
           ')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Require stable release notes and a curated Feishu summary
+        id: changelog
+        if: *stable_candidate
+        run: |
+          node --input-type=module <<'JS'
+          import { announceBuild } from './scripts/release/build-start.ts';
+          await announceBuild(process.env.GITHUB_REF_NAME);
+          JS
+      - name: Announce stable packaging to Feishu
+        if: steps.changelog.outcome == 'success' && vars.FEISHU_DESKTOP_NOTIFY_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          WEBHOOK: ${{ secrets.FEISHU_DESKTOP_NOTIFY_WEBHOOK }}
+          SIGNING_SECRET: ${{ secrets.FEISHU_DESKTOP_NOTIFY_SECRET }}
+        run: |
+          node --input-type=module <<'JS'
+          import { announceBuild } from './scripts/release/build-start.ts';
+          await announceBuild(process.env.GITHUB_REF_NAME, { webhook: process.env.WEBHOOK, secret: process.env.SIGNING_SECRET });
+          JS
 
   package:
     permissions:
@@ -457,6 +505,10 @@ jobs:
             --namespace electron \
             --key "$ELECTRON_KEY" \
             --base-dir "$base_dir"
+      - name: Inject release version after restoring caches keyed by the original lockfile
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: node scripts/release/sync-versions.ts "$GITHUB_REF_NAME"
       - name: Configure isolated test update cache and provider
         run: node desktop/scripts/update-channel.mjs
       - name: Build application

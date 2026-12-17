@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { releaseTarget } from './tag.ts';
 import { isScalar, parseDocument } from 'yaml';
 
 // A release bump updates the root and desktop npm packages and their locks.
@@ -9,11 +10,17 @@ const manifests = [
   '.claude-plugin/plugin.json', '.cursor-plugin/plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/marketplace.json',
 ];
 
-export function versionEdits(root: string) {
+export function versionEdits(root: string, tag?: string) {
   const read = (file: string) => readFileSync(join(root, file), 'utf8');
-  const { version } = JSON.parse(read('desktop/package.json'));
+  const { version: current } = JSON.parse(read('desktop/package.json'));
+  const version = tag ? releaseTarget(tag).version : current;
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) throw new Error('Invalid desktop version');
+  const files = [...manifests];
   for (const dir of ['', 'desktop/']) {
+    if (tag) {
+      files.push(dir + 'package.json', dir + 'package-lock.json');
+      continue;
+    }
     const lock = JSON.parse(read(dir + 'package-lock.json'));
     if (JSON.parse(read(dir + 'package.json')).version !== version ||
         lock.version !== version || lock.packages[''].version !== version) {
@@ -21,7 +28,7 @@ export function versionEdits(root: string) {
     }
   }
   const edits = new Map<string, string>();
-  for (const path of manifests) {
+  for (const path of files) {
     let source = read(path);
     const json = JSON.parse(source);
     const fields: (string | number)[][] = [['version']];
@@ -50,8 +57,9 @@ export function versionEdits(root: string) {
 }
 
 if (import.meta.main) {
-  for (const [path, source] of versionEdits(process.cwd())) {
+  for (const [path, source] of versionEdits(process.cwd(), process.argv[2])) {
     writeFileSync(path, source);
     console.log(`Updated ${path}`);
   }
+  if (versionEdits(process.cwd()).size) throw new Error('Release manifest versions disagree');
 }
