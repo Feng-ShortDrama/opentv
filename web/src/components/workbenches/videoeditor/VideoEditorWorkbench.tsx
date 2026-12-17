@@ -1,6 +1,7 @@
 import { ExportCancel, downloadExport, exportStage } from '../../common/ExportJobActions';
 import { useI18n } from '../../../store/useI18n';
 import { PortalContainer } from '@/productRoot';
+import { BRAND } from '@shared/brand';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -20,14 +21,7 @@ import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
-import type {
-  AssetItem,
-  AssetRef,
-  CanvasNode,
-  EditorTimelineClip,
-  EditorTimelineState,
-  EditorTrackKind,
-} from '@shared/types';
+import type { AssetItem, AssetRef, CanvasNode, EditorTimelineClip, EditorTimelineState, EditorTrackKind } from '@shared/types';
 import { api } from '@/api/client';
 import { getHost, titleBar } from '@/host';
 import { useAppStore } from '@/store/useAppStore';
@@ -124,7 +118,7 @@ function sanitizeDownloadFilename(label: string, fallback?: string): string {
     .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  const base = cleaned || fallback?.trim() || 'opendesign-tv-final.mp4';
+  const base = cleaned || fallback?.trim() || `${BRAND.slug}-final.mp4`;
   return /\.mp4$/i.test(base) ? base : `${base}.mp4`;
 }
 

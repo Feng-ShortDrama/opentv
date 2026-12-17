@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { sidecarArchive } from './diagnostics.ts';
 import type { DesktopLogger } from './logger.ts';
 import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-bridge.ts';
@@ -136,7 +137,7 @@ async function waitForDevServer(origin: string, signal?: AbortSignal) {
     await new Promise(resolve => setTimeout(resolve, waitMs));
   }
 
-  throw new Error(`OpenDesign TV backend did not become ready within ${Math.round(timeoutMs / 1000)}s.`);
+  throw new Error(`${BRAND.displayName} backend did not become ready within ${Math.round(timeoutMs / 1000)}s.`);
 }
 
 interface SidecarDiagnostics {
@@ -277,7 +278,7 @@ export class DesktopSidecarManager {
     const compiled = path.join(this.appRoot, 'server', 'index.mjs');
     const serverEntry = existsSync(compiled) ? compiled : path.join(this.appRoot, 'server', 'index.ts');
     if (!existsSync(serverEntry)) {
-      throw new Error(`OpenDesign TV server entry not found at ${serverEntry}`);
+      throw new Error(`${BRAND.displayName} server entry not found at ${serverEntry}`);
     }
 
     const [{ port }, desktopPath, networkEnv] = await Promise.all([

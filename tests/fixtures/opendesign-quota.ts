@@ -25,6 +25,8 @@ interface MockVideoAttempt {
 
 interface QuotaFixtureOptions {
   videoQuota?: number;
+  missingAssets?: boolean;
+  unpricedDownloadFailure?: boolean;
   /** Additional video models in the catalog, with the Magi-2 capabilities. */
   extraVideoModels?: string[];
 }
@@ -200,6 +202,15 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
       return json({ ok: true });
     }
 
+    if (opts.unpricedDownloadFailure) {
+      if (url === '/api/v1/media/audio/sound-effects') return json({ task_id: 'sound-1' });
+      if (url === '/api/v1/media/audio/tasks/sound-1' || url.startsWith('/api/v1/media/images/tasks/')) {
+        return json({ status: 'succeeded', assets: [{ url: `${apiUrl}/unavailable` }] });
+      }
+      if (url === '/unavailable') return json({ error: 'missing' }, 404);
+    }
+    if (opts.missingAssets && url === '/api/v1/media/audio/sound-effects') return json({ task_id: 'sound-1' });
+    if (opts.missingAssets && url === '/api/v1/media/audio/tasks/sound-1') return json({ status: 'succeeded', actual_cost_usd: 0.03 });
     if (req.method === 'POST' && url === '/api/v1/media/images/generations') {
       if (auth !== `Bearer ${controlKey}`) return json({ error: 'unauthorized' }, 401);
       for await (const _chunk of req) { /* drain */ }
@@ -215,7 +226,7 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
       return json({
         status: 'succeeded',
         actual_cost_usd: 0.02,
-        assets: [{ url: `${apiUrl}/image-content.png` }],
+        assets: opts.missingAssets ? [] : [{ url: `${apiUrl}/image-content.png` }],
       });
     }
 
@@ -291,10 +302,12 @@ export async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptio
       }
       state.activeVideoTasks.delete(taskId);
       state.completedVideoTasks.add(taskId);
+      if (opts.unpricedDownloadFailure) return json({ status: 'succeeded' });
       return json({ status: 'succeeded', actual_cost_usd: 0.24 });
     }
 
     if (req.method === 'GET' && /^\/api\/v1\/media\/videos\/tasks\/[^/]+\/content$/.test(url)) {
+      if (opts.unpricedDownloadFailure) return json({ error: 'missing' }, 404);
       res.writeHead(200, { 'Content-Type': 'video/mp4' });
       res.end(VALID_MP4_BUFFER);
       return;

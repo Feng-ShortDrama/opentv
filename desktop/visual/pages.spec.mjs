@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { expect, test } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
@@ -31,7 +32,7 @@ async function offlineStudio(page, theme) {
     '/projects/film/canvases/scene': { canvas },
     '/projects/film/agent/sessions': { sessions: [] },
     '/jobs': { jobs: [] },
-    '/github-stars': { repository: 'nexu-io/opendesign-tv', stars: 12345, fetchedAt: date },
+    '/github-stars': { repository: BRAND.repositorySlug, stars: 12345, fetchedAt: date },
     '/providers': { providers: [] },
     '/models': { models: [], warnings: [] },
     '/templates': { templates: [] },

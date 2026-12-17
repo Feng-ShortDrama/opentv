@@ -4,7 +4,7 @@ import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
 import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh } from './openskydive.ts';
-
+import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
   exportTask: zhExportTask,
@@ -57,7 +57,7 @@ export const zh = {
   },
   app: {
     mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
-    name: 'OpenDesign TV',
+    name: BRAND.displayName,
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',
     adaptDrama: '短剧改编',
@@ -338,7 +338,7 @@ export const zh = {
     refreshFailed: '刷新模板失败，请检查网络连接后重试',
     refreshSyncFailed: '云端模板同步失败，当前展示本地缓存模板，请稍后重试',
     challengeTitle: '创作者挑战赛',
-    academyTitle: 'OpenDesign TV 创作学院',
+    academyTitle: `${BRAND.displayName} 创作学院`,
     comingSoon: {
       challenge: { title: '挑战赛即将开启', desc: '赛题和奖励正在准备中。现在就回首页做一部短剧或漫剧，开赛时直接拿来参赛。' },
       academy: { title: '创作课程即将上线', desc: '课程正在准备中。现在就回首页，用一句话或一个模板做出你的第一部作品。' },
@@ -359,7 +359,7 @@ export const zh = {
     computerControl: '操作电脑',
     other: '其他',
     feedback: '问题反馈',
-    about: '关于 OpenDesign TV',
+    about: `关于 ${BRAND.displayName}`,
     agentModelsTab: 'Agent 模型',
     genModelsTab: '生成模型',
     addProvider: '添加供应商',
@@ -384,9 +384,9 @@ export const zh = {
     pricingTitle: '会员中心与权益方案',
     exportTitle: '导出与分享',
     shortcutsTitle: '画布快捷键',
-    helpTitle: 'OpenDesign TV 使用指南',
+    helpTitle: `${BRAND.displayName} 使用指南`,
     selectFolderFailed: '无法选择文件夹',
-    linkFolderTitle: '关联本地文件夹作为 OpenDesign TV 项目',
+    linkFolderTitle: `关联本地文件夹作为 ${BRAND.displayName} 项目`,
     canvasDelete: {
       title: '确认删除画布？',
       activeBadge: '当前画布',

@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AspectRatio, ModelDescriptor, ProjectMetadata, CanvasDocument } from '../shared/types.ts';
@@ -416,7 +417,7 @@ export class CliClient {
       name: 'Quick Studio',
       kind: 'video',
       aspectRatio: aspectRatio || '9:16',
-      description: 'Auto-created workspace for OpenDesign TV CLI quick generations.',
+      description: `Auto-created workspace for ${BRAND.displayName} CLI quick generations.`,
       tags: ['cli-quick'],
     });
     const projectId = created.project?.id;

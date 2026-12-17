@@ -20,6 +20,10 @@ import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 
+// The packaged doctor is copied without the source tree. The sidecar supplies its brand.
+const displayName = process.env.OPENTV_DOCTOR_DISPLAY_NAME ||
+  (await import('../../shared/brand.json', { with: { type: 'json' } })).default.brand.displayName;
+
 const DEFAULT_PORT = 8188;
 const PROBE_TIMEOUT_MS = 1500;
 
@@ -286,9 +290,10 @@ function detectFreeVideoInstallPath(installDir, platform) {
   if (platform === 'darwin') {
     candidates.push('/Applications/FreeVideo.app', path.join(os.homedir(), 'Applications', 'FreeVideo.app'));
   } else if (platform === 'win32') {
-    if (process.env.LOCALAPPDATA) {
-      candidates.push(path.join(process.env.LOCALAPPDATA, 'FreeVideo', 'FreeVideo.exe'));
-      candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'FreeVideo', 'FreeVideo.exe'));
+    const appData = process.env.LOCALAPPDATA;
+    if (appData) {
+      candidates.push(path.join(appData, 'FreeVideo', 'FreeVideo.exe'));
+      candidates.push(path.join(appData, 'Programs', 'FreeVideo', 'FreeVideo.exe'));
     }
   }
   return candidates.find((p) => existsSync(p));
@@ -648,7 +653,7 @@ function evaluateRecommendation(hardware, services) {
     summary =
       activeService.engine === 'h3-ncnn' && hasVulkanH3Ncnn
         ? `${hardware.gpuName || 'Vulkan GPU'}${hardware.vramGb !== undefined ? ` (${hardware.vramGb} GB VRAM)` : ''} with h3-ncnn-vulkan + weights ready — click Connect to generate locally.`
-        : `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenDesign TV.`;
+        : `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to ${displayName}.`;
   } else if (hasVulkanH3Ncnn) {
     canRunLocally = true;
     recommendedEngine = 'h3-ncnn';
@@ -676,7 +681,7 @@ function evaluateRecommendation(hardware, services) {
         : hardware.appleSilicon
           ? `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB RAM)`
           : `${hardware.cpuModel || hardware.arch} (${hardware.totalRamGb} GB RAM, no CUDA GPU)`;
-    summary = `${hwDesc} is below the recommended local threshold (NVIDIA >= 8GB VRAM Compute 8.0+ or Apple Silicon >= 24GB unified RAM). Use OpenDesign TV cloud MiniMax H3 (minimax/h3-developer at $0.015/s) instead.`;
+    summary = `${hwDesc} is below the recommended local threshold (NVIDIA >= 8GB VRAM Compute 8.0+ or Apple Silicon >= 24GB unified RAM). Use ${displayName} cloud MiniMax H3 (minimax/h3-developer at $0.015/s) instead.`;
   }
 
   return {
@@ -703,7 +708,7 @@ function printPretty(report) {
     : { reset: '', bold: '', dim: '', green: '', yellow: '', cyan: '', red: '' };
 
   const hw = report.hardware;
-  console.log(`\n${c.bold}${c.cyan}OpenDesign TV Local MiniMax H3 Doctor${c.reset}`);
+  console.log(`\n${c.bold}${c.cyan}${displayName} Local MiniMax H3 Doctor${c.reset}`);
   console.log(`${c.dim}Checked at ${report.checkedAt}${c.reset}\n`);
 
   console.log(`${c.bold}Hardware${c.reset}`);

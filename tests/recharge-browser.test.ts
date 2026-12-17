@@ -314,8 +314,9 @@ test('Pricing opens direct Stripe Checkout through the real sidecar, polls statu
     document.querySelector('.otv-home-sidebar')!.getBoundingClientRect().bottom));
   await web.setViewport({ width: 1007, height: 706 });
   await web.goto(url + '/pricing?lang=en');
-  // The signed-out button is enabled before the session loads, then disabled until the wallet arrives.
-  await web.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$90.00'));
+  // Signed-out pricing also enables these buttons. Wait for the reloaded wallet
+  // before checking the signed-in popup flow, including the synchronous open.
+  await web.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $90.00');
   const pay = '.tv-packs .tv-pay:not(:disabled)';
   async function clickWithPopup(blocked: boolean, selector = pay) {
     await web.waitForSelector(pay);

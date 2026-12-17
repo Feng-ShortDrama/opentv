@@ -8,6 +8,7 @@ import { updateChannel } from './update-channel.mjs';
 import { createPublicKey } from 'node:crypto';
 import roots from '../config/runtime-config-roots.json' with { type: 'json' };
 import { build } from 'esbuild';
+import { mainBrand } from './main-brand.mjs';
 import { access, chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vela } from './check-vela.mjs';
@@ -47,6 +48,10 @@ const desktopDefines = {
 };
 const mainBuild = await build({
   ...common,
+  plugins: [mainBrand],
+  // Use yaml's ESM distribution so the lazy Windows publisher check can
+  // discard unused exports instead of bundling the entire CommonJS entry.
+  alias: { yaml: fileURLToPath(new URL('./browser/index.js', import.meta.resolve('yaml/package.json'))) },
   minifyIdentifiers: true,
   keepNames: true,
   metafile: true,
@@ -62,7 +67,9 @@ const mainBuild = await build({
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   external: ['electron', 'electron-updater'],
 });
-// Execute the emitted module. Source tests alone miss CommonJS interop errors
+assert.ok(!Object.hasOwn(mainBuild.metafile.inputs, '../shared/brand.json'),
+  'Main must use the projected brand constants, including through shared modules');
+// Execute the emitted module. Source tests alone miss interop errors
 // in split ESM chunks that would break NSIS update checks at runtime.
 const publisher = Object.entries(mainBuild.metafile.outputs)
   .find(([, output]) => output.entryPoint === 'src/updatePublisher.ts')?.[0];
@@ -115,6 +122,7 @@ const { metafile } = await build({
   ...environment,
   define: {
     ...environment.define, ...testDefines, PI_BUNDLED_NODE: 'true',
+    __OPENTV_UPDATE_CHANNEL__: desktopDefines.__OPENTV_UPDATE_CHANNEL__,
     __OPENTV_SIGNED_CONFIG__: JSON.stringify(rootSpki ? { channel, rootSpki } : null),
   },
   // Photon reads its WASM relative to its CommonJS __dirname.

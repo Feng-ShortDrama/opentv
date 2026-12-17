@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { pricingAmount, pricingContext } from '../web/src/tracking/pricing.ts';
 import { startMockCollector, waitForCondition } from './helpers/tracking-collector.ts';
+import { assertExportPairs, assertNoModelGeneration, nodeAttempts } from './helpers/generation-events.ts';
 import { launchBrowser } from './helpers/browser.ts';
 import { startupTiming } from '../desktop/src/startup.ts';
 import { startMemorySampler } from '../desktop/src/memory-sampler.ts';
@@ -446,7 +447,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     const dir = await makeTempDir('opentv-health-off-');
     const configFilePath = path.join(dir, 'config.json');
     const marker = path.join(dir, 'desktop-session.json');
-    const tracker = new OpenTvTracker({ configFilePath, env: {}, forceAllowInTests: true, endpoint: 'http://127.0.0.1:1' });
+    const tracker = new OpenTvTracker({ configFilePath, env: {}, environment: 'test', forceAllowInTests: true, endpoint: 'http://127.0.0.1:1' });
     const start = (client = tracker) => createSessionHealth(client, dir, '0.1.0', 'stable');
     const launch = start();
     assert.ok(existsSync(marker));
@@ -485,18 +486,6 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
     for (const dir of tempDirs) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
-  });
-
-  it('locks the Test API environment even with production tracking overrides', async () => {
-    await execFileAsync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
-      import assert from 'node:assert/strict';
-      import { OpenTvTracker } from './server/tracking.ts';
-      const tracker = new OpenTvTracker({ spmA: 9, environment: 'prod', forceAllowInTests: true });
-      assert.equal(tracker.isActive(), false);
-      assert.deepEqual(tracker.getBrowserRuntimeConfig(), {
-        enabled: false, locked: true, reason: 'environment', tracert: null,
-      });
-    `], { cwd: REPO_ROOT, env: { OPENTV_API_ENV: 'test', OPENTV_TELEMETRY: '1' } });
   });
 
   it('validates config parsing, environment gates, property sanitization, and HTML injection', () => {
@@ -1009,7 +998,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(
         saveInstallationAttribution(disabledDir, null, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1018,7 +1007,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       // Partial UTM without utm_source must NOT create an install identity with utm_source: null
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_medium: 'referral' }, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1037,7 +1026,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       );
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_source: 'producthunt' }, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1046,7 +1035,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       await writeFile(path.join(disabledDir, 'config.json'), '{corrupt', 'utf8');
       assert.equal(
         saveInstallationAttribution(disabledDir, { utm_source: 'producthunt' }, {
-          env: {},
+          env: { OPENTV_TRACERT_ENV: 'test' },
           execArgv: [],
           forceAllowInTests: true,
         }),
@@ -1118,14 +1107,14 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       const updatedIdentity = saveInstallationAttribution(
         activeDir,
         { utm_source: 'youtube', utm_medium: 'creator' },
-        { env: {}, execArgv: [], forceAllowInTests: true },
+        { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true },
       );
       assert.equal(updatedIdentity?.installation_id, storedIdentity.installation_id);
       assert.equal(updatedIdentity?.utm_source, 'youtube');
       assert.equal(updatedIdentity?.utm_medium, 'creator');
 
       const preservedIdentity = saveInstallationAttribution(activeDir, null, {
-        env: {},
+        env: { OPENTV_TRACERT_ENV: 'test' },
         execArgv: [],
         forceAllowInTests: true,
       });
@@ -1137,7 +1126,7 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       const partialPreserved = saveInstallationAttribution(
         activeDir,
         { utm_campaign: 'unrelated_campaign' },
-        { env: {}, execArgv: [], forceAllowInTests: true },
+        { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true },
       );
       assert.equal(partialPreserved?.utm_source, 'youtube');
       assert.equal(partialPreserved?.utm_medium, 'creator');
@@ -1343,6 +1332,8 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       assert.equal(event.properties?.surface, 'desktop');
       assert.equal(event.properties?.agent_id, 'opentv-native');
       assert.equal(event.properties?.agent_mode, mode);
+      assert.equal(event.properties?.billing_route, 'unknown');
+      assert.ok(event.properties?.execution_turn_id);
       assert.equal(event.properties?.outcome, outcome);
       assert.equal(event.properties?.error_category, id === 'second' ? 'timeout' : undefined);
       assert.equal(event.properties?.work_id, project.id);
@@ -1437,6 +1428,8 @@ exit ${code}`);
       const event = collector.events.find(e => e.event === 'account_sign_in_result')!;
       assert.equal(event.properties?.outcome, outcome);
       assert.equal(event.properties?.error_category, category);
+      assert.equal(event.properties?.build_channel, 'source');
+      assert.equal(event.properties?.is_packaged, false);
       assert.equal(event.properties?.auth_stage, stage && stage !== 'private-stage' ? stage : undefined);
       assert.equal(event.properties?.exit_code, code);
       assert.doesNotMatch(JSON.stringify(collector.events), /private-|OPEN_DESIGN_AMR/);
@@ -1516,6 +1509,7 @@ exec sleep 30`);
           name: 'Tracert Smoke Drama',
           kind: 'short-drama',
           aspectRatio: '9:16',
+          draftId: 'cbfc04a2-00c9-4e49-854d-af833af9a2fe',
           initialPrompt: 'TOP_SECRET_PROMPT_NEVER_SEND',
         }),
       });
@@ -1559,6 +1553,7 @@ exec sleep 30`);
       assert.equal(workCreated.properties?.product, 'opentv');
       assert.equal(workCreated.properties?.surface, 'desktop');
       assert.equal(workCreated.properties?.source, 'home_prompt');
+      assert.equal(workCreated.properties?.draft_id, 'cbfc04a2-00c9-4e49-854d-af833af9a2fe');
       assert.equal(workCreated.properties?.caller, 'ui');
       assert.equal(workCreated.properties?.work_id, created.project.id);
       assert.equal(workCreated.properties?.utm_source, 'xcom');
@@ -1661,6 +1656,8 @@ exec sleep 30`);
 
       const exportEvt = collector.events.find((e) => e.event === 'export_finished');
       assert.ok(exportEvt, 'Expected export_finished event');
+      // The synthetic cancelled stitch above has no corresponding ZIP start.
+      assertExportPairs(collector.events.filter(e => e.properties?.export_kind === 'project_zip'), 1, created.project.id);
       assert.equal(exportEvt.properties?.export_kind, 'project_zip');
       assert.equal(exportEvt.properties?.outcome, 'success');
       await waitForCondition(() => collector.events.some(e => e.event === 'export_finished'
@@ -1796,7 +1793,7 @@ exec sleep 30`);
   });
 
   it('preserves pending landing UTM across SPA navigation after transient settings failure and propagates both first_touch and session headers', async () => {
-    const runWebTrackingScenario = async (clearStoredOnDisable: boolean) => {
+    const runWebTrackingScenario = async (clearStoredOnDisable: boolean, automatedProd = false) => {
       const script = `
         import assert from 'node:assert/strict';
         import { registerHooks } from 'node:module';
@@ -1900,8 +1897,7 @@ exec sleep 30`);
           };
         };
 
-        const localStorage = makeStorage();
-        const sessionStorage = makeStorage();
+        const localStorage = makeStorage(), sessionStorage = makeStorage();
         const runtimeCfg = {
           enabled: true,
           locked: false,
@@ -1909,7 +1905,8 @@ exec sleep 30`);
           tracert: {
             spmA: 9,
             endpoint: 'http://127.0.0.1:9/t/events',
-            environment: 'test',
+            buildChannel: 'candidate',
+            environment: ${automatedProd ? "'prod'" : "'test'"},
             appVersion: '0.1.0',
           },
         };
@@ -1925,11 +1922,11 @@ exec sleep 30`);
         };
         globalThis.document = {
           referrer: '',
-          getElementById: (id) =>
-            id === 'opentv-tracking-config' ? { textContent: JSON.stringify(runtimeCfg) } : null,
+          getElementById: id => ${automatedProd} && id === 'opentv-tracking-config' ? { textContent: JSON.stringify(runtimeCfg) } : null,
         };
+        globalThis.fetch = async () => Response.json(runtimeCfg);
         Object.defineProperty(globalThis, 'navigator', {
-          value: { doNotTrack: null, globalPrivacyControl: false },
+          value: { doNotTrack: null, globalPrivacyControl: false, webdriver: true },
           configurable: true,
         });
 
@@ -1949,6 +1946,15 @@ exec sleep 30`);
         globalThis.window.location.search = '';
         await mod.initWebTracking({ telemetryEnabled: true, locale: 'ja-JP' });
 
+        if (runtimeCfg.tracert.environment === 'prod') {
+          assert.equal(mod.isBrowserDntEnabled(), true);
+          assert.equal((await import('@powerformer/lens/web')).lastWebLensConfig, null);
+          assert.equal(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY), null);
+          assert.equal(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY), null);
+          assert.deepEqual(mod.getTrackingAttributionHeaders(), {});
+          process.stdout.write('{}');
+          process.exit(0);
+        }
         const afterRecovery = {
           firstTouch: JSON.parse(localStorage.getItem(mod.FIRST_TOUCH_STORAGE_KEY) || 'null'),
           sessionUtm: JSON.parse(sessionStorage.getItem(mod.SESSION_UTM_STORAGE_KEY) || 'null'),
@@ -1974,9 +1980,7 @@ exec sleep 30`);
           : null;
         // Calling initWebTracking({ telemetryEnabled: false }) on an active lensClient must revoke consent.
         await mod.initWebTracking({ telemetryEnabled: false });
-        const blockedDraft = typeof beforeSend === 'function'
-          ? beforeSend({ context: {}, properties: { area: 'test' } })
-          : 'missing';
+        const blockedDraft = beforeSend({ context: {}, properties: { area: 'test' } });
 
         console.log(JSON.stringify({
           ...afterRecovery,
@@ -2039,6 +2043,7 @@ exec sleep 30`);
       };
     };
 
+    await runWebTrackingScenario(false, true);
     const transient = await runWebTrackingScenario(false);
     assert.equal(transient.firstTouch?.utm_source, 'transient_ph');
     assert.equal(transient.firstTouch?.utm_campaign, 'retry_launch');
@@ -2063,6 +2068,8 @@ exec sleep 30`);
     assert.equal(transient.lensGuard.spmPre, false);
     assert.equal(transient.lensGuard.resources, false);
     assert.deepEqual(transient.consentCalls, ['denied']);
+    assert.equal(transient.stampedDraft?.properties?.build_channel, 'candidate');
+    assert.equal(transient.stampedDraft?.properties?.is_packaged, true);
     assert.equal(transient.stampedDraft?.properties?.utm_source, 'reddit');
     assert.equal(transient.stampedDraft?.properties?.first_utm_source, 'transient_ph');
     assert.equal(transient.stampedDraft?.properties?.prompt, undefined);
@@ -2323,6 +2330,7 @@ exec sleep 30`);
       assert.equal(draftEvents[0].properties?.page, 'home');
       const firstDraftId = draftEvents[0].properties?.draft_id;
       assert.equal(typeof firstDraftId, 'string');
+      assert.equal(draftEvents[0].properties?.work_id, toTrackingWorkId(String(firstDraftId)));
       assert.doesNotMatch(JSON.stringify(collector.batches), /PRIVATE_HOME_DRAFT_NEVER_SEND/);
 
       // Clearing the composer and typing again resets draft state and rotates draft_id
@@ -3027,28 +3035,17 @@ exec sleep 30`);
       assert.equal(saveCanvasRes.status, 200);
 
       // 3. Single node run twice -> exactly 2 generation_finished events with attempt_no 1 then 2 (zero double-counting)
-      const run1 = await fetch(
-        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node1}/run?wait=1`,
+      const runNode = (id: string) => fetch(
+        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${id}/run?wait=1`,
         { method: 'POST', headers, body: '{}' },
       );
-      assert.equal(run1.status, 200);
-      const run2 = await fetch(
-        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${node1}/run?wait=1`,
-        { method: 'POST', headers, body: '{}' },
-      );
-      assert.equal(run2.status, 200);
-
+      assert.equal((await runNode(node1)).status, 200);
+      assert.equal((await runNode(node1)).status, 200);
       await handle.tracker.flush(3000);
-      await waitForCondition(
-        () => collector.events.filter((e) => e.event === 'generation_finished').length >= 2,
-      );
-      const singleGens = collector.events.filter((e) => e.event === 'generation_finished');
-      assert.equal(singleGens.length, 2, 'Single node runs must not double-count generation_finished');
-      assert.deepEqual(
-        singleGens.map((e) => e.properties?.attempt_no),
-        [1, 2],
-      );
+      const singleGens = await nodeAttempts(collector.events, 'text', 2);
+      assert.deepEqual(singleGens.map(e => e.properties?.attempt_no), [1, 2]);
       for (const gen of singleGens) {
+        assertNoModelGeneration(gen.properties!);
         assert.equal(gen.properties?.caller, 'ui');
         assert.equal(gen.properties?.run_scope, 'single_node');
         assert.equal(gen.properties?.work_id, project.id);
@@ -3072,6 +3069,7 @@ exec sleep 30`);
       );
       const wfGens = collector.events.filter((e) => e.event === 'generation_finished');
       const wfRuns = collector.events.filter((e) => e.event === 'workflow_run_finished');
+      assert.equal(collector.events.filter(e => e.event === 'generation_started').length, 2);
       assert.equal(wfGens.length, 2, 'Workflow run must emit one generation_finished per executed node');
       assert.equal(wfRuns.length, 1, 'Workflow run must emit exactly one workflow_run_finished');
       for (const gen of wfGens) {
@@ -3125,6 +3123,7 @@ exec sleep 30`);
       assert.equal(mcpGen?.properties?.run_scope, 'single_node');
       assert.equal(mcpExport?.properties?.work_id, mcpProjectId);
       assert.equal(mcpExport?.properties?.format, 'zip');
+      assertExportPairs(collector.events, 1, mcpProjectId);
 
       // 6. Agent turn feedback emits feedback_submitted with action rate -> update and strips private note text
       collector.reset();
@@ -3210,31 +3209,20 @@ exec sleep 30`);
       assert.equal(saveMixedRes.status, 200);
 
       // Run failing image node twice -> attempt_no must advance 1 -> 2 across failures
-      const failRun1 = await fetch(
-        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${failNodeId}/run?wait=1`,
-        { method: 'POST', headers, body: '{}' },
-      );
-      assert.ok(failRun1.status >= 400);
-      const failRun2 = await fetch(
-        `${url}/api/projects/${project.id}/canvases/${canvas.id}/nodes/${failNodeId}/run?wait=1`,
-        { method: 'POST', headers, body: '{}' },
-      );
-      assert.ok(failRun2.status >= 400);
+      assert.ok((await runNode(failNodeId)).status >= 400);
+      assert.ok((await runNode(failNodeId)).status >= 400);
       await handle.tracker.flush(3000);
-      await waitForCondition(
-        () =>
-          collector.events.filter(
-            (e) => e.event === 'generation_finished' && e.properties?.node_type === 'image',
-          ).length >= 2,
-      );
-      const failedAttempts = collector.events.filter(
-        (e) => e.event === 'generation_finished' && e.properties?.node_type === 'image',
-      );
+      const failedAttempts = await nodeAttempts(collector.events, 'image', 2);
       assert.deepEqual(
         failedAttempts.map((e) => e.properties?.attempt_no),
         [1, 2],
         'Failed generation retries must increment attempt_no monotonically',
       );
+
+      for (const attempt of failedAttempts) {
+        assert.equal(attempt.properties?.estimated_cost_usd, 'unknown');
+        assert.equal(attempt.properties?.estimated_cost_usd_unknown_reason, 'failure');
+      }
 
       // Run mixed parallel batch (1 fails + 1 succeeds) under default stopOnError=true -> must tally both settled nodes
       collector.reset();
@@ -3333,6 +3321,7 @@ exec sleep 30`);
         ],
         edges: [],
       });
+      let lateRejection = false;
       let failValidationOnce = false;
       const videoExecutor = new WorkflowExecutor(
         handle.store,
@@ -3346,57 +3335,46 @@ exec sleep 30`);
           generateText: async () => ({ text: '', model: 'mock' }),
           generateImage: async () => ({ outputs: [], model: 'mock' }),
           generateAudio: async () => ({ outputs: [], model: 'mock' }),
-          generateVideo: async () => ({
-            model: 'seedance-2.0',
-            providerId: 'opendesign-account',
-            outputs: [{ buffer: Buffer.from('mock-mp4'), mimeType: 'video/mp4' }],
-          }),
+          generateVideo: async () => {
+            if (lateRejection) throw new NodeValidationError('spec changed before dispatch');
+            return {
+              model: 'seedance-2.0',
+              providerId: 'opendesign-account',
+              outputs: [{ buffer: Buffer.from('mock-mp4'), mimeType: 'video/mp4' }],
+            };
+          },
         },
         {},
         handle.tracker,
       );
       const videoRuns = new Map<string, { count: number; fingerprint: string; job: any }>();
-      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
-        videoRuns,
-        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
-      });
-      // Second run with identical inputs reuses cached video and must not emit generation_finished or advance attempt_no
-      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
-        videoRuns,
-        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
-      });
-      // Precondition exit (NodeValidationError) also must not consume an attempt number
+      const runVideo = (prompt?: string) => videoExecutor.runNode(
+        reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
+          videoRuns,
+          overrides: prompt ? { prompt } : undefined,
+          tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
+        },
+      );
+      await runVideo();
+      await runVideo(); // Reuse cached output without consuming an attempt.
       failValidationOnce = true;
-      await assert.rejects(
-        () =>
-          videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
-            videoRuns,
-            overrides: { prompt: 'Validation blocked prompt' },
-            tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
-          }),
-        NodeValidationError,
-      );
-      // Next real retry must emit attempt_no: 2 (not 3 or 4)
-      await videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId, {
-        videoRuns,
-        overrides: { prompt: 'Updated cat motion' },
-        tracking: { caller: 'agent', runScope: 'single_node', ctx: { surface: 'server' } },
-      });
+      await assert.rejects(runVideo('Validation blocked prompt'), NodeValidationError);
+      await runVideo('Updated cat motion');
       await handle.tracker.flush(3000);
-      await waitForCondition(
-        () =>
-          collector.events.filter(
-            (e) => e.event === 'generation_finished' && e.properties?.node_type === 'video',
-          ).length >= 2,
-      );
-      const videoGens = collector.events.filter(
-        (e) => e.event === 'generation_finished' && e.properties?.node_type === 'video',
-      );
+      const videoGens = await nodeAttempts(collector.events, 'video', 2);
       assert.deepEqual(
         videoGens.map((e) => e.properties?.attempt_no),
         [1, 2],
         'Video reuse and validation exits must not consume attempt_no',
       );
+      collector.reset();
+      lateRejection = true;
+      await assert.rejects(videoExecutor.runNode(reuseProject.project.id, reuseProject.canvas.id, reuseNodeId), /spec changed/);
+      await handle.tracker.flush();
+      const events = collector.events.filter(e => e.event?.startsWith('generation_'));
+      assert.deepEqual(events.map(e => e.event), ['generation_started', 'generation_finished']);
+      assert.equal(events[0].properties?.generation_id, events[1].properties?.generation_id);
+      assert.equal(events[1].properties?.outcome, 'failure');
     } finally {
       await handle.close();
       await collector.close();
@@ -3541,6 +3519,13 @@ exec sleep 30`);
           e.properties?.outcome === 'failure',
       );
       assert.ok(failedStitch, 'Pre-stitch validation failure must emit export_finished with failure outcome');
+      assertExportPairs(collector.events, 1, created.project.id);
+      const empty = await fetch(`${url}/api/projects/${created.project.id}/canvases/${created.canvas.id}/stitch?wait=1`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clipPaths: [] }),
+      });
+      assert.equal(empty.status, 400);
+      await handle.tracker.flush();
+      assertExportPairs(collector.events, 2, created.project.id);
     } finally {
       await handle.close();
       await collector.close();

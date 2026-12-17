@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { installedTests } from './installed-tests.mjs';
 import { execFileSync } from 'node:child_process';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const desktop = fileURLToPath(new URL('../', import.meta.url));
 const home = await mkdtemp(join(tmpdir(), 'opentv smoke-'));
-const exe = join(home, 'OpenDesign TV', 'opentv');
+const exe = join(home, BRAND.displayName, BRAND.internal.linuxExecutableName);
 const media = process.argv.includes('--missing') ? 'missing' : process.argv.includes('--media') ? 'override' : 'bundled';
 try {
   await cp(join(desktop, 'release/linux-unpacked'), dirname(exe), { recursive: true });

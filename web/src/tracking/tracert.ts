@@ -322,11 +322,12 @@ export function detectClientSurface(): ClientSurface {
   return getHost().surface;
 }
 
-export function isBrowserDntEnabled(): boolean {
-  if (mounted) return false;
+export function isBrowserDntEnabled(includeAutomation = true): boolean {
+  if (mounted || typeof navigator === 'undefined') return false;
   try {
-    if (typeof navigator === 'undefined') return false;
+    const automated = includeAutomation && navigator.webdriver;
     return (
+      (automated && (runtimeConfig ?? readTrackingRuntimeConfigFromDocument())?.tracert?.environment !== 'test') ||
       navigator.doNotTrack === '1' ||
       (window as { doNotTrack?: string }).doNotTrack === '1' ||
       (navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true
@@ -368,17 +369,13 @@ async function resolveRuntimeConfig(): Promise<BrowserTrackingRuntimeConfig | nu
 }
 
 function isViteDevBlockedForProd(cfg: BrowserTrackingRuntimeConfig | null | undefined): boolean {
-  try {
-    const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
-    return Boolean(metaEnv?.DEV && cfg?.tracert?.environment === 'prod');
-  } catch {
-    return false;
-  }
+  const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
+  return Boolean(metaEnv?.DEV && cfg?.tracert?.environment === 'prod');
 }
 
-function shouldCollectNow(): boolean {
+export function shouldCollectNow(): boolean {
   return Boolean(
-    loadTracking &&
+    !mounted && loadTracking &&
       runtimeConfig?.enabled &&
       runtimeConfig.tracert &&
       !runtimeConfig.locked &&
@@ -565,6 +562,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                 typeof rawProps.work_id === 'string' && rawProps.work_id.trim()
                   ? toTrackingWorkId(rawProps.work_id)
                   : resolveTrackingWorkIdFromPath(pathname);
+              const { buildChannel } = targetTracert;
               const cleaned = sanitizeTrackingProperties({
                 product: OPENTV_PRODUCT,
                 surface,
@@ -573,6 +571,7 @@ async function ensureLensInitialized(): Promise<WebLensClient | null> {
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
                 ...utmProps,
                 ...rawProps,
+                ...(buildChannel ? { build_channel: buildChannel, is_packaged: buildChannel !== 'source' } : {}),
                 ...(derivedWorkId ? { work_id: derivedWorkId } : {}),
               });
               const nextAttribution = utmContext
@@ -619,7 +618,8 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
   consentEnabled = Boolean(input.telemetryEnabled);
   if (input.locale) currentLocale = input.locale;
   if (input.account !== undefined) latestAccount = input.account;
-  const dntBlocked = isBrowserDntEnabled();
+  // Automation blocks collection but is not a consent withdrawal. Preserve pending test attribution.
+  const dntBlocked = isBrowserDntEnabled(false);
   if (consentEnabled !== true || dntBlocked) {
     bootQueue = [];
     lastIdentifiedUserId = null;
@@ -649,7 +649,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
 export function syncTrackingConsent(enabled: boolean): void {
   if (mounted || !loadTracking) return;
   consentEnabled = Boolean(enabled);
-  if (consentEnabled !== true || isBrowserDntEnabled()) {
+  if (consentEnabled !== true || isBrowserDntEnabled(false)) {
     bootQueue = [];
     lastIdentifiedUserId = null;
     clearStoredUtmAttribution();
@@ -796,7 +796,7 @@ export function trackDraftEdited(
     area,
     draft_id: properties.draft_id,
     input_kind: inputKind,
-    ...(properties.work_id ? { work_id: properties.work_id } : {}),
+    work_id: properties.work_id ?? properties.draft_id,
   });
 }
 

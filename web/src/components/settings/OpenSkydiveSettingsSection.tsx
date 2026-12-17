@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
@@ -72,9 +73,7 @@ export function OpenSkydiveSettingsSection() {
           defaultVisionModel?: string;
         };
         if (signal.aborted) return;
-        if (Array.isArray(data.visionModels)) {
-          setVisionModels(data.visionModels);
-        }
+        if (Array.isArray(data.visionModels)) setVisionModels(data.visionModels);
         if (data.defaultVisionModel) {
           setDefaultVisionSpec(data.defaultVisionModel);
           const cur = readOpenSkydivePrefs();
@@ -293,7 +292,7 @@ export function OpenSkydiveSettingsSection() {
       setMicGranted(true);
       pushToast(isZh ? '麦克风权限已开启' : 'Microphone permission granted', 'success');
     } catch {
-      pushToast(isZh ? '请在系统设置中允许 OpenDesign TV 访问麦克风' : 'Allow microphone in System Settings', 'error');
+      pushToast(isZh ? `请在系统设置中允许 ${BRAND.displayName} 访问麦克风` : 'Allow microphone in System Settings', 'error');
     }
   };
 

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import type { ChildProcess } from 'node:child_process';
 
 // Only the spawned child can establish readiness. A separate HTTP server may
@@ -21,8 +22,8 @@ export function waitForSidecar(child: ChildProcess, origin: string, timeoutMs = 
     };
     const aborted = () => finish(new Error('Sidecar startup cancelled'));
     const slow = setTimeout(() => console.warn('[opentv-sidecar] still waiting for startup after 10s'), 10_000);
-    const exited = () => finish(new Error('OpenDesign TV backend exited before becoming ready.'));
-    const timer = setTimeout(() => finish(new Error('OpenDesign TV backend readiness timed out.')), timeoutMs);
+    const exited = () => finish(new Error(`${BRAND.displayName} backend exited before becoming ready.`));
+    const timer = setTimeout(() => finish(new Error(`${BRAND.displayName} backend readiness timed out.`)), timeoutMs);
     child.on('message', message);
     child.once('error', finish);
     child.once('exit', exited);

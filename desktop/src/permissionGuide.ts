@@ -1,6 +1,7 @@
 // Native macOS permission status, real .app bundle drag-and-drop (webContents.startDrag),
 // and always-on-top floating System Settings drag guide window (Freefall-style onboarding).
 
+import { BRAND } from '../../shared/brand.ts';
 import { app, BrowserWindow, desktopCapturer, nativeImage, screen, shell, systemPreferences } from 'electron';
 import type {
   BrowserWindow as ElectronBrowserWindow,
@@ -44,7 +45,7 @@ let autoCloseTimer: NodeJS.Timeout | null = null;
 let activePane: PermissionPane = 'accessibility';
 let alreadyGrantedAtOpen = { accessibility: false, screen: false };
 
-// Walk up from process.execPath to locate the running .app bundle (e.g. /Applications/OpenDesign TV.app).
+// Walk up from process.execPath to locate the running .app bundle.
 export function resolveMacAppBundlePath(): string | null {
   if (process.platform !== 'darwin') return null;
   let cur = process.execPath;
@@ -54,8 +55,14 @@ export function resolveMacAppBundlePath(): string | null {
     if (parent === cur) break;
     cur = parent;
   }
-  const fallback = '/Applications/OpenDesign TV.app';
-  return existsSync(fallback) ? fallback : null;
+  const current = BRAND.internal.macBundleBaseName + '.app';
+  for (const bundle of new Set([current, ...BRAND.legacy.macBundleNames])) {
+    for (const root of ['/Applications', path.join(app.getPath('home'), 'Applications')]) {
+      const fallback = path.join(root, bundle);
+      if (existsSync(fallback)) return fallback;
+    }
+  }
+  return null;
 }
 
 export function readNativeMacPermissions(
@@ -293,8 +300,8 @@ function buildGuideHtml(iconDataUrl: string, initialPane: PermissionPane, locale
     </div>
     <div class="stage">
       <div class="drag-tile" id="dragTile" draggable="true" title="${copy.dragTitle}">
-        <img src="${iconDataUrl}" alt="OpenDesign TV" />
-        <span class="drag-name">OpenDesign TV</span>
+        <img src="${iconDataUrl}" alt="${BRAND.displayName}" />
+        <span class="drag-name">${BRAND.displayName}</span>
       </div>
       <div class="hint">
         <span class="arrow">${copy.arrow}</span>
@@ -689,7 +696,8 @@ export function answerMediaPermission(permission: 'media' | 'display-capture', c
 
 export function pickDisplaySource(callback: (streams: { video?: unknown }) => void) {
   desktopCapturer.getSources({ types: ['window', 'screen'] }).then(sources => {
-    const chosen = sources.find(s => /OpenDesign TV|OpenTV/i.test(s.name)) || sources[0];
+    const names = [BRAND.displayName, ...BRAND.legacy.displayNames];
+    const chosen = sources.find(s => names.some(name => s.name.toLowerCase().includes(name.toLowerCase()))) || sources[0];
     callback(chosen ? { video: chosen } : {});
   }, () => callback({}));
 }

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Fault } from '../../shared/desktop-fault.ts';
@@ -23,7 +24,7 @@ export function createReporter(options: {
   allowed: () => boolean; hasDump: (since: number) => boolean; transport?: typeof fetch;
 }) {
   const { channel, ids } = options;
-  const release = 'opendesign-tv-desktop@' + options.version;
+  const release = BRAND.internal.sentryReleasePrefix + '@' + options.version;
   const target = endpoints(options.dsn);
   const key = createHash('sha256').update(options.dsn).digest('hex').slice(0, 16);
   const dir = path.join(options.dir, channel);

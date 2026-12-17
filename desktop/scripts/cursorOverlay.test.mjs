@@ -1,3 +1,5 @@
+import { BRAND } from '../../shared/brand.ts';
+import { homedir } from 'node:os';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -43,13 +45,13 @@ test('permissionGuide capture-window is main-frame only and guide sets skipTrans
       getMediaAccessStatus: () => 'not-determined',
     },
   };
-  const electronMock = { ...electronApi, app: { relaunch() {}, exit() {} }, desktopCapturer: { getSources: async () => [] } };
+  const electronMock = { ...electronApi, app: { relaunch() {}, exit() {}, getPath: homedir }, desktopCapturer: { getSources: async () => [] } };
   const mod = { exports: {} };
   runInNewContext(code, {
     module: mod,
     exports: mod.exports,
     require: id => (id === 'electron' ? electronMock : require(id)),
-    process: { platform: 'darwin', execPath: '/Applications/OpenDesign TV.app/Contents/MacOS/OpenDesign TV' },
+    process: { platform: 'darwin', execPath: `/Applications/${BRAND.internal.macBundleBaseName}.app/Contents/MacOS/${BRAND.internal.macExecutableName}` },
     setTimeout, clearTimeout, setInterval, clearInterval,
   });
   const { openPermissionGuideWindow, closePermissionGuideWindow, handlePermissionIpc } = mod.exports;

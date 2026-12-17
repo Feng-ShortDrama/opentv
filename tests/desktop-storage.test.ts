@@ -12,9 +12,12 @@ import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '.
 import { uploadBundle } from '../desktop/src/import-bundle.ts';
 import { findActivation, parseLink } from '../desktop/src/activation.ts';
 import { DesktopLogger, logFiles, streams } from '../desktop/src/logger.ts';
-import { createInventory, storageLayout } from '../desktop/src/storage.ts';
+import { createInventory as openInventory } from '../desktop/src/storage.ts';
+import { initializeStorage, storageLayout, updateCacheRoot, type Paths } from '../desktop/src/storageLayout.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
+
+const createInventory = (paths: Paths) => openInventory(initializeStorage(paths));
 
 test('a live runtime owner survives a second writer and its shutdown', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'runtime-'));
@@ -78,6 +81,64 @@ async function fixture(t: TestContext) {
 
 const approve = async () => true;
 const hash = '0'.repeat(64) + '.zip';
+
+test('update cache follows builder channel names and native cache roots, excluding portable and metadata-only builds', () => {
+  const home = 'C:\\Users\\张 三';
+  const local = 'D:\\本地 缓存';
+  assert.equal(updateCacheRoot(home, 'win32', 'stable', { LOCALAPPDATA: local }), local + '\\@opentvdesktop-updater');
+  assert.equal(updateCacheRoot(home, 'win32', 'test', {}), home + '\\AppData\\Local\\@opentvdesktop-test-updater');
+  assert.equal(updateCacheRoot('/Users/A B', 'darwin', 'stable', {}), '/Users/A B/Library/Caches/@opentvdesktop-updater');
+  assert.equal(updateCacheRoot(home, 'win32', 'stable', { PORTABLE_EXECUTABLE_FILE: 'app.exe' }), undefined);
+  assert.equal(updateCacheRoot(home, 'win32', 'none', {}), undefined);
+  assert.equal(updateCacheRoot(home, 'linux', 'test', {}), undefined);
+});
+
+test('a busy updater still reports cache usage but offers no deletion or confirmation', async t => {
+  const { paths } = await fixture(t);
+  const root = updateCacheRoot(paths.home, 'darwin', 'stable', {})!;
+  await mkdir(root, { recursive: true });
+  await writeFile(path.join(root, 'installer.exe'), 'staged');
+  let busy = true;
+  const inventory = createInventory({ ...paths, updates: {
+    root, canClean: () => !busy, reserve: () => assert.fail('busy cache must stay locked'),
+  } });
+  const row = async () => (await inventory.scan()).find(row => row.group === 'updates')!;
+  assert.equal((await row()).bytes, 6);
+  assert.equal((await row()).reclaimable, 0);
+  await assert.rejects(inventory.clean('updates', async () => assert.fail('unexpected prompt')), /Update busy/);
+  busy = false;
+  assert.equal((await row()).reclaimable, 6);
+});
+
+test('cache cleanup upgrades the old layout and rechecks updater ownership after confirmation', async t => {
+  const { paths, inventory: legacy, manifest } = await fixture(t);
+  assert.ok(!(await legacy.scan()).some(row => row.group === 'updates'));
+  const root = updateCacheRoot(paths.home, 'darwin', 'stable', {})!;
+  const pending = path.join(root, 'pending');
+  await mkdir(pending, { recursive: true });
+  const managed = ['installer.exe', 'update.zip', 'current.blockmap', 'pending/current.blockmap', 'pending/update-info.json',
+    'pending/OpenDesign-TV-0.1.2-win-x64-setup.exe', 'pending/0-temp-OpenDesign-TV-0.1.3-test.3-mac-arm64.zip'];
+  const other = ['custom.exe', 'pending/movie.zip', 'pending/notes.txt', '../@opentvdesktop-test-updater/installer.exe'];
+  await mkdir(path.join(root, '../@opentvdesktop-test-updater'));
+  for (const file of [...managed, ...other]) await writeFile(path.join(root, file), 'abc');
+  let busy = false;
+  let released = 0;
+  const inventory = createInventory({ ...paths, updates: { root, canClean: () => !busy, reserve() {
+    if (busy) throw new Error('Update busy');
+    return () => { released++; };
+  } } });
+  assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).roots.updates, [root]);
+  const row = (await inventory.scan()).find(row => row.group === 'updates');
+  assert.equal(row?.reclaimable, managed.length * 3);
+  await inventory.clean('updates', async () => false);
+  await assert.rejects(inventory.clean('updates', async () => { busy = true; return true; }), /busy/);
+  for (const file of managed) assert.equal(await readFile(path.join(root, file), 'utf8'), 'abc');
+  busy = false;
+  await inventory.clean('updates', approve);
+  assert.equal(released, 1);
+  for (const file of managed) await assert.rejects(lstat(path.join(root, file)), { code: 'ENOENT' });
+  for (const file of other) assert.equal(await readFile(path.join(root, file), 'utf8'), 'abc');
+});
 
 test('log cleanup reclaims only logger archives while all live streams append during confirmation', async t => {
   const { paths: { logs }, inventory } = await fixture(t);

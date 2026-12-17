@@ -1,4 +1,8 @@
+import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import type { Locale } from '../i18n/locale.ts';
+
+const archiveNames = DISPLAY_NAMES.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll(' ', '\\s+'));
+const invalidArchive = new RegExp('invalid\\s+(?:' + archiveNames.join('|') + ')\\s+archive', 'i');
 
 export type UserErrorLocale = Locale;
 
@@ -403,7 +407,7 @@ export function formatUserError(
   }
 
   // 19. Archive / Upload / Project / Canvas / Template / 3D / WebGL
-  if (/archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|invalid\s+(?:opentv|opendesign\s+tv)\s+archive|missing\s+zip\s+file/i.test(raw)) {
+  if (invalidArchive.test(raw) || /archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|missing\s+zip\s+file/i.test(raw)) {
     return isZh
       ? '项目压缩包格式无效或超出大小限制，请重新导出后再导入'
       : 'Project archive is invalid or too large. Export it again and retry.';

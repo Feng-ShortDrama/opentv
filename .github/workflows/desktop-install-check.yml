@@ -34,7 +34,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            scripts/release
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -66,11 +68,11 @@ jobs:
       matrix:
         include:
           - os: macos-15-intel
-            artifact: '*-macos-15-intel-x64'
+            artifact: 'desktop-macos-15-intel-x64'
           - os: windows-2025
-            artifact: OpenDesign-TV-windows-2025-x64
+            artifact: desktop-windows-2025-x64
           - os: macos-15
-            artifact: OpenDesign-TV-*-arm64
+            artifact: desktop-macos-*-arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -137,7 +139,15 @@ jobs:
               echo "CANDIDATE_RUN=" >> "$GITHUB_ENV"
               exit 0
             fi
-            gh run download "$CANDIDATE_RUN" --pattern "$PATTERN" --dir candidate
+            # Signed runs from before the switch to desktop-* still use the public filename prefix.
+            legacy=$(node -p "require('./shared/brand.json').legacy.artifactPrefixes.join(' ')")
+            read -r -a prefixes <<< "$legacy"
+            patterns=(--pattern "$PATTERN")
+            for prefix in "${prefixes[@]}"; do
+              [[ "$prefix" =~ ^[A-Za-z0-9-]+$ ]]
+              patterns+=(--pattern "$prefix-${PATTERN#*-}")
+            done
+            gh run download "$CANDIDATE_RUN" "${patterns[@]}" --dir candidate
           fi
       - name: Download and verify public installer
         id: release
@@ -155,8 +165,11 @@ jobs:
             node desktop/e2e/install.mjs "$BASELINE" --public
           else
             shopt -s nullglob
-            dirs=(candidate/OpenDesign-TV-*/)
-            if [[ -f candidate/candidate-api-env.txt ]]; then dirs=(candidate); fi
+            dirs=()
+            for marker in candidate/*/candidate-api-env.txt; do
+              dirs+=("$(dirname "$marker")")
+            done
+            if [[ -f candidate/candidate-api-env.txt ]]; then dirs+=(candidate); fi
             [[ ${#dirs[@]} -eq 1 ]]
             args=()
             if [[ "$RUNNER_OS" == macOS ]]; then args+=(--allow-legacy-quit); fi

@@ -8,6 +8,8 @@
 /scripts/ci/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
 /scripts/release/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
 /scripts/sign-desktop-config.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/brand.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
+/shared/brand.json @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
 /scripts/windows-signing/ @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
 /shared/external-urls.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao
 /shared/api-environment.ts @PerishCode @heggria @alchemistklk @nettee @qd1993102 @lefarcen @luogao

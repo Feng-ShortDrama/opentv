@@ -2472,21 +2472,21 @@ test('OPEND-7403: accepted video survives a local timeout, restart, workspace sw
 
 test('OPEND-7403: built-in Agent retries read the same cloud task until it succeeds', async t => {
   const { studio, project, canvas, state, run, pending, approve } = await chargeFixture(t);
+  const capture = t.mock.method(studio.tracker, 'capture');
   timeoutNextVideo(t, state);
   state.scriptedToolCall = () => {
     state.running = state.chatRequests.length === 2;
-    return state.chatRequests.length <= 4
-      ? { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } }
-      : { kind: 'text', text: 'done' };
+    if (state.chatRequests.length > 4) return { kind: 'text', text: 'done' };
+    return { kind: 'tool', toolName: 'opentv_run_node', args: { nodeId: 'clip' } };
   };
   const turn = run();
   await approve((await pending(turn)).id, 'session');
   await turn;
-  const order = (await studio.store.getProject(project.id)).videoOrders![0];
   assert.equal(state.videoSubmissions.length, 1);
   const url = '/api/v1/media/videos/tasks/vid-task-1';
   assert.deepEqual(state.videoReads, [url, url, url, url + '/content']);
-  assert.equal(order.status, 'saved');
+  assert.deepEqual(capture.mock.calls.map(c => c.arguments[0]).filter(e => e.startsWith('generation_')), ['generation_started', 'generation_finished']);
+  assert.equal((await studio.store.getProject(project.id)).videoOrders![0].status, 'saved');
   assert.equal((await studio.store.getCanvas(project.id, canvas.id)).nodes[0].data.takeHistory?.length, 1);
 });
 

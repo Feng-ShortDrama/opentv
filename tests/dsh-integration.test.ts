@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -492,7 +493,7 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.ok(panelEntry);
     assert.equal(panelEntry.descriptor.id, 'opentv');
     assert.equal(panelEntry.descriptor.order, -90);
-    assert.equal(panelEntry.descriptor.label, 'OpenDesign TV');
+    assert.equal(panelEntry.descriptor.label, BRAND.displayName);
 
     // 2. main dashboard
     assert.ok(slotInjected.includes('main'));
@@ -506,7 +507,7 @@ describe('DSH Cordis Plugin Build (integrations/dsh/build.ts)', () => {
     assert.equal(registeredRightTabs.length, 1);
     assert.equal(registeredRightTabs[0]?.id, 'opentv.studio');
     assert.equal(registeredRightTabs[0]?.kind, 'opentv-studio');
-    assert.equal(registeredRightTabs[0]?.title(), 'OpenDesign TV');
+    assert.equal(registeredRightTabs[0]?.title(), BRAND.displayName);
     assert.equal(registeredRightTabs[0]?.guide?.[0]?.id, 'studio');
 
     assert.ok(slotInjected.includes('sidebar.right.pane.tab'));

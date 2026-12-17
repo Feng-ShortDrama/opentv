@@ -368,9 +368,7 @@ export function LocalAgentsSection() {
               <div className="otv-sc-page-header">
                 <h2 className="otv-sc-page-title">{isZh ? '添加自定义本机 Agent' : 'Add custom Local Agent'}</h2>
                 <p className="otv-sc-page-desc">
-                  {isZh
-                    ? '绑定本机任意支持命令行的 AI Agent，OpenDesign TV 会通过本地进程和 MCP 与其协作。'
-                    : 'Register any CLI-based Agent installed on this computer to drive OpenDesign TV canvases via MCP.'}
+                  {probeCopy.registerHint}
                 </p>
               </div>
               <div className="otv-sc-card">

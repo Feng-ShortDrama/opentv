@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import * as planeCli from '../scripts/ci/preview-plane.ts';
 import { test } from 'node:test';
 import { parse } from 'yaml';
+import { BRAND } from '../shared/brand.ts';
 import { comment, evidence, plan, repo } from '../.github/scripts/desktop-preview.ts';
 import { handoff, workItem } from '../scripts/ci/preview-plane.ts';
 
@@ -13,12 +14,12 @@ const sha = 'a'.repeat(40);
 const original = 'org/original';
 const pr = {
   labels: [{ name: 'preview:mac' }], number: 32, user: { login: 'author' }, state: 'open', updated_at: '2026-04-01T00:00:00Z', title: 'OPEND-45', body: null,
-  base: { ref: 'main', repo: { id: 1496612577 } }, head: { repo: { full_name: original }, ref: 'feature/preview', sha },
+  base: { ref: 'main', repo: { id: Number(BRAND.repositoryId) } }, head: { repo: { full_name: original }, ref: 'feature/preview', sha },
 };
 // The CLI and comment handler use the module's resolved repository. plan() has its own fixture environment.
 const cliPr = { ...pr, head: { ...pr.head, repo: { full_name: repo } } };
 const env = {
-  GITHUB_REPOSITORY: original, GITHUB_REPOSITORY_ID: '1496612577', GITHUB_EVENT_NAME: 'issue_comment',
+  GITHUB_REPOSITORY: original, GITHUB_REPOSITORY_ID: BRAND.repositoryId, GITHUB_EVENT_NAME: 'issue_comment',
   GITHUB_ACTOR: 'developer', GITHUB_TRIGGERING_ACTOR: 'developer',
 };
 const request = {
@@ -41,7 +42,7 @@ function grant(path: string) {
 }
 const digest = 'sha256:' + 'c'.repeat(64);
 const artifacts = [
-  { id: 10, name: `test-pr-32-${sha}-OpenDesign-TV-windows-2025-x64`, digest, expired: false },
+  { id: 10, name: `test-pr-32-${sha}-desktop-windows-2025-x64`, digest, expired: false },
   { id: 11, name: 'ui-smoke-screenshots-stage-Windows-x64', digest, expired: false },
 ];
 
@@ -93,7 +94,7 @@ test('preview requires the canonical repository ID and follows a rename for PR a
 test('preview rejects dot segments when resolving the repository', () => {
   for (const GITHUB_REPOSITORY of ['./repo', '../repo', 'org/.', 'org/..']) {
     const lookup = (path: string) => path === 'pulls/32'
-      ? { ...pr, head: { ...pr.head, repo: { full_name: 'nexu-io/opentv' } } } : grant(path);
+      ? { ...pr, head: { ...pr.head, repo: { full_name: BRAND.repositorySlug } } } : grant(path);
     assert.equal(plan(request, { ...env, GITHUB_REPOSITORY }, lookup)?.sha, sha);
   }
 });
@@ -143,8 +144,11 @@ test('preview workflow isolates signing, comment permissions and optional test-c
   assert.equal(jobs.build.secrets.OPENTV_TEST_ENDPOINTS, '${{ secrets.OPENTV_TEST_ENDPOINTS }}');
   assert.match(jobs.build.secrets.APPLE_SIGNING_CERTIFICATE_BASE64, /matrix.platform == 'mac-arm64'/);
   for (const job of [jobs.request, jobs.comment]) {
+    assert.deepEqual(job.steps[0].with['sparse-checkout'].trim().split('\n'), ['.github/scripts', 'shared']);
     assert.equal(job.steps.at(-1).env.GITHUB_REPOSITORY_ID, '${{ github.repository_id }}');
   }
+  assert.equal(jobs.request.outputs.artifact_prefix, '${{ steps.plan.outputs.artifact_prefix }}');
+  assert.equal(jobs.nightly.steps.at(-1).env.ARTIFACT_PREFIX, '${{ needs.request.outputs.artifact_prefix }}');
   assert.equal(jobs.comment.permissions['pull-requests'], 'write');
   assert.equal(jobs.request.permissions['pull-requests'], 'read');
   assert.equal(jobs.request.permissions.actions, 'read');
@@ -152,6 +156,22 @@ test('preview workflow isolates signing, comment permissions and optional test-c
   assert.match(jobs.nightly.if, /event_name == 'schedule'.*refs\/heads\/main.*DESKTOP_NIGHTLY_R2/);
   assert.match(jobs.nightly.steps.at(-1).run, /opentv\/desktop\/test\/nightly\//);
   assert.doesNotMatch(jobs.nightly.steps.at(-1).run, /latest|stable/);
+});
+
+test('nightly CLI includes the public artifact prefix without changing the plan contract', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-nightly-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'output');
+  const event = join(dir, 'event.json');
+  writeFileSync(event, '{}');
+  execFileSync(process.execPath, ['.github/scripts/desktop-preview.ts', 'plan'], {
+    env: {
+      ...env, GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha,
+      GITHUB_OUTPUT: output, GITHUB_EVENT_PATH: event,
+    },
+  });
+  assert.equal(readFileSync(output, 'utf8'),
+    `id=nightly\nsha=${sha}\nplatforms=["mac-arm64","windows"]\nartifact_prefix=${BRAND.artifactPrefix}\n`);
 });
 
 test('PR comment uses GitHub artifact digests and only updates the bot’s platform comment', () => {
@@ -346,4 +366,18 @@ test('Mac signing requires independent, current maintainer approval for the exac
   }
   assert.equal(plan(all, env, lookup([approval, { ...approval, state: 'COMMENTED' }]))?.sha, sha);
   assert.equal(plan(label, target, path => path.includes('/maintainer/') ? { permission: 'admin' } : grant(path))?.sha, sha);
+});
+
+test('Plane can hand off unexpired pre-migration previews for the exact PR and SHA', () => {
+  const legacy = { ...artifacts[0], id: 12, name: `test-pr-32-${sha}-OpenDesign-TV-windows-2025-x64` };
+  const files = [legacy, artifacts[1]];
+  const get = (path: string) => path.includes('artifacts') ? { artifacts: files } : github(path);
+  assert.match(handoff(32, '99', undefined, get).html, /artifacts\/12/);
+  assert.throws(() => evidence('99', 33, sha, files), /No preview/);
+  assert.throws(() => evidence('99', 32, 'b'.repeat(40), files), /No preview/);
+  for (const change of [{ expired: true }, { digest: 'invalid' }]) {
+    assert.throws(() => evidence('99', 32, sha, [{ ...legacy, ...change }, artifacts[1]]), /Missing or expired/);
+  }
+  assert.throws(() => evidence('99', 32, sha, [legacy]), /Missing or expired/);
+  assert.match(evidence('99', 32, sha, [legacy, ...artifacts])[0].url, /artifacts\/10$/);
 });

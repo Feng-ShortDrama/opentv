@@ -1,3 +1,4 @@
+import { BRAND, DISPLAY_NAMES } from '../../../shared/brand.ts';
 export type SettingsNavLocale = 'zh-CN' | 'en-US';
 
 export const settingsNav = {
@@ -29,7 +30,7 @@ export const settingsNav = {
         appearance: '外观',
         privacy: '隐私与数据',
         help: '帮助',
-        about: '关于 OpenDesign TV',
+        about: `关于 ${BRAND.displayName}`,
       },
       keywords: {
         account: 'account login opendesign oauth profile 账号 登录',
@@ -44,7 +45,7 @@ export const settingsNav = {
         appearance: 'appearance theme dark light system 外观 主题 深色 浅色',
         privacy: 'privacy & data telemetry diagnostics zip ffmpeg local folder 隐私与数据 隐私 数据 诊断',
         help: 'help docs feedback support community feishu 帮助 反馈 社区 飞书交流群',
-        about: 'about opendesign tv opentv version open source license 关于 OpenDesign TV OpenTV 关于 版本',
+        about: `about ${DISPLAY_NAMES.join(' ').toLowerCase()} version open source license 关于 ${DISPLAY_NAMES.join(' ')} 关于 版本`,
       },
     },
   },
@@ -76,7 +77,7 @@ export const settingsNav = {
         appearance: 'Appearance',
         privacy: 'Privacy & data',
         help: 'Help',
-        about: 'About OpenDesign TV',
+        about: `About ${BRAND.displayName}`,
       },
       keywords: {
         account: 'account login opendesign oauth profile 账号 登录',
@@ -91,7 +92,7 @@ export const settingsNav = {
         appearance: 'appearance theme dark light system 外观 主题 深色 浅色',
         privacy: 'privacy & data telemetry diagnostics zip ffmpeg local folder 隐私与数据 隐私 数据 诊断',
         help: 'help docs feedback support community discord 帮助 反馈',
-        about: 'about opendesign tv opentv version open source license 关于 OpenDesign TV OpenTV 关于 版本',
+        about: `about ${DISPLAY_NAMES.join(' ').toLowerCase()} version open source license 关于 ${DISPLAY_NAMES.join(' ')} 关于 版本`,
       },
     },
   },

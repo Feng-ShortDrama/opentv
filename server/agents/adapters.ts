@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import type { ChildProcess } from 'node:child_process';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
@@ -28,12 +29,7 @@ import {
   matchSupportedReasoning,
   normalizeOpenTvToolName,
 } from '../../shared/agent-utils.ts';
-import {
-  adoptAgentProcess,
-  agentInvocation,
-  resolveCliBinary,
-  type BuiltinAgentDef,
-} from './discovery.ts';
+import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 
 const STALE_SESSION_RE =
@@ -723,7 +719,7 @@ async function runCodexAppServerTurn(
     void (async () => {
       await emitPhase('connecting', '正在启动 Codex 服务…');
       await request('initialize', {
-        clientInfo: { name: 'opentv_studio', title: 'OpenDesign TV Studio', version: '1.0.0' },
+        clientInfo: { name: 'opentv_studio', title: `${BRAND.displayName} Studio`, version: '1.0.0' },
         capabilities: { experimentalApi: true },
       });
 

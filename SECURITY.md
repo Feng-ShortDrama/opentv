@@ -1,6 +1,6 @@
 # Reporting a security issue
 
-Please [report a vulnerability privately on GitHub](https://github.com/nexu-io/opendesign-tv/security/advisories/new).
+Please [report a vulnerability privately on GitHub](https://github.com/nexu-io/opentv/security/advisories/new).
 Please keep vulnerability details out of public issues, pull requests,
 and community chat. Sign in to GitHub to use the private reporting form.
 

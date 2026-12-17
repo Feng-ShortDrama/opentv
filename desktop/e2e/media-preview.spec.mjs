@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, expect, missing, platform } from './fixture.mjs';
 
@@ -27,6 +27,8 @@ async function workspace(page, origin, runtime) {
 }
 
 test('OPEND-7216: inspect original assets without inserting nodes', async ({ desktop }) => {
+  // This case asserts the full Downloads path. Leave the video profiles without that folder.
+  if (platform === 'windows') await mkdir(join(desktop.home, 'Downloads'));
   const { app, page, origin, runtime } = await desktop.start();
   const { assets, open } = await workspace(page, origin, runtime);
   for (const [name, width, height] of [['portrait', 720, 1280], ['landscape', 1280, 720]]) {
@@ -84,6 +86,7 @@ test('OPEND-7216: inspect original assets without inserting nodes', async ({ des
   await save.click();
   await expect(page.locator('.otv-toast-stack')).toContainText('saved.png');
   expect(await readFile(dest)).toEqual(await readFile(join(assets, 'portrait.png')));
+  await capture(page, 'portrait-saved');
   await page.locator('.otv-lightbox-bar').getByRole('button', { name: 'Close' }).click();
   await expect(image).toHaveCount(0);
   const preview = tile.locator('.otv-asset-tile-preview');

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -83,7 +84,7 @@ export function windowsSigning(env, run = spawnSync, sleep = sleepSync) {
       const out = join(env.RUNNER_TEMP, `opentv-signed-${randomUUID()}`);
       const server = (preferred + attempt) % servers.length;
       try {
-        const result = run(SSIGN_PATH, ['--timestamp-url', servers[server], '--name', 'OpenDesign TV',
+        const result = run(SSIGN_PATH, ['--timestamp-url', servers[server], '--name', BRAND.displayName,
           '--output-dir', out, path], {
           env: { ...env, CERTUM_EMAIL, CERTUM_OTP, XDG_RUNTIME_DIR: join(env.RUNNER_TEMP, SSIGN_SESSION) },
           stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: 180_000,

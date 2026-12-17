@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { API_ENV } from '@shared/api-environment';
 import { Badge } from 'open-design-ui/badge';
 import { PortalContainer } from "../../productRoot";
@@ -37,7 +38,7 @@ const compactStars = new Intl.NumberFormat('en', { notation: 'compact', maximumF
 function GitHubStarLink() {
   const mounted = use(PortalContainer) !== undefined;
   const locale = useAppStore((s) => s.locale);
-  const [stars, setStars] = useState<number>(peekRepositoryStars);
+  const [stars, setStars] = useState(peekRepositoryStars);
 
   useEffect(() => {
     if (mounted) return;
@@ -58,7 +59,7 @@ function GitHubStarLink() {
     };
   }, [mounted]);
 
-  const action = locale === 'zh-CN' ? '在 GitHub 上为 OpenDesign TV 点 Star' : 'Star OpenDesign TV on GitHub';
+  const action = locale === 'zh-CN' ? `在 GitHub 上为 ${BRAND.displayName} 点 Star` : `Star ${BRAND.displayName} on GitHub`;
   const label = stars === undefined ? action : `${action} · ${stars.toLocaleString(locale)}`;
   return (
     <a
@@ -74,9 +75,11 @@ function GitHubStarLink() {
       onClick={() => trackUiClick('project_tab_bar', 'open_github')}
     >
       <GitHubIcon size={15} aria-hidden="true" />
-      <span className="otv-github-stars-count" aria-hidden="true">
-        {compactStars.format(stars)}
-      </span>
+      {stars !== undefined && (
+        <span className="otv-github-stars-count" aria-hidden="true">
+          {compactStars.format(stars)}
+        </span>
+      )}
     </a>
   );
 }
@@ -159,19 +162,19 @@ export function ProjectTabBar() {
           className="otv-row1-start"
           style={hasBanner ? undefined : { paddingLeft: windowInsets?.paddingLeft }}
           // Window controls share this row when the announcement is closed; the full
-          // "OpenDesign TV" wordmark no longer fits, so only the mark is shown.
+          // product wordmark no longer fits, so only the mark is shown.
           data-window-inset={(!hasBanner && Boolean(windowInsets?.paddingLeft)) || undefined}
         >
           {homeTab ? (
             <Link
               to="/"
               className="otv-brand-lockup"
-              aria-label="OpenDesign TV"
+              aria-label={BRAND.displayName}
               data-testid="sidebar-brand-link"
               onClick={() => trackUiClick('sidebar', 'brand_logo')}
             >
               <OpenTvMark size={20} className="otv-brand-lockup-mark" />
-              <span className="otv-wordmark">OpenDesign TV</span>
+              <span className="otv-wordmark">{BRAND.displayName}</span>
             </Link>
           ) : (
             <IconButton

@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { chmod, lstat, mkdir, readFile, readlink, rm, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -134,7 +135,7 @@ export function buildManagedCliPosixShim(options: {
 
   return [
     '#!/usr/bin/env sh',
-    '# Managed by OpenDesign TV — fixed local `opentv` CLI launcher.',
+    `# Managed by ${BRAND.displayName} — fixed local \`opentv\` CLI launcher.`,
     'set -eu',
     ...envLines,
     `exec ${shellQuote(options.nodeCommand)} ${entryArgs.map(shellQuote).join(' ')} "$@"`,

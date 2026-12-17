@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { createServer } from './fixtures/server.ts';
 import { reserveH3 } from '../server/storage-maintenance.ts';
 import { createHash } from 'node:crypto';
@@ -242,7 +243,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     ] as const) {
       const { stdout } = await execFileAsync(process.execPath, [
         '--import', pathToFileURL(preload).href, path.join(scripts, 'doctor-h3.mjs'), '--json', '--install-dir', root,
-      ], { env: { ...process.env, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
+      ], { env: { ...process.env, OPENTV_DOCTOR_DISPLAY_NAME: BRAND.displayName, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
       const report = JSON.parse(stdout) as LocalH3DoctorReport;
       assert.equal(report.services.find(service => service.engine === 'h3c')?.installed, eligible);
       assert.equal(report.canRunLocally, eligible);

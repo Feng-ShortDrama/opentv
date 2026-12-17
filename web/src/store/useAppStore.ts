@@ -1,4 +1,5 @@
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
+import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -32,11 +33,7 @@ import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
-import {
-  readLastAgentSelection,
-  writeLastAgentSelection,
-  type RememberedAgentSelection,
-} from '../utils/agentSelectionMemory';
+import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
 import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
@@ -884,7 +881,7 @@ export interface AppState extends ConfirmationState {
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;
-    initialPrompt?: string;
+    initialPrompt?: string; draftId?: string;
     initialFiles?: File[];
     launchAgent?: boolean;
     agentId?: string;
@@ -1191,7 +1188,7 @@ function productLocale(locale: string): Locale {
 let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
-  if (!activeStore) throw new Error('OpenDesign TV is not mounted');
+  if (!activeStore) throw new Error(`${BRAND.displayName} is not mounted`);
   return activeStore;
 }
 
@@ -1485,7 +1482,7 @@ function createAppStore(
       );
 
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error('Mounted OpenDesign TV requires host capabilities');
+  if (!provided) throw new Error(`Mounted ${BRAND.displayName} requires host capabilities`);
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
@@ -2138,7 +2135,7 @@ function createAppStore(
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
-      initialPrompt: input.initialPrompt,
+      initialPrompt: input.initialPrompt, draftId: input.draftId,
     });
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';

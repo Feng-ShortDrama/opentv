@@ -1,3 +1,4 @@
+import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
@@ -14,16 +15,7 @@ import {
   type MediaInputInvalidReason,
   type MediaInputKind,
 } from './media-refs.ts';
-import type {
-  AssetRef,
-  AssetRole,
-  CanvasDocument,
-  CanvasNode,
-  CanvasNodeData,
-  ModelDescriptor,
-  NodeType,
-  StoryEntity,
-} from './types.ts';
+import type { AssetRef, AssetRole, CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, NodeType, StoryEntity } from './types.ts';
 
 export {
   collectCanvasMediaRefs, isWorkflowSource,
@@ -234,8 +226,8 @@ const VALIDATION_MESSAGES: Record<
     en: 'Editor node requires at least one upstream video or image clip.',
   },
   media_input_cross_project: {
-    zh: '这个工具只能使用当前项目的素材。请在 OpenDesign TV 中将跨项目引用的素材复制到当前项目，改用副本后重试。',
-    en: 'This tool cannot use media from another project. In OpenDesign TV, copy the media into the current project, select the copy and try again.',
+    zh: `这个工具只能使用当前项目的素材。请在 ${BRAND.displayName} 中将跨项目引用的素材复制到当前项目，改用副本后重试。`,
+    en: `This tool cannot use media from another project. In ${BRAND.displayName}, copy the media into the current project, select the copy and try again.`,
   },
   media_input_missing: {
     zh: '上游输入素材文件不存在或已被移走，请重新上传或替换有效素材后重试。',

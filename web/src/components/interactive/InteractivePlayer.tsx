@@ -45,6 +45,11 @@ const fill: CSSProperties = { position: 'absolute', inset: 0, width: '100%', hei
 const overlay: CSSProperties = { ...fill, display: 'grid', justifyItems: 'center', alignContent: 'safe center',
   background: 'var(--otv-stage-hud-bg)', color: 'var(--otv-stage-hud-text)', textAlign: 'center',
   gap: 'var(--od-space-12)', padding: 'var(--od-space-16)', overflow: 'auto', boxSizing: 'border-box' };
+const bottomDockOverlay: CSSProperties = { position: 'absolute', inset: 'auto 0 0 0', maxHeight: '100%',
+  display: 'grid', justifyItems: 'center', alignContent: 'safe end',
+  background: 'linear-gradient(to top, var(--otv-stage-hud-bg) 0%, var(--otv-media-scrim) 58%, transparent 100%)',
+  color: 'var(--otv-stage-hud-text)', textAlign: 'center', gap: 'var(--od-space-8)',
+  padding: 'var(--od-space-32) var(--od-space-16) var(--od-space-16)', overflow: 'auto', boxSizing: 'border-box' };
 
 function readSave(preferences: Preferences, storyId: string) {
   return preferences.get(`homeDraft.interactive.${storyId}`);
@@ -319,6 +324,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
     let cancelled = false;
     const elements = [video.current, audio.current];
     async function play(element: HTMLMediaElement) {
+      const attemptMuted = element.muted;
       try {
         await element.play();
       } catch (error) {
@@ -327,17 +333,22 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           setMediaError(true);
           return;
         }
-        element.muted = true;
-        setMuted(true);
-        setAutoMuted(true);
-        try {
-          await element.play();
-        } catch (retryError) {
-          if (cancelled || (retryError as DOMException).name === 'AbortError') return;
-          if ((retryError as DOMException).name === 'NotAllowedError') {
-            if (element === video.current || !video.current) setPaused(true);
-          } else setMediaError(true);
+        if (!attemptMuted) {
+          element.muted = true;
+          setMuted(true);
+          setAutoMuted(true);
+          try {
+            await element.play();
+            return;
+          } catch (retryError) {
+            if (cancelled || (retryError as DOMException).name === 'AbortError') return;
+            if ((retryError as DOMException).name !== 'NotAllowedError') {
+              setMediaError(true);
+              return;
+            }
+          }
         }
+        if (element === video.current || !video.current) setPaused(true);
       }
     }
     const { videoStartTime, audioStartTime, continueDuringChoice, trimStart, duration } = playbackPosition();
@@ -363,6 +374,24 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
       if (element) element.muted = next;
     }
   }
+  useEffect(() => {
+    if (!autoMuted) return;
+    const restoreSound = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[data-testid="player-mute"], [data-testid="player-unmute-hint"]')) return;
+      setAutoMuted(false);
+      setMuted(false);
+      for (const element of [video.current, audio.current]) {
+        if (element) element.muted = false;
+      }
+    };
+    window.addEventListener('pointerdown', restoreSound, { capture: true });
+    window.addEventListener('keydown', restoreSound, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', restoreSound, true);
+      window.removeEventListener('keydown', restoreSound, true);
+    };
+  }, [autoMuted]);
   function scrub(timeMs: number) {
     setPaused(true);
     for (const element of [video.current, audio.current]) {
@@ -442,7 +471,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
         {audioUrl && !title && !ended && <audio key={`audio-${visit}`} ref={audio} src={audioUrl}
           onLoadedMetadata={event => { event.currentTarget.currentTime = audioStartTime; }} onError={() => setMediaError(true)} />}
         {prefetch.map(url => <video key={url} src={url} hidden muted preload="metadata" aria-hidden="true" />)}
-        {title && <div className="otv-ig-player-cover" style={overlay}>
+        {title && <div className="otv-ig-player-cover" style={bottomDockOverlay}>
           <h2>{story.title}</h2>
           {story.description && <p>{story.description}</p>}
           {initial.issue && <p role="alert" data-testid="player-save-warning">
@@ -454,13 +483,13 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
             {initial.issue ? copy.startOver : copy.startPlaying}
           </Button>
         </div>}
-        {ended && <div className="otv-ig-ending-card" data-testid="player-ending-card" style={{ ...overlay, gap: 'var(--od-space-8)' }}>
+        {ended && <div className="otv-ig-ending-card" data-testid="player-ending-card" style={bottomDockOverlay}>
           <span className="otv-ig-badge">{endingTypes[ending?.kind ?? 'neutral']}</span>
           <h2>{ending?.title ?? node.title}</h2>
           <p>{ending?.summary ?? node.summary}</p>
           <small>{copy.explored(session.currentPath.length, percent)}</small>
           <div className="otv-ig-ending-actions" style={{ ...row, justifyContent: 'center' }}>
-            <Button icon={<RiGitBranchLine />} data-testid="player-ending-tree" onClick={() => setTree(true)}>
+            <Button size="sm" icon={<RiGitBranchLine />} data-testid="player-ending-tree" onClick={() => setTree(true)}>
               {copy.exploreBranch}
             </Button>
             {rewindButton}
@@ -477,9 +506,9 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
               border: '2px solid var(--otv-stage-hud-text)', whiteSpace: 'normal' }}
             onClick={() => dispatch({ type: 'hotspot_click', eventId: event.id, actionKey: `${visit}:hit:${event.id}` })}>{area.label}</Button>;
         })}
-        {qte && <div className="otv-ig-qte" style={overlay}>
+        {qte && <div className="otv-ig-qte" style={bottomDockOverlay}>
           <strong>{qte.prompt}</strong>
-          <Button size="lg" data-testid="player-qte" disabled={!active} onClick={tap}>{qte.key} · {taps}/{qte.requiredTaps}</Button>
+          <Button size="md" data-testid="player-qte" disabled={!active} onClick={tap}>{qte.key} · {taps}/{qte.requiredTaps}</Button>
           <progress value={taps} max={qte.requiredTaps} />
         </div>}
         {playable && <PlayableDecisionOverlay key={`${decision}:${effectiveBranchMode}`} story={story} node={node}
