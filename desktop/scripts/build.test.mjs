@@ -545,6 +545,13 @@ test('a binding NTFS quota only credits files owned by the installing account', 
   assert.match(hook, /\$R3 != 0\s+Call checkQuotaOwner[\s\S]*\$R8 == 1[\s\S]*GetCompressedFileSizeW/);
 });
 
+test('equal free space does not hide a quota that would bind after uninstall', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const quota = hook.split('!macro detectQuota')[1].split('!macroend')[0];
+  assert.match(quota, /GetDiskSpaceInformationW[\s\S]*\(l .r8,l,l,l .r7\)[\s\S]*Int64Op \$7 < \$8/);
+  assert.match(quota, /System::Free[\s\S]*GetDiskFreeSpaceExW/);
+});
+
 test('damaged installations cannot claim the full registered size or follow directory links', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   const measure = hook.split('Function measureInstalledFiles')[1]?.split('FunctionEnd')[0] ?? '';

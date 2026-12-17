@@ -112,12 +112,29 @@
   IntOp ${size} ${size} >>> 10
 !macroend
 
-# Ask for READ_CONTROL only where the caller has less space than the
-# volume. Files owned by another administrator won't free that quota.
+# On Windows 10 1809+, compare total capacities. A quota can become
+# binding only after uninstall frees files owned by another account.
 !macro detectQuota root
   StrCpy $R3 0
   ${If} ${root} != ""
-    System::Call 'kernel32::GetDiskFreeSpaceExW(w "${root}", *l .r7, p 0, *l .r8) i.r9'
+    StrCpy $9 -1
+    System::Alloc 96
+    Pop $R3
+    ${If} $R3 != 0
+      System::Call 'kernel32::GetDiskSpaceInformationW(w "${root}", p R3) i.r9'
+      ${If} $9 == 0
+        # DISK_SPACE_INFORMATION fields 1 and 4 are the actual and caller totals.
+        System::Call '*$R3(l .r8,l,l,l .r7)'
+      ${EndIf}
+      System::Free $R3
+    ${EndIf}
+    StrCpy $R3 0
+    ${If} $9 == 0
+      StrCpy $9 1
+    ${Else}
+      # Older Windows and some remote volumes only expose current availability.
+      System::Call 'kernel32::GetDiskFreeSpaceExW(w "${root}", *l .r7, p 0, *l .r8) i.r9'
+    ${EndIf}
     ${If} $9 != 0
       System::Int64Op $7 < $8
       Pop $9
