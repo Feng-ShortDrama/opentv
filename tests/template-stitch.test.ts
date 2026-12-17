@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createServer } from './fixtures/server.ts';
 import { VALID_MP4_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
+import { mimeTypeFromFilename } from '../server/projects/store.ts';
 import { formatUserError, registerTemplateMediaMessage } from '../web/src/utils/errorDisplay.ts';
 import { templateMediaMessage } from '../web/src/i18n/template-media.ts';
 import type { AssetRef, CanvasNode } from '../shared/types.ts';
@@ -59,6 +61,20 @@ async function fixture(t: TestContext) {
   return { root, project, connect, health, stitch, calls, respond: (fn: typeof reply) => { reply = fn; } };
 }
 
+test('OPEND-7525: first-party origins match the active environment for audio and video only', () => {
+  const script = `
+    import { isTemplateMedia } from './shared/media-refs.ts';
+    const allowed = (kind, host, file) => isTemplateMedia({ kind, relativePath: 'remote/' + file, url: 'https://' + host + '/' + file });
+    console.log([allowed('video','r.open-design.ai','v.mp4'), allowed('audio','releases.open-design.ai','a.mp3'),
+      allowed('image','r.open-design.ai','i.webp'), allowed('image','libtv-res.liblib.art','a.wav'),
+      allowed('image','libtv-res.liblib.art','i.webp')].join(','));
+  `;
+  const run = (mode: string) => execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script],
+    { env: { OPENTV_API_ENV: mode } }).toString().trim();
+  assert.equal(run('test'), 'false,false,false,false,true');
+  assert.equal(run('prod'), 'true,true,false,false,true');
+});
+
 test('OPEND-7525: checking remote template outputs is offline and local or unsafe inputs stay blocked', async t => {
   const { connect, calls, health, stitch } = await fixture(t);
   const video = remote('video', 'v-1.mp4');
@@ -66,7 +82,8 @@ test('OPEND-7525: checking remote template outputs is offline and local or unsaf
   assert.deepEqual(await health(), {});
   for (const patch of [
     { url: undefined }, { url: 'http://127.0.0.1/v.mp4' }, { url: cdn + '.example.org/v.mp4' },
-    { url: 'https://user@libtv-res.liblib.art/v.mp4' }, { url: 'blob:' + video.url },
+    { url: 'https://user@libtv-res.liblib.art/v.mp4' }, { url: 'https://libtv-res.liblib.art:444/v.mp4' },
+    { url: 'blob:' + video.url },
     { relativePath: 'assets/videos/deleted.mp4' }, { sourceProjectId: 'other-project' },
   ]) {
     await connect({ ...video, ...patch });
@@ -104,16 +121,25 @@ test('OPEND-7525: Quick Stitch downloads once, validates and reuses project-loca
   assert.deepEqual(calls, [video.url, audio.url, other.url]);
 });
 
+test('OPEND-7525: the lazy template and media catalog preserves existing error messages', () => {
+  registerTemplateMediaMessage(templateMediaMessage);
+  assert.equal(formatUserError('Source asset not found', 'zh-CN'), '未找到源素材文件，请确认素材未被删除');
+  assert.match(formatUserError('Uploaded file cannot be empty', 'zh-CN'), /上传文件无效.*50 MB/);
+  assert.equal(formatUserError('Template not found', 'zh-CN'), '未找到该模板，请刷新后重试');
+  assert.equal(formatUserError('Failed to instantiate template', 'zh-CN'), '打开模板失败，请稍后重试');
+  assert.equal(formatUserError('Template name is required', 'en-US'), 'Template name is required.');
+});
+
 test('OPEND-7525: failed downloads never poison the cache or expose signed URLs', async t => {
   const { root, project, connect, health, stitch, respond, calls } = await fixture(t);
   await connect({ ...remote('video', 'v.mp4'), url: cdn + '/v.mp4?signature=private' });
+  registerTemplateMediaMessage(templateMediaMessage);
   for (const response of [new Response(null, { status: 403 }), new Response('#EXTM3U\n'),
     new Response('short', { headers: { 'Content-Length': String(2 ** 32) } })]) {
     respond(() => response);
     const res = await stitch();
     const text = await res.text();
     assert.equal(res.status, 400);
-    registerTemplateMediaMessage(templateMediaMessage);
     const rawError = JSON.parse(text).error;
     assert.match(formatUserError(rawError, 'zh-CN', { context: 'toast' }), /模板.*(下载|损坏|过大)/);
     assert.match(formatUserError(rawError, 'ja-JP', { context: 'toast' }), /テンプレートの素材/);
@@ -129,6 +155,25 @@ test('OPEND-7525: failed downloads never poison the cache or expose signed URLs'
   await symlink(root, cache, 'dir');
   assert.equal((await stitch()).status, 400);
   assert.equal(calls.length, 3);
+});
+
+test('OPEND-7525: legacy trusted template origins share the restricted video and audio cache', async t => {
+  const { project, calls, connect, health, stitch } = await fixture(t);
+  const video = { ...remote('video', 'legacy-video.mp4'), url: 'https://files.tapnow.media/legacy-video.mp4' };
+  const audio = { ...remote('audio', 'legacy-bgm.wav'), url: 'https://liblibai-online.liblib.cloud/legacy-bgm.wav' };
+  await connect(video, audio);
+  assert.deepEqual(await health(), {});
+  const res = await stitch();
+  assert.equal(res.status, 200, await res.text());
+  assert.deepEqual(calls, [video.url, audio.url]);
+  const cache = path.join(project.rootDir, 'assets/.template-media');
+  const names = await readdir(cache);
+  assert.deepEqual(names.map(mimeTypeFromFilename).sort(), ['audio/wav', 'video/mp4']);
+  const cachedAudio = path.join(cache, names.find(name => name.endsWith('.wav'))!);
+  await writeFile(cachedAudio, '#EXTM3U\n');
+  assert.match(JSON.stringify((await health())['audio:remote/legacy-bgm.wav']), /Invalid template media/);
+  assert.equal((await stitch()).status, 400);
+  assert.equal(calls.length, 2);
 });
 
 test('OPEND-7525: invalid paths cannot silently drop an audio track from a valid mix', async t => {

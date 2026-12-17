@@ -1,5 +1,4 @@
-import { cacheTemplateMedia } from '../media/template-media.ts';
-import { templateMediaSource } from '../projects/asset-paths.ts';
+import { localizeTemplateInputs } from './template-inputs.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
@@ -28,6 +27,7 @@ import {
   audioGenerationPrompt,
   connectedImageAssets,
   formatWorkflowValidationIssue,
+  isWorkflowSource,
   lipsyncInputConflict,
   NodeValidationError,
   normalizeAudioMode,
@@ -1402,6 +1402,7 @@ export class WorkflowExecutor {
     }>;
   }> {
     const projectId = project.id;
+    canvas = await localizeTemplateInputs(this.store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject, signal);
     const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
     const incomingEntries = canvas.edges
       .filter((e) => e.target === node.id)
@@ -1616,32 +1617,37 @@ export class WorkflowExecutor {
         durationSec: 3,
       }));
 
-    const resolveTrack = ({ ref, node: upstream }: { ref: AssetRef; node: CanvasNode }) => {
-      const source = node.type === 'editor' && upstream.data.outputAssets?.includes(ref)
-        ? templateMediaSource(ref) : undefined;
-      return source
-        ? cacheTemplateMedia(this.store, project, source, signal, canAccessProject)
-        : resolveInputAsset(this.store, ref.sourceProjectId || projectId, ref.relativePath, canAccessProject);
-    };
     const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }> = [];
     const missingVideos: MediaInputCheckItem[] = [];
     for (const entry of videoAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
-        const abs = await resolveTrack(entry);
+        const abs = await resolveInputAsset(
+          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
+        );
         if (!existsSync(abs)) {
-          missingVideos.push({ absPath: abs, kind: 'video', label: displayLabel,
-            relativePath: entry.ref.relativePath, forcedReason: 'missing' });
+          missingVideos.push({
+            absPath: abs,
+            kind: 'video',
+            label: displayLabel,
+            relativePath: entry.ref.relativePath,
+            forcedReason: 'missing',
+          });
           continue;
         }
         rememberMeta(abs, entry.ref);
         const clipDuration = entry.ref.durationSec ?? entry.node.data.durationSec;
-        const clip = { path: abs, durationSec: clipDuration };
-        videoClipPaths.push({ ...clip, nodeId: entry.node.id });
-        orderedVisualEntries.push({ ...clip, orderIdx: entry.orderIdx });
+        videoClipPaths.push({
+          nodeId: entry.node.id,
+          path: abs,
+          durationSec: clipDuration,
+        });
+        orderedVisualEntries.push({
+          orderIdx: entry.orderIdx,
+          path: abs,
+          durationSec: clipDuration,
+        });
       } catch (error) {
-        signal?.throwIfAborted();
-        if (error instanceof NodeValidationError) throw error;
         missingVideos.push({
           absPath: entry.ref.relativePath,
           kind: 'video',
@@ -1717,7 +1723,9 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       if (omittedAudio.has(entry.node.id)) continue;
       try {
-        const abs = await resolveTrack(entry);
+        const abs = await resolveInputAsset(
+          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
+        );
         if (!existsSync(abs)) {
           missingAudios.push({
             absPath: abs,
@@ -1749,8 +1757,6 @@ export class WorkflowExecutor {
           volume: role === 'bgm' ? 0.25 : 1.0,
         });
       } catch (error) {
-        signal?.throwIfAborted();
-        if (error instanceof NodeValidationError) throw error;
         missingAudios.push({
           absPath: entry.ref.relativePath,
           kind: 'audio',
@@ -1971,13 +1977,9 @@ export class WorkflowExecutor {
     }
 
     if (node.type === 'editor') {
-      if (upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0) {
-        for (const clip of upstream.videoClipPaths) push('video', clip.path);
-        items.push(...upstream.missingVideos);
-      } else {
-        for (const imgPath of upstream.directImagePaths) push('image', imgPath);
-        items.push(...upstream.missingDirectImages);
-      }
+      for (const clip of upstream.videoClipPaths) push('video', clip.path);
+      for (const imgPath of upstream.directImagePaths) push('image', imgPath);
+      items.push(...upstream.missingVideos, ...upstream.missingDirectImages);
       for (const track of upstream.audioTracks) push('audio', track.path);
       items.push(...upstream.missingAudios);
       return items;
@@ -1997,12 +1999,7 @@ export class WorkflowExecutor {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
     const upstream = await this.collectUpstreamInputs(
-      project,
-      canvas,
-      effectiveNode,
-      plannedUpstreamNodeIds,
-      canAccessProject,
-      signal,
+      project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal,
     );
     const combinedPrompt = await this.composePrompt(
       effectiveNode,
@@ -3836,9 +3833,7 @@ export class WorkflowExecutor {
     canvas: CanvasDocument,
     targetIds?: Set<string>,
   ): CanvasNode[][] {
-    const nodes = targetIds
-      ? canvas.nodes.filter((n) => targetIds.has(n.id))
-      : canvas.nodes;
+    const nodes = canvas.nodes.filter(n => (!targetIds || targetIds.has(n.id)) && !isWorkflowSource(canvas, n));
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     const inDegree = new Map<string, number>();
     const outgoing = new Map<string, string[]>();

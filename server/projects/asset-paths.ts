@@ -1,12 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mediaHealthKey } from '../../shared/media-refs.ts';
-import { endpoints } from '../../shared/api-environment.ts';
-import { isTrustedHttpsUrl } from '../../shared/prism-templates.ts';
-import { isExternalAssetUrl, isSafeRelativeAssetPath, localAssetLocation } from '../../shared/asset-urls.ts';
+import { isTemplateMedia, mediaBaseName, mediaHealthKey, type ConsumedMediaRef } from '../../shared/media-refs.ts';
+import { isExternalAssetUrl, localAssetLocation } from '../../shared/asset-urls.ts';
 import type { AssetItem, AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
-
-const templateOrigins = new Set(['https://libtv-res.liblib.art', endpoints.prism]);
-if (endpoints.releases) templateOrigins.add(endpoints.releases);
 
 export interface TemplateMediaSource {
   kind: 'video' | 'audio';
@@ -15,32 +10,31 @@ export interface TemplateMediaSource {
 }
 
 export function templateMediaSource(ref: AssetRef): TemplateMediaSource | undefined {
-  const { kind, url, relativePath } = ref;
-  if ((kind !== 'video' && kind !== 'audio') || ref.sourceProjectId ||
-      !isSafeRelativeAssetPath(relativePath) || !relativePath.startsWith('remote/') ||
-      !isTrustedHttpsUrl(url, templateOrigins) || !/^https:\/\//i.test(url)) return;
+  if (!isTemplateMedia(ref) || (ref.kind !== 'video' && ref.kind !== 'audio')) return;
   // Template paths are display identifiers only. Different URLs can reuse the same placeholder.
-  const key = createHash('sha256').update(url).digest('hex');
-  const ext = kind === 'video' ? 'mp4' : 'audio';
-  return { kind, url, cachePath: `assets/.template-media/${key}.${ext}` };
+  const key = createHash('sha256').update(ref.url).digest('hex');
+  const ext = ref.kind === 'video' ? 'mp4' : /\.wav$/i.test(ref.relativePath) ? 'wav' : 'mp3';
+  return { kind: ref.kind, url: ref.url, cachePath: `assets/.template-media/${key}.${ext}` };
 }
 
-export function templateCachePaths(canvas: CanvasDocument) {
-  // A probe must not download files. Check a cached copy when present, and defer only
-  // trusted, not-yet-local template outputs to the editor's stitch job.
+export function templateCacheInputs(canvas: CanvasDocument) {
+  const refs: ConsumedMediaRef[] = [];
   const remotePaths = new Map<string, string | null>();
   for (const node of canvas.nodes) {
     for (const asset of node.data?.outputAssets ?? []) {
       const source = templateMediaSource(asset);
       if (!source) continue;
-      const key = mediaHealthKey(source.kind, asset.relativePath);
+      const { kind, cachePath } = source;
+      const { relativePath } = asset;
+      const key = mediaHealthKey(kind, relativePath);
+      if (!remotePaths.has(key)) refs.push({ kind, relativePath, label: asset.name?.trim() || mediaBaseName(relativePath) });
       // A path-only health key cannot identify which copy a node consumes. In
       // ambiguous cases leave validation to the stitch job with its exact URL.
       const known = remotePaths.get(key);
-      remotePaths.set(key, known === undefined || known === source.cachePath ? source.cachePath : null);
+      remotePaths.set(key, known === undefined || known === cachePath ? cachePath : null);
     }
   }
-  return remotePaths;
+  return { refs, remotePaths };
 }
 
 export function storedAsset<T extends AssetRef>(asset: T, projectId?: string): T {

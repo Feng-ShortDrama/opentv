@@ -2957,7 +2957,7 @@ export async function createServer(
   });
 
   api.post('/agents/:id/inspect', async (c) => {
-    const agent = await inspectLocalAgent(c.req.param('id'));
+    const agent = await inspectLocalAgent(c.req.param('id'), { signal: c.req.raw.signal });
     return c.json({ agent: await withSwitchedModel(agent) });
   });
 

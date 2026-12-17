@@ -4,7 +4,7 @@ import { link, mkdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { templateMediaErrors } from '../../shared/prism-templates.ts';
+import { templateMediaErrors } from '../../shared/template-media-errors.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
 import type { ProjectMetadata } from '../../shared/types.ts';
 import type { TemplateMediaSource } from '../projects/asset-paths.ts';
@@ -44,7 +44,7 @@ export async function cacheTemplateMedia(
     await checkDirectory();
     const timeout = AbortSignal.timeout(90_000);
     const download = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await fetcher(source.url, { redirect: 'error', signal: download });
+    const response = await fetcher(source.url, { redirect: 'error', credentials: 'omit', signal: download });
     const oversized = Number(response.headers.get('content-length')) > MAX_BYTES;
     if (response.status !== 200 || !response.body || oversized) {
       await response.body?.cancel();

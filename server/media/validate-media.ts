@@ -1,4 +1,4 @@
-import { templateCachePaths } from '../projects/asset-paths.ts';
+import { templateCacheInputs } from '../projects/asset-paths.ts';
 import { FileCache } from '../file-cache.ts';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { mkdtemp, open, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
@@ -1112,7 +1112,8 @@ export async function inspectCanvasMediaHealth(
     assets?: readonly ConsumedMediaRef[];
   } = {},
 ): Promise<MediaHealthMap> {
-  const refs = options.assets ?? collectCanvasMediaRefs(canvas, project.entities);
+  const { refs: templateRefs, remotePaths } = templateCacheInputs(canvas);
+  const refs = options.assets ?? [...collectCanvasMediaRefs(canvas, project.entities), ...templateRefs];
   if (!refs.length) return {};
   const deduped = new Map<string, ConsumedMediaRef>();
   for (const ref of refs) {
@@ -1121,7 +1122,6 @@ export async function inspectCanvasMediaHealth(
     if (!deduped.has(key)) deduped.set(key, ref);
   }
 
-  const remotePaths = templateCachePaths(canvas);
   const health: Record<string, MediaInputDiagnostic> = {};
   await runWithConcurrency([...deduped], VALIDATION_CONCURRENCY, async ([key, ref]) => {
     const cachePath = remotePaths.get(key);

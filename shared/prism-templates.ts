@@ -19,8 +19,6 @@ export const OPENTV_R2_MEDIA_PREFIX = 'open-tv/templates/media/';
 export const MAX_TEMPLATE_BUNDLE_BYTES = 50 * 1024 * 1024;
 export const MAX_TEMPLATE_CREATION_PROMPT_CHARS = 8000;
 
-export { templateMediaErrors } from './template-media-errors.ts';
-
 export const TEMPLATE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 export const UUID_PATTERN = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
