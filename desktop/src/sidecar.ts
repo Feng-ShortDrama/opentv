@@ -1,6 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import type { DesktopLogger } from './logger.ts';
-import { attachSecretBridge, forwardLogs, type DesktopStorage } from './secret-bridge.ts';
+import { attachSecretBridge, type DesktopStorage } from './secret-bridge.ts';
 import { killSidecarTree, watchSidecarGroups } from './sidecar-process.ts';
 import { macHelperNames } from '../../shared/mac-helpers.ts';
 import { API_ENV, desktopEnvironment } from '../../shared/api-environment.ts';
@@ -285,10 +285,11 @@ export class DesktopSidecarManager {
     }
 
     const network = prepareNetwork({ ...process.env, OPENTV_EXTRA_CA_CERTS: this.extraCa }, this.resolveProxy, this.proxyOptions);
-    const [{ port }, desktopPath, networkEnv] = await Promise.all([
+    const [{ port }, desktopPath, networkEnv, devTools] = await Promise.all([
       resolvePreferredPort('127.0.0.1', this.lastPort ?? this.preferredPort),
       process.env.PATH === '' ? '' : augmentDesktopPath(),
       network.startup,
+      !this.packaged && import('./sidecar-network.ts'),
       this.packaged && prewarmAppImage(this.appRoot),
     ]);
     if (signal?.aborted || this.stopping) throw new Error('Sidecar startup cancelled');
@@ -363,9 +364,9 @@ export class DesktopSidecarManager {
     this.onSpawn?.();
 
     if (this.storage) attachSecretBridge(child, this.storage);
-    if (!this.packaged) {
-      if (child.stdout) forwardLogs(child.stdout, '[opentv-sidecar] ');
-      if (child.stderr) forwardLogs(child.stderr, '[opentv-sidecar:err] ');
+    if (devTools) {
+      if (child.stdout) devTools.forwardLogs(child.stdout, '[opentv-sidecar] ');
+      if (child.stderr) devTools.forwardLogs(child.stderr, '[opentv-sidecar:err] ');
     }
     const log = this.diagnostics?.logger;
     log?.log('sidecar', 'info', 'spawn');

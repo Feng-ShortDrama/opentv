@@ -41,13 +41,16 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
+type Route = { route?: string | null; sample?: string | null; generation: number };
+type Routes = Partial<Record<'http' | 'https', Route>>;
+
 async function proxyEnvironment(
   env: NodeJS.ProcessEnv,
   resolveProxy?: ResolveProxy,
   readSystem = resolveSystemProxyEnv,
   timeoutMs = 2000,
-  keepLast = false,
-  initial = false,
+  previous?: Routes,
+  generation = 0,
 ) {
   let system: NodeJS.ProcessEnv = {};
   if (env.OPENTV_NO_SYSTEM_PROXY !== '1') {
@@ -55,7 +58,7 @@ async function proxyEnvironment(
     // question, preserving a working route even if the other protocol stalls.
     const routes = async (protocol: 'http' | 'https') => {
       let deadline = Date.now() + timeoutMs;
-      let retry = initial;
+      let retry = generation === 1;
       async function query(url: string) {
         if (!resolveProxy) return;
         const remaining = deadline - Date.now();
@@ -67,11 +70,21 @@ async function proxyEnvironment(
       }
       const route = await query(endpoints.api.replace(/^https:/, protocol + ':'));
       const sample = route === null ? await query(protocol + '://api.openai.com') : undefined;
-      return { route, sample };
+      return { route, sample, generation };
     };
-    const [fixed, httpRoutes, httpsRoutes] = await Promise.all([readSystem(), routes('http'), routes('https')]);
-    // A timeout during a VPN transition is not a DIRECT decision.
-    if (keepLast && (httpRoutes.route === undefined || httpsRoutes.route === undefined)) return;
+    const [fixed, plain, secure] = await Promise.all([readSystem(), routes('http'), routes('https')]);
+    // Update each protocol independently. A DIRECT decision needs its provider
+    // comparison too. Never replace a newer decision with an older reply.
+    const accept = (protocol: 'http' | 'https', next: Route) => {
+      if (!previous) return next;
+      const last = previous[protocol];
+      if (last && last.generation > generation) return last;
+      if (generation > 1 && (next.route === undefined || (next.route === null && next.sample === undefined))) return last;
+      return previous[protocol] = next;
+    };
+    const httpRoutes = accept('http', plain);
+    const httpsRoutes = accept('https', secure);
+    if (!httpRoutes || !httpsRoutes || (httpRoutes !== plain && httpsRoutes !== secure)) return;
     system = { ...fixed };
     if (httpRoutes.route) system.HTTP_PROXY = httpRoutes.route;
     if (httpsRoutes.route) system.HTTPS_PROXY = httpsRoutes.route;
@@ -82,10 +95,6 @@ async function proxyEnvironment(
     const explicitHttps = env.https_proxy || env.HTTPS_PROXY || (!system.HTTPS_PROXY && explicitHttp);
     const httpDirect = httpRoutes.route === null && !explicitHttp;
     const httpsDirect = httpsRoutes.route === null && !explicitHttps;
-    // DIRECT for the API can still mean a provider proxy. Only replace a
-    // working split route after the comparison has also completed.
-    if (keepLast && ((httpDirect && httpRoutes.sample === undefined) ||
-        (httpsDirect && httpsRoutes.sample === undefined))) return;
     if (httpDirect || httpsDirect) {
       const host = new URL(endpoints.api).hostname;
       const bypass = httpDirect && httpsDirect ? host : host + (httpsDirect ? ':443' : ':80');
@@ -151,17 +160,16 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
   const fixed = enabled && readSystem();
   const read = fixed ? () => fixed : readSystem;
   let latest: NodeJS.ProcessEnv | undefined;
+  const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'];
   let generation = 0;
-  let applied = 0;
+  const previous: Routes = {};
   let publish: ((value: NodeJS.ProcessEnv) => void) | undefined;
   async function probe(initial: boolean) {
     if (!enabled) return;
     const current = ++generation;
     if (ready) await ready;
-    const result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, !initial, initial);
-    // A newer failed probe must not invalidate an earlier working answer.
-    if (result && current > applied) {
-      applied = current;
+    const result = await proxyEnvironment(env, enabled, initial ? read : readSystem, timeoutMs, previous, current);
+    if (result && (!latest || keys.some(key => result[key] !== latest?.[key]))) {
       latest = result;
       publish?.(result);
     }
@@ -177,7 +185,7 @@ export function prepareNetwork(env: NodeJS.ProcessEnv, resolveProxy?: ResolvePro
         if (enabled) base.OPENTV_PROXY_PENDING = '1';
         return base;
       }
-      for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']) {
+      for (const key of keys) {
         if (latest[key] === undefined) delete base[key];
         else base[key] = latest[key];
       }

@@ -77,7 +77,13 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
   request();
   if (pending) {
     const timer = setInterval(request, 2500).unref();
-    void pending.promise.then(() => clearInterval(timer));
+    // Independent last resort for a broken parent pipe. The normal PAC
+    // deadline and retry start after Chromium is ready, in the parent.
+    const deadline = setTimeout(() => {
+      console.warn('[opentv-sidecar] proxy IPC timed out, using launch settings');
+      pending.resolve();
+    }, 30_000).unref();
+    void pending.promise.then(() => { clearInterval(timer); clearTimeout(deadline); });
     return pending.promise;
   }
 }

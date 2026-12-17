@@ -101,6 +101,29 @@ test('managed sidecar receives the PAC result before Node starts and bypasses lo
   }
 });
 
+test('development log redaction is available before managed spawn but stays out of packaged startup', async t => {
+  isolateNetwork(t);
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-dev-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'server'));
+  await writeFile(path.join(root, 'server', 'index.mjs'), 'process.exit(1)');
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.endsWith('/sidecar-network.ts')) {
+        return { shortCircuit: true, url: 'data:text/javascript,throw new Error("development tools unavailable")' };
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
+  const manager = new DesktopSidecarManager({
+    appRoot: root, projectsDir: root, preferredPort: 0, proxyOptions: { readSystem: noSettings },
+    onSpawn: () => assert.fail('must not spawn without log redaction'),
+  });
+  t.after(() => manager.stop());
+  await assert.rejects(manager.start(), /development tools unavailable/);
+});
+
 test('external development startup loads the health probe and waits for a successful response', async t => {
   let requests = 0;
   const address = await listen(t, http.createServer((req, res) => {
@@ -745,4 +768,52 @@ test('startup retries only unfinished PAC decisions and preserves a successful H
   assert.equal(result.HTTPS_PROXY, 'http://secure.invalid:8443');
   assert.equal(result.HTTP_PROXY, 'http://plain.invalid:8080');
   assert.deepEqual(calls, ['http', 'https', 'http']);
+});
+
+test('a failed HTTP refresh cannot prevent HTTPS from switching and vice versa', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let phase = 0;
+  const network = prepareNetwork({}, async url => {
+    if (phase === 0) return 'PROXY old.invalid:8000';
+    if (url.startsWith('https:') === (phase === 1)) return 'PROXY new.invalid:800' + phase;
+    throw new Error('other protocol is unavailable');
+  }, { readSystem: noSettings });
+  const first = Promise.withResolvers<void>();
+  const received: string[][] = [];
+  network.connect(value => {
+    received.push([value.HTTP_PROXY!, value.HTTPS_PROXY!]);
+    first.resolve();
+  });
+  await first.promise;
+  phase++;
+  await network.refresh();
+  phase++;
+  await network.refresh();
+  assert.deepEqual(received, [
+    ['http://old.invalid:8000', 'http://old.invalid:8000'],
+    ['http://old.invalid:8000', 'http://new.invalid:8001'],
+    ['http://new.invalid:8002', 'http://new.invalid:8001'],
+  ]);
+});
+
+test('a lost proxy handshake eventually releases startup and still accepts late replies', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const env: NodeJS.ProcessEnv = { OPENTV_DESKTOP_APP: '1', NODE_USE_ENV_PROXY: '0', OPENTV_PROXY_PENDING: '1' };
+  let sends = 0;
+  const parent = Object.assign(new EventEmitter(), { connected: true, env, send() { sends++; } });
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const ready = installDesktopNetwork(parent as unknown as NodeJS.Process);
+  let released = false;
+  void ready!.then(() => { released = true; });
+  t.mock.timers.tick(5000);
+  await Promise.resolve();
+  assert.equal(released, false);
+  assert.ok(sends > 1);
+  t.mock.timers.tick(30000);
+  await Promise.resolve();
+  assert.equal(released, true);
+  assert.equal(warnings.mock.callCount(), 1);
+  parent.emit('message', { type: 'opentv:proxy', NO_PROXY: 'localhost', HTTPS_PROXY: 'http://late.invalid' });
+  assert.equal(env.HTTPS_PROXY, 'http://late.invalid');
 });

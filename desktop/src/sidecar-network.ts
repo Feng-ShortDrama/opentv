@@ -2,6 +2,8 @@ import { BRAND } from '../../shared/brand.ts';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import http from 'node:http';
+import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 
 // The parent may itself have started with NODE_USE_ENV_PROXY and no bypass.
 // A one-off agent keeps managed health checks off its global proxy dispatcher.
@@ -110,5 +112,15 @@ export function sidecarArchive(child: ChildProcess | null, client?: unknown): Pr
     child.once('exit', exited);
     try { child.send({ type: 'diagnostics', id, client }, error => { if (error) done(); }); }
     catch { done(); }
+  });
+}
+
+export function forwardLogs(stream: Readable, prefix: string) {
+  // Read whole lines so a credential split across two pipe chunks is still masked.
+  createInterface({ input: stream, crlfDelay: Infinity }).on('line', line => {
+    const safe = line
+      .replace(/(\bBearer\s+|["']?(?:api[_-]?key|controlKey|runtimeKey|access_token|refresh_token)["']?\s*[:=]\s*["']?)[^\s"']+/gi, '$1[redacted]')
+      .replace(/\b(?:sk-|eyJ|AIza|fal_|amr_|vela_)[\w./+=:-]+/g, '[redacted]');
+    process.stderr.write(prefix + safe + '\n');
   });
 }
