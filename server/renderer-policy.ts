@@ -10,7 +10,7 @@ function dshFrameAncestors(): string {
 }
 
 // Hash only the build's theme bootstrap, before inserting runtime data or rewriting URLs.
-export function rendererPolicy(template: string, collector?: string | null, dshEmbed = false): string {
+export function rendererPolicy(template: string, collector?: string | null, dshEmbed = false, asrWsUrl?: string): string {
   const boot = /<script data-otv-theme-boot>([\s\S]*?)<\/script>/.exec(template)?.[1];
   const hash = boot && createHash('sha256').update(boot.replace(/\r\n?/g, '\n')).digest('base64');
   const assets = [endpoints.prism, endpoints.releases, 'https://images.unsplash.com'].filter(Boolean).join(' ');
@@ -20,6 +20,10 @@ export function rendererPolicy(template: string, collector?: string | null, dshE
     if (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
       connections.add(url.origin);
     }
+  }
+  const asr = asrWsUrl && URL.parse(asrWsUrl);
+  if (asr && asr.protocol === 'ws:' && ['127.0.0.1', 'localhost'].includes(asr.hostname)) {
+    connections.add(asr.origin);
   }
   return [
     "default-src 'self'",

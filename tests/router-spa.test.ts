@@ -13,6 +13,7 @@ import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { eventBus } from '../server/events.ts';
+import { rendererPolicy } from '../server/renderer-policy.ts';
 import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
@@ -212,6 +213,18 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     delete process.env.OPENTV_DSH_PORT;
   }
 
+  it('adds only the configured loopback ASR origin to connect-src', () => {
+    const html = '<script data-otv-theme-boot>init()</script>';
+    const base = rendererPolicy(html);
+    const policy = (url: string) => rendererPolicy(html, undefined, false, url);
+    for (const origin of ['ws://localhost:9090', 'ws://127.0.0.1:8082']) {
+      assert.equal(policy(origin + '/asr?lang=en'), base.replace(/connect-src [^;]+/, '$& ' + origin));
+    }
+    for (const url of ['ws://localhost.example:8082', 'ws://127.0.0.1@outside.invalid', 'wss://localhost:8082', 'bad']) {
+      assert.equal(policy(url), base);
+    }
+  });
+
   it('serves index.html for SPA routes and returns 404 for missing /assets/* files', async t => {
     isolateDshPort(t);
     const projectsRoot = await makeTempDir('opentv-spa-proj-');
@@ -284,6 +297,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
         const csp = res.headers.get('content-security-policy') || '';
+        assert.match(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082;/);
         assert.match(csp, /script-src 'self';/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
@@ -298,6 +312,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       assert.match(policy, /frame-src 'none';/);
       assert.equal(embed.headers.get('x-frame-options'), null);
       const remote = await handle.app.request('https://studio.invalid/?hostChrome=1');
+      assert.doesNotMatch(remote.headers.get('content-security-policy') ?? '', /\bwss?:/);
       assert.match(remote.headers.get('content-security-policy') ?? '', /frame-ancestors 'none';/);
       process.env.OPENTV_DSH_PORT = '3085 https://outside.invalid';
       const invalid = await fetch(url + '/?hostChrome=1');

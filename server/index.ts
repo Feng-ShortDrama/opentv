@@ -9,7 +9,7 @@ import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket
 import { monitorDesktopStalls, watchDesktopParent } from './desktop-watchdog.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
-import { voiceCompanionRoutes } from './voice-companion.ts';
+import { STREAMING_ASR_WS_URL, voiceCompanionRoutes } from './voice-companion.ts';
 import { stopLocalModelProcesses } from './local-models.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
@@ -3660,7 +3660,6 @@ export async function createServer(
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
-  app.route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {
     c.header('Cache-Control', 'no-store');
@@ -3668,6 +3667,8 @@ export async function createServer(
   });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
+  // Keep the transcribe handler after the API wildcard so the guard sees its registered route last.
+  app.route(standaloneApiPrefix + '/voice-companion', voiceCompanionRoutes(providers));
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
@@ -3812,9 +3813,12 @@ export async function createServer(
       throw err;
     }
     const trackingConfig = tracker.getBrowserRuntimeConfig();
-    const dshEmbed = c.req.query('hostChrome') === '1' && !options.canAccessProject && !hasPublicOrigin
+    const localStudio = !options.canAccessProject && !hasPublicOrigin
       && !!localRequestPort(c.req.raw, peerSocket(c));
-    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(html, trackingConfig.tracert?.endpoint, dshEmbed);
+    const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
+    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
+      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? STREAMING_ASR_WS_URL : undefined,
+    );
     if (hasPublicOrigin) {
       html = html.replaceAll('https://opendesign.tv', publicOrigin!);
     }

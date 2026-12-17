@@ -22,6 +22,7 @@ import {
 } from './local-models.ts';
 
 const STREAMING_ASR_URL = process.env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082';
+export const STREAMING_ASR_WS_URL = STREAMING_ASR_URL.replace(/^http/, 'ws');
 const SENSEVOICE_URL = process.env.OPENTV_VOICE_SENSEVOICE_URL || 'http://127.0.0.1:8081/v1/audio/transcriptions';
 const WHISPER_URL = process.env.OPENTV_VOICE_WHISPER_URL || 'http://127.0.0.1:8080/v1/audio/transcriptions';
 const DEXTER_URL = process.env.OPENTV_VOICE_DEXTER_URL || 'http://127.0.0.1:8084';
@@ -1104,10 +1105,9 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     const amrReady = Boolean(resolveVoiceAmrConfig());
     const visionModels = await listAvailableVisionModels(amrReady, providers, locale);
     const defaultVisionModel = pickDefaultVisionModelSpec(visionModels);
-    const wsUrl = STREAMING_ASR_URL.replace(/^http/, 'ws');
     return c.json({
       streamingAsrReady,
-      streamingAsrWsUrl: wsUrl,
+      streamingAsrWsUrl: STREAMING_ASR_WS_URL,
       sensevoiceReady,
       whisperReady,
       livekitEouReady,
