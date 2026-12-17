@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import '@/styles/tokens.css';
 import '@/styles/global.css';
+import '@/styles/toast.css';
 import { bindShellHost } from '@/host';
 import { mountApi } from '@/api/transport';
 import manifest from '../open-design.json';

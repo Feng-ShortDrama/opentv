@@ -39,6 +39,8 @@ import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { LazyBoundary } from '../common/RouteBoundary';
+import { LazyStyle } from '../common/LazyStyle';
+import homeToastCss from '@/components/home/homeToastStyles';
 import './home-motion.css';
 
 function sidebarPlanLabel(plan: string | undefined, isZh: boolean) {
@@ -156,6 +158,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
+      {homeToastCss && <LazyStyle id="otv-home-toast" css={homeToastCss} />}
       {!hostChrome && (
       <aside className="otv-home-sidebar">
         <div className="otv-sidebar-scroll">

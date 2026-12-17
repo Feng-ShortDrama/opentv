@@ -3318,7 +3318,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         .optional()
         .describe('Mirror to use when action="start". "cn" prefers hf-mirror.com with Hugging Face fallback for FL2VA.'),
       engine: z
-        .enum(['auto', 'freevideo', 'comfyui', 'h3c'])
+        .enum(['auto', 'freevideo', 'comfyui', 'h3c', 'h3-ncnn'])
         .optional()
         .describe('Local H3 engine override when action="start" (defaults to "auto").'),
     },
@@ -3330,9 +3330,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         startedResult = startLocalH3(deps.providers, {
           mirror: args.mirror === 'cn' ? 'cn' : 'default',
           engine:
-            args.engine === 'freevideo' ||
-            args.engine === 'comfyui' ||
-            args.engine === 'h3c'
+            args.engine === 'freevideo' || args.engine === 'comfyui' || args.engine === 'h3c' || args.engine === 'h3-ncnn'
               ? args.engine
               : 'auto',
         });
