@@ -484,3 +484,28 @@ test('CI runs the supply-chain guards when only CODEOWNERS or a skipped workflow
   const install = jobs.core.steps.find((step: { id?: string }) => step.id === 'install');
   assert.match(install.if, /needs.scope.outputs.run_supply_chain == 'true'/);
 });
+
+test('published releases are only edited in ways GitHub Immutable Releases still allows', async () => {
+  // Immutable releases lock assets and the tag; title, notes, prerelease and latest stay editable.
+  const { updateNotes, moveLatest } = await import('../scripts/release/github.ts');
+  const writes: { method: string; body: Record<string, unknown> }[] = [];
+  const release = { id: 7, draft: false, prerelease: false, tag_name: 'v1.2.3', immutable: true, body: 'Notes',
+    assets: [{ id: 1, name: 'SHA256SUMS.txt', size: 1, digest: 'sha256:' + '0'.repeat(64) }] };
+  const request = (path: string, method = 'GET', body?: string) => {
+    if (method !== 'GET') writes.push({ method, body: JSON.parse(body!) });
+    return JSON.stringify(path === 'latest' ? { id: 7 } : release);
+  };
+  updateNotes(release as never, { tag: 'v1.2.3', channel: 'stable', files: [] } as never, request);
+  moveLatest(release as never, request);
+  assert.ok(writes.length > 0);
+  for (const { method, body } of writes) {
+    assert.equal(method, 'PATCH');
+    for (const key of Object.keys(body)) assert.ok(['body', 'make_latest', 'name', 'prerelease'].includes(key), key);
+  }
+  for (const file of readdirSync(workflows).filter(name => name.endsWith('.yml'))) {
+    assert.doesNotMatch(read(workflows + file), /gh release (?:upload|delete-asset|delete)\b/, file);
+  }
+  for (const file of readdirSync('scripts/release').filter(name => name.endsWith('.ts'))) {
+    assert.doesNotMatch(read('scripts/release/' + file), /releases\/assets|uploads\.github\.com|'DELETE'/, file);
+  }
+});
