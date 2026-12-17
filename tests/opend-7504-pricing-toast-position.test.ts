@@ -36,17 +36,18 @@ function insideViewport(rect: Rect | null, viewport: { width: number; height: nu
 
 describe('OPEND-7504 Pricing & HomeShell toast safe-zone positioning', () => {
   it('defines bottom-right HomeShell toast rules without disturbing Canvas, Settings, or Featured', async () => {
-    const [toastCss, settingsCss] = await Promise.all([
+    const [toastCss, homeToastCss, settingsCss] = await Promise.all([
       readFile(path.join(REPO_ROOT, 'web/src/styles/toast.css'), 'utf8'),
+      readFile(path.join(REPO_ROOT, 'web/src/components/home/home-toast.css'), 'utf8'),
       readFile(path.join(REPO_ROOT, 'web/src/components/settings/settings-center.css'), 'utf8'),
     ]);
 
     const homeShellSelector =
       '.otv-app:has(.otv-home-shell):not(:has(.otv-sc)):not(:has(.otv-featured-page-header)) > .otv-toast-stack';
-    const homeShellIdx = toastCss.indexOf(homeShellSelector);
-    assert.ok(homeShellIdx >= 0, 'toast.css must define HomeShell toast safe-zone positioning rule');
+    const homeShellIdx = homeToastCss.indexOf(homeShellSelector);
+    assert.ok(homeShellIdx >= 0, 'home-toast.css must define HomeShell toast safe-zone positioning rule');
 
-    const homeShellBlock = toastCss.slice(homeShellIdx, homeShellIdx + 1350);
+    const homeShellBlock = homeToastCss.slice(homeShellIdx, homeShellIdx + 1350);
     assert.match(homeShellBlock, /top:\s*auto;/);
     assert.match(homeShellBlock, /left:\s*auto;/);
     assert.match(homeShellBlock, /right:\s*calc\(var\(--od-space-48\)\s*\+\s*var\(--od-space-16\)\);/);
@@ -63,8 +64,8 @@ describe('OPEND-7504 Pricing & HomeShell toast safe-zone positioning', () => {
       'Canvas toast anchor rule must stay intact',
     );
     assert.ok(
-      toastCss.includes('.otv-app:has(.otv-featured-page-header):not(:has(.otv-sc)) > .otv-toast-stack'),
-      'Featured templates toast rule must stay intact',
+      homeToastCss.includes('.otv-app:has(.otv-featured-page-header):not(:has(.otv-sc)) > .otv-toast-stack'),
+      'Featured templates toast rule must stay intact in lazy home-toast.css',
     );
     assert.ok(
       settingsCss.includes('.otv-app:has(.otv-sc) > .otv-toast-stack'),
