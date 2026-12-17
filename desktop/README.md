@@ -14,7 +14,7 @@ npm --prefix desktop run pack:linux
 ```
 
 This produces `desktop/release/linux-unpacked/opentv` and
-`desktop/release/OpenDesign-TV-0.1.0-linux-x86_64.AppImage`. Use `pack:dir` to skip
+`desktop/release/OpenTV-0.1.4-linux-x86_64.AppImage`. Use `pack:dir` to skip
 the AppImage. The first build downloads Electron and builder tools.
 No signing or publishing is required.
 
@@ -50,7 +50,7 @@ Fully quit the app before changing it. For example, on macOS launch the GUI
 from Terminal using your installed app’s path.
 
 ```sh
-open --env OPENTV_EXTRA_CA_CERTS="/absolute path/company roots.pem" "/Applications/OpenDesign TV.app"
+open --env OPENTV_EXTRA_CA_CERTS="/absolute path/company roots.pem" "/Applications/OpenTV.app"
 ```
 
 The main process reserves this setting for the local service. The service
@@ -104,10 +104,10 @@ credentials. Production desktop builds ignore these overrides.
 | Prism templates | r.open-design.ai | `prism` |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
-| OpenDesign TV Tracert | tracert-analytics.com | Disabled |
+| OpenTV Tracert | tracert-analytics.com | Disabled |
 
 Test has no configured R2 release mirror. Templates that depend on
-production-only downloads may be unavailable. OpenDesign TV does not substitute
+production-only downloads may be unavailable. OpenTV does not substitute
 production links when a Test service is unavailable.
 
 ## Profiles, storage and activation
@@ -125,7 +125,7 @@ Switching the API environment keeps the candidate identity. Both apps can
 still access the same projects and local weights. Avoid editing the same
 project in both windows. On macOS, keep the candidate in a separate folder or
 rename its app bundle before copying it into Applications. The test installer
-script uses `OpenDesign TV Candidate.app` for the new bundle identifier.
+script uses `OpenTV Candidate.app` for the new bundle identifier.
 
 **Settings → General → Storage and cache** scans the configured projects
 folder, default MiniMax H3 directory, template bundles, Vision binaries,
@@ -200,7 +200,7 @@ a directory and temporary path without spaces. Installed paths can contain space
 
 In resources/app-server/media see MEDIA.txt, SOURCES.txt, the license
 texts, and sources/ with corresponding build sources and build script.
-OpenDesign TV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
+OpenTV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
 Keep all notices and sources in distributed packages. Review H.264/AAC
 patent licensing before distribution. [Cisco's binary program](https://www.openh264.org/faq.html)
 does not cover our self-built OpenH264. Inventory the exact artifacts
@@ -340,13 +340,13 @@ are silent. Development builds and packages with `update_channel=none` skip chec
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
-- OpenDesign TV checks the running Mac app once per process with `codesign` and waits for Squirrel
+- OpenTV checks the running Mac app once per process with `codesign` and waits for Squirrel
   to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
-  then updates an original `OpenTV.app` in place and treats a fresh
-  `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
-  Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
-  alongside the regular `OpenDesign TV Helper` so an existing Agent can run
+  updates the installed bundle in place. Check both the current `OpenTV.app`
+  path and the older `OpenDesign TV.app` path. Both display OpenTV.
+  Ship the signed `OpenTV Helper` and the compatibility copy
+  `OpenDesign TV Helper` so an existing Agent can run
   `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
 - The per-user Windows installer runs silently on exit. For new downloads,
   electron-updater checks the SHA-512 digest and verifies the Authenticode
@@ -540,7 +540,7 @@ removes it and checks that it is gone, even after a packaging failure.
 
 Microsoft SignTool verifies the installer and every installed EXE and DLL.
 Trusted third-party files retain their signatures and must match their
-pre-install SHA-256 hashes. OpenDesign TV, its bundled tools and the NSIS installer
+pre-install SHA-256 hashes. OpenTV, its bundled tools and the NSIS installer
 and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`.
 SignTool must find a valid timestamp on each (`/tw`). The timestamp
 certificate's issuer organization must be listed for a server in
@@ -558,7 +558,7 @@ with both reviewed names in the list. Update the exact-list assertion in
 
 1. Check that the signed candidate job passed the installer verification step.
    On a clean Windows 11 VM, inspect the UAC dialog and cancel it. Expect
-   **OpenDesign TV** and **上海智启心源人工智能科技有限公司**. Install per user and
+   **OpenTV** and **上海智启心源人工智能科技有限公司**. Install per user and
    confirm the same publisher in Installed apps.
 2. Start from a signed release-profile build that already contains the pin.
    Test-profile builds disable updates. In an isolated VM, serve the stable

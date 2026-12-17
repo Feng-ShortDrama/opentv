@@ -1,4 +1,4 @@
-# OpenDesign TV 桌面端正式发版
+# OpenTV 桌面端正式发版
 
 从 0.1.4 起，推送受保护的 `vX.Y.Z` 发布正式版，推送 `vX.Y.Z-test.N` 发布测试版。两者都会创建公开的 GitHub Release 并同步到对应渠道。核验命令中的历史版本号请换成目标版本。命令从仓库根目录执行，使用已登录且有仓库权限的 GitHub CLI。安装包由 GitHub Actions 构建、整理和上传。
 
@@ -153,7 +153,7 @@ git fetch origin main --tags
 tag=v0.1.4
 sha=FINAL_APPROVED_COMMIT_SHA
 git merge-base --is-ancestor "$sha" origin/main &&
-  git tag -a "$tag" "$sha" -m "OpenDesign TV $tag" &&
+  git tag -a "$tag" "$sha" -m "OpenTV $tag" &&
   git push origin "refs/tags/$tag"
 ```
 
@@ -181,17 +181,17 @@ gh workflow run desktop-release.yml --ref "$tag" -f tag="$tag" -f dry_run=false
 在 [Releases](https://github.com/nexu-io/opentv/releases) 核对以下 14 个资产，示例使用历史版本号。
 
 ```text
-OpenDesign-TV-0.1.1-mac-arm64.cdx.json
-OpenDesign-TV-0.1.1-mac-x64.cdx.json
-OpenDesign-TV-0.1.1-win-x64.cdx.json
-OpenDesign-TV-0.1.1-mac-arm64.dmg
-OpenDesign-TV-0.1.1-mac-arm64.zip
-OpenDesign-TV-0.1.1-mac-arm64.zip.blockmap
-OpenDesign-TV-0.1.1-mac-x64.dmg
-OpenDesign-TV-0.1.1-mac-x64.zip
-OpenDesign-TV-0.1.1-mac-x64.zip.blockmap
-OpenDesign-TV-0.1.1-win-x64-setup.exe
-OpenDesign-TV-0.1.1-win-x64-setup.exe.blockmap
+OpenTV-0.1.4-mac-arm64.cdx.json
+OpenTV-0.1.4-mac-x64.cdx.json
+OpenTV-0.1.4-win-x64.cdx.json
+OpenTV-0.1.4-mac-arm64.dmg
+OpenTV-0.1.4-mac-arm64.zip
+OpenTV-0.1.4-mac-arm64.zip.blockmap
+OpenTV-0.1.4-mac-x64.dmg
+OpenTV-0.1.4-mac-x64.zip
+OpenTV-0.1.4-mac-x64.zip.blockmap
+OpenTV-0.1.4-win-x64-setup.exe
+OpenTV-0.1.4-win-x64-setup.exe.blockmap
 latest-mac.yml
 latest.yml
 SHA256SUMS.txt
@@ -205,7 +205,7 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 
 从 0.1.4 起，请保留 Release 正文中的 `<!-- opentv-upgrade … -->` 注释。它记录候选 run ID、构建次数、基线 release ID、提交和校验清单摘要。工作流会在发布前把这条记录的摘要和校验清单存入 GitHub Actions。请在工作流产物保留期内完成放量，记录过期或被删除会阻止推进。首次同步和后续灰度放量会在写入渠道指针前复核候选、标签、清单和当前 GitHub Latest 的升级结果。如果 Latest 在发布后切换或基线安装包被重新上传，用同一候选 run ID 从新基线重新演练，再重试该 tag 的同步。若只更新了 R2 的 latest.json，重试时仍会复核升级结果，直到 GitHub Latest 同步完成。无需重建候选或修改注释。首次补传非最新正式版时也要验证构建记录，但不要求从较新版本降级演练。已有不可覆盖的版本校验清单时，补齐缺失文件可按该清单核对。
 
-确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.1/`。全量同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下的三个固定下载地址。
+确认对应 tag 的运行成功，并在摘要中核对 R2 已更新。正式版文件位于 `stable/0.1.4/`。全量同步还会更新 `stable/latest.json`、两个更新源 `stable/latest-mac.yml` 和 `stable/latest.yml`，以及 `stable/latest/` 下三个平台各自的新旧下载地址。
 
 正式版和测试版分别在 R2 的 `opentv/desktop/stable/<版本号>/` 和 `opentv/desktop/test/<版本号>/` 保留全套文件，包括更新清单、Mac ZIP、所有 blockmap 和 `SHA256SUMS.txt`。工作流逐个核对版本文件的公网响应和大小，完成本次 R2 写入并通过第 5 节的回读门禁后，将安装包的 SHA-256 写入 GitHub Release 正文末尾（已有校验段落会更新）。核对 GitHub 上的安装包、更新清单、ZIP、blockmap、校验清单和各平台的 `.cdx.json` 都在。
 
@@ -216,8 +216,8 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 ```sh
 repo=nexu-io/opentv
 tag=v0.1.4
-installer=OpenDesign-TV-0.1.4-mac-arm64.dmg
-sbom=OpenDesign-TV-0.1.4-mac-arm64.cdx.json
+installer=OpenTV-0.1.4-mac-arm64.dmg
+sbom=OpenTV-0.1.4-mac-arm64.cdx.json
 gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref "refs/tags/$tag" --deny-self-hosted-runners
 gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref "refs/tags/$tag" --deny-self-hosted-runners
 gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref "refs/tags/$tag" --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
@@ -233,7 +233,7 @@ CycloneDX 1.6 清单记录构建输入，包含根目录和 desktop 锁文件中
 
 ```sh
 gh workflow run release-sync.yml -R github.com/nexu-io/opentv --ref main \
-  -f tag=v0.1.1 -f dry_run=true -f notify=false
+  -f tag=v0.1.4 -f dry_run=true -f notify=false
 ```
 
 历史版本曾清理附件，仍可重跑。工作流从 GitHub 读取仍在的附件，从 R2 对应版本目录补取缺少的校验清单和更新文件，并按 `SHA256SUMS.txt` 校验全套文件。若版本目录缺少所需文件或校验失败，先查明原因并从原候选构建恢复缺失文件。补写历史版本不会把较新的渠道指针退回。
@@ -244,25 +244,41 @@ gh workflow run release-sync.yml -R github.com/nexu-io/opentv --ref main \
 
 补写历史版本且未移动渠道指针时，不检查渠道入口，仍验证该版本的 ZIP 分块响应。早期只有安装包的测试版无需清单和 ZIP，例如 `0.1.0-test.2` 固定地址应返回清单中的原始文件名 `OpenTV-0.1.0-mac-arm64.dmg` 和对应大小。预演不运行此门禁。灰度首发和调整比例期间只回读两份更新清单和对应的 ZIP，固定地址仍指向上一全量版。全量放开和回滚时均核验清单、ZIP 和固定地址。
 
-手动排查时在同一终端中依次执行。两份清单都应返回 HTTP 200 和 `Cache-Control: no-cache`。核对 `version` 为 `0.1.1`，每个 `url` 和顶层 `path` 都以 `0.1.1/` 开头。Mac 清单应先列 x64 ZIP，再列 arm64 ZIP。
+手动排查时在同一终端中依次执行。两份清单都应返回 HTTP 200 和 `Cache-Control: no-cache`。核对 `version` 为 `0.1.4`，为兼容旧客户端，R2 两份清单中的每个 `url` 和顶层 `path` 都以 `0.1.4/OpenDesign-TV-0.1.4-` 开头。Mac 清单应先列 x64 ZIP，再列 arm64 ZIP。
 
 ```sh
 base=https://releases.open-design.ai/opentv/desktop/stable
-version=0.1.1
+version=0.1.4
 for feed in latest-mac.yml latest.yml; do
   curl --suppress-connect-headers -fsSi "$base/$feed" | grep -Ei '^(HTTP/|cache-control:|version:|path:| *- url:)'
 done
 ```
 
-三个固定地址都应返回 HTTP 200。核对 `Content-Disposition` 中的文件名包含目标版本，例如 `OpenDesign-TV-0.1.1-mac-arm64.dmg`。
+全量发布后，三个平台的新旧固定地址都应返回 HTTP 200。核对 `Content-Disposition` 中的文件名包含目标版本，例如 `OpenTV-0.1.4-mac-arm64.dmg`。
 
 ```sh
 for suffix in mac-arm64.dmg mac-x64.dmg win-x64-setup.exe; do
-  curl --suppress-connect-headers -fsSI "$base/latest/OpenDesign-TV-$suffix" | grep -Ei '^(HTTP/|content-disposition:)'
+  for prefix in OpenTV OpenDesign-TV; do
+    curl --suppress-connect-headers -fsSI "$base/latest/$prefix-$suffix" | grep -Ei '^(HTTP/|content-disposition:)'
+  done
 done
 ```
 
-分别请求两个 ZIP 的第一个字节。应返回 HTTP 206 和 `Content-Range: bytes 0-0/文件总字节数`。如果返回 200，说明服务器没有按范围响应。
+版本目录里的 Mac 更新 ZIP、Windows 安装包和对应的 `.blockmap` 各有一份 `OpenTV-` 主文件和一份 `OpenDesign-TV-` 兼容副本。核对每对文件都可访问且大小相同。
+
+```sh
+for suffix in mac-arm64.zip mac-x64.zip win-x64-setup.exe; do
+  for ext in '' .blockmap; do
+    for prefix in OpenTV OpenDesign-TV; do
+      file="$prefix-$version-$suffix$ext"
+      echo "$file"
+      curl --suppress-connect-headers -fsSI "$base/$version/$file" | grep -Ei '^(HTTP/|content-length:)'
+    done
+  done
+done
+```
+
+分别请求更新清单中两个 ZIP 的第一个字节。应返回 HTTP 206 和 `Content-Range: bytes 0-0/文件总字节数`。如果返回 200，说明服务器没有按范围响应。
 
 ```sh
 for arch in arm64 x64; do

@@ -1,7 +1,7 @@
 <!-- opentv-utm-source-supported -->
-# Install OpenDesign TV
+# Install OpenTV
 
-Follow this guide to install **OpenDesign TV** (`nexu-io/opentv`) locally and connect its Headless MCP server and Director Skills to your local Coding Agent.
+Follow this guide to install **OpenTV** (`nexu-io/opentv`) locally and connect its Headless MCP server and Director Skills to your local Coding Agent.
 
 ## Prerequisites
 

@@ -1,6 +1,6 @@
-# Contributing to OpenDesign TV
+# Contributing to OpenTV
 
-Thank you for your interest in contributing to **OpenDesign TV** (`nexu-io/opentv`)! Whether you are fixing a bug, adding a model provider, publishing a director skill or template, or polishing the UI, this guide covers everything you need to get started and pass CI smoothly.
+Thank you for your interest in contributing to **OpenTV** (`nexu-io/opentv`)! Whether you are fixing a bug, adding a model provider, publishing a director skill or template, or polishing the UI, this guide covers everything you need to get started and pass CI smoothly.
 
 Before opening an issue or pull request:
 - Search [existing issues](https://github.com/nexu-io/opentv/issues) and open PRs first. Discuss larger architectural changes in an issue or on [Discord](https://discord.com/invite/M7NnHS9gNa) before investing heavy implementation time.
@@ -139,4 +139,4 @@ npm --prefix packages/opentv run check
 
 ## License
 
-By contributing to OpenDesign TV, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).
+By contributing to OpenTV, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).

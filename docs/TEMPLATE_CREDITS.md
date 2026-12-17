@@ -1,8 +1,8 @@
 # Template Creator Acknowledgements / 模板原作者致谢名单
 
-We are grateful to all the creators, studios, and channels whose work inspired or is referenced in the OpenDesign TV template catalog (**194 active templates**, excluding hidden entries). Within each section, entries are listed alphabetically/by name and are in no particular order of preference.
+We are grateful to all the creators, studios, and channels whose work inspired or is referenced in the OpenTV template catalog (**194 active templates**, excluding hidden entries). Within each section, entries are listed alphabetically/by name and are in no particular order of preference.
 
-感谢以下创作者、工作室与内容频道为 OpenDesign TV 模板库（共 **194 套**展示中模板，已排除隐藏条目）提供的精彩作品与创作灵感。同类内按名称排序，不分先后。
+感谢以下创作者、工作室与内容频道为 OpenTV 模板库（共 **194 套**展示中模板，已排除隐藏条目）提供的精彩作品与创作灵感。同类内按名称排序，不分先后。
 
 > **Copyright & Removal Notice / 版权与更正移除声明**
 >
