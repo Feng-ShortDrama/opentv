@@ -97,7 +97,7 @@
     "smol-toml": "^1.9.1",
     "three": "^0.187.0",
     "toml-eslint-parser": "^1.0.3",
-    "undici": "8.12.4",
+    "undici": "8.14.1",
     "yaml": "^2.9.1",
     "yauzl": "^3.4.0",
     "zod": "^4.6.7",
@@ -121,5 +121,8 @@
     "puppeteer-core": "^26.1.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.5"
+  },
+  "overrides": {
+    "undici": "8.14.1"
   }
 }

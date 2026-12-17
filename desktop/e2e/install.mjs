@@ -1,3 +1,4 @@
+import { installedTests } from '../scripts/installed-tests.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -124,7 +125,7 @@ async function smoke(installer) {
     if (win) await launch();
     // The public baseline can predate current menu and dialog labels.
     const filter = isPublic ? ['packaged.spec.mjs'] : [];
-    execFileSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '-c', 'e2e/playwright.config.ts', ...filter], {
+    execFileSync(process.execPath, installedTests(filter), {
       cwd: desktop, stdio: 'inherit',
       env: {
         ...process.env, OPENTV_E2E_EXE: executable, OPENTV_E2E_REPORTS: reports,

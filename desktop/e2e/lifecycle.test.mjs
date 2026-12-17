@@ -459,3 +459,45 @@ test('DMG installs copy the mounted app and retain the installed path across a r
   await assert.rejects(installMacBundle(mount, parent, {}, copy), /Expected one app bundle/);
   assert.deepEqual(copies, []);
 });
+
+test('packaged RSS uses native units and fails on invalid or absent samples', async () => {
+  const { rssKiB } = await import('./startup.mjs');
+  assert.ok(rssKiB(process.pid) > 0);
+  assert.equal(rssKiB(42, 'darwin', (exe, args) => {
+    assert.equal(exe, 'ps');
+    assert.deepEqual(args, ['-o', 'rss=', '-p', '42']);
+    return '  8192\n';
+  }), 8192);
+  assert.equal(rssKiB(42, 'win32', (exe, args) => {
+    assert.equal(exe, 'pwsh');
+    assert.match(args.at(-1), /Get-Process -Id 42.*WorkingSet64/);
+    return '8388608\r\n';
+  }), 8192);
+  for (const sample of ['', '0', 'NaN', '123 456', '-2']) {
+    assert.throws(() => rssKiB(42, 'darwin', () => sample));
+  }
+  assert.throws(() => rssKiB('42; exit', 'win32', () => '1024'));
+});
+
+test('packaged memory budgets sum only renderers, distinguish canvas and detach on failure', async () => {
+  const { sampleMemory } = await import('./startup.mjs');
+  let detached = 0;
+  const session = {
+    send: async () => ({ processInfo: [{ type: 'browser', id: 1 }, { type: 'renderer', id: 2 }, { type: 'renderer', id: 3 }] }),
+    detach: async () => { detached++; },
+  };
+  const page = { context: () => ({ browser: () => ({ newBrowserCDPSession: () => session }) }) };
+  const app = { page, runtime: { pid: 4 } };
+  const read = id => [0, 999, 200, 312, 251][id] * 1024;
+  await sampleMemory(app, 'reopen-canvas', read);
+  await assert.rejects(sampleMemory(app, 'create-home', read), /sidecarMiB/);
+  await assert.rejects(sampleMemory(app, 'reopen-canvas', id => read(id) + 1), /rendererMiB/);
+  assert.equal(detached, 3);
+});
+
+test('shuffle is opt-in and never consumes the public smoke filter as a seed', async () => {
+  const { installedTests } = await import('../scripts/installed-tests.mjs');
+  const filter = ['packaged.spec.mjs'];
+  assert.equal(installedTests(filter, {}).includes('--shuffle'), false);
+  assert.deepEqual(installedTests(filter, { OPENTV_E2E_SHUFFLE: 'true' }).slice(-2), [...filter, '--shuffle']);
+});
