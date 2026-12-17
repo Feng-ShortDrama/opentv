@@ -556,6 +556,14 @@ export function OpenSkydiveSettingsSection() {
                 {isZh
                   ? 'Qwen2.5-VL-7B-Instruct (MLX 4-bit)：完全内置启动，不依赖 Ollama。无云端额度或断网时也能完整看屏操作。'
                   : 'Qwen2.5-VL-7B-Instruct (MLX 4-bit): managed directly by OpenSkydive with zero Ollama dependency.'}
+                {localVlmEntry && !localVlmEntry.runtimeReady && (
+                  <>
+                    {' '}
+                    {isZh
+                      ? '（首次启动将自动在 ~/.config/deskdive/mlx-vlm/.venv 初始化本机 Python + mlx-vlm 环境，需 Apple Silicon Mac 与 Python 3）'
+                      : '(First start auto-provisions ~/.config/deskdive/mlx-vlm/.venv with mlx-vlm; requires Apple Silicon Mac + Python 3.)'}
+                  </>
+                )}
               </div>
             </div>
             <div className="otv-sk-set-actions">

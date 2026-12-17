@@ -172,7 +172,7 @@ interface ByteSample {
 }
 
 interface ActiveDownload {
-  proc: ChildProcess;
+  proc?: ChildProcess;
   state: 'downloading' | 'paused' | 'error';
   mirrorLabel: string;
   error?: string;
@@ -426,113 +426,154 @@ export async function startLocalModelDownload(
     return { ok: true, mirrorLabel: existing.mirrorLabel };
   }
 
-  const mirror = await resolveBestMirror();
-  const rev = spec.hfRevision || 'main';
-  const pyBin = existsSync(path.join(DESKDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python'))
-    ? path.join(DESKDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python')
-    : 'python3';
-
-  // Deterministic, zero-orphan, byte-level HTTP Range resumable downloader for BOTH single-file and multi-file repos.
-  // Works identically across pause, page refresh, backend restart, and mirror switches (hf-mirror <-> huggingface.co).
-  const pyScript = [
-    'import json, os, sys, urllib.parse, urllib.request',
-    'endpoint, repo, rev, local_dir, single_file, manifest_name = sys.argv[1:7]',
-    'os.makedirs(local_dir, exist_ok=True)',
-    'headers_base = {"User-Agent": "OpenSkydive/1.0"}',
-    'if single_file:',
-    '  url = f"{endpoint}/{repo}/resolve/{rev}/{urllib.parse.quote(single_file)}"',
-    '  req = urllib.request.Request(url, method="HEAD", headers=headers_base)',
-    '  size = 0',
-    '  try:',
-    '    with urllib.request.urlopen(req, timeout=15) as r: size = int(r.headers.get("Content-Length") or 0)',
-    '  except Exception: pass',
-    '  files = [{"path": single_file, "size": size}]',
-    'else:',
-    '  tree_url = f"{endpoint}/api/models/{repo}/tree/{urllib.parse.quote(rev)}?recursive=true"',
-    '  req = urllib.request.Request(tree_url, headers=headers_base)',
-    '  with urllib.request.urlopen(req, timeout=20) as r: tree = json.loads(r.read().decode("utf-8"))',
-    '  files = [{"path": f["path"], "size": int(f.get("size") or 0)} for f in tree if f.get("type") == "file"]',
-    'total_bytes = sum(f["size"] for f in files)',
-    'with open(os.path.join(local_dir, manifest_name), "w", encoding="utf-8") as mf:',
-    '  json.dump({"repo": repo, "rev": rev, "totalBytes": total_bytes, "files": len(files)}, mf)',
-    'for item in files:',
-    '  rel = item["path"]',
-    '  expected = item["size"]',
-    '  final_path = os.path.join(local_dir, rel)',
-    '  os.makedirs(os.path.dirname(final_path), exist_ok=True)',
-    '  if os.path.exists(final_path) and (expected == 0 or os.path.getsize(final_path) == expected):',
-    '    continue',
-    '  part_path = final_path + ".part"',
-    '  offset = os.path.getsize(part_path) if os.path.exists(part_path) else 0',
-    '  if expected > 0 and offset > expected:',
-    '    os.remove(part_path)',
-    '    offset = 0',
-    '  if expected > 0 and offset == expected:',
-    '    os.replace(part_path, final_path)',
-    '    continue',
-    '  dl_url = f"{endpoint}/{repo}/resolve/{rev}/{urllib.parse.quote(rel)}"',
-    '  h = dict(headers_base)',
-    '  if offset > 0: h["Range"] = f"bytes={offset}-"',
-    '  req = urllib.request.Request(dl_url, headers=h)',
-    '  with urllib.request.urlopen(req, timeout=30) as resp:',
-    '    status = getattr(resp, "status", 200)',
-    '    mode = "ab" if (offset > 0 and status == 206) else "wb"',
-    '    with open(part_path, mode) as out:',
-    '      while True:',
-    '        chunk = resp.read(262144)',
-    '        if not chunk: break',
-    '        out.write(chunk)',
-    '        out.flush()',
-    '  os.replace(part_path, final_path)',
-  ].join('\n');
-
-  const proc = spawn(
-    pyBin,
-    ['-c', pyScript, mirror.endpoint, spec.hfRepo, rev, spec.localPath, spec.hfFile || '', MANIFEST_FILENAME],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-
-  const initialBytes = await getSpecWeightBytes(spec);
-  const now = Date.now();
+  // Reserve the per-model download slot synchronously before any async mirror probe so
+  // concurrent requests cannot spawn duplicate downloaders writing the same .part files.
+  const reservedAt = Date.now();
   const record: ActiveDownload = {
-    proc,
     state: 'downloading',
-    mirrorLabel: mirror.label,
-    startedAt: now,
-    initialBytes,
-    samples: [{ t: now, bytes: initialBytes }],
+    mirrorLabel: '正在测速选择镜像...',
+    startedAt: reservedAt,
+    initialBytes: 0,
+    samples: [{ t: reservedAt, bytes: 0 }],
     speedMbPerSec: 0,
   };
   activeDownloads.set(id, record);
 
-  let stderrTail = '';
-  proc.stderr?.on('data', (chunk: Buffer) => {
-    stderrTail = (stderrTail + chunk.toString('utf8')).slice(-400);
-  });
+  try {
+    const [mirror, initialBytes] = await Promise.all([resolveBestMirror(), getSpecWeightBytes(spec)]);
 
-  proc.on('exit', (code, signal) => {
-    const cur = activeDownloads.get(id);
-    if (!cur || cur.proc !== proc) return;
-    if (code === 0) {
-      activeDownloads.delete(id);
-    } else if (signal === 'SIGTERM' || cur.state === 'paused') {
-      cur.state = 'paused';
-      cur.speedMbPerSec = 0;
-    } else {
-      cur.state = 'error';
-      cur.speedMbPerSec = 0;
-      cur.error = stderrTail.trim().split('\n').pop() || `下载中断 (code ${code})`;
+    // Abort cleanly if the user paused or deleted this model while mirror probing was in flight.
+    if (activeDownloads.get(id) !== record || record.state !== 'downloading') {
+      return { ok: true, mirrorLabel: mirror.label };
     }
-  });
 
-  proc.on('error', (err) => {
-    const cur = activeDownloads.get(id);
-    if (!cur || cur.proc !== proc) return;
-    cur.state = 'error';
-    cur.error = err.message;
-  });
+    const rev = spec.hfRevision || 'main';
+    const pyBin = existsSync(path.join(DESKDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python'))
+      ? path.join(DESKDIVE_DIR, 'mlx-router', '.venv', 'bin', 'python')
+      : 'python3';
 
-  return { ok: true, mirrorLabel: mirror.label };
+    // Deterministic, zero-orphan, byte-level HTTP Range resumable downloader for BOTH single-file and multi-file repos.
+    // Works identically across pause, page refresh, backend restart, and mirror switches (hf-mirror <-> huggingface.co).
+    const pyScript = [
+      'import json, os, sys, urllib.parse, urllib.request',
+      'endpoint, repo, rev, local_dir, single_file, manifest_name = sys.argv[1:7]',
+      'os.makedirs(local_dir, exist_ok=True)',
+      'root_real = os.path.realpath(local_dir)',
+      'def safe_target_path(rel_path):',
+      '  if not isinstance(rel_path, str) or not rel_path or "\\x00" in rel_path:',
+      '    raise ValueError(f"invalid relative path: {rel_path!r}")',
+      '  if rel_path.startswith(("/", "\\\\")) or os.path.isabs(rel_path):',
+      '    raise ValueError(f"absolute path rejected: {rel_path!r}")',
+      '  raw_parts = rel_path.replace("\\\\", "/").split("/")',
+      '  parts = [p for p in raw_parts if p != ""]',
+      '  if not parts or any(p in (".", "..") or ":" in p for p in parts):',
+      '    raise ValueError(f"path traversal rejected: {rel_path!r}")',
+      '  candidate = os.path.realpath(os.path.join(root_real, *parts))',
+      '  if os.path.commonpath([root_real, candidate]) != root_real or candidate == root_real:',
+      '    raise ValueError(f"path escapes model dir: {rel_path!r}")',
+      '  return candidate',
+      'headers_base = {"User-Agent": "OpenSkydive/1.0"}',
+      'if single_file:',
+      '  url = f"{endpoint}/{repo}/resolve/{rev}/{urllib.parse.quote(single_file)}"',
+      '  req = urllib.request.Request(url, method="HEAD", headers=headers_base)',
+      '  size = 0',
+      '  try:',
+      '    with urllib.request.urlopen(req, timeout=15) as r: size = int(r.headers.get("Content-Length") or 0)',
+      '  except Exception: pass',
+      '  files = [{"path": single_file, "size": size}]',
+      'else:',
+      '  tree_url = f"{endpoint}/api/models/{repo}/tree/{urllib.parse.quote(rev)}?recursive=true"',
+      '  req = urllib.request.Request(tree_url, headers=headers_base)',
+      '  with urllib.request.urlopen(req, timeout=20) as r: tree = json.loads(r.read().decode("utf-8"))',
+      '  files = [{"path": f["path"], "size": int(f.get("size") or 0)} for f in tree if f.get("type") == "file"]',
+      'validated_files = [(item["path"], int(item["size"]), safe_target_path(item["path"])) for item in files]',
+      'total_bytes = sum(sz for _, sz, _ in validated_files)',
+      'manifest_path = safe_target_path(manifest_name)',
+      'with open(manifest_path, "w", encoding="utf-8") as mf:',
+      '  json.dump({"repo": repo, "rev": rev, "totalBytes": total_bytes, "files": len(validated_files)}, mf)',
+      'for rel, expected, final_path in validated_files:',
+      '  parent_dir = os.path.dirname(final_path)',
+      '  os.makedirs(parent_dir, exist_ok=True)',
+      '  if os.path.commonpath([root_real, os.path.realpath(parent_dir)]) != root_real:',
+      '    raise ValueError(f"parent escapes model dir: {rel!r}")',
+      '  if os.path.islink(final_path):',
+      '    raise ValueError(f"refusing to overwrite symlink: {rel!r}")',
+      '  if os.path.exists(final_path) and (expected == 0 or os.path.getsize(final_path) == expected):',
+      '    continue',
+      '  part_path = final_path + ".part"',
+      '  if os.path.islink(part_path):',
+      '    raise ValueError(f"refusing to write symlink part file: {rel!r}")',
+      '  offset = os.path.getsize(part_path) if os.path.exists(part_path) else 0',
+      '  if expected > 0 and offset > expected:',
+      '    os.remove(part_path)',
+      '    offset = 0',
+      '  if expected > 0 and offset == expected:',
+      '    os.replace(part_path, final_path)',
+      '    continue',
+      '  dl_url = f"{endpoint}/{repo}/resolve/{rev}/{urllib.parse.quote(rel)}"',
+      '  h = dict(headers_base)',
+      '  if offset > 0: h["Range"] = f"bytes={offset}-"',
+      '  req = urllib.request.Request(dl_url, headers=h)',
+      '  with urllib.request.urlopen(req, timeout=30) as resp:',
+      '    status = getattr(resp, "status", 200)',
+      '    mode = "ab" if (offset > 0 and status == 206) else "wb"',
+      '    with open(part_path, mode) as out:',
+      '      while True:',
+      '        chunk = resp.read(262144)',
+      '        if not chunk: break',
+      '        out.write(chunk)',
+      '        out.flush()',
+      '  os.replace(part_path, final_path)',
+    ].join('\n');
+
+    const proc = spawn(
+      pyBin,
+      ['-c', pyScript, mirror.endpoint, spec.hfRepo, rev, spec.localPath, spec.hfFile || '', MANIFEST_FILENAME],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    const now = Date.now();
+    record.proc = proc;
+    record.mirrorLabel = mirror.label;
+    record.startedAt = now;
+    record.initialBytes = initialBytes;
+    record.samples = [{ t: now, bytes: initialBytes }];
+    record.speedMbPerSec = 0;
+
+    let stderrTail = '';
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-400);
+    });
+
+    proc.on('exit', (code, signal) => {
+      const cur = activeDownloads.get(id);
+      if (!cur || cur.proc !== proc) return;
+      if (code === 0) {
+        activeDownloads.delete(id);
+      } else if (signal === 'SIGTERM' || cur.state === 'paused') {
+        cur.state = 'paused';
+        cur.speedMbPerSec = 0;
+      } else {
+        cur.state = 'error';
+        cur.speedMbPerSec = 0;
+        cur.error = stderrTail.trim().split('\n').pop() || `下载中断 (code ${code})`;
+      }
+    });
+
+    proc.on('error', (err) => {
+      const cur = activeDownloads.get(id);
+      if (!cur || cur.proc !== proc) return;
+      cur.state = 'error';
+      cur.error = err.message;
+    });
+
+    return { ok: true, mirrorLabel: mirror.label };
+  } catch (err) {
+    if (activeDownloads.get(id) === record) {
+      activeDownloads.delete(id);
+    }
+    return { ok: false, error: err instanceof Error ? err.message : '启动下载失败' };
+  }
 }
 
 // Pause download while keeping deterministic .part files intact for instant HTTP Range resume.
@@ -541,7 +582,7 @@ export function cancelLocalModelDownload(id: string): { ok: boolean } {
   if (cur) {
     cur.state = 'paused';
     try {
-      cur.proc.kill('SIGTERM');
+      cur.proc?.kill('SIGTERM');
     } catch {
       // Ignore already-exited process.
     }
@@ -589,11 +630,143 @@ export async function deleteLocalModel(id: string): Promise<{ ok: boolean; error
 const localVlmState: {
   proc: ChildProcess | null;
   starting: boolean;
+  provisioning: boolean;
+  provisioningPromise: Promise<{ ok: boolean; error?: string }> | null;
   lastError?: string;
 } = {
   proc: null,
   starting: false,
+  provisioning: false,
+  provisioningPromise: null,
 };
+
+function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promise<{ ok: boolean; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore already-exited process.
+      }
+      resolve({ ok: false, stderr: `${stderr}\ncommand timed out after ${timeoutMs}ms`.trim() });
+    }, timeoutMs);
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-800);
+    });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: false, stderr: err.message });
+    });
+    child.on('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: code === 0, stderr: stderr.trim() });
+    });
+  });
+}
+
+// Automatically provision ~/.config/deskdive/mlx-vlm/.venv with mlx-vlm when starting on a clean Mac.
+async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }> {
+  if (existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
+    const check = await runSubprocess(BUILTIN_LOCAL_VLM_VENV_PY, ['-c', 'import mlx_vlm'], 15_000);
+    if (check.ok) return { ok: true };
+  }
+  if (localVlmState.provisioningPromise) {
+    return localVlmState.provisioningPromise;
+  }
+
+  localVlmState.provisioning = true;
+  localVlmState.lastError = undefined;
+  const venvDir = path.dirname(path.dirname(BUILTIN_LOCAL_VLM_VENV_PY));
+
+  localVlmState.provisioningPromise = (async () => {
+    try {
+      mkdirSync(path.dirname(venvDir), { recursive: true });
+      const uvCandidates = [
+        path.join(os.homedir(), '.local', 'bin', 'uv'),
+        '/opt/homebrew/bin/uv',
+        '/usr/local/bin/uv',
+        'uv',
+      ];
+      let uvBin: string | null = null;
+      for (const candidate of uvCandidates) {
+        if (candidate === 'uv' || existsSync(candidate)) {
+          const probe = await runSubprocess(candidate, ['--version'], 5_000);
+          if (probe.ok) {
+            uvBin = candidate;
+            break;
+          }
+        }
+      }
+
+      if (uvBin) {
+        if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
+          const mk = await runSubprocess(uvBin, ['venv', venvDir], 60_000);
+          if (!mk.ok) {
+            return { ok: false, error: mk.stderr.split('\n').pop() || '无法创建 MLX-VLM 虚拟环境' };
+          }
+        }
+        const inst = await runSubprocess(
+          uvBin,
+          ['pip', 'install', '--python', BUILTIN_LOCAL_VLM_VENV_PY, 'mlx-vlm', 'pillow'],
+          300_000,
+        );
+        if (!inst.ok) {
+          return { ok: false, error: inst.stderr.split('\n').pop() || '自动安装 mlx-vlm 依赖失败' };
+        }
+        return { ok: true };
+      }
+
+      const pyCandidates = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3', 'python3'];
+      let pyBin: string | null = null;
+      for (const candidate of pyCandidates) {
+        if (candidate === 'python3' || existsSync(candidate)) {
+          const probe = await runSubprocess(candidate, ['--version'], 5_000);
+          if (probe.ok) {
+            pyBin = candidate;
+            break;
+          }
+        }
+      }
+      if (!pyBin) {
+        return { ok: false, error: '未检测到 Python 3，请先安装 Python 3 或 uv 后再启动内置本地视觉模型' };
+      }
+
+      if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
+        const mk = await runSubprocess(pyBin, ['-m', 'venv', venvDir], 60_000);
+        if (!mk.ok) {
+          return { ok: false, error: mk.stderr.split('\n').pop() || '无法创建 Python 虚拟环境' };
+        }
+      }
+      const inst = await runSubprocess(
+        BUILTIN_LOCAL_VLM_VENV_PY,
+        ['-m', 'pip', 'install', '--upgrade', 'mlx-vlm', 'pillow'],
+        300_000,
+      );
+      if (!inst.ok) {
+        return { ok: false, error: inst.stderr.split('\n').pop() || '自动安装 mlx-vlm 依赖失败' };
+      }
+      return { ok: true };
+    } finally {
+      localVlmState.provisioning = false;
+      localVlmState.provisioningPromise = null;
+    }
+  })();
+
+  const result = await localVlmState.provisioningPromise;
+  if (!result.ok && result.error) {
+    localVlmState.lastError = result.error;
+  }
+  return result;
+}
 
 function resolveLocalVlmScript(): string | null {
   if (existsSync(BUILTIN_LOCAL_VLM_SCRIPT_REPO)) {
@@ -633,7 +806,7 @@ export async function getLocalVlmStatus(): Promise<{
   return {
     installed,
     running: installed && running,
-    starting: localVlmState.starting && !running,
+    starting: (localVlmState.starting || localVlmState.provisioning) && !running,
     runtimeReady: existsSync(BUILTIN_LOCAL_VLM_VENV_PY),
     ...(localVlmState.lastError ? { error: localVlmState.lastError } : {}),
   };
@@ -650,15 +823,18 @@ export async function startLocalVlmServer(): Promise<{ ok: boolean; running?: bo
   if (!st.installed) {
     return { ok: false, error: '请先下载 Qwen2.5-VL-7B-Instruct 模型权重' };
   }
-  if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
-    return { ok: false, error: '本机 MLX-VLM 运行环境未就绪 (~/.config/deskdive/mlx-vlm/.venv)' };
-  }
   const scriptPath = resolveLocalVlmScript();
   if (!scriptPath) {
     return { ok: false, error: '未找到内置 mlx_vlm_server.py 启动脚本' };
   }
   if (localVlmState.proc && localVlmState.starting) {
     return { ok: true, starting: true };
+  }
+  if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
+    const provisioned = await ensureLocalVlmRuntime();
+    if (!provisioned.ok) {
+      return { ok: false, error: provisioned.error || '本机 MLX-VLM 运行环境初始化失败' };
+    }
   }
 
   localVlmState.starting = true;
@@ -734,7 +910,13 @@ export function stopLocalVlmServer(): { ok: boolean } {
 }
 
 // Wait up to waitMs for the built-in local VLM to finish booting (auto-starts if weights are installed).
-export async function ensureLocalVlmReady(waitMs = 35_000): Promise<{ ok: boolean; error?: string }> {
+export async function ensureLocalVlmReady(
+  waitMs = 35_000,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; error?: string }> {
+  if (signal?.aborted) {
+    return { ok: false, error: '已取消' };
+  }
   const st = await getLocalVlmStatus();
   if (st.running) return { ok: true };
   if (!st.installed) {
@@ -747,6 +929,9 @@ export async function ensureLocalVlmReady(waitMs = 35_000): Promise<{ ok: boolea
   if (started.running) return { ok: true };
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      return { ok: false, error: '已取消' };
+    }
     if (await isHealthy(`${BUILTIN_LOCAL_VLM_BASE_URL}/v1/models`)) {
       localVlmState.starting = false;
       return { ok: true };

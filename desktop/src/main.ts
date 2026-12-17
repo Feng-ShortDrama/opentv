@@ -29,14 +29,21 @@ import { startDiagnostics } from './observability.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
-import {
-  closePermissionGuideWindow,
-  isPermissionGuideSender,
-  openPermissionGuideWindow,
-  readNativeMacPermissions,
-  startAppBundleDrag,
-  type PermissionPane,
-} from './permissionGuide.ts';
+import type { PermissionPane } from './permissionGuide.ts';
+
+type PermissionGuideModule = typeof import('./permissionGuide.ts');
+let permissionGuideMod: PermissionGuideModule | null = null;
+let permissionGuideLoading: Promise<PermissionGuideModule> | null = null;
+function loadPermissionGuide(): Promise<PermissionGuideModule> {
+  if (permissionGuideMod) return Promise.resolve(permissionGuideMod);
+  if (!permissionGuideLoading) {
+    permissionGuideLoading = import('./permissionGuide.ts').then(mod => {
+      permissionGuideMod = mod;
+      return mod;
+    });
+  }
+  return permissionGuideLoading;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const srcDir = path.dirname(__filename);
@@ -554,7 +561,7 @@ function registerIpc(): void {
   // Allow either the verified app main frame or our own native floating permission guide window.
   function handleOrGuide<Args extends unknown[]>(channel: string, run: (...args: Args) => unknown) {
     ipcMain.handle(channel, (event, ...args: Args) => {
-      if (isPermissionGuideSender(event.sender)) {
+      if (permissionGuideMod?.isPermissionGuideSender(event.sender)) {
         return run(...args);
       }
       const win = mainWindow;
@@ -566,9 +573,13 @@ function registerIpc(): void {
     });
   }
 
-  handle('opentv:get-native-permissions', () => readNativeMacPermissions(systemPreferences));
+  handle('opentv:get-native-permissions', async () => {
+    const mod = await loadPermissionGuide();
+    return mod.readNativeMacPermissions(systemPreferences);
+  });
   handleOrGuide('opentv:open-permission-guide', async (pane: PermissionPane = 'accessibility', locale?: string) => {
-    return openPermissionGuideWindow({
+    const mod = await loadPermissionGuide();
+    return mod.openPermissionGuideWindow({
       pane: pane === 'screen' ? 'screen' : 'accessibility',
       locale,
       preloadPath: path.join(srcDir, 'preload.cjs'),
@@ -582,7 +593,7 @@ function registerIpc(): void {
     });
   });
   handleOrGuide('opentv:close-permission-guide', () => {
-    closePermissionGuideWindow();
+    permissionGuideMod?.closePermissionGuideWindow();
   });
   ipcMain.on?.('opentv:start-app-drag', (event) => {
     const win = mainWindow;
@@ -590,11 +601,17 @@ function registerIpc(): void {
       win && !win.isDestroyed() && sidecarAppUrl && event.sender === win.webContents &&
       event.senderFrame && event.senderFrame === win.webContents.mainFrame && isUiUrl(event.senderFrame.url, sidecarAppUrl),
     );
-    if (!isMain && !isPermissionGuideSender(event.sender)) return;
-    startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
+    if (!isMain && !permissionGuideMod?.isPermissionGuideSender(event.sender)) return;
+    if (permissionGuideMod) {
+      permissionGuideMod.startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
+    } else {
+      void loadPermissionGuide().then(mod => {
+        mod.startAppBundleDrag(event.sender, nativeImage, resolveDesktopIconPath());
+      });
+    }
   });
   handleOrGuide('opentv:relaunch-app', () => {
-    closePermissionGuideWindow();
+    permissionGuideMod?.closePermissionGuideWindow();
     app.relaunch();
     app.exit(0);
   });
@@ -785,7 +802,28 @@ async function createMainWindow(preferences: typeof startupPreferences, initial:
 
   const win = new BrowserWindow(buildWindowOptions(preloadPath));
   timing.mark('window_shown');
-  secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url));
+  secureWindow(win, () => sidecarAppUrl, session.defaultSession, url => shell.openExternal(url), {
+    onPermissionRequest(permission, callback) {
+      if (platform === 'darwin' && permission === 'media') {
+        void systemPreferences
+          .askForMediaAccess('microphone')
+          .then((granted) => callback(granted))
+          .catch(() => callback(false));
+        return;
+      }
+      callback(true);
+    },
+    onDisplayMediaRequest(_request, callback) {
+      void desktopCapturer
+        .getSources({ types: ['window', 'screen'] })
+        .then((sources) => {
+          const selfWin = sources.find((s) => /OpenDesign TV|OpenTV/i.test(s.name));
+          const chosen = selfWin || sources[0];
+          callback(chosen ? { video: chosen } : {});
+        })
+        .catch(() => callback({}));
+    },
+  });
   mainWindow = win;
   win.webContents.on('did-finish-load', sendUpdateStatus);
   void win.webContents.setVisualZoomLevelLimits(1, 1);
@@ -1128,37 +1166,6 @@ void app.whenReady().then(async () => {
   health?.electronReady();
   if (platform !== 'win32') powerMonitor.on('shutdown', () => health?.end());
   app.setName('OpenDesign TV');
-
-  // Wire native macOS/Electron permission handlers for OpenSkydive voice & screen capture.
-  session?.defaultSession?.setPermissionRequestHandler?.((_wc, permission, callback) => {
-    if (permission === 'media' || permission === 'display-capture') {
-      if (platform === 'darwin' && permission === 'media') {
-        void systemPreferences
-          .askForMediaAccess('microphone')
-          .then((granted) => callback(granted))
-          .catch(() => callback(false));
-        return;
-      }
-      callback(true);
-      return;
-    }
-    callback(false);
-  });
-
-  session?.defaultSession?.setDisplayMediaRequestHandler?.(async (_request, callback) => {
-    try {
-      const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
-      const selfWin = sources.find((s) => /OpenDesign TV|OpenTV/i.test(s.name));
-      const chosen = selfWin || sources[0];
-      if (chosen) {
-        callback({ video: chosen });
-        return;
-      }
-    } catch {
-      // Fall through to empty denial if screen recording permission was declined.
-    }
-    callback({});
-  });
 
   updates = createUpdates();
   diagnostics.ready();

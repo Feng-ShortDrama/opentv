@@ -1169,6 +1169,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       amrApiKey: resolveAmrKey(),
       providers,
       locale: typeof body.locale === 'string' ? body.locale : undefined,
+      signal: c.req.raw.signal,
     });
     return new Response(stream, {
       status: 200,

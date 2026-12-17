@@ -1342,14 +1342,19 @@ export function VoiceCompanion() {
         const r = el.getBoundingClientRect();
         const vx = Math.round(r.left + r.width / 2);
         const vy = Math.round(r.top + r.height / 2);
+        const isDouble = Boolean(cmd.doubleClick);
         showCursor(vx, vy, `⚡ #${cmd.elementId} ${cmd.targetDesc || ''}`);
-        setEouStatus(`⚡ 点击 #${cmd.elementId} ${cmd.targetDesc || ''}`);
+        setEouStatus(
+          isDouble
+            ? `⚡ ${isZh ? '双击' : 'Double-click'} #${cmd.elementId} ${cmd.targetDesc || ''}`
+            : `⚡ ${isZh ? '点击' : 'Click'} #${cmd.elementId} ${cmd.targetDesc || ''}`,
+        );
         // Brief Freefall neon spotlight around the clicked target so the user sees every action clearly.
         const flashId = `flash-${Date.now()}`;
         setGuideAnnotations([{ id: flashId, kind: 'box', x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), label: cmd.targetDesc || `#${cmd.elementId}` }]);
         window.setTimeout(() => setGuideAnnotations((prev) => prev.filter((a) => a.id !== flashId)), 900);
-        dispatchSyntheticClick(el, vx, vy, false);
-        executedLog.push(`press #${cmd.elementId}`);
+        dispatchSyntheticClick(el, vx, vy, isDouble);
+        executedLog.push(`${isDouble ? 'double' : 'press'} #${cmd.elementId}`);
         await new Promise((r) => window.setTimeout(r, 260));
         return;
       }

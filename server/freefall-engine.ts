@@ -75,6 +75,7 @@ export interface FreefallCommand {
     | 'clear';
   raw: string;
   elementId?: number;
+  doubleClick?: boolean;
   target?: string;
   text?: string;
   combo?: string;
@@ -649,7 +650,7 @@ export function parseFreefallLine(rawLine: string, mode: FreefallMode): Freefall
     const elMatch = rest.match(/^#(\d+)\b/);
     if (elMatch) {
       const id = Number.parseInt(elMatch[1], 10);
-      cmd = { verb: 'el_click', elementId: id, raw: line, label: `双击 #${id}` };
+      cmd = { verb: 'el_click', elementId: id, doubleClick: true, raw: line, label: `双击 #${id}` };
     } else {
       const nums = rest.match(/(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)/);
       if (nums) {
@@ -847,6 +848,7 @@ export interface FreefallStreamInput {
   amrApiKey: string | null;
   providers?: ProviderService;
   locale?: string;
+  signal?: AbortSignal;
 }
 
 type ResolvedTarget =
@@ -941,15 +943,54 @@ function resolveModelTarget(
 export function createFreefallCommandStream(input: FreefallStreamInput): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const elementMap = new Map<number, AccessibilityElement>(input.elements.map((e) => [e.n, e]));
+  const streamAbort = new AbortController();
+  let closed = false;
+
+  const abortFromInput = () => {
+    closed = true;
+    if (!streamAbort.signal.aborted) streamAbort.abort();
+  };
+  if (input.signal) {
+    if (input.signal.aborted) {
+      abortFromInput();
+    } else {
+      input.signal.addEventListener('abort', abortFromInput, { once: true });
+    }
+  }
 
   return new ReadableStream<Uint8Array>({
+    cancel() {
+      closed = true;
+      if (!streamAbort.signal.aborted) streamAbort.abort();
+      input.signal?.removeEventListener('abort', abortFromInput);
+    },
     async start(controller) {
       const t0 = performance.now();
       const emit = (payload: Record<string, unknown>) => {
-        controller.enqueue(
-          encoder.encode(`${JSON.stringify({ ...payload, elapsedMs: Math.round(performance.now() - t0) })}\n`),
-        );
+        if (closed || streamAbort.signal.aborted) return;
+        try {
+          controller.enqueue(
+            encoder.encode(`${JSON.stringify({ ...payload, elapsedMs: Math.round(performance.now() - t0) })}\n`),
+          );
+        } catch {
+          closed = true;
+        }
       };
+      const safeClose = () => {
+        input.signal?.removeEventListener('abort', abortFromInput);
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // Ignore already-closed or errored controller.
+        }
+      };
+
+      if (streamAbort.signal.aborted) {
+        safeClose();
+        return;
+      }
 
       // 1. Freefall Instant Commands (<1ms, zero model call) on Round 1.
       if (input.round === 1) {
@@ -961,7 +1002,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
             emit({ type: 'cmd', cmd: assessed });
           }
           emit({ type: 'done', done: true, summary: instant.reply, source: 'instant' });
-          controller.close();
+          safeClose();
           return;
         }
       }
@@ -976,7 +1017,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       if ('error' in target) {
         emit({ type: 'error', message: target.error });
         emit({ type: 'done', done: true });
-        controller.close();
+        safeClose();
         return;
       }
 
@@ -1007,6 +1048,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       let emittedCount = 0;
 
       const flushLine = (raw: string) => {
+        if (closed || streamAbort.signal.aborted) return;
         const parsed = parseFreefallLine(raw, input.mode);
         if (!parsed) return;
         if (parsed.verb === 'done') {
@@ -1021,6 +1063,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       };
 
       const feedDelta = (delta: string) => {
+        if (closed || streamAbort.signal.aborted) return;
         lineBuf += delta;
         let cNl: number;
         while ((cNl = lineBuf.indexOf('\n')) !== -1) {
@@ -1045,19 +1088,23 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
             onDelta: (delta) => {
               if (delta) feedDelta(delta);
             },
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(30_000)]),
           });
-          if (lineBuf.trim()) flushLine(lineBuf);
-          if (!sawDone) {
-            const shouldContinue = input.mode === 'drive' && emittedCount > 0;
-            emit({ type: 'done', done: !shouldContinue, summary: doneSummary });
+          if (!streamAbort.signal.aborted) {
+            if (lineBuf.trim()) flushLine(lineBuf);
+            if (!sawDone) {
+              const shouldContinue = input.mode === 'drive' && emittedCount > 0;
+              emit({ type: 'done', done: !shouldContinue, summary: doneSummary });
+            }
           }
         } catch (err) {
-          const msg = err instanceof Error ? err.message : '供应商视觉模型调用失败';
-          emit({ type: 'error', message: msg });
-          emit({ type: 'done', done: true });
+          if (!streamAbort.signal.aborted) {
+            const msg = err instanceof Error ? err.message : '供应商视觉模型调用失败';
+            emit({ type: 'error', message: msg });
+            emit({ type: 'done', done: true });
+          }
         } finally {
-          controller.close();
+          safeClose();
         }
         return;
       }
@@ -1070,11 +1117,15 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
 
       if (target.kind === 'builtin-local') {
         emit({ type: 'meta', source: 'local', model: input.modelSpec, mode: input.mode });
-        const ready = await ensureLocalVlmReady(45_000);
+        const ready = await ensureLocalVlmReady(45_000, streamAbort.signal);
+        if (streamAbort.signal.aborted) {
+          safeClose();
+          return;
+        }
         if (!ready.ok) {
           emit({ type: 'error', message: ready.error || '内置本地视觉模型未就绪' });
           emit({ type: 'done', done: true });
-          controller.close();
+          safeClose();
           return;
         }
         httpUrl = target.url;
@@ -1089,7 +1140,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       } else {
         emit({ type: 'error', message: '未找到可用的视觉模型通道' });
         emit({ type: 'done', done: true });
-        controller.close();
+        safeClose();
         return;
       }
 
@@ -1109,13 +1160,16 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
           method: 'POST',
           headers: httpHeaders,
           body: JSON.stringify(bodyPayload),
-          signal: AbortSignal.timeout(target.kind === 'builtin-local' ? 60_000 : 25_000),
+          signal: AbortSignal.any([
+            streamAbort.signal,
+            AbortSignal.timeout(target.kind === 'builtin-local' ? 60_000 : 25_000),
+          ]),
         });
 
         if (!upstream.ok || !upstream.body) {
           emit({ type: 'error', message: `VLM (${httpModel}) HTTP ${upstream.status}` });
           emit({ type: 'done', done: true });
-          controller.close();
+          safeClose();
           return;
         }
 
@@ -1123,9 +1177,9 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
         const decoder = new TextDecoder();
         let sseBuf = '';
 
-        while (true) {
+        while (!streamAbort.signal.aborted) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || streamAbort.signal.aborted) break;
           sseBuf += decoder.decode(value, { stream: true });
           let nl: number;
           while ((nl = sseBuf.indexOf('\n')) !== -1) {
@@ -1146,6 +1200,11 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
           }
         }
 
+        if (streamAbort.signal.aborted) {
+          await reader.cancel().catch(() => undefined);
+          return;
+        }
+
         if (lineBuf.trim()) flushLine(lineBuf);
 
         if (!sawDone) {
@@ -1154,10 +1213,12 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
           emit({ type: 'done', done: !shouldContinue, summary: doneSummary });
         }
       } catch (err) {
-        emit({ type: 'error', message: err instanceof Error ? err.message : 'freefall stream error' });
-        emit({ type: 'done', done: true });
+        if (!streamAbort.signal.aborted) {
+          emit({ type: 'error', message: err instanceof Error ? err.message : 'freefall stream error' });
+          emit({ type: 'done', done: true });
+        }
       } finally {
-        controller.close();
+        safeClose();
       }
     },
   });

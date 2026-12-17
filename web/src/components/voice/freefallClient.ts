@@ -58,6 +58,7 @@ export interface FreefallCommand {
     | 'clear';
   raw: string;
   elementId?: number;
+  doubleClick?: boolean;
   target?: string;
   text?: string;
   combo?: string;

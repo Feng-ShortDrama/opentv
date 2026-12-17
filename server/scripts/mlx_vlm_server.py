@@ -33,10 +33,11 @@ MODEL_ID = "qwen2.5-vl-7b-4bit"
 MODEL_DIR = ""
 
 
-def extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Convert OpenAI chat messages (with data-URI image_url parts) to mlx_vlm format and temp image paths."""
+def extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Convert OpenAI chat messages (with data-URI image_url parts) to mlx_vlm format, image paths, and owned temp paths."""
     formatted_msgs: list[dict[str, Any]] = []
-    temp_paths: list[str] = []
+    image_paths: list[str] = []
+    owned_temp_paths: list[str] = []
 
     for msg in messages:
         role = str(msg.get("role") or "user")
@@ -71,10 +72,12 @@ def extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[list[dict
                     fd, tmp_path = tempfile.mkstemp(prefix="openskydive_vlm_", suffix=ext)
                     with os.fdopen(fd, "wb") as fh:
                         fh.write(raw)
-                    temp_paths.append(tmp_path)
+                    image_paths.append(tmp_path)
+                    owned_temp_paths.append(tmp_path)
                     image_count += 1
                 elif os.path.exists(url):
-                    temp_paths.append(url)
+                    # Caller-supplied paths are strictly read-only and never tracked for deletion.
+                    image_paths.append(url)
                     image_count += 1
 
         joined_text = "\n".join(text_parts).strip()
@@ -86,7 +89,7 @@ def extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[list[dict
         else:
             formatted_msgs.append({"role": role, "content": joined_text})
 
-    return formatted_msgs, temp_paths
+    return formatted_msgs, image_paths, owned_temp_paths
 
 
 class VlmRequestHandler(BaseHTTPRequestHandler):
@@ -158,7 +161,7 @@ class VlmRequestHandler(BaseHTTPRequestHandler):
         max_tokens = int(body.get("max_tokens") or 420)
         temperature = float(body.get("temperature") if body.get("temperature") is not None else 0.1)
 
-        formatted_msgs, temp_paths = extract_prompt_and_images(messages)
+        formatted_msgs, image_paths, owned_temp_paths = extract_prompt_and_images(messages)
         created = int(time.time())
         req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
@@ -167,9 +170,9 @@ class VlmRequestHandler(BaseHTTPRequestHandler):
                 PROCESSOR,
                 CONFIG,
                 formatted_msgs,
-                num_images=len(temp_paths),
+                num_images=len(image_paths),
             )
-            images_arg = temp_paths if temp_paths else None
+            images_arg = image_paths if image_paths else None
 
             if not stream:
                 with MODEL_LOCK:
@@ -254,12 +257,11 @@ class VlmRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
-            for p in temp_paths:
-                if p.startswith(tempfile.gettempdir()):
-                    try:
-                        os.unlink(p)
-                    except OSError:
-                        pass
+            for p in owned_temp_paths:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
 
 def main() -> None:
