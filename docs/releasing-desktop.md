@@ -78,9 +78,9 @@ gh workflow run desktop-candidate.yml -R github.com/nexu-io/opendesign-tv --ref 
 
 [Desktop candidates](https://github.com/nexu-io/opendesign-tv/actions/workflows/desktop-candidate.yml) 默认启用 macOS 签名和公证，默认 `api_env=prod`。正式版必须显式启用 Intel Mac 构建。`update_channel=auto` 默认按初始 API 环境选择更新源，prod 对应 stable，test 对应 test。允许 prod 显式选 test，拒绝 test 选 stable。测试环境包用 `-f api_env=test`，仅供测试，**不要用于正式发版**。
 
-手动构建 Apple 芯片包时，`mac_arm64_runner` 默认使用 `blacksmith-6vcpu-macos-15`，也可改选 GitHub 托管的 `macos-15` 或 `macos-26`。这三个标签均可用于正式版证明。切换后重新核对 main SHA 和 run ID，勿混用两次产物。PR 预览仍使用 `macos-15`。
+手动构建 Apple 芯片包时，`mac_arm64_runner` 默认使用 `macos-15`，也可改选 GitHub 托管的 `macos-26`。只有这两个 GitHub 托管标签可用于正式版证明；Blacksmith 的 `blacksmith-6vcpu-macos-15` 仍可构建候选包，但不签发证明。切换后重新核对 main SHA 和 run ID，勿混用两次产物。PR 预览仍使用 `macos-15`。
 
-正式版证明作业在检出和签名前核对实际运行环境。GitHub 托管标签要求 `runner.environment` 为 `github-hosted`。Blacksmith 要求 `self-hosted` 的 macOS ARM64 运行器，名称以 `blacksmith-6vcpu-macos-15-` 开头。常驻的 `opentv-macos-arm64` Mac mini 不签发证明。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
+正式版证明作业在检出和签名前核对实际运行环境，要求 `runner.environment` 为 `github-hosted`，因此所有公开证明都能通过 `--deny-self-hosted-runners` 校验。常驻的 `opentv-macos-arm64` Mac mini 不签发证明。Intel Mac 仍使用 `macos-15-intel`，Windows 的 Certum 签名仍要求 GitHub 托管的 Windows 构建机。
 
 正式发版需启用 `include_mac_x64`、签名、公证和 `WINDOWS_SIGNER=ssign`。只有本仓库 main 上符合上述条件且更新渠道为 stable 的 `release · prod` 手动构建才会在各打包作业内签发公开来源证明和 SBOM 证明。正式发布拒绝缺少证明的候选，历史包仍可预演。
 
@@ -109,6 +109,18 @@ gh workflow run desktop-install-check.yml --ref main -f candidate_run="$RUN_ID" 
 
 ## 3. 从候选包发布或创建草稿
 
+### 生成发布说明草稿
+
+发布说明以合入 `main` 的 PR 为素材。在本地运行下面的命令，列出上一版本以来合入的 PR，按新功能、问题修复和内部改动分组，生成中英文发布说明草稿：
+
+```sh
+node --experimental-strip-types scripts/release/draft-notes.ts v0.1.1 --to main --out docs/release-notes/v0.1.1.md
+```
+
+上一版本默认取更早的已发布版本：正式版对比上一正式版，测试版对比上一个已发布的测试版或正式版。不带后缀的版本发到测试渠道时加 `--prerelease`，工作流按 `prerelease` 输入自动处理。可用 `--from v0.1.0` 指定。草稿只列 PR 标题。请改写成面向使用者的条目，给每条加简短的加粗开头，删去 PR 号，填写下一节的飞书摘要，最后删除开头的 `<!-- release-notes-draft -->` 标记和说明注释，再通过普通 PR 合入。
+
+创建草稿而不直接发布时，如果没有传 `notes_path`，工作流会用同样的方法生成草稿正文，在 GitHub 上编辑后再发布。生成失败时只在运行中给出警告，草稿正文留空。正式版直接发布（`publish_and_sync=true`）必须传 `notes_path`，文件在 HTML 注释之外必须有可见正文（只有飞书摘要区块不算），任何直接发布的说明都不能带草稿标记，否则工作流在调用 GitHub 前就失败。
+
 ### 准备飞书更新摘要
 
 发布前，在 GitHub Release 草稿正文或 `notes_path` 指向的发布说明中加入下面的区块。用 3–6 条中文短句告诉使用者这次能做什么、修复了什么。每条写在一行，最多 60 个字符，不写 PR 号、提交号、运行号或内部问题编号。保留中间单独的 `<!--` 和 `-->`，这样 GitHub 页面也会隐藏列表内容。
@@ -127,7 +139,9 @@ gh workflow run desktop-install-check.yml --ref main -f candidate_run="$RUN_ID" 
 
 含工程链接、Linear 域名或以 `.net`、`.space`、`.invalid` 结尾的域名（含根域名和子域名）的摘要条目会被整条跳过，其他 Markdown 链接只保留文字。超出条数或长度时，卡片会截短摘要并附上「查看完整说明」。没有可用条目时，直接链接到发布说明。
 
-仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。发布和回滚时自动通知，卡片会写明当前推送比例。手动扩量、全量或其他手动同步需另选 `notify=true`。只补写文件、未改动渠道指针的同步不发卡。
+卡片在摘要下方列出推送范围（全量、统一灰度比例或 macOS 与 Windows 各自的比例）、审批人和北京时间。审批人是触发本次发布或同步的 GitHub 账号（`github.triggering_actor`），即手动发布草稿或调度工作流的人。时间是本次运行完成 R2 同步或渠道指针更新的时间，预览卡片和实际通知一致。重试或补同步显示本次操作人和本次时间，不沿用原始发布时间；预演不显示时间。只有渠道指针确实改动时才显示推送范围（预演按计划显示），回滚卡片和未改动指针的补同步不显示。
+
+仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。发布和回滚时自动通知，未改动指针的补同步不通知，手动扩量、全量及其他手动同步需另选 `notify=true`。
 
 要预览卡片，请按第 4 节用已发布的 tag 预演 `release-sync.yml`。在运行摘要或 `desktop-release-preview` 产物的 `card.json` 中核对卡片。预演不会发送通知，下载按钮指向 GitHub，实际同步成功后指向 R2。下方 `desktop-release.yml` 的发布预演不会生成卡片。预览或重跑最新正式版时，不传比例会沿用公网更新源当前的推送比例：已全量的保持全量，灰度中的保持当前比例，只有尚未上线的新版本才按 10% 首发。
 
@@ -140,13 +154,13 @@ gh workflow run desktop-release.yml -R github.com/nexu-io/opendesign-tv --ref ma
   -f candidate_run_id="$RUN_ID" -f tag=v0.1.1 -f publish_and_sync=true -f dry_run=true
 ```
 
-正式草稿和自动发布均要求 main 候选的两种 Mac 完成公证、Windows 通过签名校验。创建时会同时检查带 v 和不带 v 的标签及草稿，不能用另一种写法重复发布同一版本。CI 下载候选产物、校验并合并更新清单，上传全部附件后发布，再直接调用同一次运行中的 `sync` 作业。无需本地搬运安装包或手动发布。飞书通知仍受仓库开关和 Webhook 配置控制。
+正式版直接发布须追加 `-f notes_path=docs/release-notes/v0.1.1.md`，见[生成发布说明草稿](#生成发布说明草稿)。正式草稿和自动发布均要求 main 候选的两种 Mac 完成公证、Windows 通过签名校验。创建时会同时检查带 v 和不带 v 的标签及草稿，不能用另一种写法重复发布同一版本。CI 下载候选产物、校验并合并更新清单，上传全部附件后发布，再直接调用同一次运行中的 `sync` 作业。无需本地搬运安装包或手动发布。飞书通知仍受仓库开关和 Webhook 配置控制。
 
 安装包或其他资产有任何字节变化都必须递增版本号，禁止移动已发布的 tag。补写只能恢复原始字节。
 
 ### 保留草稿供人工核对
 
-运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。只想预演时改用 `-f dry_run=true`，不会创建草稿。
+运行下面的命令，按提示粘贴上一步的 run ID。若有已合入 `main` 的发布说明，在命令末尾追加 `-f notes_path=仓库内相对路径`。不传时草稿正文是根据合入 PR 生成的草稿，发布前须改写并删除草稿标记。只想预演时改用 `-f dry_run=true`，不会创建草稿。
 
 ```sh
 printf 'Desktop candidates run ID: '
@@ -188,15 +202,15 @@ GitHub Release 持续保留全套文件，供同步工作流下载和校验。**
 
 ### 验证安装包来源和 SBOM
 
-Apple 芯片包的证明可能来自 Blacksmith 托管的 Mac。以下命令同时限定签发工作流和来源分支。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
+从 0.1.4 起，所有正式版证明都由 GitHub 托管运行器签发。以下命令同时限定签发工作流、来源分支并拒绝自建运行器签发的证明。0.1.3 及之前的 Apple 芯片包证明可能来自 Blacksmith，验证这些版本时去掉 `--deny-self-hosted-runners`。下载对应平台的安装包和 `.cdx.json`，在下载目录执行以下命令。将示例文件名换成实际版本，核对输出中的提交 SHA 与候选一致。Mac 更新 ZIP 也可按相同方法验证。仓库改名前签发的证明（0.1.3 之前的版本）记录的是旧名 `nexu-io/opendesign-tv`，验证这些版本时把 `repo` 换成旧名。
 
 ```sh
 repo=nexu-io/opentv
-installer=OpenDesign-TV-0.1.1-mac-arm64.dmg
-sbom=OpenDesign-TV-0.1.1-mac-arm64.cdx.json
-gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main
-gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main
-gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --predicate-type https://cyclonedx.org/bom
+installer=OpenDesign-TV-0.1.4-mac-arm64.dmg
+sbom=OpenDesign-TV-0.1.4-mac-arm64.cdx.json
+gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners
+gh attestation verify "$sbom" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners
+gh attestation verify "$installer" -R "$repo" --signer-workflow "$repo/.github/workflows/desktop-candidate.yml" --source-ref refs/heads/main --deny-self-hosted-runners --predicate-type https://cyclonedx.org/bom
 ```
 
 CycloneDX 1.6 清单记录构建输入，包含根目录和 desktop 锁文件中的开发、运行时和跨平台可选依赖，以及 `.media/SOURCES.txt` 中 FFmpeg、OpenH264 和 zlib 的源码版本与摘要。它没有枚举操作系统和编译器的全部组件。
@@ -321,6 +335,10 @@ node scripts/release/verify-mirror.ts /path/to/latest.json
 2. **任一组触线且该项受影响设备 ≥ 5 台**，立即停止扩量，核对上一可信版本，按上节预演并在获批后用 `rollback_to` 恢复指针，复核第 5 步。P0 数据丢失、安全或鉴权事故不受样本限制。已升级设备需更高版本修复。
 3. 样本不足、触线但不足 5 台、异常退出激增、采集断流或发现新 P1 时维持当前档，补真机复现并交发布负责人决定。按目标版本并列查看 `install_started`、确认终态数和差额。尚未重启、撤回授权、旧客户端漏报均可能造成差额，不能把差额视为成功或直接记为失败。会话同样依赖再次启动，`abnormal` 需单列。崩溃上报接通前不可把缺失转储当作稳定性达标。
 4. 首个含此修复的版本无法补齐旧版发起下载时缺失的数据，尤其是安装失败后仍运行旧代码的设备。首次灰度需并行核对签名包升级样本和用户反馈，待来源版本也包含修复后再用完整漏斗作比较。
+
+## 发版后复盘
+
+发生回滚、停止扩量、触发灰度红线、热修复或对外出错时，按 [发版复盘](postmortems/README.md) 的要求，用[复盘模板](postmortems/TEMPLATE.md)在恢复后 3 个工作日内写复盘，并把防复发措施落到测试、CI 或发版脚本的门禁上。
 
 ## 常见故障处理手册
 

@@ -386,9 +386,11 @@ async function recoveryFixture(t) {
   await recovery.open(win, save);
   async function fail(service = false) {
     if (service) {
-      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
       manager.start = async () => { throw new Error('offline'); };
+      // Let the exit handler cancel the real probe scheduled by open().
+      // Only the subsequent asynchronous restart backoff uses fake time.
       manager.onUnexpectedExit();
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
       for (const ms of [1000, 2000, 4000]) {
         await settle();
         t.mock.timers.tick(ms);

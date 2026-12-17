@@ -683,7 +683,7 @@ test('workflow only creates new tags and waits for full promotion to set Latest'
   assert.equal(record.with['if-no-files-found'], 'error');
   assert.equal(draft.if, 'inputs.dry_run == false');
   assert.match(draft.run, /--latest=false/);
-  assert.match(draft.run, /\|\| "\$PRERELEASE" == false .*--notes-file/);
+  assert.match(draft.run, /if \[\[ -s "\$RUNNER_TEMP\/notes\.md" \]\]; then notes=\(--notes-file "\$RUNNER_TEMP\/notes\.md"\)/);
   const syncFile = new URL('../.github/workflows/release-sync.yml', import.meta.url);
   assert.equal(parse(readFileSync(syncFile, 'utf8')).permissions.actions, 'read');
   assert.match(draft.run, /draft=\(--draft\)/);

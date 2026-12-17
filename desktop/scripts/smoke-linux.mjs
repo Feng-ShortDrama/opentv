@@ -1,4 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
+import { installedTests } from './installed-tests.mjs';
 import { execFileSync } from 'node:child_process';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,7 @@ try {
       execFileSync(process.env[key], ['-version']);
     }
   }
-  execFileSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '-c', 'e2e/playwright.config.ts'], {
+  execFileSync(process.execPath, installedTests(), {
     cwd: desktop, stdio: 'inherit',
     env: { ...process.env, OPENTV_E2E_EXE: exe, OPENTV_E2E_MEDIA: media,
       OPENTV_E2E_NO_SANDBOX: process.argv.includes('--no-sandbox') ? '1' : '0' },
