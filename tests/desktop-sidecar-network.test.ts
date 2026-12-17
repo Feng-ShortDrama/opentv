@@ -1015,3 +1015,32 @@ test('BYOK catalog transport follows desktop IPC from a fixed proxy to PAC and b
   }, timeout: 15000 });
   assert.deepEqual(hits, ['fixed', 'pac']);
 });
+
+test('a fixed proxy fallback follows system changes during a persistent PAC outage', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  const fixed = (host: string) => ({ NO_PROXY: '', HTTP_PROXY: 'http://' + host, HTTPS_PROXY: 'http://' + host });
+  let settings: NodeJS.ProcessEnv = fixed('first.invalid:8080');
+  const network = prepareNetwork({}, async () => { throw new Error('PAC offline'); }, {
+    readSystem: async () => settings,
+  });
+  const first = Promise.withResolvers<void>();
+  let latest: NodeJS.ProcessEnv = {};
+  network.connect(snapshot => {
+    latest = snapshot;
+    first.resolve();
+  });
+  await first.promise;
+  assert.equal(latest.HTTPS_PROXY, settings.HTTPS_PROXY);
+  settings = fixed('second.invalid:8888');
+  await network.refresh();
+  assert.equal(latest.HTTPS_PROXY, settings.HTTPS_PROXY);
+  assert.equal(latest.HTTP_PROXY, settings.HTTP_PROXY);
+  settings = {};
+  await network.refresh();
+  assert.equal(latest.HTTPS_PROXY, 'http://second.invalid:8888');
+  settings = { NO_PROXY: '' };
+  await network.refresh();
+  assert.equal(latest.HTTP_PROXY, undefined);
+  assert.equal(latest.HTTPS_PROXY, undefined);
+});

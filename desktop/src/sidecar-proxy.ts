@@ -41,7 +41,7 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
-type Route = { partial?: boolean; direct: boolean; proxy?: string; generation: number };
+type Route = { partial?: boolean; direct: boolean; proxy?: string | null; generation: number };
 type Routes = {
   http?: Route;
   https?: Route;
@@ -87,7 +87,7 @@ async function proxyEnvironment(
     // Cache a complete decision for each protocol before publishing either.
     // A focus refresh can finish one protocol while startup still awaits both.
     function accept(protocol: 'http' | 'https', { route, sample }: typeof plain,
-      manual: string | undefined, explicit: string | undefined, port: number) {
+      explicit: string | undefined, port: number) {
       const last = previous?.[protocol];
       if (last && last.generation > generation) return last;
       if (generation > 1 && route === undefined) return last;
@@ -95,19 +95,25 @@ async function proxyEnvironment(
       // An unanswered comparison affects only the provider, not the API.
       const partial = direct && sample === undefined;
       // Only an OS exception explains two DIRECT results with a manual proxy.
+      // Cache a fallback as null so the next OS read can change or remove
+      // the manual proxy without replacing a successful PAC decision.
       const proxy = direct && sample !== undefined
-        ? sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, port) ? manual : undefined)
-        : route ?? manual;
+        ? sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, port) ? null : undefined)
+        : route ?? null;
       const decision = { direct, proxy: partial && last ? last.proxy : proxy, generation, partial };
       if (previous) previous[protocol] = decision;
       return decision;
     }
     const http = env.http_proxy || env.HTTP_PROXY;
     const https = env.https_proxy || env.HTTPS_PROXY || (fixed.HTTPS_PROXY ? undefined : http);
-    const httpRoute = accept('http', plain, fixed.HTTP_PROXY, http, 80);
-    const httpsRoute = accept('https', secure, fixed.HTTPS_PROXY, https, 443);
+    const httpRoute = accept('http', plain, http, 80);
+    const httpsRoute = accept('https', secure, https, 443);
     if (!httpRoute || !httpsRoute) return;
-    system = { ...fixed, HTTP_PROXY: httpRoute.proxy, HTTPS_PROXY: httpsRoute.proxy };
+    system = {
+      ...fixed,
+      HTTP_PROXY: httpRoute.proxy === null ? fixed.HTTP_PROXY : httpRoute.proxy,
+      HTTPS_PROXY: httpsRoute.proxy === null ? fixed.HTTPS_PROXY : httpsRoute.proxy,
+    };
     // DIRECT describes the API, not the entire sidecar. Limit split bypass
     // to the right port, including Undici's HTTP_PROXY fallback for TLS.
     if (httpRoute.direct || httpsRoute.direct) {
