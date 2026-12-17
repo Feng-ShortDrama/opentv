@@ -57,6 +57,8 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 
   await page.goto('http://127.0.0.1/');
   if (failLauncher) {
     await page.waitForSelector('[data-testid="voice-retry"]');
+    const retry = await page.$eval('[data-testid="voice-retry"]', button => button.getBoundingClientRect().bottom);
+    assert.ok(retry <= page.viewport()!.height - 54, 'keep the home help button accessible');
     failLauncher = false;
     await page.click('[data-testid="voice-retry"]');
   }

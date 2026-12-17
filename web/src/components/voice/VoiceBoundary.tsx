@@ -17,7 +17,7 @@ export class VoiceBoundary extends Component<{ children: ReactNode; onFailure: (
     if (!this.state.failed) return this.props.children;
     if (!this.props.retryLabel) return null;
     return (
-      <Button type="button" size="sm" data-testid="voice-retry" style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 50 }}
+      <Button type="button" size="sm" data-testid="voice-retry" style={{ position: 'fixed', right: 24, bottom: 72, zIndex: 50 }}
         onClick={() => this.setState({ failed: false })}>
         {this.props.retryLabel}
       </Button>

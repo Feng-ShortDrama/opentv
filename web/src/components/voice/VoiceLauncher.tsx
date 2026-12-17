@@ -45,14 +45,17 @@ export default function VoiceLauncher() {
 
   useEffect(() => {
     if (mounted) return;
-    return subscribeOpenSkydivePrefs(next => {
+    const sync = (next: ReturnType<typeof readOpenSkydivePrefs>) => {
       setPrefs(next);
       if (next.hidden || next.collapsed) {
         setRequested(previous => previous === 'listen' ? 'expand' : previous);
       } else {
         setRequested(previous => previous ?? 'expand');
       }
-    });
+    };
+    // Suspense may delay the first commit past a settings change.
+    sync(readOpenSkydivePrefs());
+    return subscribeOpenSkydivePrefs(sync);
   }, [mounted]);
 
   useEffect(() => {
