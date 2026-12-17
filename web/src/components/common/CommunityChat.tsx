@@ -8,7 +8,8 @@ import feishuQr from '../../assets/feishu-group.png';
 import { communityChat } from '../../i18n/community-chat';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
-import './community-chat.css';
+import { LazyStyle } from './LazyStyle';
+import communityChatCss from './community-chat.css?inline';
 
 // The QR and the desktop link must resolve to the same public group.
 const feishuGroup = 'https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=8beg1013-8b60-46c7-82d8-5c4f26785c6f&qr_code=true';
@@ -20,6 +21,7 @@ export function CommunityChat({ header = false }: { header?: boolean }) {
 
   return (
     <Popover triggerMode={chat.platform === 'feishu' ? 'hover' : 'click'}>
+      <LazyStyle id="community-chat" css={communityChatCss} />
       <PopoverTrigger render={
         <Button
           type="button"
