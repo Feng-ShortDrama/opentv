@@ -166,7 +166,16 @@ export default function PricingPage() {
       })}
     </div>
     <form className="tv-custom" onSubmit={e => { e.preventDefault(); if (valid && !disabled) void checkout(amount); }}>
-      <label htmlFor="tv-amount">{t.custom}</label> $
+      <div className="tv-custom-heading">
+        <label htmlFor="tv-amount">{t.custom}</label>
+        <span id="tv-min" aria-live="polite">{aboveLimit ? (t.cap + ' ') + usd(max) :
+          !valid ? t.invalid.replace('{minimum}', usd(minCustomUsd)) :
+          !signedIn ? (preview ? t.bonusLogin : minimumLabel) :
+          first ? t.firstCustom :
+          customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
+          repeat ? t.threshold.replace('{threshold}', usd(repeatThreshold)) : minimumLabel}</span>
+      </div>
+      $
       <input id="tv-amount" placeholder={minimumLabel} inputMode="numeric" value={custom} aria-invalid={!!custom && !valid}
         onChange={e => setCustom(e.target.value)} aria-describedby="tv-min" />
       {valid && examples.length > 0 && <output className="tv-examples" htmlFor="tv-amount">
@@ -176,12 +185,6 @@ export default function PricingPage() {
           <img src={`/model-icons/${m.icon}.svg`} alt="" />{m.name}
         </span>)}
       </output>}
-      <span id="tv-min" aria-live="polite">{aboveLimit ? (t.cap + ' ') + usd(max) :
-        !valid ? t.invalid.replace('{minimum}', usd(minCustomUsd)) :
-        !signedIn ? (preview ? t.bonusLogin : minimumLabel) :
-            first ? t.firstCustom :
-            customBonus ? (t.repeatCustom + ' ') + usd(customBonus / 100) :
-            repeat ? t.threshold.replace('{threshold}', usd(repeatThreshold)) : minimumLabel}</span>
       <Button type="submit" variant="primary" size="lg" className="tv-pay" disabled={!valid || disabled}>{valid ? topUpLabel(amount) : t.pay}</Button>
     </form>
     <div className="tv-sales" data-large={valid && amount >= largeAmountThresholdUsd}>

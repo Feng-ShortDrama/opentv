@@ -105,11 +105,13 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     await page.setViewport({ width, height: 850 });
     assert.ok(await page.$eval('.tv-custom', form => {
       const label = form.querySelector('label')!.getBoundingClientRect();
+      const hint = form.querySelector('#tv-min')!.getBoundingClientRect();
       const field = form.querySelector('input')!.getBoundingClientRect();
       const action = form.querySelector('button')!.getBoundingClientRect();
-      return label.bottom < field.top && label.bottom < action.top &&
+      return hint.left > label.right && hint.top < label.bottom && hint.bottom < field.top &&
+        label.bottom < field.top && label.bottom < action.top &&
         field.right < action.left && form.scrollWidth <= form.clientWidth;
-    }), `Keep the custom amount label above the field and action at ${width}px`);
+    }), `Keep the bonus hint beside the custom amount label above the field and action at ${width}px`);
   }
   await page.focus('#tv-amount');
   await page.keyboard.press('Backspace');
