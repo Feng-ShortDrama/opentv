@@ -62,11 +62,11 @@ test('Seedance portrait help stays optional and editing a rejected shot never re
     assert.equal(await page.$('[data-testid="dock-portrait-notice"],[data-testid="dock-portrait-alternative"]'), null);
     assert.equal(await page.$(popup), null);
     assert.equal(await page.$eval('[data-testid="dock-run-btn"]', el => (el as HTMLButtonElement).disabled), false);
-    await page.hover(hint);
+    await page.locator(hint).hover();
     await page.waitForSelector(popup, { visible: true });
     await page.mouse.move(80, 160);
     await page.waitForSelector(popup, { hidden: true });
-    await page.click(hint);
+    await page.locator(hint).click();
     await page.waitForSelector(popup, { visible: true });
     await page.keyboard.press('Escape');
     await page.waitForSelector(popup, { hidden: true });
