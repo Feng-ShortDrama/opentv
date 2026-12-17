@@ -13,7 +13,7 @@ import test, { type TestContext } from 'node:test';
 import { buildExternalAgentEnv } from '../server/agents/environment.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { mergeProxyAwareEnv, parseMacosScutilProxyOutput, parseWindowsInternetSettingsProxyOutput } from '../desktop/src/proxy-env.ts';
-import { checkServerHealth, sidecarNetworkEnv } from '../desktop/src/sidecar-network.ts';
+import { checkServerHealth, prepareNetwork, sidecarNetworkEnv } from '../desktop/src/sidecar-network.ts';
 import { DesktopSidecarManager } from '../desktop/src/sidecar.ts';
 
 const run = promisify(execFile);
@@ -547,3 +547,22 @@ for (const override of [false, true]) {
     });
   });
 }
+
+test('a failed split PAC comparison retains the last working provider route', async () => {
+  let fail = false;
+  const network = prepareNetwork({}, async url => {
+    if (!url.includes('api.openai.com')) return 'DIRECT';
+    if (fail && url.startsWith('https:')) throw new Error('temporary lookup failure');
+    return 'PROXY provider.invalid:8080';
+  });
+  const received: Array<string | undefined> = [];
+  const first = Promise.withResolvers<void>();
+  network.connect(value => {
+    received.push(value.HTTPS_PROXY);
+    first.resolve();
+  });
+  await first.promise;
+  fail = true;
+  await network.refresh();
+  assert.deepEqual(received, ['http://provider.invalid:8080']);
+});

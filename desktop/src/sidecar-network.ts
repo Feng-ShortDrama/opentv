@@ -72,6 +72,10 @@ async function proxyEnvironment(
     const explicitHttps = env.https_proxy || env.HTTPS_PROXY || (!system.HTTPS_PROXY && explicitHttp);
     const httpDirect = httpRoutes.route === null && !explicitHttp;
     const httpsDirect = httpsRoutes.route === null && !explicitHttps;
+    // DIRECT for the API can still mean a provider proxy. Only replace a
+    // working split route after the comparison has also completed.
+    if (keepLast && ((httpDirect && httpRoutes.sample === undefined) ||
+        (httpsDirect && httpsRoutes.sample === undefined))) return;
     if (httpDirect || httpsDirect) {
       const host = new URL(endpoints.api).hostname;
       const bypass = httpDirect && httpsDirect ? host : host + (httpsDirect ? ':443' : ':80');

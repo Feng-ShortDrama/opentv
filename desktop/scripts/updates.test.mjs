@@ -976,6 +976,7 @@ describe('desktop update entry points', () => {
         }
         async archive() { return undefined; }
         refreshProjects() {}
+        refreshProxy() { proxyCalls.push('refresh'); }
         async healthy() { return true; }
         isRunning() { return startup.exited !== true || starts > 1; }
         async start() {
@@ -1043,7 +1044,7 @@ describe('desktop update entry points', () => {
     if (platform === 'win32') assert.equal(await readFile(path.join(profile, 'Preferences'), 'utf8'), 'existing');
     assert.deepEqual(names, platform === 'win32' ? [BRAND.displayName] : [profileName, BRAND.displayName]);
     return {
-      launches, splashes, get starts() { return starts; },
+      launches, splashes, proxyCalls, get starts() { return starts; },
       handlers, event, bridge, dialogs, result, updater, updates, actions, sidecarDir,
       permissionGuide: mocks['./permissionGuide.ts'],
       home, electron, pages, sidecarDiagnostics, runtime, rethrows, logs: paths.get('logs'),
@@ -2081,7 +2082,7 @@ describe('desktop update entry points', () => {
   });
 
   test('a snoozed notice returns on Mac resume or window focus once 24 hours have passed', async t => {
-    for (const trigger of ['resume', 'focus']) {
+    for (const refresh of [f => f.electron.powerMonitor.emit('resume'), f => f.app.emit('browser-window-focus')]) {
       const f = await readyFixture(t, 'darwin', 'show');
       f.result.resolve(readyOffer);
       await f.updates.check('startup');
@@ -2091,12 +2092,11 @@ describe('desktop update entry points', () => {
       await f.bridge.updateReadyAction('later', '0.1.1');
       assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: true });
       t.mock.timers.tick(23 * 60 * 60 * 1000);
-      if (trigger === 'resume') f.electron.powerMonitor.emit('resume');
-      else f.app.emit('browser-window-focus');
+      refresh(f);
       assert.equal(f.states.at(-1).dismissed, true);
       t.mock.timers.tick(60 * 60 * 1000);
-      if (trigger === 'resume') f.electron.powerMonitor.emit('resume');
-      else f.app.emit('browser-window-focus');
+      refresh(f);
+      assert.deepEqual(f.proxyCalls.slice(1), ['refresh', 'refresh']);
       assert.deepEqual(f.states.at(-1), { version: '0.1.1', dismissed: false });
       t.mock.timers.reset();
     }
