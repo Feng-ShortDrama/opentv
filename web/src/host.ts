@@ -1,5 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
-import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
+import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage-contract.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';

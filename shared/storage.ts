@@ -1,16 +1,6 @@
 import updateCacheText from './update-cache-text.json' with { type: 'json' };
 
-export const storageGroups = ['projects', 'models', 'templates', 'vision', 'logs', 'crashes', 'updates'] as const;
-export type StorageGroup = typeof storageGroups[number];
-export interface StorageRow {
-  group: StorageGroup;
-  bytes: number;
-  reclaimable: number;
-  available: boolean;
-  partial: boolean;
-}
-export type StorageCommand = 'scan' | 'reveal' | 'clean';
-export type StorageAction = (command: StorageCommand, group?: StorageGroup) => Promise<StorageRow[]>;
+export { storageGroups, type StorageGroup, type StorageRow, type StorageCommand, type StorageAction } from './storage-contract.ts';
 
 export function formatStorage(bytes: number, locale: string) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
