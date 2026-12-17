@@ -54,12 +54,18 @@ export default function VoiceLauncher() {
     const onKey = (event: KeyboardEvent) => {
       if (!matchesVoiceShortcut(event)) return;
       event.preventDefault();
-      setRequested(previous => previous === 'listen' ? 'expand' : 'listen');
+      if (requested === 'listen') {
+        setRequested('expand');
+        return;
+      }
+      // The preference event is synchronous and may echo the old value
+      // on read-only storage. Apply this key press after that notification.
       writeOpenSkydivePrefs({ collapsed: false });
+      setRequested('listen');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [prefs.hidden, mounted]);
+  }, [prefs.hidden, mounted, requested]);
 
   // Once activated the companion owns visibility, including active sessions.
   if (requested) return (

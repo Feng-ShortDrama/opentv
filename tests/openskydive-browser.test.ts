@@ -61,6 +61,19 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void>) 
 
 const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
 
+test('the first microphone shortcut still works with read-only preferences', browserOptions, async t => {
+  const { page, errors } = await openCompanion(t);
+  await page.evaluate(() => {
+    window.setPlatform('MacIntel');
+    Storage.prototype.setItem = () => { throw new DOMException('Read-only', 'QuotaExceededError'); };
+  });
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('Space');
+  await page.keyboard.up('Alt');
+  await page.waitForSelector('.otv-sk-circle-btn.is-stop');
+  assert.deepEqual(errors, []);
+});
+
 for (const cancel of ['shortcut', 'hide']) {
   test('cancel a pending microphone activation via ' + cancel, browserOptions, async t => {
     const requested = Promise.withResolvers<void>();
