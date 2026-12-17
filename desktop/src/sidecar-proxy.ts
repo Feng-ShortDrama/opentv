@@ -41,8 +41,12 @@ function matchesSystemBypass(list: string | undefined, host: string, port: numbe
   });
 }
 
-type Route = { route?: string | null; sample?: string | null; generation: number; effective?: string };
-type Routes = Partial<Record<'http' | 'https', Route>>;
+type Route = { direct: boolean; proxy?: string; generation: number };
+type Routes = {
+  http?: Route;
+  https?: Route;
+  system?: { generation: number; env: NodeJS.ProcessEnv };
+};
 
 async function proxyEnvironment(
   env: NodeJS.ProcessEnv,
@@ -70,51 +74,44 @@ async function proxyEnvironment(
       }
       const route = await query(endpoints.api.replace(/^https:/, protocol + ':'));
       const sample = route === null ? await query(protocol + '://api.openai.com') : undefined;
-      return { route, sample, generation };
+      return { route, sample };
     };
-    const [fixed, plain, secure] = await Promise.all([readSystem(), routes('http'), routes('https')]);
-    // Update each protocol independently. A DIRECT decision needs its provider
-    // comparison too. Never replace a newer decision with an older reply.
-    const accept = (protocol: 'http' | 'https', next: Route) => {
-      if (!previous) return next;
-      const last = previous[protocol];
-      if (last && last.generation > generation) return last;
-      if (generation > 1 && (next.route === undefined || (next.route === null && next.sample === undefined))) return last;
-      return previous[protocol] = next;
-    };
-    const httpRoutes = accept('http', plain);
-    const httpsRoutes = accept('https', secure);
-    if (!httpRoutes || !httpsRoutes || (httpRoutes !== plain && httpsRoutes !== secure)) return;
-    system = { ...fixed };
-    if (httpRoutes.route) system.HTTP_PROXY = httpRoutes.route;
-    if (httpsRoutes.route) system.HTTPS_PROXY = httpsRoutes.route;
-
-    // DIRECT describes the API, not the entire sidecar. Limit a split
-    // decision to its port, including Undici's HTTP_PROXY fallback for TLS.
-    const explicitHttp = env.http_proxy || env.HTTP_PROXY;
-    const explicitHttps = env.https_proxy || env.HTTPS_PROXY || (!system.HTTPS_PROXY && explicitHttp);
-    const httpDirect = httpRoutes.route === null && !explicitHttp;
-    const httpsDirect = httpsRoutes.route === null && !explicitHttps;
-    if (httpDirect || httpsDirect) {
-      const host = new URL(endpoints.api).hostname;
-      const bypass = httpDirect && httpsDirect ? host : host + (httpsDirect ? ':443' : ':80');
-      system.NO_PROXY = [fixed.NO_PROXY, bypass].join(',');
-
-      // PAC or WPAD can supersede stale manual settings. Only an OS
-      // exception explains two DIRECT results with a valid manual proxy.
-      if (httpDirect && httpRoutes.sample !== undefined) {
-        system.HTTP_PROXY = httpRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 80) ? fixed.HTTP_PROXY : undefined);
-      }
-      if (httpsDirect && httpsRoutes.sample !== undefined) {
-        system.HTTPS_PROXY = httpsRoutes.sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, 443) ? fixed.HTTPS_PROXY : undefined);
-      }
+    const [settings, plain, secure] = await Promise.all([readSystem(), routes('http'), routes('https')]);
+    // Both OS parsers supply NO_PROXY (even an empty list). An empty
+    // object means discovery failed, not that the user removed exceptions.
+    if (previous && Object.keys(settings).length && generation > (previous.system?.generation ?? 0)) {
+      previous.system = { generation, env: settings };
     }
-    // A route may have used a manual proxy when PAC failed or bypassed the
-    // API. Keep that effective endpoint across partial refreshes and OS errors.
-    if (httpRoutes === plain) httpRoutes.effective = system.HTTP_PROXY;
-    else system.HTTP_PROXY = httpRoutes.effective;
-    if (httpsRoutes === secure) httpsRoutes.effective = system.HTTPS_PROXY;
-    else system.HTTPS_PROXY = httpsRoutes.effective;
+    const fixed = previous?.system?.env ?? settings;
+    const host = new URL(endpoints.api).hostname;
+    // Cache a complete decision for each protocol before publishing either.
+    // A focus refresh can finish one protocol while startup still awaits both.
+    function accept(protocol: 'http' | 'https', { route, sample }: typeof plain,
+      manual: string | undefined, explicit: string | undefined, port: number) {
+      const last = previous?.[protocol];
+      if (last && last.generation > generation) return last;
+      if (generation > 1 && (route === undefined || (route === null && sample === undefined))) return last;
+      const direct = route === null && !explicit;
+      // Only an OS exception explains two DIRECT results with a manual proxy.
+      const proxy = direct && sample !== undefined
+        ? sample ?? (matchesSystemBypass(fixed.NO_PROXY, host, port) ? manual : undefined)
+        : route ?? manual;
+      const decision = { direct, proxy, generation };
+      if (previous) previous[protocol] = decision;
+      return decision;
+    }
+    const http = env.http_proxy || env.HTTP_PROXY;
+    const https = env.https_proxy || env.HTTPS_PROXY || (fixed.HTTPS_PROXY ? undefined : http);
+    const httpRoute = accept('http', plain, fixed.HTTP_PROXY, http, 80);
+    const httpsRoute = accept('https', secure, fixed.HTTPS_PROXY, https, 443);
+    if (!httpRoute || !httpsRoute || (httpRoute.generation !== generation && httpsRoute.generation !== generation)) return;
+    system = { ...fixed, HTTP_PROXY: httpRoute.proxy, HTTPS_PROXY: httpsRoute.proxy };
+    // DIRECT describes the API, not the entire sidecar. Limit split bypass
+    // to the right port, including Undici's HTTP_PROXY fallback for TLS.
+    if (httpRoute.direct || httpsRoute.direct) {
+      const bypass = httpRoute.direct && httpsRoute.direct ? host : host + (httpsRoute.direct ? ':443' : ':80');
+      system.NO_PROXY = [fixed.NO_PROXY, bypass].join(',');
+    }
   }
   return mergeProxyAwareEnv(process.platform, system, env);
 }

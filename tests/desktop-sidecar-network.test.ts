@@ -855,3 +855,44 @@ test('a partial PAC refresh retains the effective static fallback after a failed
   await network.refresh();
   assert.deepEqual(received, ['http://secure.invalid:8443', 'http://secure.invalid:8443']);
 });
+
+test('an overlapping partial refresh before initial PAC preserves the newer proxy and exceptions', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  const pending = Promise.withResolvers<string>();
+  let initial = true;
+  const network = prepareNetwork({}, async url => {
+    if (initial) return pending.promise;
+    if (url.startsWith('http:')) throw new Error('HTTP PAC unavailable');
+    return 'PROXY newer.invalid:8443';
+  }, { readSystem: async () => initial ? { NO_PROXY: 'internal.old' } : { NO_PROXY: 'internal.new' } });
+  const ready = Promise.withResolvers<NodeJS.ProcessEnv>();
+  network.connect(ready.resolve);
+  await network.startup;
+  initial = false;
+  await network.refresh();
+  pending.resolve('PROXY initial.invalid:8080');
+  const snapshot = await ready.promise;
+  assert.equal(snapshot.HTTP_PROXY, 'http://initial.invalid:8080');
+  assert.equal(snapshot.HTTPS_PROXY, 'http://newer.invalid:8443');
+  assert.ok(snapshot.NO_PROXY?.split(',').includes('internal.new'));
+});
+
+test('a failed OS read retains bypass rules and an explicitly empty list clears them', {
+  skip: !('setGlobalProxyFromEnv' in http),
+}, async () => {
+  let settings: NodeJS.ProcessEnv = { NO_PROXY: 'internal.test' };
+  const network = prepareNetwork({}, async () => 'PROXY proxy.invalid:8080', { readSystem: async () => settings });
+  const ready = Promise.withResolvers<void>();
+  const bypass: boolean[] = [];
+  network.connect(snapshot => {
+    bypass.push(snapshot.NO_PROXY!.split(',').includes('internal.test'));
+    ready.resolve();
+  });
+  await ready.promise;
+  settings = {};
+  await network.refresh();
+  settings = { NO_PROXY: '' };
+  await network.refresh();
+  assert.deepEqual(bypass, [true, true, false]);
+});
