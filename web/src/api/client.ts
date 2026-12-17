@@ -1,3 +1,4 @@
+import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
 import type { StitchOptions } from './stitch-options';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
@@ -1043,17 +1044,7 @@ export const api = {
 
   async createAgentSession(
     projectId: string,
-    opts?: {
-      textOnlyTarget?: string;
-      returnSessionId?: string;
-      title?: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-      canvasId?: string;
-    },
+    opts?: Omit<CreateSessionInput, 'id'>,
     expectedAccountScope?: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
@@ -1067,16 +1058,7 @@ export const api = {
   async updateAgentSession(
     projectId: string,
     sessionId: string,
-    patch: {
-      localDraft?: AgentSession['localDraft'] | null;
-      title?: string;
-      pinned?: boolean;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-    },
+    patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
@@ -1086,6 +1068,13 @@ export const api = {
       },
     );
     return unwrap<AgentSession>(data, 'session');
+  },
+
+  async markAgentSessionRead(projectId: string, sessionId: string, turnId: string) {
+    return request<{ ok: boolean }>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/read`,
+      { method: 'POST', body: JSON.stringify({ turnId }), keepalive: true },
+    );
   },
 
   async deleteAgentSession(projectId: string, sessionId: string): Promise<void> {

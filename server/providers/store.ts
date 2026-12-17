@@ -278,6 +278,7 @@ export interface NodeModelBindingInput {
   imageInputCount?: number;
   generateAudio?: boolean;
   nodeType: NodeType;
+  initializeVoice?: boolean;
   previousProviderId?: string;
   graphMedia?: (type: NodeType, request: MediaRequest) => ReturnType<typeof matchMedia>;
   model?: string;
@@ -297,7 +298,7 @@ export interface NodeModelBindingResult {
   model?: string;
   providerId?: string;
   clearModel?: boolean;
-  reconciledParams?: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>>;
+  reconciledParams?: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'voiceId' | 'speakerVoice' | 'voiceSource'>>;
 }
 
 export interface MediaAssetBuffer {
@@ -2423,16 +2424,15 @@ export class ProviderService {
       picked: ModelDescriptor,
       effectiveMode?: string,
     ): NodeModelBindingResult['reconciledParams'] => {
+      // Only new shots opt in. A model change must never replace a user's voice.
+      if (input.initializeVoice && input.nodeType === 'audio' && effectiveMode === 'text-to-speech') {
+        const patch = reconcileNodeParamsForModel('audio', { mode: effectiveMode }, picked);
+        return Object.keys(patch).length ? patch : undefined;
+      }
       if (input.nodeType !== 'image' && input.nodeType !== 'video') return undefined;
+      const { aspectRatio, resolution, durationSec } = input;
       const fullPatch = reconcileNodeParamsForModel(
-        input.nodeType,
-        {
-          aspectRatio: input.aspectRatio,
-          resolution: input.resolution,
-          durationSec: input.durationSec,
-          mode: effectiveMode,
-        },
-        picked,
+        input.nodeType, { aspectRatio, resolution, durationSec, mode: effectiveMode }, picked,
       );
       const filtered: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec'>> = {};
       if (fullPatch.aspectRatio !== undefined && input.aspectRatio !== undefined) {

@@ -132,6 +132,7 @@ import {
   resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
 import { useI18n } from '@/store/useI18n';
+import { createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
 import { queueCopy } from '@/i18n/video-orders';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { buildWorkspacePath } from '@/router/paths';
@@ -477,7 +478,6 @@ const STAGE3D_LIGHTING_LABELS: Record<(typeof STAGE3D_LIGHTING_ORDER)[number], {
   cyber: { zh: '赛博光', en: 'Cyber' },
   golden: { zh: '落日光', en: 'Golden' },
 };
-const STAGE3D_FIGURE_COLORS = ['#22d3ee', '#fb7185', '#f5b942', '#a78bfa', '#34d399', '#fb923c'];
 const stage3dPromptDrafts = new Map<string, string>();
 const stage3dDraftListeners = new Set<() => void>();
 
@@ -537,7 +537,8 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
 
   const stage: Stage3DState = node.data.stage3d ?? { cameras: [], actors: [] };
   const lighting = (stage.lightingPreset ?? 'studio') as (typeof STAGE3D_LIGHTING_ORDER)[number];
-  const actorCount = Array.isArray(stage.actors) ? stage.actors.length : 0;
+  const copy = useI18n().stageActors;
+  const actors = resolveStageActors(stage.actors, copy.actor);
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   useEffect(() => {
@@ -574,30 +575,13 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   };
 
   const handleAddReferenceFigure = () => {
-    const current = Array.isArray(stage.actors) ? stage.actors : [];
-    if (current.length >= 6) {
-      pushToast(isZh ? '最多支持 6 个比例人偶' : 'Maximum 6 reference figures', 'info');
+    const figure = createStageActor(actors, copy.figure, 0);
+    if (!figure) {
+      pushToast(copy.limit(STAGE_ACTOR_LIMIT), 'info');
       return;
     }
-    const idx = current.length;
-    const letter = String.fromCharCode(65 + idx);
-    patchStage({
-      actors: [
-        ...current,
-        {
-          id: `actor-${Date.now().toString(36)}`,
-          label: isZh ? `人偶 ${letter}` : `Figure ${letter}`,
-          color: STAGE3D_FIGURE_COLORS[idx % STAGE3D_FIGURE_COLORS.length],
-          position: [idx === 0 ? 0 : ((idx % 3) - 1) * 1.1, 0, idx === 0 ? 0 : -0.8],
-          rotationY: 0,
-          height: 1.72,
-        },
-      ],
-    });
-    pushToast(
-      isZh ? '已添加 1.7m 参考人偶（可在卡片「参考人偶」抽屉调整或移除）' : 'Added 1.7m scale figure',
-      'info',
-    );
+    patchStage({ actors: [...actors, figure] });
+    pushToast(copy.added, 'info');
   };
 
   const handleUploadGlb = async (files: FileList | null) => {
@@ -778,18 +762,10 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               variant="plain"
               className="otv-dock-inline-btn"
               onClick={handleAddReferenceFigure}
-              title={isZh ? '按需添加 1.7m 比例人偶（用于空间尺度或过肩构图参考）' : 'Optionally add a 1.7m scale figure'}
+              title={copy.hint}
             >
               <RiUserAddLine size={12} aria-hidden="true" />
-              <span>
-                {actorCount > 0
-                  ? isZh
-                    ? `+ 人偶 (${actorCount})`
-                    : `+ Figure (${actorCount})`
-                  : isZh
-                    ? '+ 比例人偶'
-                    : '+ Scale Figure'}
-              </span>
+              <span>+ {copy.figure} ({actors.length})</span>
             </Button>
 
             <span className="otv-dock-sep" aria-hidden="true" />
