@@ -4,10 +4,13 @@
  */
 
 import {
-  isAutomatedUserAgent,
   isLocalDevPortHost,
   type BrowserTrackingRuntimeConfig,
 } from '@shared/tracking-config';
+import { isAutomatedBrowserAgent } from '../host.ts';
+
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedProduct = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 
 export interface TrackingIdentityDraftLike {
   readonly identity?: Record<string, unknown>;
@@ -29,7 +32,7 @@ export interface TrackingEventDraftLike extends TrackingIdentityDraftLike {
 }
 
 export function isBrowserDntEnabled(mounted = false): boolean {
-  if (mounted) return false;
+  if (mountedProduct || mounted) return false;
   if (typeof navigator === 'undefined') return false;
   const winDnt = typeof window !== 'undefined' ? (window as { doNotTrack?: string }).doNotTrack : undefined;
   return (
@@ -40,11 +43,11 @@ export function isBrowserDntEnabled(mounted = false): boolean {
 }
 
 export function isAutomatedBrowser(mounted = false): boolean {
-  if (mounted) return false;
+  if (mountedProduct || mounted) return false;
   if (typeof navigator !== 'undefined') {
     if (navigator.webdriver === true) return true;
-    if (isAutomatedUserAgent(navigator.userAgent)) return true;
   }
+  if (isAutomatedBrowserAgent()) return true;
   if (typeof window !== 'undefined') {
     const win = window as unknown as Record<string, unknown>;
     if (
@@ -60,6 +63,7 @@ export function isAutomatedBrowser(mounted = false): boolean {
 }
 
 export function isLocalDevBrowserContext(): boolean {
+  if (mountedProduct) return false;
   const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
   if (metaEnv?.DEV) return true;
   if (typeof window !== 'undefined') {
@@ -73,7 +77,7 @@ export function isBrowserEnvBlockedForProd(
   cfg: BrowserTrackingRuntimeConfig | null | undefined,
   mounted = false,
 ): boolean {
-  if (cfg?.tracert?.environment !== 'prod') return false;
+  if (mountedProduct || mounted || cfg?.tracert?.environment !== 'prod') return false;
   return isLocalDevBrowserContext() || isAutomatedBrowser(mounted);
 }
 
@@ -86,14 +90,14 @@ export function shouldSuppressServerTrackingForBrowser(
   cfg: BrowserTrackingRuntimeConfig | null | undefined,
   mounted = false,
 ): boolean {
-  if (mounted) return false;
+  if (mountedProduct || mounted) return false;
   if (isBrowserDntEnabled(mounted)) return true;
   if (cfg?.tracert?.environment === 'test') return false;
   return isLocalDevBrowserContext() || isAutomatedBrowser(mounted);
 }
 
 export function buildTrackingConfigFetchHeaders(mounted = false): Record<string, string> {
-  if (mounted) return { Accept: 'application/json' };
+  if (mountedProduct || mounted) return { Accept: 'application/json' };
   const devOrigin =
     isLocalDevBrowserContext() && typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
@@ -109,7 +113,7 @@ export function applyUnifiedDeviceIdentity<T extends TrackingIdentityDraftLike>(
   draft: T,
   deviceId: string | null,
 ): Partial<TrackingIdentityDraftLike> {
-  if (!deviceId) return {};
+  if (mountedProduct || !deviceId) return {};
   return {
     ...(draft.identity
       ? {

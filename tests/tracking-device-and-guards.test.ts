@@ -193,14 +193,14 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
       await Promise.all([dirA, dirB, dirLegacy, dirDisabled].map((d) => rm(d, { recursive: true, force: true })));
     });
 
-    const rawSecretId = 'SECRET-OS-HW-UUID-99887766';
-    const expectedDeviceId = hashMachineIdToUuid(rawSecretId)!;
+    const rawMachineId = 'MOCK-OS-HW-UUID-99887766';
+    const expectedDeviceId = hashMachineIdToUuid(rawMachineId)!;
 
     // 1. Disabled / opt-out / OPENTV_TEST_MODE trackers must NEVER probe OS machine ID or write disk.
     let disabledProbeCalls = 0;
     const countProbe = () => {
       disabledProbeCalls += 1;
-      return rawSecretId;
+      return rawMachineId;
     };
     const disabledTrackers = [
       new OpenTvTracker({ configDir: dirDisabled, env: { OPENTV_TELEMETRY: '0' }, execArgv: [], readMachineId: countProbe }),
@@ -235,7 +235,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
       flushIntervalMs: 30,
       batchSize: 1,
       forceAllowInTests: true,
-      readMachineId: () => rawSecretId,
+      readMachineId: () => rawMachineId,
     });
     const trackerB = new OpenTvTracker({
       configDir: dirB,
@@ -247,7 +247,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
       flushIntervalMs: 30,
       batchSize: 1,
       forceAllowInTests: true,
-      readMachineId: () => rawSecretId,
+      readMachineId: () => rawMachineId,
     });
 
     // Read-only runtime config exposes hashed deviceId without writing tracking-identity.json.
@@ -268,7 +268,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
       assert.equal(evt.identity?.anonymous_id, expectedDeviceId);
       assert.equal(evt.identity?.device_id, expectedDeviceId);
     }
-    assert.ok(!JSON.stringify(collector.events).includes(rawSecretId), 'Raw OS machine ID must never appear in telemetry');
+    assert.ok(!JSON.stringify(collector.events).includes(rawMachineId), 'Raw OS machine ID must never appear in telemetry');
     assert.equal(readTrackingIdentitySync(dirA)?.installation_id, expectedDeviceId);
 
     // 3. Existing legacy tracking-identity.json keeps first-touch UTM while unifying installation_id to hashed OS ID.
@@ -288,7 +288,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
       env: {},
       execArgv: [],
       forceAllowInTests: true,
-      readMachineId: () => rawSecretId,
+      readMachineId: () => rawMachineId,
     });
     assert.equal(legacyTracker.getInstallationId(), expectedDeviceId);
     assert.equal(legacyTracker.getInstallUtmReadOnly()?.utm_source, 'github');
@@ -309,8 +309,8 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
   it('blocks headless UA and local dev ports on prod HTTP routes and isolates deviceId in hosted/public mode', async (t) => {
     const collector = await startMockCollector();
     const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-prod-guard-'));
-    const rawSecretId = 'PROD-GUARD-MACHINE-UUID-00112233';
-    const expectedDeviceId = hashMachineIdToUuid(rawSecretId)!;
+    const rawMachineId = 'PROD-GUARD-MACHINE-UUID-00112233';
+    const expectedDeviceId = hashMachineIdToUuid(rawMachineId)!;
 
     const handle = await createServer({
       port: 0,
@@ -329,7 +329,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         flushIntervalMs: 30,
         batchSize: 1,
         forceAllowInTests: true,
-        readMachineId: () => rawSecretId,
+        readMachineId: () => rawMachineId,
       },
     });
     const hostedHandle = await createServer({
@@ -348,7 +348,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         execArgv: [],
         argv: [],
         forceAllowInTests: true,
-        readMachineId: () => rawSecretId,
+        readMachineId: () => rawMachineId,
       },
     });
 
@@ -431,7 +431,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
     const normalCfg = (await normalCfgRes.json()) as Record<string, unknown>;
     assert.equal(normalCfg.enabled, true);
     assert.equal(normalCfg.deviceId, expectedDeviceId);
-    assert.ok(!JSON.stringify(normalCfg).includes(rawSecretId));
+    assert.ok(!JSON.stringify(normalCfg).includes(rawMachineId));
 
     const normalProjectRes = await fetch(`${url}/api/projects`, {
       method: 'POST',
@@ -468,8 +468,8 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
     const collector = await startMockCollector();
     const prodCollector = await startMockCollector();
     const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'opentv-e2e-mid-'));
-    const rawSecretId = 'E2E-PHYSICAL-MACHINE-ID-77665544';
-    const expectedDeviceId = hashMachineIdToUuid(rawSecretId)!;
+    const rawMachineId = 'E2E-PHYSICAL-MACHINE-ID-77665544';
+    const expectedDeviceId = hashMachineIdToUuid(rawMachineId)!;
 
     const testServerA = await createServer({
       port: 0,
@@ -490,7 +490,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         flushIntervalMs: 30,
         batchSize: 1,
         forceAllowInTests: true,
-        readMachineId: () => rawSecretId,
+        readMachineId: () => rawMachineId,
       },
     });
     const testServerB = await createServer({
@@ -512,7 +512,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         flushIntervalMs: 30,
         batchSize: 1,
         forceAllowInTests: true,
-        readMachineId: () => rawSecretId,
+        readMachineId: () => rawMachineId,
       },
     });
     const prodServer = await createServer({
@@ -534,7 +534,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         flushIntervalMs: 30,
         batchSize: 1,
         forceAllowInTests: true,
-        readMachineId: () => rawSecretId,
+        readMachineId: () => rawMachineId,
       },
     });
 
@@ -602,7 +602,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
     assert.equal(work1.identity?.session_id, pv1.identity?.session_id, 'Context 1 must keep session correlation');
     assert.equal(work2.identity?.session_id, pv2.identity?.session_id, 'Context 2 must keep session correlation');
     assert.notEqual(pv1.identity?.session_id, pv2.identity?.session_id, 'Separate contexts must keep distinct sessions');
-    assert.ok(!JSON.stringify([...eventsFromContext1, ...eventsFromContext2]).includes(rawSecretId));
+    assert.ok(!JSON.stringify([...eventsFromContext1, ...eventsFromContext2]).includes(rawMachineId));
 
     // Close the test-mode browser contexts before resetting collector so their engagement/perf heartbeats don't mix in.
     await Promise.all([ctx1.close(), ctx2.close()]);
@@ -703,7 +703,7 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
         flushIntervalMs: 30,
         batchSize: 1,
         forceAllowInTests: true,
-        readMachineId: () => rawSecretId,
+        readMachineId: () => rawMachineId,
       },
     });
     t.after(async () => {

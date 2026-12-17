@@ -1150,11 +1150,9 @@ describe('OpenDesign TV Tracert Tracking Integration Tests', () => {
       const cliDir = await makeTempDir('opentv-cli-utm-');
       const cliCfgPath = path.join(cliDir, 'custom-config.json');
       const cliBaseEnv: NodeJS.ProcessEnv = { ...process.env };
-      delete cliBaseEnv.NODE_TEST_CONTEXT;
-      delete cliBaseEnv.NODE_ENV;
-      delete cliBaseEnv.CI;
-      delete cliBaseEnv.OPENTV_TELEMETRY;
-      delete cliBaseEnv.DO_NOT_TRACK;
+      for (const key of ['NODE_TEST_CONTEXT', 'NODE_ENV', 'CI', 'OPENTV_TEST_MODE', 'PLAYWRIGHT_TEST', 'PLAYWRIGHT_WORKER_INDEX', 'PW_TEST_SOURCE_TRANSFORM', 'OPENTV_TELEMETRY', 'DO_NOT_TRACK']) {
+        delete cliBaseEnv[key];
+      }
       cliBaseEnv.HOME = cliHome;
       cliBaseEnv.OPENTV_CONFIG_PATH = cliCfgPath;
 

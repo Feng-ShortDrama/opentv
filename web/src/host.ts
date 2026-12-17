@@ -1,4 +1,5 @@
 import { storageGroups, type StorageAction, type StorageGroup } from '../../shared/storage.ts';
+import { isAutomatedUserAgent } from '../../shared/tracking-guards.ts';
 import type {
   CapabilityId, HostInvokeResult, UniversalHostBridge,
 } from '@opendesignai/contracts';
@@ -70,6 +71,11 @@ interface HostWindow {
 
 export function desktopCanvasDrafts() {
   return typeof window !== 'undefined' ? (window as HostWindow).__OPENTV_DESKTOP__?.canvasDrafts : undefined;
+}
+
+export function isAutomatedBrowserAgent(): boolean {
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return false;
+  return typeof navigator !== 'undefined' && isAutomatedUserAgent(navigator.userAgent);
 }
 
 // Local extensions. The platform's chrome@1 does not define desktop IPC methods.

@@ -423,10 +423,10 @@ function readTelemetryPreferenceFileSync(configFilePath: string): {
 
 // Desktop needs capture and lifecycle support, but never emits server business events.
 export class OpenTvTrackingClient {
-  private readonly runtime: ResolvedTrackerRuntime;
+  protected readonly runtime: ResolvedTrackerRuntime;
   private readonly env: Readonly<Record<string, string | undefined>>;
   private readonly hasCustomEnv: boolean;
-  private readonly configDir: string;
+  protected readonly configDir: string;
   private readonly configFilePath?: string;
   private readonly processSessionId: string;
   private readonly sdkName: string;
@@ -438,7 +438,7 @@ export class OpenTvTrackingClient {
   private readonly startupUtm: UtmTouch | null;
   private machineDeviceIdResolved = false;
   private machineDeviceId: string | null = null;
-  private identity: TrackingIdentity | null = null;
+  protected identity: TrackingIdentity | null = null;
   private telemetryEnabled: boolean;
   private lastConfigVersion: string | null = null;
   private client: TracertNode | null = null;
@@ -488,7 +488,7 @@ export class OpenTvTrackingClient {
     }
   }
 
-  private resolveMachineDeviceIdOnce(): string | null {
+  protected resolveMachineDeviceIdOnce(): string | null {
     if (!this.machineDeviceIdResolved) {
       this.machineDeviceIdResolved = true;
       this.machineDeviceId = resolveMachineDeviceId({
@@ -513,18 +513,6 @@ export class OpenTvTrackingClient {
 
   getInstallationId(): string {
     return this.getTrackingIdentity().installation_id;
-  }
-
-  /**
-   * Read-only effective device ID for local loopback browser unification.
-   * Never writes tracking-identity.json and never probes OS machine ID when inactive.
-   */
-  getDeviceIdReadOnly(): string | null {
-    if (!this.isActive()) return null;
-    const machineId = this.resolveMachineDeviceIdOnce();
-    if (machineId) return machineId;
-    const existing = this.identity ?? readTrackingIdentitySync(this.configDir);
-    return existing?.installation_id ?? null;
   }
 
   /** Read-only effective installation UTM (never writes tracking-identity.json). */
@@ -571,54 +559,6 @@ export class OpenTvTrackingClient {
       }
       this.client = null;
     }
-  }
-
-  getBrowserRuntimeConfig(
-    options?: BrowserRuntimeConfigOptions,
-  ): BrowserTrackingRuntimeConfig {
-    if (
-      !this.runtime.configured ||
-      this.runtime.locked ||
-      this.runtime.spmA === null ||
-      !this.runtime.browserEndpoint ||
-      !this.runtime.environment
-    ) {
-      return Object.freeze({
-        enabled: false,
-        locked: this.runtime.locked,
-        reason: this.runtime.reason,
-        tracert: null,
-      });
-    }
-    if (
-      this.runtime.environment === 'prod' &&
-      options?.request &&
-      isAutomatedOrLocalDevRequest(options.request)
-    ) {
-      return Object.freeze({
-        enabled: false,
-        locked: false,
-        reason: 'dev_mode',
-        tracert: null,
-      });
-    }
-    const requestDnt = Boolean(options?.request && isRequestDnt(options.request));
-    const active = !requestDnt && this.isActive();
-    const installUtm = active ? this.getInstallUtmReadOnly() : null;
-    const deviceId = active && options?.includeDeviceId ? this.getDeviceIdReadOnly() : null;
-    return Object.freeze({
-      enabled: true,
-      locked: false,
-      reason: null,
-      tracert: Object.freeze({
-        spmA: this.runtime.spmA,
-        endpoint: this.runtime.browserEndpoint,
-        environment: this.runtime.environment,
-        appVersion: this.runtime.appVersion,
-      }),
-      ...(deviceId ? { deviceId } : {}),
-      ...(installUtm ? { installUtm } : {}),
-    });
   }
 
   private ensureClient(): TracertNode | null {
@@ -741,8 +681,68 @@ export class OpenTvTrackingClient {
   }
 }
 
-// Keep the event builders and their validation tables out of the desktop startup bundle.
+// Keep the event builders, HTTP runtime config, and validation tables out of the desktop startup bundle.
 export class OpenTvTracker extends OpenTvTrackingClient {
+  /**
+   * Read-only effective device ID for local loopback browser unification.
+   * Never writes tracking-identity.json and never probes OS machine ID when inactive.
+   */
+  getDeviceIdReadOnly(): string | null {
+    if (!this.isActive()) return null;
+    const machineId = this.resolveMachineDeviceIdOnce();
+    if (machineId) return machineId;
+    const existing = this.identity ?? readTrackingIdentitySync(this.configDir);
+    return existing?.installation_id ?? null;
+  }
+
+  getBrowserRuntimeConfig(
+    options?: BrowserRuntimeConfigOptions,
+  ): BrowserTrackingRuntimeConfig {
+    if (
+      !this.runtime.configured ||
+      this.runtime.locked ||
+      this.runtime.spmA === null ||
+      !this.runtime.browserEndpoint ||
+      !this.runtime.environment
+    ) {
+      return Object.freeze({
+        enabled: false,
+        locked: this.runtime.locked,
+        reason: this.runtime.reason,
+        tracert: null,
+      });
+    }
+    if (
+      this.runtime.environment === 'prod' &&
+      options?.request &&
+      isAutomatedOrLocalDevRequest(options.request)
+    ) {
+      return Object.freeze({
+        enabled: false,
+        locked: false,
+        reason: 'dev_mode',
+        tracert: null,
+      });
+    }
+    const requestDnt = Boolean(options?.request && isRequestDnt(options.request));
+    const active = !requestDnt && this.isActive();
+    const installUtm = active ? this.getInstallUtmReadOnly() : null;
+    const deviceId = active && options?.includeDeviceId ? this.getDeviceIdReadOnly() : null;
+    return Object.freeze({
+      enabled: true,
+      locked: false,
+      reason: null,
+      tracert: Object.freeze({
+        spmA: this.runtime.spmA,
+        endpoint: this.runtime.browserEndpoint,
+        environment: this.runtime.environment,
+        appVersion: this.runtime.appVersion,
+      }),
+      ...(deviceId ? { deviceId } : {}),
+      ...(installUtm ? { installUtm } : {}),
+    });
+  }
+
   trackAccountSignInFinished(input: {
     hookId?: OpenTvHookId | string;
     entryId?: string;

@@ -321,10 +321,11 @@ export function detectClientSurface(): ClientSurface {
 }
 
 export function isBrowserDntEnabled(): boolean {
-  return detectBrowserDnt(mounted);
+  return mounted ? false : detectBrowserDnt();
 }
 
 async function resolveRuntimeConfig(options?: { readonly forceNetwork?: boolean }): Promise<BrowserTrackingRuntimeConfig | null> {
+  if (mounted) return null;
   if (!options?.forceNetwork) {
     if (runtimeConfig) return runtimeConfig;
     const fromDoc = readTrackingRuntimeConfigFromDocument();
@@ -353,17 +354,17 @@ async function resolveRuntimeConfig(options?: { readonly forceNetwork?: boolean 
 }
 
 export function isAutomatedBrowser(): boolean {
-  return detectAutomatedBrowser(mounted);
+  return mounted ? false : detectAutomatedBrowser();
 }
 
 const isBrowserEnvBlockedForProd = (cfg: BrowserTrackingRuntimeConfig | null | undefined) =>
-  detectProdBrowserBlock(cfg, mounted);
+  mounted ? false : detectProdBrowserBlock(cfg);
 const getUnifiedDeviceId = (): string | null => {
   const id = runtimeConfig?.deviceId;
   return typeof id === 'string' && id.trim() ? id.trim() : null;
 };
 export const shouldSuppressServerTracking = (): boolean =>
-  shouldSuppressServerTrackingForBrowser(runtimeConfig ?? readTrackingRuntimeConfigFromDocument(), mounted);
+  mounted ? false : shouldSuppressServerTrackingForBrowser(runtimeConfig ?? readTrackingRuntimeConfigFromDocument());
 const shouldCollectNow = (): boolean =>
   Boolean(
     loadTracking && runtimeConfig?.enabled && runtimeConfig.tracert && !runtimeConfig.locked &&
@@ -433,6 +434,7 @@ function flushBootQueue(client: WebLensClient): void {
 async function ensureLensInitialized(
   options?: { readonly refreshRuntimeConfig?: boolean },
 ): Promise<WebLensClient | null> {
+  if (mounted) return null;
   const load = loadTracking;
   if (!load) return null;
   const needsRefresh =
