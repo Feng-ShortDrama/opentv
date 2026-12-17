@@ -7,6 +7,7 @@ import { profilePaths, readRuntime, tempDirectory } from './lifecycle.mjs';
 import { dirname, join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import pkg from '../package.json' with { type: 'json' };
 
@@ -166,7 +167,13 @@ export const test = base.extend({
         await checkStopped(runtime, env.OPENTV_RUNTIME_PATH);
         env.OPENTV_RUNTIME_PATH = join(env.OPENTV_HOME, 'desktop-candidate', next, 'runtime.json');
       }
-      return { app, page, origin, health, ui, stop, second, runtime, switchEnvironment };
+      async function crash() {
+        const exited = once(child, 'exit');
+        expect(child.kill('SIGKILL')).toBe(true);
+        expect(await exited).toEqual([null, 'SIGKILL']);
+        current = undefined;
+      }
+      return { app, page, origin, health, ui, stop, crash, second, runtime, switchEnvironment };
     }
     try {
       await use({ home, start, executable, env, config });

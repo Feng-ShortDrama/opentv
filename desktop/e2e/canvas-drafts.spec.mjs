@@ -2,10 +2,39 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test, expect } from './fixture.mjs';
 
-test.use({ nativeShell: true });
+const shell = test.extend({ nativeShell: [true, { scope: 'worker', option: true }] });
 
 const count = page => page.evaluate(async () =>
   (await window.__OPENTV_DESKTOP__.canvasDrafts({ action: 'list', scope: 'local' })).keys.length);
+
+async function addVideo(page) {
+  await page.locator('.otv-rail').getByRole('button', { name: 'Add', exact: true }).click();
+  await page.locator('.otv-menu-node-item').getByText('Video', { exact: true }).click();
+}
+
+test('installed Linux app recovers an offline edit after SIGKILL on a different port', async ({ desktop }) => {
+  test.skip(process.platform !== 'linux', 'Uses Linux SIGKILL semantics');
+  const { page, ui, runtime, origin, crash } = await desktop.start();
+  await ui('new-canvas-card').click();
+  await expect(page.locator('.react-flow')).toBeVisible();
+  process.kill(runtime.pid, 'SIGKILL');
+  await page.waitForFunction(async () => !await window.__OPENTV_DESKTOP__.getAppInfo(), {}, { polling: 25 });
+  await addVideo(page);
+  const id = await page.locator('.react-flow__node').getAttribute('data-id');
+  expect(id).toBeTruthy();
+  await expect(ui('retry-canvas-save')).toBeVisible();
+  await expect.poll(() => count(page)).toBe(1);
+  await crash();
+
+  desktop.env.OPENTV_PORT = String(Number(new URL(origin).port) + 1);
+  const next = await desktop.start();
+  expect(next.origin).not.toBe(origin);
+  await next.ui('canvas-draft-open').click();
+  await next.ui('canvas-draft-restore').click();
+  await expect(next.page.locator(`.react-flow__node[data-id="${id}"]`)).toBeVisible();
+  await expect.poll(() => count(next.page)).toBe(0);
+  await next.stop();
+});
 
 async function start(desktop, response) {
   const session = await desktop.start();
@@ -22,14 +51,13 @@ async function start(desktop, response) {
   }, response);
   await page.route('**/api/projects/*/canvases/*', route => route.request().method() === 'PUT'
     ? route.fulfill({ status: 503, json: {} }) : route.continue());
-  await page.locator('.otv-rail').getByRole('button', { name: 'Add', exact: true }).click();
-  await page.locator('.otv-menu-node-item').getByText('Video', { exact: true }).click();
+  await addVideo(page);
   await expect(ui('retry-canvas-save')).toBeVisible();
   await expect.poll(() => count(page)).toBe(1);
   return { ...session, dialogs };
 }
 
-test('Stay keeps a failed edit through an unrelated pagehide', async ({ desktop }) => {
+shell('Stay keeps a failed edit through an unrelated pagehide', async ({ desktop }) => {
   const { app, page, dialogs, stop, ui } = await start(desktop, 0);
   await page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); });
   await expect.poll(() => dialogs.jsonValue()).toHaveLength(1);
@@ -46,7 +74,7 @@ test('Stay keeps a failed edit through an unrelated pagehide', async ({ desktop 
   await stop();
 });
 
-test('offline draft IPC survives sidecar death and discard commits before a port change', async ({ desktop }) => {
+shell('offline draft IPC survives sidecar death and discard commits before a port change', async ({ desktop }) => {
   const { page, runtime, origin, ui } = await start(desktop, 1);
   process.kill(runtime.pid, 'SIGKILL');
   await page.waitForFunction(async () => !await window.__OPENTV_DESKTOP__.getAppInfo(), {}, { polling: 25 });
