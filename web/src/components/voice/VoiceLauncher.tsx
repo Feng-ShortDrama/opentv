@@ -9,6 +9,7 @@ const LazyVoiceCompanion = lazy(() => import('./VoiceCompanion').then(m => ({ de
 
 export default function VoiceLauncher() {
   const [prefs, setPrefs] = useState(readOpenSkydivePrefs);
+  const [mounted, setMounted] = useState(false);
   const [requested, setRequested] = useState<'expand' | 'listen' | 'temporary' | null>(
     !prefs.hidden && !prefs.collapsed ? 'expand' : null,
   );
@@ -36,29 +37,38 @@ export default function VoiceLauncher() {
   }, []);
 
   useEffect(() => {
-    if (requested) return;
+    if (mounted) return;
     return subscribeOpenSkydivePrefs(next => {
       setPrefs(next);
-      if (!next.hidden && !next.collapsed) setRequested(previous => previous ?? 'expand');
+      if (next.hidden || next.collapsed) {
+        setRequested(previous => previous === 'listen' ? 'expand' : previous);
+      } else {
+        setRequested(previous => previous ?? 'expand');
+      }
     });
-  }, [requested]);
+  }, [mounted]);
 
   useEffect(() => {
-    if (requested || prefs.hidden) return;
+    // Keep the shortcut cancellable while Suspense waits for the engine.
+    if (mounted || prefs.hidden) return;
     const onKey = (event: KeyboardEvent) => {
       if (!matchesVoiceShortcut(event)) return;
       event.preventDefault();
-      setRequested('listen');
+      setRequested(previous => previous === 'listen' ? 'expand' : 'listen');
       writeOpenSkydivePrefs({ collapsed: false });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [prefs.hidden, requested]);
+  }, [prefs.hidden, mounted]);
 
   // Once activated the companion owns visibility, including active sessions.
   if (requested) return (
     <Suspense fallback={null}>
-      <LazyVoiceCompanion startListening={requested === 'listen'} temporaryExpansion={requested === 'temporary'} />
+      <LazyVoiceCompanion
+        onMounted={setMounted}
+        startListening={requested === 'listen'}
+        temporaryExpansion={requested === 'temporary'}
+      />
     </Suspense>
   );
   if (prefs.hidden || exportOpen) return null;

@@ -14,7 +14,7 @@ declare global {
   }
 }
 
-async function openCompanion(t: TestContext) {
+async function openCompanion(t: TestContext, delayEngine?: () => Promise<void>) {
   const result = await build({
     configFile: false, logLevel: 'error',
     resolve: { alias: { '@': path.resolve('web/src'), '@shared': path.resolve('shared') } },
@@ -40,9 +40,12 @@ async function openCompanion(t: TestContext) {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(String(error)));
   await page.setRequestInterception(true);
-  page.on('request', request => {
+  page.on('request', async request => {
     const name = new URL(request.url()).pathname;
-    if (name === '/' + engine.fileName) engineRequests.push(name);
+    if (name === '/' + engine.fileName) {
+      engineRequests.push(name);
+      await delayEngine?.();
+    }
     if (name === '/') return request.respond({
       contentType: 'text/html', body: '<main></main><script type="module" src="/entry.js"></script>',
     });
@@ -57,6 +60,37 @@ async function openCompanion(t: TestContext) {
 }
 
 const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
+
+for (const cancel of ['shortcut', 'hide']) {
+  test('cancel a pending microphone activation via ' + cancel, browserOptions, async t => {
+    const requested = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { page, errors } = await openCompanion(t, () => {
+      requested.resolve();
+      return release.promise;
+    });
+    await page.evaluate(() => window.setPlatform('MacIntel'));
+    const toggle = async () => {
+      await page.keyboard.down('Alt');
+      await page.keyboard.press('Space');
+      await page.keyboard.up('Alt');
+    };
+    await toggle();
+    await requested.promise;
+    if (cancel === 'hide') await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: true }));
+    else await toggle();
+    release.resolve();
+    await page.waitForNetworkIdle();
+    if (cancel === 'hide') {
+      assert.equal(await page.$('.otv-vc-root'), null);
+      await page.evaluate(() => window.writeOpenSkydivePrefs({ hidden: false }));
+    }
+    await page.waitForSelector('.otv-sk-pill-main');
+    assert.equal(await page.$('.otv-sk-circle-btn.is-stop'), null);
+    assert.equal(await page.evaluate(() => window.statusRequests.length), 0);
+    assert.deepEqual(errors, []);
+  });
+}
 
 test('OpenSkydive honors a second setting change while the voice chunk loads', browserOptions, async t => {
   const { page, errors, engineRequests } = await openCompanion(t);
