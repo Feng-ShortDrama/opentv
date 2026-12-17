@@ -177,10 +177,14 @@
   # Silent upgrades skip all page callbacks. If both scopes exist, the
   # installer section selects the machine scope even when HKCU is present.
   ${If} ${Silent}
-    ${If} $hasPerMachineInstallation == "1"
+    # The outer instance may have different quotas and TEMP paths. Builder
+    # relaunches .onInit as the installing admin before touching old files.
+    ${If} $hasPerMachineInstallation != "1"
+      Call checkInstallSpace
+    ${ElseIf} ${UAC_IsAdmin}
       !insertmacro setInstallModePerAllUsers
+      Call checkInstallSpace
     ${EndIf}
-    Call checkInstallSpace
   ${EndIf}
 !macroend
 !macro customUnInit

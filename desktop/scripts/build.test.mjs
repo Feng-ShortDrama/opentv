@@ -473,6 +473,13 @@ test('NSIS preflights the selected directory and silent upgrades before the old 
   assert.match(hook, /SetErrorLevel 112\s+Quit/);
 });
 
+test('silent machine upgrades check the quota of the installing administrator only', async () => {
+  const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
+  const init = hook.split('!macro customInit')[1].split('!macroend')[0];
+  assert.match(init, /\$hasPerMachineInstallation != "1"\s+Call checkInstallSpace\s+\$\{ElseIf\} \$\{UAC_IsAdmin\}\s+!insertmacro setInstallModePerAllUsers\s+Call checkInstallSpace\s+\$\{EndIf\}/);
+  assert.equal(init.match(/Call checkInstallSpace/g)?.length, 2);
+});
+
 test('NSIS groups drive letters and folder mount points by volume GUID, retaining paths for quota queries', async () => {
   const hook = await readFile(new URL('../build/installer.nsh', import.meta.url), 'utf8');
   assert.match(hook, /GetVolumePathNameW[\s\S]*GetVolumeNameForVolumeMountPointW/);
@@ -497,6 +504,7 @@ test('NSIS compiles the x64 space check for paths with spaces and a separate sta
       !define APP_FILENAME OpenTV
       !define INSTALL_REGISTRY_KEY "Software\\Test"
       !define APP_64_UNPACKED_SIZE 1200000
+      !define UAC_IsAdmin '\${Silent}'
       !include "installer.nsh"
       Var installMode
       Var hasPerMachineInstallation
