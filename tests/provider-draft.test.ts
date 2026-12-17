@@ -401,3 +401,18 @@ test('a successful connection test releases partial aggregate catalogs before th
   assert.equal((await api.providers.testProvider('relay')).ok, true);
   assert.equal((await lookup())[0]?.id, 'recovered');
 });
+
+test('AtlasCloud failure still blocks unqualified media routing across providers', async t => {
+  const { providers } = await fixture(t);
+  const request = { model: 'shared-image' };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('atlas.invalid')) throw Error('offline');
+    return Response.json({ data: [{ id: request.model }] });
+  });
+  const select = await providers.mediaCatalog([request], [
+    { id: 'atlascloud', name: 'Atlas', kind: 'atlascloud', enabled: true, baseUrl: 'https://atlas.invalid', apiKey: 'mock' },
+    { id: 'media', name: 'Media', kind: 'openai-compatible', enabled: true, baseUrl: 'https://media.invalid', apiKey: 'mock' },
+  ]);
+  assert.equal(select('image', { ...request, providerId: 'media' }).entry?.providerId, 'media');
+  assert.equal(select('image', request).entry, undefined);
+});

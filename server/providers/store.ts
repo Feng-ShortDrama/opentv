@@ -1489,7 +1489,7 @@ export class ProviderService {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
       const retries: Array<() => number> = [];
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
-        deadline => retries.push(deadline));
+        deadline => { if (deadline) retries.push(deadline); });
       for (const provider of providers) {
         if (provider.credentialError) result.warnings.push({
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
@@ -1555,13 +1555,13 @@ export class ProviderService {
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
     opts: CatalogQuery,
-    onCatalogFailure?: (retryAt: () => number) => void,
+    onCatalogFailure?: (retryAt?: () => number) => void,
   ): Promise<ModelCatalog> {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
         const reportFailure = (_error?: unknown, retryAt?: () => number) => {
-          if (retryAt) onCatalogFailure?.(retryAt);
+          onCatalogFailure?.(retryAt);
           if (opts.refresh) warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });
