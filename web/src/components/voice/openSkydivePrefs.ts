@@ -26,6 +26,7 @@ export interface OpenSkydivePrefs {
   mode: OpenSkydiveMode;
   sttEngine: OpenSkydiveSttEngine;
   ttsOn: boolean;
+  screenControl: boolean;
   collapsed: boolean;
   hidden: boolean;
 }
@@ -37,6 +38,7 @@ const KEY_LOCAL_URL = 'otv_freefall_local_url';
 const KEY_MODE = 'otv_openskydive_mode';
 const KEY_STT = 'otv_openskydive_stt';
 const KEY_TTS = 'otv_openskydive_tts';
+const KEY_SCREEN_CONTROL = 'otv_openskydive_screen_control';
 const KEY_COLLAPSED = 'otv_openskydive_collapsed';
 const KEY_HIDDEN = 'otv_openskydive_hidden';
 
@@ -45,6 +47,7 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
     const modeRaw = window.localStorage.getItem(KEY_MODE);
     const sttRaw = window.localStorage.getItem(KEY_STT);
     const ttsRaw = window.localStorage.getItem(KEY_TTS);
+    const screenControlRaw = window.localStorage.getItem(KEY_SCREEN_CONTROL);
     const collapsedRaw = window.localStorage.getItem(KEY_COLLAPSED);
     return {
       visionModelSpec: window.localStorage.getItem(KEY_MODEL) || '',
@@ -53,6 +56,7 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
       mode: modeRaw === 'guide' || modeRaw === 'dry-run' ? modeRaw : 'drive',
       sttEngine: sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
       ttsOn: ttsRaw === null ? true : ttsRaw !== '0',
+      screenControl: screenControlRaw === null ? true : screenControlRaw !== '0',
       // Default to compact floating orb at bottom-right so the top navigation bar is never obstructed.
       collapsed: collapsedRaw === null ? true : collapsedRaw === '1',
       hidden: window.localStorage.getItem(KEY_HIDDEN) === '1',
@@ -64,6 +68,7 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
       mode: 'drive',
       sttEngine: 'stream',
       ttsOn: true,
+      screenControl: true,
       collapsed: true,
       hidden: false,
     };
@@ -86,6 +91,9 @@ export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSky
     }
     if (patch.ttsOn !== undefined) {
       window.localStorage.setItem(KEY_TTS, patch.ttsOn ? '1' : '0');
+    }
+    if (patch.screenControl !== undefined) {
+      window.localStorage.setItem(KEY_SCREEN_CONTROL, patch.screenControl ? '1' : '0');
     }
     if (patch.collapsed !== undefined) {
       window.localStorage.setItem(KEY_COLLAPSED, patch.collapsed ? '1' : '0');

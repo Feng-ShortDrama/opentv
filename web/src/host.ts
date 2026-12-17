@@ -19,6 +19,17 @@ export interface NativePermissionSnapshot {
   appPath: string | null;
 }
 
+export interface NativeCursorOverlayPayload {
+  action: 'move' | 'click' | 'guide' | 'hide';
+  space?: 'viewport' | 'screen';
+  x?: number;
+  y?: number;
+  label?: string;
+  mode?: 'drive' | 'guide' | 'dry-run';
+  rect?: { x: number; y: number; width: number; height: number };
+  autoHideMs?: number;
+}
+
 interface Preload {
   platform?: ClientPlatform;
   insetLeft?: number;
@@ -44,6 +55,8 @@ interface Preload {
   openPermissionGuide?: (pane: 'accessibility' | 'screen', locale?: string) => Promise<NativePermissionSnapshot>;
   closePermissionGuide?: () => Promise<void>;
   relaunchApp?: () => Promise<void>;
+  captureWindow?: () => Promise<string | null>;
+  updateCursorOverlay?: (payload: NativeCursorOverlayPayload) => Promise<void>;
 }
 
 interface HostWindow {
@@ -226,7 +239,7 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     };
   }
   if (Object.keys(controls).length) providers.push({ id: windowControls, methods: controls });
-  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp } = desktop ?? {};
+  const { getNativePermissions, openPermissionGuide, closePermissionGuide, relaunchApp, captureWindow, updateCursorOverlay } = desktop ?? {};
   if (typeof getNativePermissions === 'function') {
     const permMethods: Record<string, Handler> = {
       getStatus: async () => hostOk(await getNativePermissions()),
@@ -247,6 +260,15 @@ export function createStandaloneHost(win?: HostWindow): ProductHost {
     if (typeof relaunchApp === 'function') {
       permMethods.relaunch = async () => {
         await relaunchApp();
+        return hostOk(null);
+      };
+    }
+    if (typeof captureWindow === 'function') {
+      permMethods.captureWindow = async () => hostOk(await captureWindow());
+    }
+    if (typeof updateCursorOverlay === 'function') {
+      permMethods.cursorOverlay = async (params) => {
+        await updateCursorOverlay(params as unknown as NativeCursorOverlayPayload);
         return hostOk(null);
       };
     }

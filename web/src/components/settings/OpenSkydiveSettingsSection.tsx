@@ -368,7 +368,7 @@ export function OpenSkydiveSettingsSection() {
               <h1 className="otv-sc-page-title">OpenSkydive</h1>
               <p className="otv-sc-page-desc">
                 {isZh
-                  ? '实时语音与看屏操控配置。直接复用软件内已登录的 OpenDesign 账号或自定义 BYOK 供应商，也支持一键下载内置纯离线视觉模型（免装 Ollama）。'
+                  ? '实时语音与操控屏幕配置。直接复用软件内已登录的 OpenDesign 账号或自定义 BYOK 供应商，也支持一键下载内置纯离线视觉模型（免装 Ollama）。'
                   : 'Real-time voice and screen control. Reuse your OpenDesign account or configured BYOK providers, or run the built-in offline MLX vision model with zero Ollama dependency.'}
               </p>
             </div>

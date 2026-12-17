@@ -593,9 +593,10 @@ function registerIpc(): void {
   });
 
   // Permission guide IPC is validated and served by the lazily loaded guide module.
-  // The open guide window may use everything except the status read.
+  // The open guide window may use everything except main-only status, capture and cursor overlay.
+  const mainOnlyGuide = new Set(['get-native-permissions', 'capture-window', 'cursor-overlay']);
   const guideAllowed = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent, name: string) =>
-    fromMain(event) || name !== 'get-native-permissions' && guideModule?.isPermissionGuideSender(event.sender);
+    fromMain(event) || !mainOnlyGuide.has(name) && guideModule?.isPermissionGuideSender(event.sender);
   const guideHost: PermissionIpcHost = {
     mainWindow: () => mainWindow,
     fromMain,
@@ -603,7 +604,7 @@ function registerIpc(): void {
     iconPath: resolveDesktopIconPath,
     focusMain: focusMainWindow,
   };
-  for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app']) {
+  for (const name of ['get-native-permissions', 'open-permission-guide', 'close-permission-guide', 'relaunch-app', 'capture-window', 'cursor-overlay']) {
     ipcMain.handle('opentv:' + name, (event, ...args) => guideAllowed(event, name)
       ? loadPermissionGuide().then(mod => mod.handlePermissionIpc(guideHost, name, event, args)) : undefined);
   }

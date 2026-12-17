@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
-import { getHost, nativePermissions, type NativePermissionSnapshot } from '../../host';
+import { getHost, nativePermissions, type NativeCursorOverlayPayload, type NativePermissionSnapshot } from '../../host';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
 import { canOpenExport, canvasKey, useAppStore } from '../../store/useAppStore';
 import {
   captureFrameAndThumb,
+  captureFrameAndThumbFromDataUrl,
   collectVisibleElementTable,
   computeThumbDiffScore,
   type FreefallCommand,
@@ -288,8 +289,14 @@ export function VoiceCompanion() {
   const hudRootRef = useRef<HTMLDivElement | null>(null);
   const dragMovedRef = useRef(false);
   const initialPrefs = useMemo(() => readOpenSkydivePrefs(), []);
+  const isDesktopHost = useMemo(() => getHost().surface === 'desktop', []);
   const [sttEngine, setSttEngine] = useState<SttEngine>(initialPrefs.sttEngine);
-  const [controlMode, setControlMode] = useState<ControlMode>('bridge');
+  const [controlMode, setControlMode] = useState<ControlMode>(() =>
+    isDesktopHost && initialPrefs.screenControl !== false ? 'dexter' : 'bridge',
+  );
+  const [nativePerm, setNativePerm] = useState<NativePermissionSnapshot | null>(null);
+  const [micPermGranted, setMicPermGranted] = useState<boolean>(true);
+  const [permBusy, setPermBusy] = useState<string | null>(null);
   const [freefallMode, setFreefallMode] = useState<FreefallMode>(initialPrefs.mode);
   const [visionModelSpec, setVisionModelSpec] = useState<string>(
     initialPrefs.visionModelSpec || 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp',
@@ -462,25 +469,62 @@ export function VoiceCompanion() {
     });
   }, [open, locale]);
 
-  const flyCursorTo = useCallback((selector: string | null, label: string, isOs = false) => {
-    let x = window.innerWidth * 0.5;
-    let y = isOs ? 32 : window.innerHeight * 0.45;
-    if (!isOs && selector) {
-      const el = document.querySelector<HTMLElement>(selector);
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          x = Math.min(window.innerWidth - 220, Math.max(24, rect.left + rect.width * 0.5));
-          y = Math.min(window.innerHeight - 60, Math.max(24, rect.top + rect.height * 0.4));
+  const driveCursor = useCallback(
+    (
+      x: number,
+      y: number,
+      label: string,
+      opts?: {
+        action?: 'move' | 'click' | 'guide';
+        rect?: { x: number; y: number; width: number; height: number };
+        isOs?: boolean;
+        autoHideMs?: number;
+      },
+    ) => {
+      const host = getHost();
+      if (host.surface === 'desktop' && host.available(nativePermissions)) {
+        const payload: NativeCursorOverlayPayload = {
+          action: opts?.action ?? 'move',
+          space: 'viewport',
+          x: Math.round(x),
+          y: Math.round(y),
+          label,
+          mode: freefallModeRef.current,
+          ...(opts?.rect ? { rect: opts.rect } : {}),
+          autoHideMs: opts?.autoHideMs ?? 2800,
+        };
+        void host.invoke(nativePermissions, 'cursorOverlay', payload as unknown as Record<string, unknown>).catch(() => undefined);
+        return;
+      }
+      setCursor({ visible: true, x, y, label, isOs: Boolean(opts?.isOs) });
+      if (cursorTimerRef.current) window.clearTimeout(cursorTimerRef.current);
+      cursorTimerRef.current = window.setTimeout(() => {
+        setCursor((prev) => ({ ...prev, visible: false }));
+      }, opts?.autoHideMs ?? 2600);
+    },
+    [],
+  );
+
+  const flyCursorTo = useCallback(
+    (selector: string | null, label: string, isOs = false) => {
+      let x = window.innerWidth * 0.5;
+      let y = isOs ? 32 : window.innerHeight * 0.45;
+      let rect: { x: number; y: number; width: number; height: number } | undefined;
+      if (!isOs && selector) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            x = Math.min(window.innerWidth - 24, Math.max(24, r.left + r.width * 0.5));
+            y = Math.min(window.innerHeight - 24, Math.max(24, r.top + r.height * 0.5));
+            rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+          }
         }
       }
-    }
-    setCursor({ visible: true, x, y, label, isOs });
-    if (cursorTimerRef.current) window.clearTimeout(cursorTimerRef.current);
-    cursorTimerRef.current = window.setTimeout(() => {
-      setCursor((prev) => ({ ...prev, visible: false }));
-    }, 2600);
-  }, []);
+      driveCursor(x, y, label, { action: rect ? 'click' : 'move', rect, isOs });
+    },
+    [driveCursor],
+  );
 
   const speakShort = useCallback(
     (text: string) => {
@@ -1080,8 +1124,17 @@ export function VoiceCompanion() {
     [executeActions, speakShort],
   );
 
-  // Capture live 1280x720 tab viewport via one-click Chrome tab share (no macOS TCC prompt required).
+  // Capture live viewport: on Electron Desktop use zero-permission webContents.capturePage() natively;
+  // in web browsers use one-click Chrome tab share (getDisplayMedia).
   const ensureScreenCapture = useCallback(async (): Promise<boolean> => {
+    const host = getHost();
+    if (host.surface === 'desktop' && host.available(nativePermissions)) {
+      const probe = await host.invoke<string | null>(nativePermissions, 'captureWindow').catch(() => null);
+      if (probe?.ok && typeof probe.data === 'string' && probe.data.startsWith('data:image/')) {
+        setScreenReady(true);
+        return true;
+      }
+    }
     const existing = screenStreamRef.current;
     if (existing && existing.getVideoTracks().some((t) => t.readyState === 'live') && screenVideoRef.current) {
       return true;
@@ -1104,7 +1157,7 @@ export function VoiceCompanion() {
         screenVideoRef.current = null;
         setScreenReady(false);
         setControlMode('bridge');
-        setEouStatus('画面共享已结束，已切回「内部直控」');
+        setEouStatus(isZh ? '画面共享已结束，已切回快捷直控' : 'Screen share ended; switched to fast shortcuts');
       });
       screenStreamRef.current = stream;
       screenVideoRef.current = video;
@@ -1113,21 +1166,48 @@ export function VoiceCompanion() {
     } catch {
       setScreenReady(false);
       setControlMode('bridge');
-      setEouStatus('未授权当前标签页画面共享，已保持「内部直控」');
+      const msg = isZh
+        ? '未授权画面共享，请允许共享标签页或在权限设置中开启屏幕录制'
+        : 'Screen share denied; allow tab share or enable Screen Recording in permissions';
+      setEouStatus(msg);
+      useAppStore.getState().pushToast(msg, 'info');
       return false;
     }
+  }, [isZh]);
+
+  const captureViewportJpeg = useCallback(async (): Promise<string | null> => {
+    const video = screenVideoRef.current;
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280;
+      canvas.height = 720;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, 1280, 720);
+        return canvas.toDataURL('image/jpeg', 0.82);
+      }
+    }
+    const host = getHost();
+    if (host.surface === 'desktop' && host.available(nativePermissions)) {
+      const shot = await host.invoke<string | null>(nativePermissions, 'captureWindow').catch(() => null);
+      if (shot?.ok && typeof shot.data === 'string' && shot.data.startsWith('data:image/')) {
+        return shot.data;
+      }
+    }
+    return null;
   }, []);
 
-  const captureViewportJpeg = useCallback((): string | null => {
-    const video = screenVideoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, 1280, 720);
-    return canvas.toDataURL('image/jpeg', 0.82);
+  const captureScreenFrameAndThumb = useCallback(async () => {
+    const fromVideo = captureFrameAndThumb(screenVideoRef.current, 800, 450, 0.72);
+    if (fromVideo) return fromVideo;
+    const host = getHost();
+    if (host.surface === 'desktop' && host.available(nativePermissions)) {
+      const shot = await host.invoke<string | null>(nativePermissions, 'captureWindow').catch(() => null);
+      if (shot?.ok && typeof shot.data === 'string' && shot.data.startsWith('data:image/')) {
+        return captureFrameAndThumbFromDataUrl(shot.data, 800, 450, 0.72);
+      }
+    }
+    return null;
   }, []);
 
   // Helper: write text cleanly into either a rich contenteditable editor (e.g. PromptMentionEditor) or native input/textarea.
@@ -1286,12 +1366,13 @@ export function VoiceCompanion() {
         }
       }
 
-      const showCursor = (x: number, y: number, label: string) => {
-        setCursor({ visible: true, x, y, label, isOs: true });
-        if (cursorTimerRef.current) window.clearTimeout(cursorTimerRef.current);
-        cursorTimerRef.current = window.setTimeout(() => {
-          setCursor((prev) => ({ ...prev, visible: false }));
-        }, 2800);
+      const showCursor = (
+        x: number,
+        y: number,
+        label: string,
+        opts?: { action?: 'move' | 'click' | 'guide'; rect?: { x: number; y: number; width: number; height: number } },
+      ) => {
+        driveCursor(x, y, label, { action: opts?.action ?? 'click', rect: opts?.rect, isOs: true, autoHideMs: 2800 });
       };
 
       if (cmd.verb === 'say' && cmd.text) {
@@ -1351,7 +1432,10 @@ export function VoiceCompanion() {
         const vx = Math.round(r.left + r.width / 2);
         const vy = Math.round(r.top + r.height / 2);
         const isDouble = Boolean(cmd.doubleClick);
-        showCursor(vx, vy, `⚡ #${cmd.elementId} ${cmd.targetDesc || ''}`);
+        showCursor(vx, vy, cmd.targetDesc || `#${cmd.elementId}`, {
+          action: 'click',
+          rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+        });
         setEouStatus(
           isDouble
             ? `⚡ ${isZh ? '双击' : 'Double-click'} #${cmd.elementId} ${cmd.targetDesc || ''}`
@@ -1410,7 +1494,7 @@ export function VoiceCompanion() {
 
       // Freefall Pointer Lane: hand off one visual target to local Dexter-1-0.8B MLX fp16 (~245ms).
       if (cmd.verb === 'pointer' && cmd.target) {
-        const crispFrame = captureViewportJpeg();
+        const crispFrame = await captureViewportJpeg();
         if (!crispFrame) return;
         setEouStatus(`🎯 Dexter 视觉定位：${cmd.target.slice(0, 26)}...`);
         const hasHint = typeof cmd.x === 'number' && typeof cmd.y === 'number';
@@ -1625,6 +1709,31 @@ export function VoiceCompanion() {
       if (activeMode !== 'guide') setGuideAnswer(null);
       if (activeMode === 'drive') armWatcher(cleaned);
 
+      // Auto-collapse the popover right before capturing so the VLM sees the full unobstructed
+      // canvas (not our own popover!) and the user sees the 2.5D cursor fly cleanly to the target.
+      if (document.querySelector('[data-testid="voice-companion-hud"] .otv-sk-popover')) {
+        setOpen(false);
+        await new Promise((r) => window.setTimeout(r, 100));
+      }
+
+      const initialCardId = `${Date.now()}-r1-a`;
+      const initialUserCardId = `${Date.now()}-r1-u`;
+      const modelShortFirst = formatShortVisionLabel(
+        visionModelSpecRef.current,
+        backendStatus?.visionModels || [],
+      );
+      setFeed((prev) => [
+        { id: initialUserCardId, role: 'user' as const, text: cleaned },
+        {
+          id: initialCardId,
+          role: 'assistant' as const,
+          text: isZh ? `正在看屏规划（${modelShortFirst}）...` : `Observing screen (${modelShortFirst})...`,
+          actions: [],
+        },
+        ...prev.slice(0, 12),
+      ]);
+      setLiveTranscript('');
+
       isDrivingRef.current = activeMode === 'drive';
       yieldedRef.current = false;
 
@@ -1633,6 +1742,7 @@ export function VoiceCompanion() {
         const executedLog: string[] = [];
         const cursorState = { lastCx: 640, lastCy: 360 };
         let totalSteps = 0;
+        let sawVisibleReply = false;
         let lastThumb: Uint8Array | null = null;
         let stagnantRounds = 0;
 
@@ -1642,9 +1752,11 @@ export function VoiceCompanion() {
           if (yieldedRef.current) break;
 
           // Downscale to 800x450 q=0.72 for fast VLM prefill + 96x60 ChangeGate diff.
-          const captured = captureFrameAndThumb(screenVideoRef.current, 800, 450, 0.72);
+          const captured = await captureScreenFrameAndThumb();
           if (!captured) {
-            setEouStatus('请先授权当前画面视野');
+            const msg = isZh ? '无法获取当前画面，请检查屏幕录制权限' : 'Unable to capture screen frame';
+            setFeed((prev) => prev.map((item) => (item.id === initialCardId ? { ...item, text: msg } : item)));
+            setEouStatus(msg);
             return false;
           }
           if (round > 1) {
@@ -1703,17 +1815,18 @@ export function VoiceCompanion() {
             break;
           }
 
-          const roundCardId = `${Date.now()}-r${round}-a`;
-          const userCardId = `${Date.now()}-r${round}-u`;
-          let cardInserted = false;
+          const roundCardId = round === 1 ? initialCardId : `${Date.now()}-r${round}-a`;
+          const userCardId = round === 1 ? initialUserCardId : `${Date.now()}-r${round}-u`;
+          let cardInserted = round === 1;
           let roundDone = true;
           let roundSteps = 0;
           let execChain = Promise.resolve();
           const dryRunCollected: FreefallCommand[] = [];
 
           const ensureCard = (text: string, latencyMs?: number) => {
+            sawVisibleReply = true;
             if (cardInserted) {
-              setFeed((prev) => prev.map((item) => (item.id === roundCardId ? { ...item, text } : item)));
+              setFeed((prev) => prev.map((item) => (item.id === roundCardId ? { ...item, text, ...(latencyMs !== undefined ? { latencyMs } : {}) } : item)));
               return;
             }
             cardInserted = true;
@@ -1830,18 +1943,31 @@ export function VoiceCompanion() {
         }
 
         if (yieldedRef.current) {
-          setEouStatus('已手动接管暂停');
+          setEouStatus(isZh ? '已手动接管暂停' : 'Paused by user');
+          if (!sawVisibleReply) {
+            setFeed((prev) => prev.map((item) => (item.id === initialCardId ? { ...item, text: isZh ? '已手动接管暂停' : 'Paused by user' } : item)));
+          }
         } else if (activeMode === 'guide') {
           setEouStatus(`已在屏幕标注指引 (${totalSteps} 项)`);
         } else if (activeMode === 'drive') {
-          setEouStatus(`已完成 (${totalSteps} 步)`);
+          if (totalSteps === 0 && !sawVisibleReply) {
+            const msg = isZh ? '当前画面未识别到对应目标，请换个说法或缩放画布后重试' : 'No matching target found on screen';
+            setFeed((prev) => prev.map((item) => (item.id === initialCardId ? { ...item, text: msg } : item)));
+            setEouStatus(msg);
+          } else {
+            setEouStatus(`已完成 (${totalSteps} 步)`);
+          }
         }
         return true;
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError' && yieldedRef.current) {
-          setEouStatus('已手动接管暂停');
+          setEouStatus(isZh ? '已手动接管暂停' : 'Paused by user');
+          setFeed((prev) => prev.map((item) => (item.id === initialCardId ? { ...item, text: isZh ? '已手动接管暂停' : 'Paused by user' } : item)));
         } else {
-          setEouStatus('执行失败，请重试');
+          const errText = err instanceof Error ? err.message : '';
+          const msg = errText ? (isZh ? `执行失败：${errText}` : `Failed: ${errText}`) : (isZh ? '执行失败，请重试' : 'Execution failed');
+          setFeed((prev) => prev.map((item) => (item.id === initialCardId ? { ...item, text: msg } : item)));
+          setEouStatus(msg);
         }
         return true;
       } finally {
@@ -1860,33 +1986,17 @@ export function VoiceCompanion() {
       screenVideoRef.current = null;
       setScreenReady(false);
       setControlMode('bridge');
-      setEouStatus('已切回画布快捷语音操控');
+      writeOpenSkydivePrefs({ screenControl: false });
+      setEouStatus(isZh ? '已关闭操控屏幕，切至快捷直控' : 'Screen control off; using fast shortcuts');
       return;
-    }
-    // Just-In-Time Screen Recording gate on macOS Desktop: never fire a raw error if Screen Recording isn't granted yet.
-    const host = getHost();
-    if (host.surface === 'desktop' && host.available(nativePermissions)) {
-      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'getStatus').catch(() => null);
-      if (res?.ok && res.data && !res.data.screenCapture) {
-        setOpen(false);
-        useAppStore.getState().openSettings('openskydive');
-        useAppStore.getState().pushToast(
-          isZh
-            ? '请先在 OpenSkydive 设置中开启「屏幕录制」权限'
-            : 'Enable Screen Recording in Settings -> OpenSkydive first',
-          'info',
-        );
-        setEouStatus(isZh ? '请先开启屏幕录制权限以启用看屏操控' : 'Enable Screen Recording to use screen control');
-        return;
-      }
     }
     const ok = await ensureScreenCapture();
     if (ok) {
       setControlMode('dexter');
-      setOpen(false);
-      setEouStatus(isZh ? '看屏操控已开启' : 'Screen control enabled');
+      writeOpenSkydivePrefs({ screenControl: true });
+      setEouStatus(isZh ? '操控屏幕已开启' : 'Screen control enabled');
     }
-  }, [controlMode, ensureScreenCapture]);
+  }, [controlMode, ensureScreenCapture, isZh]);
 
   const submitTurn = useCallback(
     async (transcript: string, isFinalPause: boolean, localOnly = false): Promise<boolean> => {
@@ -3133,6 +3243,84 @@ export function VoiceCompanion() {
     };
   }, [autoPlaceOrb, location.pathname]);
 
+  const refreshNativePerms = useCallback(async () => {
+    const host = getHost();
+    if (host.surface === 'desktop' && host.available(nativePermissions)) {
+      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'getStatus').catch(() => null);
+      if (res?.ok && res.data) {
+        setNativePerm(res.data);
+        setMicPermGranted(Boolean(res.data.microphone));
+        return;
+      }
+    }
+    try {
+      if (navigator.permissions) {
+        const st = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+        setMicPermGranted(st.state === 'granted');
+      }
+    } catch {
+      // Ignore browsers without permissions query.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || !isDesktopHost) return;
+    void refreshNativePerms();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshNativePerms();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [open, isDesktopHost, refreshNativePerms]);
+
+  const handleQuickGrantMic = useCallback(async () => {
+    setPermBusy('mic');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setMicPermGranted(true);
+      await refreshNativePerms();
+    } catch {
+      useAppStore.getState().pushToast(
+        isZh ? '麦克风未授权，请在系统设置中允许 OpenDesign TV 访问麦克风' : 'Microphone access denied; allow it in System Settings',
+        'info',
+      );
+    } finally {
+      setPermBusy(null);
+    }
+  }, [isZh, refreshNativePerms]);
+
+  const handleQuickOpenPermGuide = useCallback(
+    async (pane: 'accessibility' | 'screen') => {
+      setPermBusy(pane);
+      try {
+        const host = getHost();
+        if (host.available(nativePermissions)) {
+          await host.invoke(nativePermissions, 'openGuide', { pane, locale });
+        }
+        await refreshNativePerms();
+      } finally {
+        setPermBusy(null);
+      }
+    },
+    [locale, refreshNativePerms],
+  );
+
+  const handleQuickRelaunch = useCallback(async () => {
+    const host = getHost();
+    if (host.available(nativePermissions)) {
+      await host.invoke(nativePermissions, 'relaunch');
+    }
+  }, []);
+
+  const missingNativePerms = useMemo(() => {
+    if (!isDesktopHost || !nativePerm?.supported) return [];
+    const items: Array<'mic' | 'accessibility' | 'screen'> = [];
+    if (!micPermGranted) items.push('mic');
+    if (!nativePerm.accessibility) items.push('accessibility');
+    if (!nativePerm.screenCapture) items.push('screen');
+    return items;
+  }, [isDesktopHost, nativePerm, micPermGranted]);
+
   return (
     <>
       {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
@@ -3145,13 +3333,38 @@ export function VoiceCompanion() {
         }}
       />
 
-      {cursor.visible && (
+      {cursor.visible && !isDesktopHost && (
         <div
           className={`otv-vc-cursor ${cursor.isOs ? 'is-os' : ''}`}
           style={{ transform: `translate3d(${Math.round(cursor.x)}px, ${Math.round(cursor.y)}px, 0)` }}
         >
-          <span className="otv-vc-cursor-dot" />
-          <span className="otv-vc-cursor-bubble">{cursor.label}</span>
+          <svg className="otv-vc-cursor-svg" viewBox="0 0 44 48" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="otvWebCurLeft" x1="4" y1="3" x2="19" y2="39" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#ffffff" />
+                <stop offset="48%" stopColor="#e5edf5" />
+                <stop offset="100%" stopColor="#b9c6d6" />
+              </linearGradient>
+              <linearGradient id="otvWebCurRight" x1="7" y1="5" x2="36" y2="27" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#dce4ee" />
+                <stop offset="100%" stopColor="#8492a6" />
+              </linearGradient>
+              <linearGradient id="otvWebCurCore" x1="11" y1="13" x2="24" y2="27" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#dcff9e" />
+                <stop offset="45%" stopColor="#63fe13" />
+                <stop offset="100%" stopColor="#12d682" />
+              </linearGradient>
+            </defs>
+            <path d="M5.8 6.8 L36.4 24.4 C38.5 25.6 38.0 28.8 35.6 29.3 L23.3 31.9 L16.5 43.2 C15.2 45.2 12.0 44.6 11.7 42.1 L4.8 9.2 C4.5 7.4 4.8 6.2 5.8 6.8 Z" fill="#0d1118" stroke="#63fe13" strokeOpacity="0.72" strokeWidth="1.15" />
+            <path d="M4.2 3.8 L19.8 25.0 L13.8 39.2 C13.1 40.9 10.6 40.6 10.2 38.7 L3.6 6.2 C3.4 4.9 3.6 4.1 4.2 3.8 Z" fill="url(#otvWebCurLeft)" />
+            <path d="M4.2 3.8 L34.6 21.4 C36.3 22.4 35.9 25.0 33.9 25.5 L19.8 25.0 Z" fill="url(#otvWebCurRight)" />
+            <path d="M4.2 3.8 L34.6 21.4 C36.3 22.4 35.9 25.0 33.9 25.5 L20.9 27.8 L14.1 39.2 C13.2 40.8 10.6 40.5 10.2 38.7 L3.6 6.2 C3.3 4.8 3.6 4.0 4.2 3.8 Z" fill="none" stroke="rgba(10,14,20,0.82)" strokeWidth="1.4" strokeLinejoin="round" />
+            <path d="M11.6 13.5 L23.0 20.0 C24.0 20.6 23.8 22.1 22.6 22.4 L14.1 24.9 C13.1 25.2 12.2 24.5 12.0 23.5 L10.3 14.9 C10.1 13.8 10.8 13.0 11.6 13.5 Z" fill="#0a0e14" />
+            <path d="M12.9 15.6 L20.9 20.2 C21.4 20.5 21.3 21.3 20.6 21.5 L14.7 23.2 C14.2 23.4 13.6 23.0 13.5 22.4 L12.3 16.5 C12.2 15.8 12.5 15.4 12.9 15.6 Z" fill="url(#otvWebCurCore)" />
+            <circle cx="4.3" cy="4.0" r="1.6" fill="#63fe13" />
+            <circle cx="4.3" cy="4.0" r="0.9" fill="#ffffff" />
+          </svg>
+          {cursor.label && <span className="otv-vc-cursor-bubble">{cursor.label}</span>}
         </div>
       )}
 
@@ -3494,9 +3707,85 @@ export function VoiceCompanion() {
               </div>
             </div>
 
+            {missingNativePerms.length > 0 && (
+              <div className="otv-sk-perm-card" data-testid="openskydive-perm-card">
+                <div className="otv-sk-perm-head">
+                  <span>{isZh ? '系统权限待开启' : 'Permissions needed'}</span>
+                  <span className="otv-sk-perm-sub">
+                    {isZh ? '全部开启后自动隐藏' : 'Auto-hides once granted'}
+                  </span>
+                </div>
+                {missingNativePerms.includes('mic') && (
+                  <div className="otv-sk-perm-row">
+                    <span className="otv-sk-perm-name">
+                      <span className="otv-sk-perm-dot" />
+                      <span>{isZh ? '麦克风（语音指令）' : 'Microphone (voice)'}</span>
+                    </span>
+                    <span className="otv-sk-perm-actions">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={permBusy === 'mic'}
+                        onClick={() => void handleQuickGrantMic()}
+                      >
+                        {isZh ? '允许' : 'Allow'}
+                      </Button>
+                    </span>
+                  </div>
+                )}
+                {missingNativePerms.includes('accessibility') && (
+                  <div className="otv-sk-perm-row">
+                    <span className="otv-sk-perm-name">
+                      <span className="otv-sk-perm-dot" />
+                      <span>{isZh ? '辅助功能（跨应用点击）' : 'Accessibility (click)'}</span>
+                    </span>
+                    <span className="otv-sk-perm-actions">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={permBusy === 'accessibility'}
+                        onClick={() => void handleQuickOpenPermGuide('accessibility')}
+                      >
+                        {isZh ? '前往开启' : 'Grant'}
+                      </Button>
+                    </span>
+                  </div>
+                )}
+                {missingNativePerms.includes('screen') && (
+                  <div className="otv-sk-perm-row">
+                    <span className="otv-sk-perm-name">
+                      <span className="otv-sk-perm-dot" />
+                      <span>{isZh ? '屏幕录制（跨应用看屏）' : 'Screen Recording'}</span>
+                    </span>
+                    <span className="otv-sk-perm-actions">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={permBusy === 'screen'}
+                        onClick={() => void handleQuickOpenPermGuide('screen')}
+                      >
+                        {isZh ? '前往开启' : 'Grant'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void handleQuickRelaunch()}
+                      >
+                        {isZh ? '重启生效' : 'Restart'}
+                      </Button>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="otv-sk-controls">
               <div className="otv-sk-ctrl-row">
-                <span className="otv-sk-ctrl-label">{isZh ? '看屏操控' : 'Screen'}</span>
+                <span className="otv-sk-ctrl-label">{isZh ? '操控屏幕' : 'Screen Control'}</span>
                 <Button
                   type="button"
                   variant="ghost"
@@ -3504,8 +3793,8 @@ export function VoiceCompanion() {
                   className={`otv-sk-toggle otv-tip-below otv-tip-left ${controlMode === 'dexter' ? 'is-on' : ''}`}
                   data-tip={
                     isZh
-                      ? '开启后实时看屏并结合本地指针精准点击，关闭则走快捷直控'
-                      : 'Enables live vision + local pointer control; off uses fast canvas shortcuts'
+                      ? '默认开启：实时识别画面并用专属光标精准点击，关闭则切回快捷直控'
+                      : 'On by default: live vision + system cursor control; off uses fast shortcuts'
                   }
                   onClick={() => void toggleControlMode()}
                 >

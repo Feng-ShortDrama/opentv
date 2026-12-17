@@ -1,3 +1,4 @@
+import type { CursorOverlayPayload } from './cursorOverlay.ts';
 import type { StorageAction } from '../../shared/storage.ts';
 import type { UiLocale } from '../../shared/ui-preferences.ts';
 import type { UpdateBannerSource, UpdateReadyState } from './updateBanner.ts';
@@ -64,6 +65,8 @@ export interface OpenTVDesktopBridge {
   closePermissionGuide: (returnToApp?: boolean) => Promise<void>;
   startAppDrag: () => void;
   relaunchApp: () => Promise<void>;
+  captureWindow: () => Promise<string | null>;
+  updateCursorOverlay: (payload: CursorOverlayPayload) => Promise<void>;
 }
 
 const rawPlatform = typeof process !== 'undefined' ? process.platform : 'linux';
@@ -138,6 +141,8 @@ const bridge: OpenTVDesktopBridge = {
   closePermissionGuide: (returnToApp?: boolean) => ipcRenderer.invoke('opentv:close-permission-guide', Boolean(returnToApp)),
   startAppDrag: () => ipcRenderer.send('opentv:start-app-drag'),
   relaunchApp: () => ipcRenderer.invoke('opentv:relaunch-app'),
+  captureWindow: () => ipcRenderer.invoke('opentv:capture-window'),
+  updateCursorOverlay: payload => ipcRenderer.invoke('opentv:cursor-overlay', payload),
 };
 
 contextBridge.exposeInMainWorld('__OPENTV_DESKTOP__', bridge);

@@ -1078,7 +1078,8 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
       if (target.kind === 'provider' && input.providers) {
         emit({ type: 'meta', source: 'provider', model: input.modelSpec, mode: input.mode });
         try {
-          await input.providers.generateText({
+          let sawDelta = false;
+          const genRes = await input.providers.generateText({
             providerId: target.providerId,
             model: target.modelId,
             requireExactProvider: true,
@@ -1087,11 +1088,17 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
             maxTokens: 420,
             stream: true,
             onDelta: (delta) => {
-              if (delta) feedDelta(delta);
+              if (delta) {
+                sawDelta = true;
+                feedDelta(delta);
+              }
             },
             signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(30_000)]),
           });
           if (!streamAbort.signal.aborted) {
+            if (!sawDelta && genRes?.content) {
+              feedDelta(genRes.content);
+            }
             if (lineBuf.trim()) flushLine(lineBuf);
             if (!sawDone) {
               const shouldContinue = input.mode === 'drive' && emittedCount > 0;

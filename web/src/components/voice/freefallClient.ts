@@ -306,6 +306,46 @@ export function captureFrameAndThumb(
   return { jpegBase64, thumb };
 }
 
+// Downscale an Electron webContents.capturePage() data URL into the same VLM frame + 96x60 ChangeGate thumb.
+export async function captureFrameAndThumbFromDataUrl(
+  dataUrl: string,
+  width = 800,
+  height = 450,
+  quality = 0.72,
+): Promise<{ jpegBase64: string; thumb: Uint8Array } | null> {
+  if (!dataUrl) return null;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('image decode failed'));
+      el.src = dataUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    const jpegBase64 = canvas.toDataURL('image/jpeg', quality);
+    const tCanvas = document.createElement('canvas');
+    tCanvas.width = 96;
+    tCanvas.height = 60;
+    const tCtx = tCanvas.getContext('2d');
+    const thumb = new Uint8Array(96 * 60);
+    if (tCtx) {
+      tCtx.drawImage(canvas, 0, 0, 96, 60);
+      const pixels = tCtx.getImageData(0, 0, 96, 60).data;
+      for (let i = 0, p = 0; i < thumb.length; i++, p += 4) {
+        thumb[i] = Math.round(0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2]);
+      }
+    }
+    return { jpegBase64, thumb };
+  } catch {
+    return null;
+  }
+}
+
 // Mean absolute difference of two 96x60 grayscale thumbnails (0..255). Matches freefall/capture/gate.py.
 export function computeThumbDiffScore(a: Uint8Array | null, b: Uint8Array): number {
   if (!a || a.length !== b.length) return 255;
