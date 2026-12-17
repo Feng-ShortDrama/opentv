@@ -18,6 +18,42 @@
 | 发布桶 | 仓库 Secrets `CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK` 需有目标对象读写权限。仓库变量 `CLOUDFLARE_R2_RELEASES_BUCKET`、`CLOUDFLARE_R2_RELEASES_URL`（S3 端点），可选 `CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN`（默认 `https://releases.open-design.ai`） | 确认公网域名、桶和渠道对应。托管 runner 只需访问公网，镜像由内网机器单独核对 |
 | 附件与通知 | GitHub 保留全部发布附件。飞书需要变量 `FEISHU_DESKTOP_NOTIFY_ENABLED=true` 和 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK`，启用签名时另需 `FEISHU_DESKTOP_NOTIFY_SECRET`，镜像链接可选配 `OPENTV_MIRROR_URL` | 确认此前有无发送成功。正式版首发（默认 10%）自动发卡，之后的扩量和全量同步需选通知，回滚自动通知 |
 
+### 审批环境
+
+下列作业声明受保护的 GitHub Environment，运行到该作业时暂停，等审批人在 Actions 运行页点 **Review deployments** 批准后才读取凭据。四个环境的审批人目前都只有 `@heggria`（以实时名单为准），只允许 main 分支部署；`desktop-production-release` 另外允许 `v*` 标签。
+
+| 环境 | 何时等审批 | 不需要审批 |
+| --- | --- | --- |
+| `macos-signing` | `desktop-candidate.yml` 中 `profile=release`、`sign=true` 的 Apple 芯片和 Intel 打包作业，在签名、公证之前 | `profile=test` 的签名测试包（可从功能分支触发）、PR 预览和每日测试包、`sign=false` 的构建 |
+| `windows-signing` | `WINDOWS_SIGNER=ssign` 时正式候选的 Windows 签名作业 | 未签名 Windows 包和测试包 |
+| `desktop-production-release` | `release-sync.yml` 的每次非预演同步：在页面发布草稿后的自动同步、`desktop-release.yml` 选 `publish_and_sync` 后调用的同步、手动调整灰度、全量、最低版本或回滚 | `dry_run=true` 的预演 |
+| `runtime-config-stable` | `desktop-signed-config.yml` 选 `channel=stable`，包括 `publish=false` 的预签 | `channel=test` |
+
+一次正式发版通常批三次：候选构建时批 `macos-signing`（Apple 芯片和 Intel 各一个作业，可在同一页一起批）和 `windows-signing`；发布后的 R2 同步和飞书通知批 `desktop-production-release`。之后每次调整灰度、全量或回滚再各批一次。运行时配置只有稳定渠道需要批。
+
+注意：
+
+- 正式版签名只能从 main 触发。在其他分支用 `profile=release`、`sign=true` 打 Mac 包会因环境只允许 main 而失败。
+- 发布 tag 须以 `v` 开头（例如 `v0.1.4`）。在页面发布草稿触发的同步运行在 tag 上，不带 `v` 的 tag 无法部署到 `desktop-production-release`。
+- 一个作业只能声明一个环境。签名的 Mac 正式作业使用 `macos-signing`，不再写回 R2 候选缓存；缓存由 `cache-maintenance.yml` 预热。
+
+#### 后续把凭据迁到环境级
+
+目前这些凭据仍是仓库级 Secret（`APPLE_*` 是组织级 Secret，所有仓库共用）。声明环境后作业仍能读到，只是多了审批。迁移由仓库管理员按以下顺序进行，不在日志、截图或工单里写任何取值：
+
+1. 在 **Settings → Environments** 中，为每个环境逐项添加同名 Secret：
+   - `macos-signing`：`APPLE_SIGNING_CERTIFICATE_BASE64`、`APPLE_SIGNING_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。
+   - `desktop-production-release`：`CLOUDFLARE_R2_RELEASES_AK`、`CLOUDFLARE_R2_RELEASES_SK`、`FEISHU_DESKTOP_NOTIFY_WEBHOOK`、`FEISHU_DESKTOP_NOTIFY_SECRET`、`OPENTV_MIRROR_URL`（如有）。
+   - `runtime-config-stable`：`OPENTV_RUNTIME_CONFIG_STABLE_KEY_PEM`、`OPENTV_RUNTIME_CONFIG_STABLE_CERT_JSON`，以及 `OPENTV_RUNTIME_CONFIG_STABLE_REVOCATIONS_JSON`（如有）。
+   - 环境级 Secret 与仓库级同名时优先生效，所以工作流不用改。
+2. 用 `gh secret list -R "$repo" --env <环境名>` 核对名称齐全，再分别跑一次预演或测试运行，确认读取正常：签名测试候选、`release-sync.yml` 的 `dry_run=true`、`desktop-signed-config.yml` 的 `channel=stable`、`publish=false`。
+3. 确认以下仍在使用这些仓库级 Secret 的工作流有替代凭据或已同步迁移，再删除仓库级副本：
+   - `pr-desktop-preview.yml` 的每日测试包，用 `CLOUDFLARE_R2_RELEASES_*`。
+   - `publish-skill-catalog.yml` 的回退，用 `CLOUDFLARE_R2_RELEASES_*`。
+   - PR 预览和签名测试包，用 `APPLE_SIGNING_*` 和 `APPLE_TEAM_ID`，它们不进审批环境。
+4. `APPLE_*` 是组织级 Secret，需要组织管理员把本仓库移出可见范围或另建仓库级副本。`APPLE_TEAM_ID` 不是密钥，验签和测试渠道安装脚本都要用，保持可见。
+5. 迁移后跑一次完整的签名候选和同步预演，确认未签名构建、PR 预览和测试渠道运行时配置仍然不需要审批。
+
 用以下只读命令查找当前审批人和可见的配置名称。无权查看时请管理员核对组织授权及环境保护规则。
 
 ```sh
@@ -25,6 +61,9 @@ repo=nexu-io/opentv
 gh api "repos/$repo/environments/windows-signing" --jq '.protection_rules[].reviewers[]?.reviewer | .login // .slug'
 gh secret list -R "$repo"
 gh secret list -R "$repo" --env windows-signing
+for env in macos-signing desktop-production-release runtime-config-stable; do
+  gh api "repos/$repo/environments/$env" --jq '.protection_rules[].reviewers[]?.reviewer | .login // .slug'
+done
 gh api "repos/$repo/actions/variables" --jq '.variables[].name'
 ```
 
