@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { renderTestInstaller } from '../scripts/release/r2.ts';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -311,7 +311,8 @@ test('signed candidates never use the persistent Mac mini and it cannot write re
   const run = (env: Record<string, string>) => spawnSync('bash', ['-eo', 'pipefail', '-c', plan.run.replace('>> "$GITHUB_OUTPUT"', '')], {
     encoding: 'utf8',
     env: {
-      ...process.env, PROFILE: 'release', SIGN: 'true', NOTARIZE: 'false', WINDOWS_SIGNER: 'none',
+      // Only Node and bash are needed; keep the host environment out of the plan.
+      PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), PROFILE: 'release', SIGN: 'true', NOTARIZE: 'false', WINDOWS_SIGNER: 'none',
       MAC_ARM64_RUNNER: 'opentv-macos-arm64', INCLUDE_MAC_X64: 'false', INCLUDE_LINUX: 'false', TEST_PLATFORM: 'windows', ...env,
     },
   });
@@ -344,7 +345,7 @@ test('signed candidates never use the persistent Mac mini and it cannot write re
 test('release cache readers and writers share keys that exclude entries written by the Mac mini', () => {
   const keys: Record<string, Set<string>> = { MEDIA_KEY: new Set(), ELECTRON_KEY: new Set() };
   for (const file of ['cache-maintenance.yml', 'desktop-candidate.yml']) {
-    for (const [name, value] of read(workflows + file).matchAll(/^\s+(MEDIA_KEY|ELECTRON_KEY): (.+)$/gm).map(m => [m[1], m[2]])) {
+    for (const [, name, value] of read(workflows + file).matchAll(/^\s+(MEDIA_KEY|ELECTRON_KEY): (.+)$/gm)) {
       keys[name].add(value);
     }
   }
