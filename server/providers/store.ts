@@ -1472,8 +1472,8 @@ export class ProviderService {
     const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
     const flightKey = (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey;
     const now = Date.now();
+    const cached = this.modelCatalogCache.get(cacheKey);
     if (!opts.refresh && !opts.signal) {
-      const cached = this.modelCatalogCache.get(cacheKey);
       if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
         (!cached.deferred || opts.retry === 'background')) {
         return { models: cached.result.models, warnings: cached.result.warnings };
@@ -1493,15 +1493,15 @@ export class ProviderService {
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
         });
       }
+      // A slower hidden lookup must not overwrite a foreground recovery.
+      if (deferred && this.modelCatalogCache.get(cacheKey) !== cached) return result;
       if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
         this.modelCatalogCache.set(cacheKey, { fetchedAt: Date.now(), result, deferred });
       }
       return result;
     })();
 
-    if (!opts.refresh) {
-      this.modelCatalogInFlight.set(flightKey, promise);
-    }
+    if (!opts.refresh) this.modelCatalogInFlight.set(flightKey, promise);
     try {
       return await promise;
     } finally {

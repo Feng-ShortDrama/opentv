@@ -242,3 +242,32 @@ test('partial catalogs replace stale fast results and retain the aggregate throt
   for (let i = 0; i < 5; i++) await api.providers.listModels(query);
   assert.equal(fal, before);
 });
+
+test('a delayed hidden catalog cannot overwrite foreground recovery', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'fal', enabled: true, apiKey: 'mock', baseUrl: 'https://slow.invalid' });
+  const started = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<Response>();
+  let relay = 0;
+  let fal = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('saved.invalid')) {
+      if (++relay === 1) throw Error('offline');
+      return Response.json({ data: [{ id: 'recovered' }] });
+    }
+    if (url.includes('slow.invalid') && ++fal === 1) {
+      started.resolve();
+      return delayed.promise;
+    }
+    return new Response(null, { status: 502 });
+  });
+  await api.providers.listModels({ providerId: 'relay' });
+  const hidden = api.providers.listModels({ retry: 'background' });
+  await started.promise;
+  const active = await api.providers.listModels({ refresh: true, retry: 'manual' });
+  delayed.resolve(new Response(null, { status: 502 }));
+  await hidden;
+  assert.ok(active.some(m => m.id === 'recovered'));
+  assert.ok((await api.providers.listModelsFast()).some(m => m.id === 'recovered'));
+});
