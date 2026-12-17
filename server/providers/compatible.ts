@@ -84,7 +84,7 @@ type CatalogRequest = {
 
 const retryDelays = [5000, 10_000, 20_000, 40_000, 80_000];
 
-type CatalogResponse = { status: number; ok: boolean; data?: Array<{ id?: string }> };
+type CatalogResponse = { status: number; ok: boolean; retryAt?: number; data?: Array<{ id?: string }> };
 type CatalogFlight = { request: Promise<CatalogResponse>; controller: AbortController; previewOnly: boolean; manual: boolean };
 const pending = new Map<string, CatalogFlight>();
 const failures = new Map<string, { count: number; retryAt: number }>();
@@ -106,7 +106,7 @@ function readCatalog(opts: CatalogRequest): Promise<CatalogResponse> {
   // No timer: only a new foreground lookup can spend a retry.
   const failure = failures.get(key);
   if (failure && !opts.preview && (opts.retry === 'background' || (!manual && Date.now() < failure.retryAt))) {
-    return Promise.resolve({ status: 0, ok: false });
+    return Promise.resolve({ status: 0, ok: false, retryAt: failure.retryAt });
   }
   // The shared fetch owns its timeout. Cancelling a waiter cannot abort
   // the request for another caller or count as a provider outage.
@@ -245,7 +245,7 @@ function speechFeatures(id: string, ark: boolean, custom?: ModelDescriptor): Par
 export async function listCompatibleModels(opts: CatalogRequest & {
   providerId: string;
   customModels?: ModelDescriptor[];
-  onCatalogFailure?: (error?: unknown) => void;
+  onCatalogFailure?: (error?: unknown, retryAt?: number) => void;
 }): Promise<ModelDescriptor[]> {
   const customSig = (opts.customModels ?? []).map((m) => m.id).join(',');
   const cacheKey = catalogKey(opts) + ':' + customSig;
@@ -270,9 +270,9 @@ export async function listCompatibleModels(opts: CatalogRequest & {
   }
 
   try {
-    const { data } = await catalogResponse(opts);
+    const { data, retryAt } = await catalogResponse(opts);
     if (!data) {
-      opts.onCatalogFailure?.();
+      opts.onCatalogFailure?.(undefined, retryAt);
       return [...results.values()];
     }
     for (const row of data) {

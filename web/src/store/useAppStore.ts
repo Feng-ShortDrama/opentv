@@ -1014,7 +1014,7 @@ export interface AppState {
   saveProvider: (provider: ProviderSaveInput) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
   testProvider: typeof api.testProvider;
-  refreshModels: (opts?: { manual?: boolean; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
+  refreshModels: (opts?: { manual?: true | string; modality?: ModelDescriptor['modality']; providerId?: string; q?: string; refresh?: boolean }) => Promise<boolean>;
   refreshAccount: (refresh?: boolean, opts?: { skipModels?: boolean }) => Promise<AccountStatus | null>;
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string }) => Promise<boolean>;

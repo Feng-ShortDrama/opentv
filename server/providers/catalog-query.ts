@@ -7,6 +7,7 @@ export type CatalogQuery = {
   query?: string;
   refresh?: boolean;
   retry?: 'automatic' | 'background' | 'manual';
+  retryProvider?: string;
   signal?: AbortSignal;
 };
 
@@ -17,6 +18,7 @@ export function catalogQuery(req: HonoRequest): CatalogQuery {
     providerId: req.query('providerId') || undefined,
     query: req.query('q') || undefined,
     refresh: req.query('refresh') === 'true',
+    retryProvider: req.query('retryProvider'),
     retry: mode === 'background' || mode === 'automatic' ? mode : 'manual',
   };
 }

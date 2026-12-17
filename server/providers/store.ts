@@ -787,7 +787,7 @@ export class ProviderService {
   readonly configPath: string;
   private readonly arkTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
-  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; deferred: boolean; request: number }>();
+  private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retryAt: number; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
   private modelCatalogEpoch = 0;
   private catalogRequest = 0;
@@ -1476,7 +1476,7 @@ export class ProviderService {
     const cached = this.modelCatalogCache.get(cacheKey);
     if (!opts.refresh && !opts.signal) {
       if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
-        (!cached.deferred || opts.retry === 'background')) {
+        (now < cached.retryAt || opts.retry === 'background')) {
         return cached.result;
       }
       const inFlight = this.modelCatalogInFlight.get(flightKey);
@@ -1487,9 +1487,9 @@ export class ProviderService {
     const request = ++this.catalogRequest;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
-      let incomplete = false;
+      let retryAt = Infinity;
       const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
-        kind => { if (kind === 'openai-compatible') incomplete = true; });
+        deadline => { retryAt = Math.min(retryAt, deadline); });
       for (const provider of providers) {
         if (provider.credentialError) result.warnings.push({
           providerId: provider.id, code: provider.credentialError, message: new KeychainUnavailableError().message,
@@ -1498,7 +1498,7 @@ export class ProviderService {
       // A slower partial lookup must not overwrite a recovered catalog.
       if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
       if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE')) {
-        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, deferred: incomplete && opts.retry === 'background' });
+        this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retryAt });
       }
       return result;
     })();
@@ -1532,7 +1532,7 @@ export class ProviderService {
     const cacheKey = '||';
     const cached = this.modelCatalogCache.get(cacheKey);
     if (cached) {
-      if (cached.deferred || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
+      if (Date.now() >= cached.retryAt || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
         void this.listModelsWithWarnings({}).catch(() => {});
       }
       return cached.result.models;
@@ -1555,13 +1555,13 @@ export class ProviderService {
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
     opts: CatalogQuery,
-    onCatalogFailure?: (kind: ProviderKind) => void,
+    onCatalogFailure?: (retryAt: number) => void,
   ): Promise<ModelCatalog> {
     const warnings: ModelCatalogWarning[] = [];
     const lists = await Promise.all(
       enabledProviders.map(async (p): Promise<ModelDescriptor[]> => {
-        const reportFailure = () => {
-          onCatalogFailure?.(p.kind);
+        const reportFailure = (_error?: unknown, retryAt?: number) => {
+          onCatalogFailure?.(p.kind === 'openai-compatible' && opts.retry === 'background' ? 0 : retryAt ?? Infinity);
           if (opts.refresh) warnings.push({
             providerId: p.id, code: 'provider_catalog_failed', message: 'Failed to fetch the provider catalog.',
           });
@@ -1595,7 +1595,7 @@ export class ProviderService {
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             customModels: p.customModels,
-            retry: opts.retry,
+            retry: opts.retry === 'manual' && opts.retryProvider && opts.retryProvider !== p.id ? 'automatic' : opts.retry,
             forceRefresh: opts.refresh,
             signal: opts.signal && AbortSignal.any([opts.signal, AbortSignal.timeout(10_000)]),
           });

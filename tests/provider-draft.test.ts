@@ -309,3 +309,37 @@ test('a newer manual refresh can cache a recovered provider while another stays 
   assert.ok((await refresh).some(m => m.id === 'recovered'));
   assert.ok((await api.providers.listModelsFast()).some(m => m.id === 'recovered'));
 });
+
+test('a provider-specific sync only overrides that provider’s backoff', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  await api.save({ id: 'other', kind: 'openai-compatible', enabled: true, baseUrl: 'https://other.invalid' });
+  const hosts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    hosts.push(new URL(url).hostname);
+    return new Response(null, { status: 502 });
+  });
+  await api.providers.listModels({ providerId: 'relay' });
+  await api.providers.listModels({ providerId: 'other' });
+  hosts.length = 0;
+  await api.providers.listModels({ refresh: true, retry: 'manual', retryProvider: 'other' });
+  assert.deepEqual(hosts.filter(host => ['saved.invalid', 'other.invalid'].includes(host)), ['other.invalid']);
+});
+
+test('a suppressed foreground lookup keeps the original recovery deadline', async t => {
+  const api = await fixture(t);
+  await api.save({ id: 'relay', enabled: true });
+  t.mock.timers.enable({ apis: ['Date'], now: 1 });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 1) throw Error('offline');
+    return Response.json({ data: [{ id: 'available' }] });
+  });
+  const opts = { providerId: 'relay' };
+  await api.providers.listModels({ ...opts, retry: 'background' });
+  t.mock.timers.tick(1000);
+  await api.providers.listModels(opts);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(4000);
+  assert.equal((await api.providers.listModels(opts))[0]?.id, 'available');
+});
