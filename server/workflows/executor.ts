@@ -1,3 +1,5 @@
+import { cacheTemplateMedia } from '../media/template-media.ts';
+import { templateMediaSource } from '../projects/asset-paths.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
@@ -1370,6 +1372,7 @@ export class WorkflowExecutor {
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     canAccessProject?: ProjectAccess,
+    signal?: AbortSignal,
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
@@ -1613,37 +1616,32 @@ export class WorkflowExecutor {
         durationSec: 3,
       }));
 
+    const resolveTrack = ({ ref, node: upstream }: { ref: AssetRef; node: CanvasNode }) => {
+      const source = node.type === 'editor' && upstream.data.outputAssets?.includes(ref)
+        ? templateMediaSource(ref) : undefined;
+      return source
+        ? cacheTemplateMedia(this.store, project, source, signal, canAccessProject)
+        : resolveInputAsset(this.store, ref.sourceProjectId || projectId, ref.relativePath, canAccessProject);
+    };
     const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }> = [];
     const missingVideos: MediaInputCheckItem[] = [];
     for (const entry of videoAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       try {
-        const abs = await resolveInputAsset(
-          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
-        );
+        const abs = await resolveTrack(entry);
         if (!existsSync(abs)) {
-          missingVideos.push({
-            absPath: abs,
-            kind: 'video',
-            label: displayLabel,
-            relativePath: entry.ref.relativePath,
-            forcedReason: 'missing',
-          });
+          missingVideos.push({ absPath: abs, kind: 'video', label: displayLabel,
+            relativePath: entry.ref.relativePath, forcedReason: 'missing' });
           continue;
         }
         rememberMeta(abs, entry.ref);
         const clipDuration = entry.ref.durationSec ?? entry.node.data.durationSec;
-        videoClipPaths.push({
-          nodeId: entry.node.id,
-          path: abs,
-          durationSec: clipDuration,
-        });
-        orderedVisualEntries.push({
-          orderIdx: entry.orderIdx,
-          path: abs,
-          durationSec: clipDuration,
-        });
+        const clip = { path: abs, durationSec: clipDuration };
+        videoClipPaths.push({ ...clip, nodeId: entry.node.id });
+        orderedVisualEntries.push({ ...clip, orderIdx: entry.orderIdx });
       } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof NodeValidationError) throw error;
         missingVideos.push({
           absPath: entry.ref.relativePath,
           kind: 'video',
@@ -1719,9 +1717,7 @@ export class WorkflowExecutor {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
       if (omittedAudio.has(entry.node.id)) continue;
       try {
-        const abs = await resolveInputAsset(
-          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
-        );
+        const abs = await resolveTrack(entry);
         if (!existsSync(abs)) {
           missingAudios.push({
             absPath: abs,
@@ -1753,6 +1749,8 @@ export class WorkflowExecutor {
           volume: role === 'bgm' ? 0.25 : 1.0,
         });
       } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof NodeValidationError) throw error;
         missingAudios.push({
           absPath: entry.ref.relativePath,
           kind: 'audio',
@@ -1830,7 +1828,7 @@ export class WorkflowExecutor {
     if (!editorNode) {
       throw new NodeValidationError(`Node not found: ${editorNodeId}`);
     }
-    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject);
+    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject, signal);
     if (upstream.unreadyUpstreamVideoNodes.length > 0) {
       const labels = upstream.unreadyUpstreamVideoNodes.map((u) => `「${u.label}」`).join('、');
       throw new NodeValidationError(
@@ -2004,6 +2002,7 @@ export class WorkflowExecutor {
       effectiveNode,
       plannedUpstreamNodeIds,
       canAccessProject,
+      signal,
     );
     const combinedPrompt = await this.composePrompt(
       effectiveNode,

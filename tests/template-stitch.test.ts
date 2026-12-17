@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { createServer } from './fixtures/server.ts';
+import { VALID_MP4_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
+import { formatUserError } from '../web/src/utils/errorDisplay.ts';
+import type { AssetRef, CanvasNode } from '../shared/types.ts';
+
+const cdn = 'https://libtv-res.liblib.art';
+function remote(kind: 'audio' | 'video', name: string): AssetRef {
+  return { id: name, name, kind, relativePath: 'remote/' + name, url: cdn + '/' + name, createdAt: '' };
+}
+
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-template-stitch-'));
+  const server = await createServer({
+    projectsDir: path.join(root, 'projects'), configPath: path.join(root, 'config.json'),
+    templatesPath: path.join(root, 'templates.json'), enableWatcher: false,
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { project, canvas } = await server.store.createProject({ name: 'Template stitch' });
+  const base = '/api/projects/' + project.id + '/canvases/' + canvas.id;
+  const editor: CanvasNode = {
+    id: 'ed', type: 'editor', position: { x: 400, y: 0 },
+    data: { nodeType: 'editor', label: 'Editor', status: 'idle', width: 160, height: 90 },
+  };
+  async function connect(...assets: AssetRef[]) {
+    const nodes = assets.map((asset, i): CanvasNode => {
+      const type = asset.kind === 'video' ? 'video' : 'audio';
+      return { id: 'n' + i, type, position: { x: 0, y: 100 * i },
+        data: { nodeType: type, label: asset.name, status: 'completed', outputAssets: [asset] } };
+    });
+    return server.store.updateCanvas(project.id, canvas.id, {
+      nodes: [...nodes, editor], edges: nodes.map(n => ({ id: 'e' + n.id, source: n.id, target: editor.id })),
+    });
+  }
+  async function health() {
+    const response = await server.app.request(base + '/media-health');
+    assert.equal(response.status, 200);
+    return (await response.json() as { mediaHealth: Record<string, unknown> }).mediaHealth;
+  }
+  const stitch = () => server.app.request(base + '/stitch?wait=1', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: editor.id }),
+  });
+  const calls: string[] = [];
+  let reply = (url: string) => new Response(new Uint8Array(url.endsWith('.wav') ? VALID_WAV_BUFFER : VALID_MP4_BUFFER));
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    calls.push(String(input));
+    assert.equal(init?.redirect, 'error');
+    assert.ok(init.signal);
+    return reply(String(input));
+  });
+  return { root, project, connect, health, stitch, calls, respond: (fn: typeof reply) => { reply = fn; } };
+}
+
+test('OPEND-7525: checking remote template outputs is offline and local or unsafe inputs stay blocked', async t => {
+  const { connect, calls, health, stitch } = await fixture(t);
+  const video = remote('video', 'v-1.mp4');
+  await connect(video, remote('audio', 'bgm.wav'));
+  assert.deepEqual(await health(), {});
+  for (const patch of [
+    { url: undefined }, { url: 'http://127.0.0.1/v.mp4' }, { url: cdn + '.example.org/v.mp4' },
+    { url: 'https://user@libtv-res.liblib.art/v.mp4' }, { url: 'blob:' + video.url },
+    { relativePath: 'assets/videos/deleted.mp4' }, { sourceProjectId: 'other-project' },
+  ]) {
+    await connect({ ...video, ...patch });
+    assert.equal(Object.keys(await health()).length, 1);
+    assert.equal((await stitch()).status, 400);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('OPEND-7525: Quick Stitch downloads once, validates and reuses project-local video and audio', async t => {
+  const { project, calls, connect, health, stitch } = await fixture(t);
+  const video = remote('video', 'v-1.mp4');
+  const audio = remote('audio', 'bgm.wav');
+  await connect(video, audio);
+  for (let i = 0; i < 2; i++) {
+    const res = await stitch();
+    assert.equal(res.status, 200, await res.text());
+    assert.deepEqual(calls, [video.url, audio.url]);
+  }
+  const cache = path.join(project.rootDir, 'assets/.template-media');
+  const names = await readdir(cache);
+  assert.equal(names.length, 2);
+  const cachedVideo = path.join(cache, names.find(name => name.endsWith('.mp4'))!);
+  assert.deepEqual(await readFile(cachedVideo), VALID_MP4_BUFFER);
+  // A project import may have supplied a cache file instead of a previous stitch.
+  await writeFile(cachedVideo, '#EXTM3U\n');
+  assert.match(JSON.stringify((await health())['video:remote/v-1.mp4']), /Invalid template media/);
+  assert.equal((await stitch()).status, 400);
+  assert.equal(calls.length, 2);
+  const other = { ...video, url: cdn + '/new.mp4' };
+  await connect(other, video);
+  assert.deepEqual(await health(), {});
+  await connect(other);
+  assert.equal((await stitch()).status, 200);
+  assert.deepEqual(calls, [video.url, audio.url, other.url]);
+});
+
+test('OPEND-7525: failed downloads never poison the cache or expose signed URLs', async t => {
+  const { root, project, connect, health, stitch, respond, calls } = await fixture(t);
+  await connect({ ...remote('video', 'v.mp4'), url: cdn + '/v.mp4?signature=private' });
+  for (const response of [new Response(null, { status: 403 }), new Response('#EXTM3U\n'),
+    new Response('short', { headers: { 'Content-Length': String(2 ** 32) } })]) {
+    respond(() => response);
+    const res = await stitch();
+    const text = await res.text();
+    assert.equal(res.status, 400);
+    const toast = formatUserError(JSON.parse(text).error, 'zh-CN', { context: 'toast' });
+    assert.match(toast, /模板.*(下载|损坏|过大)/);
+    assert.doesNotMatch(text, /signature|private/);
+    assert.deepEqual(await health(), {});
+  }
+  assert.equal(calls.length, 3);
+  const cache = path.join(project.rootDir, 'assets/.template-media');
+  assert.deepEqual(await readdir(cache), []);
+  await rm(cache, { recursive: true });
+  await symlink(root, cache, 'dir');
+  assert.equal((await stitch()).status, 400);
+  assert.equal(calls.length, 3);
+});
+
+test('OPEND-7525: invalid paths cannot silently drop an audio track from a valid mix', async t => {
+  const { connect, stitch, calls } = await fixture(t);
+  const video = remote('video', 'v-1.mp4');
+  await connect(video, { ...remote('audio', 'bad.wav'), relativePath: 'remote/../bad.wav' });
+  const result = await stitch();
+  assert.equal(result.status, 400);
+  assert.match(await result.text(), /bad.wav/);
+  assert.ok(!calls.some(url => url.endsWith('bad.wav')));
+});

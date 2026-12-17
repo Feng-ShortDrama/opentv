@@ -1,5 +1,47 @@
-import { isExternalAssetUrl, localAssetLocation } from '../../shared/asset-urls.ts';
+import { createHash } from 'node:crypto';
+import { mediaHealthKey } from '../../shared/media-refs.ts';
+import { endpoints } from '../../shared/api-environment.ts';
+import { isTrustedHttpsUrl } from '../../shared/prism-templates.ts';
+import { isExternalAssetUrl, isSafeRelativeAssetPath, localAssetLocation } from '../../shared/asset-urls.ts';
 import type { AssetItem, AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
+
+const templateOrigins = new Set(['https://libtv-res.liblib.art', endpoints.prism]);
+if (endpoints.releases) templateOrigins.add(endpoints.releases);
+
+export interface TemplateMediaSource {
+  kind: 'video' | 'audio';
+  url: string;
+  cachePath: string;
+}
+
+export function templateMediaSource(ref: AssetRef): TemplateMediaSource | undefined {
+  const { kind, url, relativePath } = ref;
+  if ((kind !== 'video' && kind !== 'audio') || ref.sourceProjectId ||
+      !isSafeRelativeAssetPath(relativePath) || !relativePath.startsWith('remote/') ||
+      !isTrustedHttpsUrl(url, templateOrigins) || !/^https:\/\//i.test(url)) return;
+  // Template paths are display identifiers only. Different URLs can reuse the same placeholder.
+  const key = createHash('sha256').update(url).digest('hex');
+  const ext = kind === 'video' ? 'mp4' : 'audio';
+  return { kind, url, cachePath: `assets/.template-media/${key}.${ext}` };
+}
+
+export function templateCachePaths(canvas: CanvasDocument) {
+  // A probe must not download files. Check a cached copy when present, and defer only
+  // trusted, not-yet-local template outputs to the editor's stitch job.
+  const remotePaths = new Map<string, string | null>();
+  for (const node of canvas.nodes) {
+    for (const asset of node.data?.outputAssets ?? []) {
+      const source = templateMediaSource(asset);
+      if (!source) continue;
+      const key = mediaHealthKey(source.kind, asset.relativePath);
+      // A path-only health key cannot identify which copy a node consumes. In
+      // ambiguous cases leave validation to the stitch job with its exact URL.
+      const known = remotePaths.get(key);
+      remotePaths.set(key, known === undefined || known === source.cachePath ? source.cachePath : null);
+    }
+  }
+  return remotePaths;
+}
 
 export function storedAsset<T extends AssetRef>(asset: T, projectId?: string): T {
   const { relativePath, sourceProjectId } = localAssetLocation(asset);

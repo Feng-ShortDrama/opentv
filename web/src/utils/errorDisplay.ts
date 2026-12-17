@@ -1,3 +1,4 @@
+import { templateMediaMessage } from '../i18n/template-media.ts';
 import type { Locale } from '../i18n/locale.ts';
 
 export type UserErrorLocale = Locale;
@@ -421,9 +422,8 @@ export function formatUserError(
   if (/cannot\s+delete\s+built-in\s+workflow\s+template/i.test(raw)) {
     return isZh ? '内置模板不支持删除' : 'Built-in templates cannot be deleted.';
   }
-  if (/template\s+not\s+found/i.test(raw)) {
-    return isZh ? '未找到该模板，请刷新后重试' : 'Template not found. Refresh and try again.';
-  }
+  const templateMessage = templateMediaMessage(raw, locale);
+  if (templateMessage) return templateMessage;
   if (/template\s+name\s+is\s+required/i.test(raw)) {
     return isZh ? '请输入模板名称' : 'Template name is required.';
   }
