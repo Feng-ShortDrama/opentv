@@ -119,7 +119,7 @@ node --experimental-strip-types scripts/release/draft-notes.ts v0.1.1 --to main 
 
 上一版本默认取更早的已发布版本：正式版对比上一正式版，测试版对比上一个已发布的测试版或正式版。不带后缀的版本发到测试渠道时加 `--prerelease`，工作流按 `prerelease` 输入自动处理。可用 `--from v0.1.0` 指定。草稿只列 PR 标题。请改写成面向使用者的条目，给每条加简短的加粗开头，删去 PR 号，填写下一节的飞书摘要，最后删除开头的 `<!-- release-notes-draft -->` 标记和说明注释，再通过普通 PR 合入。
 
-创建草稿而不直接发布时，如果没有传 `notes_path`，工作流会用同样的方法生成草稿正文，在 GitHub 上编辑后再发布。生成失败时只在运行中给出警告，草稿正文留空。正式版直接发布（`publish_and_sync=true`）必须传 `notes_path`，任何直接发布的说明都不能带草稿标记，否则工作流在调用 GitHub 前就失败。
+创建草稿而不直接发布时，如果没有传 `notes_path`，工作流会用同样的方法生成草稿正文，在 GitHub 上编辑后再发布。生成失败时只在运行中给出警告，草稿正文留空。正式版直接发布（`publish_and_sync=true`）必须传 `notes_path`，文件在 HTML 注释之外必须有可见正文（只有飞书摘要区块不算），任何直接发布的说明都不能带草稿标记，否则工作流在调用 GitHub 前就失败。
 
 ### 准备飞书更新摘要
 
@@ -139,9 +139,9 @@ node --experimental-strip-types scripts/release/draft-notes.ts v0.1.1 --to main 
 
 含工程链接、Linear 域名或以 `.net`、`.space`、`.invalid` 结尾的域名（含根域名和子域名）的摘要条目会被整条跳过，其他 Markdown 链接只保留文字。超出条数或长度时，卡片会截短摘要并附上「查看完整说明」。没有可用条目时，直接链接到发布说明。
 
-卡片在摘要下方列出推送范围（全量、统一灰度比例或 macOS 与 Windows 各自的比例）、审批人和北京时间。审批人是触发本次发布或同步的 GitHub 账号（`github.triggering_actor`），即手动发布草稿或调度工作流的人。新发布取 GitHub 的发布时间，`feeds_only` 调整和回滚取渠道指针更新成功的时间，预览卡片和实际通知一致。回滚卡片和未改动渠道指针的补同步（如旧版本补写）不显示推送范围。
+卡片在摘要下方列出推送范围（全量、统一灰度比例或 macOS 与 Windows 各自的比例）、审批人和北京时间。审批人是触发本次发布或同步的 GitHub 账号（`github.triggering_actor`），即手动发布草稿或调度工作流的人。时间是本次运行完成 R2 同步或渠道指针更新的时间，预览卡片和实际通知一致。重试或补同步显示本次操作人和本次时间，不沿用原始发布时间；预演不显示时间。只有渠道指针确实改动时才显示推送范围（预演按计划显示），回滚卡片和未改动指针的补同步不显示。
 
-仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。回滚时自动通知，其他手动同步需另选 `notify=true`。
+仓库 Actions 变量 `FEISHU_DESKTOP_NOTIFY_ENABLED` 设为 `true` 且已配置 Secret `FEISHU_DESKTOP_NOTIFY_WEBHOOK` 时，发布通知才会发送。机器人启用签名校验时还需 Secret `FEISHU_DESKTOP_NOTIFY_SECRET`。发布和回滚时自动通知，未改动指针的补同步不通知，手动扩量、全量及其他手动同步需另选 `notify=true`。
 
 要预览卡片，请按第 4 节用已发布的 tag 预演 `release-sync.yml`。在运行摘要或 `desktop-release-preview` 产物的 `card.json` 中核对卡片。预演不会发送通知，下载按钮指向 GitHub，实际同步成功后指向 R2。下方 `desktop-release.yml` 的发布预演不会生成卡片。预览或重跑最新正式版时，不传比例会沿用公网更新源当前的推送比例：已全量的保持全量，灰度中的保持当前比例，只有尚未上线的新版本才按 10% 首发。
 

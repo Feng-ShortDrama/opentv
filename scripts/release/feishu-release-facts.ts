@@ -11,22 +11,26 @@ export type ReleaseFacts = {
   rollout?: Rollout;
   /** GitHub login that published, promoted or rolled back the release. */
   actor?: string;
-  /** ISO timestamp of the approval, e.g. GitHub's published_at. */
+  /** ISO timestamp of the action this run performed. */
   at?: string;
   rollback?: boolean;
   /** False when the run left the channel pointers unchanged, e.g. a historical backfill. */
   pointersChanged?: boolean;
 };
 
-const pointerChange = 'pointers-changed-at';
+const syncAction = 'synced-at';
 
-/** Record when the channel pointers changed so preview and delivery report the same time. */
-export function recordPointerChange(dir: string, now = new Date()) {
-  writeFileSync(join(dir, pointerChange), now.toISOString() + '\n');
+/**
+ * Record when this run changed R2 or the channel pointers. Preview and
+ * delivery read the same record, and retries never reuse an older
+ * publication time next to the current actor.
+ */
+export function recordSyncAction(dir: string, now = new Date()) {
+  writeFileSync(join(dir, syncAction), now.toISOString() + '\n');
 }
 
-export function pointerChangeTime(dir: string) {
-  const path = join(dir, pointerChange);
+export function syncActionTime(dir: string) {
+  const path = join(dir, syncAction);
   const at = existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
   return Number.isFinite(Date.parse(at)) ? at : undefined;
 }

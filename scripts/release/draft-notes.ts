@@ -131,6 +131,10 @@ export function checkNotes(notes: string | undefined, { publish, prerelease }: {
   if (!prerelease && !notes?.trim()) {
     throw new Error('Stable publication requires notes_path with the release notes. Create a draft release instead to review generated notes.');
   }
+  // GitHub hides HTML comments, so a file with only the feishu-summary block shows no notes at all.
+  if (!prerelease && !notes?.replace(/<!--[\s\S]*?(?:-->|$)/g, '').trim()) {
+    throw new Error('Stable release notes need visible text outside HTML comments.');
+  }
 }
 
 /**

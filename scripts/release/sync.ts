@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { channelObjects, isLatestRelease, partial, rollout, setFloor } from './channel.ts';
 import { checkInstalledClients } from './compatibility.ts';
 import { buildCard, send } from './feishu-release-card.ts';
+import { recordSyncAction, syncActionTime, withReleaseFacts } from './feishu-release-facts.ts';
 import { liveRollout, loadStartRollout, stableStartPercentage, startRollout } from './default-rollout.ts';
-import { pointerChangeTime, recordPointerChange, withReleaseFacts } from './feishu-release-facts.ts';
 import { completeRelease, moveLatest, promotionTarget, repo, rollbackTag, updateNotes, type Release } from './github.ts';
 import { inspectRelease, versionOf, type Manifest } from './manifest.ts';
 import { checkPromotion, pendingPromotion } from './prepare-draft.ts';
@@ -71,12 +71,11 @@ function releaseCard(mirrorBase?: string) {
   const release: Release = JSON.parse(readFileSync(snapshot, 'utf8'));
   const rollbackFrom = env.ROLLBACK_TO ? readFileSync(join(dir, 'rollback-from'), 'utf8') : undefined;
   const card = buildCard(manifest, env.SYNCED === 'true', release.body, rollbackFrom, mirrorBase, env);
-  // Pointer-only runs act on an earlier publication, so report when they changed the pointers.
-  const at = env.POINTERS_ONLY === 'true' ? pointerChangeTime(dir) : manifest.publishedAt;
-  // Before upload, follow the prepare step's check. Backfills of older releases keep the active pointers.
-  const pointersChanged = env.POINTERS_UPDATED ? env.POINTERS_UPDATED === 'true' : env.LATEST_RELEASE !== 'false';
+  // Report only what this run did: dry runs preview the planned pointers, real
+  // runs need confirmed pointer changes. Backfills of older releases keep them.
+  const pointersChanged = dryRun ? env.LATEST_RELEASE !== 'false' : env.POINTERS_UPDATED === 'true';
   return withReleaseFacts(card, {
-    rollout: percentage, actor: env.RELEASE_ACTOR, at, rollback: Boolean(rollbackFrom), pointersChanged,
+    rollout: percentage, actor: env.RELEASE_ACTOR, at: syncActionTime(dir), rollback: Boolean(rollbackFrom), pointersChanged,
   });
 }
 
@@ -103,7 +102,7 @@ switch (process.argv[2]) {
     }, dryRun ? undefined : r2Store(env.BUCKET!, env.ENDPOINT!));
     summary(`### ${dryRun ? 'Preview' : 'Updated'} ${manifest.channel} ${feedsOnly ? 'feeds' : 'rollback'} · ${previous} → ${manifest.version}`);
     if (target) {
-      recordPointerChange(dir);
+      recordSyncAction(dir);
       writeFileSync(snapshot, json(target));
       if (!feedsOnly) writeFileSync(join(dir, 'rollback-from'), previous);
       promoted(target);
@@ -177,6 +176,7 @@ switch (process.argv[2]) {
     const { status, pointersUpdated } = await publish(manifest, dir, r2Store(BUCKET, ENDPOINT), env.LATEST_RELEASE === 'true',
       percentage, env.MIN_VERSION, promoting => checkPromotion(manifest, release.id, repo, undefined, promoting),
       () => pendingPromotion(manifest, release.id, repo));
+    recordSyncAction(dir);
     summary(`R2 synchronized. ${status}.`);
     if (!pointersUpdated) appendFileSync(env.GITHUB_OUTPUT!, 'synced=true\npointers_updated=false\nfull=false\n');
     else promoted(release);

@@ -130,6 +130,11 @@ test('stable publication requires edited release notes', () => {
   const notes = '## What\'s new\n\n- **Faster exports.**';
   assert.throws(() => checkNotes(undefined, { publish: true, prerelease: false }), /notes_path/);
   assert.throws(() => checkNotes('  \n', { publish: true, prerelease: false }), /notes_path/);
+  // A file with only hidden comments, such as the runbook's feishu-summary example, shows nothing on GitHub.
+  const hidden = '<!-- feishu-summary -->\n<!--\n- 画布支持一次生成多张图片。\n-->\n<!-- /feishu-summary -->\n';
+  assert.throws(() => checkNotes(hidden, { publish: true, prerelease: false }), /visible/);
+  assert.throws(() => checkNotes('<!-- a -->\n \n<!-- b\nc -->', { publish: true, prerelease: false }), /visible/);
+  assert.doesNotThrow(() => checkNotes(hidden + '\n## Fixes\n\n- **Faster exports.**', { publish: true, prerelease: false }));
   assert.throws(() => checkNotes(draftMarker + '\n' + notes, { publish: true, prerelease: true }), /draft marker/);
   assert.throws(() => checkNotes(draftMarker + '\n' + notes, { publish: true, prerelease: false }), /draft marker/);
   // Drafts are reviewed on GitHub before anyone publishes them.

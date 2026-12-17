@@ -190,7 +190,6 @@ jobs:
         env:
           OPENTV_MIRROR_URL: ${{ secrets.OPENTV_MIRROR_URL }}
           SYNCED: ${{ steps.upload.outputs.synced }}
-          POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
           RELEASE_ACTOR: ${{ github.triggering_actor }}
           POINTERS_UPDATED: ${{ steps.upload.outputs.pointers_updated }}
           LATEST_RELEASE: ${{ steps.prepare.outputs.latest_release }}

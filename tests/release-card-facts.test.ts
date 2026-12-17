@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { buildCard } from '../scripts/release/feishu-release-card.ts';
-import { pointerChangeTime, recordPointerChange, releaseFacts, withReleaseFacts } from '../scripts/release/feishu-release-facts.ts';
+import { recordSyncAction, releaseFacts, syncActionTime, withReleaseFacts } from '../scripts/release/feishu-release-facts.ts';
 import { inspectRelease } from '../scripts/release/manifest.ts';
 
 const snapshot = readFileSync(new URL('./fixtures/release-v0.1.1.json', import.meta.url), 'utf8');
@@ -70,54 +70,60 @@ function runCard(env: Record<string, string>, files: Record<string, string> = {}
   }
 }
 
-test('sync card previews include the triggering actor, rollout and publication time', () => {
-  const card = runCard({ RELEASE_ACTOR: 'heggria', MAC_PERCENTAGE: '30', WINDOWS_PERCENTAGE: '0' });
+const synced = { 'synced-at': '2026-12-17T03:00:59.000Z\n' };
+
+test('sync cards include the triggering actor, rollout and the time this run synced', () => {
+  const env = { DRY_RUN: 'false', POINTERS_UPDATED: 'true', RELEASE_ACTOR: 'heggria', MAC_PERCENTAGE: '30', WINDOWS_PERCENTAGE: '0' };
+  const card = runCard(env, synced);
   assert.deepEqual(card, withReleaseFacts(buildCard(manifest, true, published.body), {
-    rollout: { mac: 30, windows: 0 }, actor: 'heggria', at: manifest.publishedAt,
+    rollout: { mac: 30, windows: 0 }, actor: 'heggria', at: '2026-12-17T03:00:59.000Z',
   }));
-  assert.match(JSON.stringify(card), /推送范围：macOS 30% · Windows 0%/);
-  assert.match(JSON.stringify(card), /审批人：heggria · \d{4}-\d{2}-\d{2} \d{2}:\d{2} 北京时间/);
+  assert.match(JSON.stringify(card), /推送范围：macOS 30% · Windows 0%\\n审批人：heggria · 2026-12-17 11:00 北京时间/);
+  // The preview and the delivered card read the same record, so both show the sync time, not "now".
+  assert.deepEqual(runCard(env, synced), card);
 });
 
-test('cards for syncs that leave channel pointers unchanged make no rollout claim', () => {
-  // A historical backfill uploads files but keeps the active release.
+test('retries and backfills never pair the current actor with the original publication time', () => {
+  // The v0.1.1 fixture was published long before this run. Without a sync record there is no time to claim.
+  const retry = JSON.stringify(runCard({ DRY_RUN: 'false', POINTERS_UPDATED: 'true', RELEASE_ACTOR: 'someone-else' }));
+  assert.match(retry, /审批人：someone-else"/);
+  assert.doesNotMatch(retry, /北京时间/);
+  assert.equal(manifest.publishedAt.slice(0, 4), '2026');
+  // Dry-run previews name the previewer but make no approval-time claim either.
+  assert.doesNotMatch(JSON.stringify(runCard({ RELEASE_ACTOR: 'heggria', LATEST_RELEASE: 'true' })), /北京时间/);
+});
+
+test('cards claim a rollout only for pointer changes, or for planned changes in dry runs', () => {
   const at = '2026-12-16T01:48:02Z';
   assert.equal(releaseFacts({ pointersChanged: false, actor: 'heggria', at }), '审批人：heggria · 2026-12-16 09:48 北京时间');
   assert.equal(releaseFacts({ pointersChanged: false, rollout: 20, at }), '审批时间：2026-12-16 09:48 北京时间');
   for (const env of [
-    { POINTERS_UPDATED: 'false' } as Record<string, string>,
-    // Previews before upload follow the prepare step's latest-release check.
+    // A historical backfill uploads files but keeps the active release.
+    { DRY_RUN: 'false', POINTERS_UPDATED: 'false' } as Record<string, string>,
+    { DRY_RUN: 'false', POINTERS_UPDATED: 'false', STAGING_PERCENTAGE: '20' },
+    // Real syncs whose upload was skipped or failed before the pointers changed.
+    { DRY_RUN: 'false', LATEST_RELEASE: 'true' },
+    { DRY_RUN: 'false', LATEST_RELEASE: 'true', STAGING_PERCENTAGE: '20' },
+    // Dry runs follow the prepare step's latest-release check.
     { LATEST_RELEASE: 'false' },
-    { POINTERS_UPDATED: 'false', STAGING_PERCENTAGE: '20' },
   ]) {
-    const card = JSON.stringify(runCard({ RELEASE_ACTOR: 'heggria', ...env }));
+    const card = JSON.stringify(runCard({ RELEASE_ACTOR: 'heggria', ...env }, synced));
     assert.doesNotMatch(card, /推送范围/, JSON.stringify(env));
-    assert.match(card, /审批人：heggria · \d{4}-\d{2}-\d{2} \d{2}:\d{2} 北京时间/);
+    assert.match(card, /审批人：heggria/);
   }
-  // Pointer changes and latest-release previews still report the rollout.
-  assert.match(JSON.stringify(runCard({ RELEASE_ACTOR: 'heggria', POINTERS_UPDATED: 'true' })), /推送范围：全量/);
+  assert.match(JSON.stringify(runCard({ RELEASE_ACTOR: 'heggria', DRY_RUN: 'false', POINTERS_UPDATED: 'true' })), /推送范围：全量/);
   assert.match(JSON.stringify(runCard({ RELEASE_ACTOR: 'heggria', LATEST_RELEASE: 'true', STAGING_PERCENTAGE: '20' })), /推送范围：灰度 20%/);
 });
 
-test('pointer-only cards reuse the time recorded when the pointers changed', t => {
+test('sync actions record their time once, right after R2 or the pointers change', t => {
   const dir = mkdtempSync(join(tmpdir(), 'opentv-acted-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  assert.equal(pointerChangeTime(dir), undefined);
-  recordPointerChange(dir, new Date('2026-12-17T03:00:59Z'));
-  assert.equal(pointerChangeTime(dir), '2026-12-17T03:00:59.000Z');
-  // The preview and the delivered card read the same file, so both show the change time, not "now".
-  const env = { RELEASE_ACTOR: 'heggria', POINTERS_ONLY: 'true', POINTERS_UPDATED: 'true' };
-  const files = { 'pointers-changed-at': '2026-12-17T03:00:59.000Z\n' };
-  const first = runCard(env, files);
-  assert.deepEqual(runCard(env, files), first);
-  assert.match(JSON.stringify(first), /审批人：heggria · 2026-12-17 11:00 北京时间/);
-  // Without a recorded change there is no time to report.
-  const untimed = JSON.stringify(runCard(env));
-  assert.match(untimed, /审批人：heggria"/);
-  assert.doesNotMatch(untimed, /北京时间/);
-  // sync.ts records the time in the pointer step, right after the pointer update succeeds.
+  assert.equal(syncActionTime(dir), undefined);
+  recordSyncAction(dir, new Date('2026-12-17T03:00:59Z'));
+  assert.equal(syncActionTime(dir), '2026-12-17T03:00:59.000Z');
   const sync = readFileSync(new URL('../scripts/release/sync.ts', import.meta.url), 'utf8');
-  assert.match(sync, /if \(target\) \{\n\s+recordPointerChange\(dir\);/);
+  assert.match(sync, /if \(target\) \{\n\s+recordSyncAction\(dir\);/);
+  assert.match(sync, /await publish\([^;]+pendingPromotion\(manifest, release\.id, repo\)\);\n\s+recordSyncAction\(dir\);/);
 });
 
 test('release sync passes the triggering actor and pointer outcome to card previews and Feishu delivery', () => {
