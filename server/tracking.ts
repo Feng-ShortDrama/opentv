@@ -595,7 +595,8 @@ function readTelemetryPreferenceFileSync(configFilePath: string): {
   }
 }
 
-export class OpenTvTracker {
+// Desktop needs capture and lifecycle support, but never emits server business events.
+export class OpenTvTrackingClient {
   private readonly runtime: ResolvedTrackerRuntime;
   private readonly configDir: string;
   private readonly configFilePath?: string;
@@ -832,6 +833,34 @@ export class OpenTvTracker {
     }
   }
 
+  async flush(timeoutMs = 3000): Promise<FlushResult | null> {
+    if (!this.client) return null;
+    try {
+      return await this.client.flush({ timeoutMs });
+    } catch {
+      return null;
+    }
+  }
+
+  async shutdown(timeoutMs = 3000): Promise<void> {
+    this.closed = true;
+    const active = this.client;
+    this.client = null;
+    if (!active) return;
+    try {
+      await active.shutdown({ timeoutMs });
+    } catch {
+      try {
+        active.destroy();
+      } catch {
+        // Ignore teardown failures.
+      }
+    }
+  }
+}
+
+// Keep the event builders and their validation tables out of the desktop startup bundle.
+export class OpenTvTracker extends OpenTvTrackingClient {
   trackAccountSignInFinished(input: {
     hookId?: OpenTvHookId | string;
     entryId?: string;
@@ -1137,30 +1166,5 @@ export class OpenTvTracker {
         surface: input.ctx?.surface ?? 'external_mcp',
       },
     );
-  }
-
-  async flush(timeoutMs = 3000): Promise<FlushResult | null> {
-    if (!this.client) return null;
-    try {
-      return await this.client.flush({ timeoutMs });
-    } catch {
-      return null;
-    }
-  }
-
-  async shutdown(timeoutMs = 3000): Promise<void> {
-    this.closed = true;
-    const active = this.client;
-    this.client = null;
-    if (!active) return;
-    try {
-      await active.shutdown({ timeoutMs });
-    } catch {
-      try {
-        active.destroy();
-      } catch {
-        // Ignore teardown failures.
-      }
-    }
   }
 }
