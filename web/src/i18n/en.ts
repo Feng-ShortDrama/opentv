@@ -58,7 +58,7 @@ export const en = {
     undoFailed: 'Could not restore the node. Refresh the canvas and try again.',
   },
   app: {
-    mediaPreview: { original: 'Preview original', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
+    mediaPreview: { original: 'Preview original', insertHint: 'Drag to the canvas or click + to add', add: 'Add to canvas', saved: 'Saved', failed: 'Could not save the file. Please try again.' },
     name: 'OpenDesign TV',
     tagline: 'Local-First · Agent-Native Infinite-Canvas AI Video & Short Drama Studio',
     home: 'Create',

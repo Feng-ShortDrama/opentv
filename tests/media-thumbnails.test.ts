@@ -148,20 +148,24 @@ test('OPEND-7216: drawer previews the original and keeps browser download and in
   const browser = await launchBrowser(t, { executablePath, args: ['--no-sandbox', '--disable-gpu'] });
   const page = await browser.newPage();
   await page.setViewport({ width: 1280, height: 800 });
-  const png = await page.evaluate(() => {
+  const jpg = await page.evaluate(() => {
     const image = document.createElement('canvas');
     image.width = 720;
     image.height = 1280;
-    return image.toDataURL().split(',')[1];
+    return image.toDataURL('image/jpeg').split(',')[1];
   });
-  await writeFile(path.join(project.rootDir, 'assets/portrait.png'), Buffer.from(png, 'base64'));
+  await writeFile(path.join(project.rootDir, 'assets/portrait.JPG'), Buffer.from(jpg, 'base64'));
   const { url } = await listen(0, '127.0.0.1');
   await page.goto(url + '/projects/' + project.id + '/canvas/' + canvas.id);
   await page.locator('.otv-rail-btn:is([aria-label="Assets"],[aria-label="资产库"])').click();
   await page.locator('.otv-asset-tile').click();
   await page.waitForFunction(() => document.querySelector<HTMLImageElement>('.otv-lightbox-media')?.naturalHeight === 1280);
-  const link = await page.$eval('.otv-lightbox-bar a[download]', el => el.getAttribute('href'));
-  assert.match(link ?? '', /\/assets\/file\?path=assets%2Fportrait\.png/);
+  const link = await page.$eval('.otv-lightbox-bar a[download]', el => ({
+    href: el.getAttribute('href'), filename: el.getAttribute('download'), format: el.textContent?.trim(),
+  }));
+  assert.match(link.href ?? '', /\/assets\/file\?path=assets%2Fportrait\.JPG/);
+  assert.equal(link.filename, 'portrait.JPG');
+  assert.equal(link.format, 'JPG');
   assert.equal(await page.$('.react-flow__node'), null);
   await page.keyboard.press('Escape');
   await page.waitForSelector('.otv-lightbox-backdrop', { hidden: true });

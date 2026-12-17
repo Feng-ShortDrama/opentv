@@ -400,19 +400,24 @@ export const AssetLibraryDrawer: React.FC = () => {
           {filtered.map((asset) => {
             const src = api.getAssetFileUrl(asset.projectId, asset);
             const kind = asset.kind;
+            const previewable = kind === 'image' || kind === 'video';
+            const startDrag = (e: React.DragEvent) => {
+              e.dataTransfer.setData(OPENTV_ASSET_MIME, JSON.stringify(asset));
+              e.dataTransfer.effectAllowed = 'copy';
+            };
             const category = asset.kind === 'model3d' ? asset.kind : (asset.category ?? asset.kind);
             return (
               <div
                 key={`${asset.projectId}:${asset.relativePath}`}
                 className="otv-asset-tile"
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(OPENTV_ASSET_MIME, JSON.stringify(asset));
-                  e.dataTransfer.effectAllowed = 'copy';
-                }}
+                draggable={!previewable}
+                onDragStart={previewable ? undefined : startDrag}
+                title={previewable ? undefined : t.app.mediaPreview.insertHint}
               >
-                {(kind === 'image' || kind === 'video') && (
+                {previewable && (
                   <Button
+                    draggable
+                    onDragStart={startDrag}
                     type="button"
                     variant="plain"
                     className="otv-asset-tile-preview"

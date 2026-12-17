@@ -1536,9 +1536,14 @@
   z-index: 140;
 }
 
+.otv-lightbox-backdrop[data-window-controls] {
+  padding-top: var(--od-space-40);
+  --lightbox-height: min(92vh, calc(100vh - var(--od-space-40) - var(--od-space-24)));
+}
+
 .otv-lightbox-shell {
   width: min(1040px, 94vw);
-  max-height: 92vh;
+  max-height: var(--lightbox-height, 92vh);
   background: var(--otv-surface-1);
   border: 1px solid var(--otv-border);
   border-radius: var(--otv-radius-lg);
@@ -1570,7 +1575,7 @@
 
 .otv-lightbox-media {
   max-width: 100%;
-  max-height: calc(92vh - 96px);
+  max-height: calc(var(--lightbox-height, 92vh) - 96px);
   border-radius: var(--otv-radius-sm);
   object-fit: contain;
 }

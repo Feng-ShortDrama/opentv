@@ -2,7 +2,7 @@ import { useAppStore } from '@/store/useAppStore';
 import React, { useEffect, useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
-import { isExternalAssetUrl, localAssetLocation } from '@shared/asset-urls';
+import { mediaFilename, projectMediaFile } from '@shared/media-download';
 import { getHost, mediaSave } from '@/host';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -42,7 +42,10 @@ export const MediaLightbox: React.FC = () => {
   if (!payload) return null;
 
   const host = getHost();
-  const nativeSave = host.available(mediaSave) && !isExternalAssetUrl(payload.url);
+  const file = projectMediaFile(payload.url);
+  const nativeSave = host.available(mediaSave) && file?.standalone;
+  const extension = file?.extension ?? (payload.kind === 'video' ? 'mp4' : 'png');
+  const format = extension.toUpperCase();
   const save = async () => {
     setSaving(true);
     try {
@@ -57,12 +60,11 @@ export const MediaLightbox: React.FC = () => {
       setSaving(false);
     }
   };
-  const original = nativeSave ? localAssetLocation({ relativePath: payload.url }).relativePath : '';
-  const format = original.match(/\.([a-z0-9]{2,5})$/i)?.[1].toUpperCase() ?? (payload.kind === 'video' ? 'MP4' : 'PNG');
 
   return (
     <div
       className="otv-lightbox-backdrop"
+      data-window-controls={(host.surface === 'desktop' && host.platform === 'win32') || undefined}
       onClick={() => setPayload(null)}
       role="dialog"
       aria-modal="true"
@@ -90,7 +92,7 @@ export const MediaLightbox: React.FC = () => {
               <a
                 className="otv-btn"
                 href={payload.url}
-                download={payload.title ? `${payload.title}.${format.toLowerCase()}` : undefined}
+                download={payload.title ? mediaFilename(payload.title, extension) : undefined}
                 style={{ height: 30 }}
               >
                 <RiDownload2Line size={13} />

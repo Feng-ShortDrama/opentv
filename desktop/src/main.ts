@@ -494,8 +494,10 @@ function registerIpc(): void {
   }
 
   handle('opentv:save-media', (win, source: unknown, title: unknown) => {
-    const trusted = recheck(win);
-    return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, trusted)).catch(() => false);
+    const { origin, apiToken }: import('./saveMedia.ts').MediaService = sidecar;
+    const session = { origin, apiToken, sidecar, trusted: recheck(win) };
+    return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, session, diagnostics.logger))
+      .catch(() => false);
   });
 
   handle('opentv:storage', async (win, command: StorageCommand, group: StorageGroup) => {
