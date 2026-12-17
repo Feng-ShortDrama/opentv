@@ -579,17 +579,28 @@ async function ensureLocalVlmRuntime(): Promise<{ ok: boolean; error?: string }>
         return { ok: true };
       }
 
-      const pyBin = await selectMlxPython([
-        '/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3', 'python3',
-        'python3.14', 'python3.13', 'python3.12', 'python3.11',
-      ]);
-      if (!pyBin) return { ok: false, error: 'MLX requires arm64 CPython 3.11–3.14 or uv.' };
-
       if (!existsSync(BUILTIN_LOCAL_VLM_VENV_PY)) {
+        const pyBin = await selectMlxPython([
+          '/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3', 'python3',
+          'python3.14', 'python3.13', 'python3.12', 'python3.11',
+        ]);
+        if (!pyBin) return { ok: false, error: 'MLX requires arm64 CPython 3.11–3.14 or uv.' };
         const mk = await runSubprocess(pyBin, ['-m', 'venv', venvDir], 60_000);
         if (!mk.ok) {
           return { ok: false, error: mk.stderr.split('\n').pop() || '无法创建 Python 虚拟环境' };
         }
+      } else {
+        // uv creates unseeded venvs. If it disappears during a failed install,
+        // use only the venv interpreter's bundled wheels. Never modify uv itself.
+        const seed = await runSubprocess(BUILTIN_LOCAL_VLM_VENV_PY, ['-I', '-c', [
+          'import importlib.util, os, sys',
+          'if sys.prefix == sys.base_prefix or not os.path.samefile(sys.prefix, sys.argv[1]):',
+          '    sys.exit("Expected the local MLX virtual environment")',
+          'if importlib.util.find_spec("pip") is None:',
+          '    import ensurepip',
+          '    ensurepip.bootstrap()',
+        ].join('\n'), venvDir], 60_000);
+        if (!seed.ok) return { ok: false, error: seed.stderr.split('\n').pop() || 'Cannot initialize pip in the MLX environment' };
       }
       const inst = await runSubprocess(
         BUILTIN_LOCAL_VLM_VENV_PY,

@@ -737,3 +737,59 @@ test('cancellation during VLM status checks cannot trigger automatic startup', a
   assert.equal((await ensureLocalVlmReady(1000, controller.signal)).ok, false);
   assert.equal(platform.mock.callCount(), 1, 'only the runtime readiness check should inspect hardware');
 });
+
+test('an interrupted uv environment recovers offline when user uv becomes unavailable and never removes it', {
+  skip: process.platform === 'win32' && 'POSIX uv fixture',
+}, async t => {
+  t.mock.method(os, 'platform', () => 'darwin');
+  t.mock.method(os, 'arch', () => 'arm64');
+  t.mock.method(os, 'release', () => '24.0');
+  t.mock.method(os, 'totalmem', () => 16 * 1024 ** 3);
+  const user = path.join(profile, 'user tools');
+  t.mock.method(os, 'homedir', () => user);
+  const { default: pins } = await import('../shared/local-models.json', { with: { type: 'json' } });
+  const { BUILTIN_LOCAL_VLM_DIR, getLocalVlmStatus } = await import('../server/local-models.ts');
+  t.mock.property(pins['qwen2.5-vl-7b'], 'files', [{
+    path: 'model.safetensors', size: 4, sha256: createHash('sha256').update('good').digest('hex'),
+  }]);
+  await mkdir(BUILTIN_LOCAL_VLM_DIR, { recursive: true });
+  await writeFile(path.join(BUILTIN_LOCAL_VLM_DIR, 'model.safetensors'), 'good');
+  const venv = path.join(home, 'mlx-vlm/.venv');
+  await rm(venv, { recursive: true, force: true });
+  const bin = path.join(user, '.local/bin');
+  await mkdir(bin, { recursive: true });
+  const uv = path.join(bin, 'uv');
+  const unavailable = path.join(user, 'unavailable');
+  const log = path.join(user, 'retry.log');
+  const userUv = `#!/bin/sh
+[ ! -e '${unavailable}' ] || exit 1
+case "$1" in
+  venv) /bin/mkdir -p "$4/bin"; /bin/cp '${bin}/python3' "$4/bin/python" ;;
+  pip) echo interrupted >&2; exit 1 ;;
+esac
+`;
+  await writeFile(uv, userUv, { mode: 0o700 });
+  await writeFile(path.join(bin, 'python3'), `#!/bin/sh
+echo "$*" >> '${log}'
+case "$*" in
+  "-c "*) exit 0 ;;
+  *ensurepip*) echo ready > '${user}/pip'; exit 0 ;;
+  *"pip install"*) [ -e '${user}/pip' ] || exit 1; echo locked-retry >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  t.mock.property(process, 'env', { ...testEnv, PATH: bin });
+  const exists = fs.existsSync;
+  const mock = t.mock.method(fs, 'existsSync', (file: fs.PathLike) => !['/opt/homebrew/bin/uv', '/usr/local/bin/uv'].includes(String(file)) && exists(file));
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  assert.match((await startLocalVlmServer()).error!, /interrupted/);
+  assert.equal(await readFile(uv, 'utf8'), userUv);
+  await writeFile(unavailable, '');
+  assert.match((await startLocalVlmServer()).error!, /locked-retry/);
+  const calls = await readFile(log, 'utf8');
+  assert.match(calls, /ensurepip/);
+  assert.match(calls, /pip install .*--require-hashes.*requirements.lock/);
+  assert.equal(await readFile(uv, 'utf8'), userUv);
+  assert.equal((await getLocalVlmStatus()).runtimeReady, false);
+});
