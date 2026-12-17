@@ -682,3 +682,42 @@ test('shutdown cancels a cold shared hash read and a new session can verify agai
   }
   assert.equal(await verifiedModel(model), true);
 });
+
+test('shutdown cancels mirror probes and waits for their cleanup before returning', async t => {
+  const id = 'whisper-base-global';
+  const probes: AbortSignal[] = [];
+  let cleaned = 0;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method !== 'HEAD') throw new Error('unexpected download');
+    const signal = init.signal!;
+    probes.push(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    await delay(10);
+    cleaned++;
+    throw signal.reason;
+  };
+  const start = startLocalModelDownload(id);
+  t.after(async () => {
+    globalThis.fetch = mockFetch;
+    await start;
+  });
+  await waitFor(async () => probes.length === 2 ? true : undefined, 'mirror probes');
+  await stopLocalModelProcesses();
+  assert.ok(probes.every(signal => signal.aborted));
+  assert.equal(cleaned, 2);
+});
+
+test('a timed out Python probe returns only after its process exits', {
+  skip: process.platform === 'win32' && 'POSIX probe', timeout: 15000,
+}, async () => {
+  const { selectMlxPython } = await import('../server/local-models.ts');
+  const command = path.join(profile, 'slow probe');
+  const pid = path.join(profile, 'slow.pid');
+  await writeFile(command, `#!/bin/sh
+trap '' TERM
+echo $$ > '${pid}'
+exec sleep 30
+`, { mode: 0o700 });
+  assert.equal(await selectMlxPython([command]), null);
+  assert.equal(alive(Number(await readFile(pid, 'utf8'))), false);
+});

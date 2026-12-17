@@ -177,7 +177,7 @@ interface ByteSample {
 
 interface ActiveDownload {
   controller: AbortController;
-  done?: Promise<void>;
+  done: Promise<void>;
   state: 'downloading' | 'paused' | 'error';
   mirrorLabel: string;
   error?: string;
@@ -191,7 +191,7 @@ const activeDownloads = new Map<string, ActiveDownload>();
 const deletingModels = new Set<string>();
 
 // Auto-select fastest reachable HuggingFace endpoint (overseas direct vs CN hf-mirror).
-async function resolveBestMirror(request: typeof fetch): Promise<{ endpoint: string; label: string }> {
+async function resolveBestMirror(request: typeof fetch, signal: AbortSignal): Promise<{ endpoint: string; label: string }> {
   if (process.env.HF_ENDPOINT?.trim()) {
     const custom = process.env.HF_ENDPOINT.trim().replace(/\/+$/, '');
     const url = new URL(custom);
@@ -211,7 +211,7 @@ async function resolveBestMirror(request: typeof fetch): Promise<{ endpoint: str
     try {
       const res = await request(`${endpoint}/api/models/ggerganov/whisper.cpp`, {
         method: 'HEAD',
-        signal: AbortSignal.timeout(1400),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(1400)]),
       });
       if (res.ok || res.status === 302 || res.status === 301) {
         return { endpoint, label, ms: performance.now() - t0 };
@@ -365,7 +365,9 @@ export async function startLocalModelDownload(
   // Reserve the per-model download slot synchronously before any async mirror probe so
   // concurrent requests cannot spawn duplicate downloaders writing the same .part files.
   const reservedAt = Date.now();
+  const done = Promise.withResolvers<void>();
   const record: ActiveDownload = {
+    done: done.promise,
     controller: new AbortController(),
     state: 'downloading',
     mirrorLabel: '正在测速选择镜像...',
@@ -376,11 +378,16 @@ export async function startLocalModelDownload(
   };
   activeDownloads.set(id, record);
 
+  const owner = currentRegistrySignal();
+  const signal = owner ? AbortSignal.any([owner, record.controller.signal]) : record.controller.signal;
+  signal.addEventListener('abort', () => { record.state = 'paused'; }, { once: true });
+  let transfer: Promise<void> | undefined;
   let transport: Awaited<ReturnType<typeof modelTransport>> | undefined;
   try {
     await existing?.done;
+    signal.throwIfAborted();
     transport = await modelTransport(buildExternalAgentEnv());
-    const [mirror, { bytes: initialBytes }] = await Promise.all([resolveBestMirror(transport.fetch), modelProgress(spec)]);
+    const [mirror, { bytes: initialBytes }] = await Promise.all([resolveBestMirror(transport.fetch, signal), modelProgress(spec)]);
 
     // Abort cleanly if the user paused or deleted this model while mirror probing was in flight.
     if (activeDownloads.get(id) !== record || record.state !== 'downloading') {
@@ -392,10 +399,7 @@ export async function startLocalModelDownload(
     record.startedAt = now;
     record.initialBytes = initialBytes;
     record.samples = [{ t: now, bytes: initialBytes }];
-    const owner = currentRegistrySignal();
-    const signal = owner ? AbortSignal.any([owner, record.controller.signal]) : record.controller.signal;
-    signal.addEventListener('abort', () => { record.state = 'paused'; }, { once: true });
-    record.done = downloadModel(spec, mirror.endpoint, signal, transport.fetch).finally(transport.close).then(() => {
+    transfer = downloadModel(spec, mirror.endpoint, signal, transport.fetch).finally(transport.close).then(() => {
       if (activeDownloads.get(id) === record) activeDownloads.delete(id);
     }, err => {
       if (signal.aborted) record.state = 'paused';
@@ -411,7 +415,11 @@ export async function startLocalModelDownload(
     }
     return { ok: false, error: err instanceof Error ? err.message : '启动下载失败' };
   } finally {
-    if (!record.done) await transport?.close?.();
+    try {
+      if (!transfer) await transport?.close?.();
+    } finally {
+      done.resolve(transfer);
+    }
   }
 }
 
@@ -478,10 +486,10 @@ function runSubprocess(cmd: string, args: string[], timeoutMs = 180_000): Promis
     const child = spawnManaged(cmd, args, { ...mlxChildOptions(), stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     let settled = false;
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       if (settled) return;
       settled = true;
-      void stopChild(child);
+      await stopChild(child);
       resolve({ ok: false, stderr: `${stderr}\ncommand timed out after ${timeoutMs}ms`.trim() });
     }, timeoutMs);
     child.stderr?.on('data', (chunk: Buffer) => {
