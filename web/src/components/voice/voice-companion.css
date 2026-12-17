@@ -899,7 +899,7 @@
 }
 
 .otv-sk-set-subdesc {
-  margin-top: var(--od-space-2);
+  margin: var(--od-space-2) 0 0;
 }
 
 .otv-sk-set-select {
@@ -943,4 +943,23 @@
   border-radius: var(--od-radius-full);
   background: var(--otv-accent);
   transition: width 150ms ease;
+}
+
+.otv-sk-model-group + .otv-sk-model-group {
+  border-top: 1px solid var(--otv-border-subtle);
+}
+
+.otv-sk-model-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-2);
+  padding: var(--od-space-10) var(--od-space-18);
+  background: var(--otv-surface-2);
+  border-bottom: 1px solid var(--otv-border-subtle);
+}
+
+.otv-sk-model-group-title {
+  font-size: var(--od-text-sm);
+  font-weight: var(--od-weight-semibold);
+  color: var(--otv-text-1);
 }
