@@ -33,3 +33,24 @@ test('Studio defers voice and local models through shutdown and guarded requests
   for (const response of responses) assert.deepEqual(await response.json(), { text: '', ms: 0 });
   assert.deepEqual(loaded.sort(), ['freefall-engine', 'local-models', 'voice-companion']);
 });
+
+test('closing during a rejected voice import still finishes shutdown', async t => {
+  const { Hono } = await import('hono');
+  const { mountLazyVoice } = await import('../server/lazy-voice.ts');
+  const loading = Promise.withResolvers<void>();
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (!specifier.endsWith('/voice-companion.ts')) return next(specifier, context);
+      loading.resolve();
+      return { shortCircuit: true, url: 'data:text/javascript,await 0;throw Error("voice unavailable")' };
+    },
+  });
+  t.after(() => hooks.deregister());
+  const app = new Hono();
+  app.onError((_error, c) => c.text('unavailable', 500));
+  const { stopLocalModelProcesses } = mountLazyVoice(app, {} as Parameters<typeof mountLazyVoice>[1], {});
+  const request = app.request('/api/voice-companion/status');
+  await loading.promise;
+  await stopLocalModelProcesses();
+  assert.equal((await request).status, 500);
+});

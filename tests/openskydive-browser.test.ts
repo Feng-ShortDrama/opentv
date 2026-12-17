@@ -10,11 +10,12 @@ declare global {
     statusRequests: AbortSignal[];
     render(settings: boolean): void;
     setPlatform(platform: string): void;
+    readOpenSkydivePrefs(): { collapsed: boolean };
     writeOpenSkydivePrefs(prefs: { hidden: boolean; collapsed?: boolean }): void;
   }
 }
 
-async function openCompanion(t: TestContext, delayEngine?: () => Promise<void>) {
+async function openCompanion(t: TestContext, delayEngine?: () => Promise<void | 'fail'>) {
   const result = await build({
     configFile: false, logLevel: 'error',
     resolve: { alias: { '@': path.resolve('web/src'), '@shared': path.resolve('shared') } },
@@ -44,7 +45,7 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void>) 
     const name = new URL(request.url()).pathname;
     if (name === '/' + engine.fileName) {
       engineRequests.push(name);
-      await delayEngine?.();
+      if (await delayEngine?.() === 'fail') return request.respond({ status: 503, body: 'offline' });
     }
     if (name === '/') return request.respond({
       contentType: 'text/html', body: '<main></main><script type="module" src="/entry.js"></script>',
@@ -61,6 +62,31 @@ async function openCompanion(t: TestContext, delayEngine?: () => Promise<void>) 
 
 const browserOptions = { skip: !process.env.CHROME_PATH, timeout: 60_000 };
 
+test('voice chunk failure keeps the workspace, restores the orb and allows retry', browserOptions, async t => {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let offline = true;
+  const { page, errors } = await openCompanion(t, async () => {
+    requested.resolve();
+    await release.promise;
+    if (offline) return 'fail';
+  });
+  await page.evaluate(() => document.querySelector('main')!.dataset.unsaved = 'draft');
+  await page.evaluate(() => document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click());
+  await requested.promise;
+  const visible = await page.evaluate(() => Boolean(document.querySelector('.otv-sk-mini-orb')));
+  release.resolve();
+  assert.ok(visible, 'keep the orb visible during the pending import');
+  await page.waitForFunction(() => window.readOpenSkydivePrefs().collapsed);
+  assert.equal(await page.evaluate(() => document.querySelector('main')?.dataset.unsaved), 'draft');
+  assert.deepEqual(errors, []);
+  offline = false;
+  await page.evaluate(() => document.querySelector<HTMLElement>('.otv-sk-mini-orb')!.click());
+  await page.waitForSelector('.otv-sk-pill-main');
+  assert.equal(await page.evaluate(() => document.querySelector('main')?.dataset.unsaved), 'draft');
+  assert.deepEqual(errors, []);
+});
+
 test('the first microphone shortcut still works with read-only preferences', browserOptions, async t => {
   const { page, errors } = await openCompanion(t);
   await page.evaluate(() => {
@@ -71,6 +97,9 @@ test('the first microphone shortcut still works with read-only preferences', bro
   await page.keyboard.press('Space');
   await page.keyboard.up('Alt');
   await page.waitForSelector('.otv-sk-circle-btn.is-stop');
+  await page.click('.otv-sk-circle-btn.is-stop');
+  await page.click('.otv-sk-circle-btn.is-open');
+  await page.waitForSelector('.otv-sk-pill-main');
   assert.deepEqual(errors, []);
 });
 

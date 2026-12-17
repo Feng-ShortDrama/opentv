@@ -183,7 +183,7 @@ export function VoiceCompanion({ startListening, temporaryExpansion, onMounted }
   const [screenReady, setScreenReady] = useState(false);
   const [micOn, setMicOn] = useState(false);
   const [ttsOn, setTtsOn] = useState(initialPrefs.ttsOn);
-  const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed && !temporaryExpansion);
+  const [pillCollapsed, setPillCollapsed] = useState(initialPrefs.collapsed && !temporaryExpansion && !startListening);
   const [pillHidden, setPillHidden] = useState(initialPrefs.hidden);
   const [phase, setPhase] = useState<CompanionPhase>('idle');
   const [liveTranscript, setLiveTranscript] = useState('');

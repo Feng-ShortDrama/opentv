@@ -3673,9 +3673,6 @@
     "od/no-raw-storage": {
       "count": 8
     },
-    "od/no-swallowed-catch": {
-      "count": 1
-    },
     "od/no-window-bus": {
       "count": 3
     }

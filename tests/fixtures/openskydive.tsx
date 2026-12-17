@@ -5,7 +5,7 @@ import { bindHost, createStandaloneHost } from '@/host';
 import { initializeStore, useAppStore } from '@/store/useAppStore';
 import VoiceLauncher from '@/components/voice/VoiceLauncher';
 import { OpenSkydiveSettingsSection } from '@/components/settings/OpenSkydiveSettingsSection';
-import { writeOpenSkydivePrefs } from '@/components/voice/openSkydivePrefs';
+import { readOpenSkydivePrefs, writeOpenSkydivePrefs } from '@/components/voice/openSkydivePrefs';
 
 initializeStore({ get: () => null, set() {} });
 const stops: string[][] = [];
@@ -39,4 +39,4 @@ function setPlatform(platform: string) {
   bindHost(createStandaloneHost({ navigator: { platform, userAgent: 'Fixture' } }));
 }
 render();
-Object.assign(window, { stops, statusRequests, render, setPlatform, writeOpenSkydivePrefs });
+Object.assign(window, { stops, statusRequests, render, setPlatform, readOpenSkydivePrefs, writeOpenSkydivePrefs });

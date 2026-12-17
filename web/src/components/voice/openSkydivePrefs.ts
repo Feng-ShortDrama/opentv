@@ -95,7 +95,8 @@ export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSky
     if (patch.collapsed !== undefined) writePrefItem(KEY_COLLAPSED, patch.collapsed ? '1' : '0');
     if (patch.hidden !== undefined) writePrefItem(KEY_HIDDEN, patch.hidden ? '1' : '0');
   } catch {
-    // fail-open: ignore storage write failures in restricted environments.
+    // fail-open: avoid echoing stale values over a session-only expansion.
+    return readOpenSkydivePrefs();
   }
   const next = readOpenSkydivePrefs();
   window.dispatchEvent(new CustomEvent<OpenSkydivePrefs>(OPENSKYDIVE_PREFS_EVENT, { detail: next }));

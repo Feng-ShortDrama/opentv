@@ -27,7 +27,8 @@ export function mountLazyVoice(app: Hono, providers: ProviderService, env: NodeJ
     // Keep the CSP in sync with voice-companion without importing the engine.
     asrWsUrl: (env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082').replace(/^http/, 'ws'),
     async stopLocalModelProcesses() {
-      if (pending) await (await pending).stopLocalModelProcesses();
+      // fail-open: a failed import already rejects its request and never starts a model.
+      if (pending) await pending.then(voice => voice.stopLocalModelProcesses(), () => undefined);
     },
   };
 }

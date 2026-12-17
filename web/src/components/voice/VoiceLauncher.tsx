@@ -1,13 +1,20 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { useI18n } from '../../store/useI18n';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
+import { VoiceBoundary } from './VoiceBoundary';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import { readOpenSkydivePrefs, subscribeOpenSkydivePrefs, voiceStorage, writeOpenSkydivePrefs } from './openSkydivePrefs';
 import { matchesVoiceShortcut, VoiceDock } from './VoiceDock';
 import voiceCss from '@/components/voice/voiceStyles';
 
-const LazyVoiceCompanion = lazy(() => import('./VoiceCompanion').then(m => ({ default: m.VoiceCompanion })));
+const LazyVoiceCompanion = lazyWithRetry(
+  () => import('./VoiceCompanion').then(m => ({ default: m.VoiceCompanion })),
+  { allowReload: false },
+);
 
 export default function VoiceLauncher() {
+  const t = useI18n();
   const [prefs, setPrefs] = useState(readOpenSkydivePrefs);
   const [mounted, setMounted] = useState(false);
   const [requested, setRequested] = useState<'expand' | 'listen' | 'temporary' | null>(
@@ -58,8 +65,6 @@ export default function VoiceLauncher() {
         setRequested('expand');
         return;
       }
-      // The preference event is synchronous and may echo the old value
-      // on read-only storage. Apply this key press after that notification.
       writeOpenSkydivePrefs({ collapsed: false });
       setRequested('listen');
     };
@@ -67,25 +72,32 @@ export default function VoiceLauncher() {
     return () => window.removeEventListener('keydown', onKey);
   }, [prefs.hidden, mounted, requested]);
 
-  // Once activated the companion owns visibility, including active sessions.
-  if (requested) return (
-    <Suspense fallback={null}>
-      <LazyVoiceCompanion
-        onMounted={setMounted}
-        startListening={requested === 'listen'}
-        temporaryExpansion={requested === 'temporary'}
-      />
-    </Suspense>
-  );
-  if (prefs.hidden || exportOpen) return null;
-  return (
+  const orb = prefs.hidden || exportOpen ? null : (
     <>
       {voiceCss && <LazyStyle id="voice-companion" css={voiceCss} />}
       <VoiceDock compact onExpand={() => {
+        if (requested) return;
         const saved = writeOpenSkydivePrefs({ collapsed: false, hidden: false });
-        // Read-only profiles can still expand the orb for this session.
         setRequested(saved.collapsed ? 'temporary' : 'expand');
       }} />
     </>
+  );
+  if (!requested) return orb;
+  return (
+    <VoiceBoundary onFailure={() => {
+      LazyVoiceCompanion.reset();
+      setMounted(false);
+      setPrefs(writeOpenSkydivePrefs({ collapsed: true }));
+      setRequested(null);
+      useAppStore.getState().pushToast(t.app.voiceLoadFailed, 'error');
+    }}>
+      <Suspense fallback={orb}>
+        <LazyVoiceCompanion
+          onMounted={setMounted}
+          startListening={requested === 'listen'}
+          temporaryExpansion={requested === 'temporary'}
+        />
+      </Suspense>
+    </VoiceBoundary>
   );
 }
