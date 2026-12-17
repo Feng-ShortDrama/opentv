@@ -392,3 +392,50 @@ test('dependency review blocks high-severity additions and audits registry signa
   const vulnerabilities = audit.steps.find((step: { run?: string }) => step.run?.includes('--audit-level=high'));
   assert.match(vulnerabilities.if, /github.event_name != 'pull_request'/);
 });
+
+test('CycloneDX inventory records licenses, scope, the dependency graph, the macOS H3 helper and a reproducible serial', async () => {
+  const { desktopSbom } = await import('../scripts/release/sbom.ts');
+  const sources = Array.from(read('desktop/scripts/media.sh').matchAll(/^fetch (\S+) ([\da-f]{64}) /gm),
+    ([, file, digest]) => `${digest}  ${file}  https://example.invalid/${file}`).join('\n');
+  const mac = desktopSbom('.', sources, 'darwin-arm64');
+  const linux = desktopSbom('.', sources, 'linux-x64');
+  type Component = { name: string; version: string; purl: string; scope?: string; 'bom-ref': string;
+    licenses?: ({ expression: string } | { license: { name: string } })[]; hashes: { alg: string; content: string }[] };
+  const find = (bom: typeof mac, name: string) => (bom.components as Component[]).find(c => c.name === name);
+
+  // UUIDv5: the same inputs give the same serial, and different platforms differ.
+  assert.match(mac.serialNumber, /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(desktopSbom('.', sources, 'darwin-arm64').serialNumber, mac.serialNumber);
+  assert.notEqual(linux.serialNumber, mac.serialNumber);
+
+  const h3 = find(mac, 'h3');
+  const pin = /const revision = '([\da-f]{40})';\nconst sha256 = '([\da-f]{64})';/.exec(read('desktop/scripts/build-h3.mjs'))!;
+  assert.equal(h3?.version, pin[1]);
+  assert.equal(h3.purl, 'pkg:github/antirez/h3.c@' + pin[1]);
+  assert.deepEqual(h3.hashes, [{ alg: 'SHA-256', content: pin[2] }]);
+  assert.deepEqual(h3.licenses, [{ expression: 'MIT' }]);
+  assert.equal(find(linux, 'h3'), undefined);
+  assert.equal(find(desktopSbom('.', sources, 'win32-x64'), 'h3'), undefined);
+  assert.deepEqual(find(mac, 'ffmpeg')?.licenses, [{ expression: 'LGPL-2.1-or-later' }]);
+
+  for (const name of ['electron', 'electron-updater', 'hono', 'react']) {
+    assert.equal(find(mac, name)?.scope, 'required', name);
+    assert.ok(find(mac, name)?.licenses?.length, name);
+  }
+  for (const name of ['electron-builder', 'vite']) assert.equal(find(mac, name)?.scope, 'excluded', name);
+  // npm marks dev tools that are also optional production peers as devOptional.
+  assert.equal(find(mac, 'typescript')?.scope, 'optional');
+
+  const refs = new Set((mac.components as Component[]).map(c => c['bom-ref']));
+  const app = mac.metadata.component['bom-ref'];
+  const graph = new Map((mac.dependencies as { ref: string; dependsOn: string[] }[]).map(d => [d.ref, d.dependsOn]));
+  for (const [ref, dependsOn] of graph) {
+    assert.ok(ref === app || refs.has(ref), ref);
+    for (const dep of dependsOn) assert.ok(refs.has(dep), `${ref} -> ${dep}`);
+  }
+  const updater = find(mac, 'electron-updater')!['bom-ref'];
+  assert.ok(graph.get(app)?.includes(updater));
+  assert.ok(graph.get(app)?.includes(find(mac, 'ffmpeg')!['bom-ref']));
+  assert.ok(graph.get(app)?.includes(h3['bom-ref']));
+  assert.ok(graph.get(updater)?.some(ref => ref.startsWith('pkg:npm/semver@')));
+});
