@@ -257,10 +257,6 @@ async function navigateTo(win: BrowserWindow, route: string) {
   await loading;
 }
 
-// Capture the active sidecar URL before yielding to load the upload code.
-const uploadBundle: typeof import('./import-bundle.ts').uploadBundle = async (...args) =>
-  (await import('./import-bundle.ts')).uploadBundle(...args);
-
 async function drainActivations(): Promise<void> {
   if (draining) return;
   draining = true;
@@ -272,13 +268,11 @@ async function drainActivations(): Promise<void> {
           await navigateTo(mainWindow, activation.route);
           continue;
         }
-        const payload = await uploadBundle(sidecarAppUrl, activation.file);
-        const projectId = payload.project?.id;
-        if (projectId && mainWindow && !mainWindow.isDestroyed()) {
-          const canvasId = payload.canvas?.id || payload.project?.activeCanvasId;
-          const route = `/projects/${encodeURIComponent(projectId)}/canvas`;
-          await navigateTo(mainWindow, canvasId ? `${route}/${encodeURIComponent(canvasId)}` : route);
-        }
+        // Capture the active sidecar URL before yielding to load the upload code.
+        const origin = sidecarAppUrl;
+        const { uploadBundle, importedCanvasRoute } = await import('./import-bundle.ts');
+        const route = importedCanvasRoute(await uploadBundle(origin, activation.file));
+        if (route && mainWindow && !mainWindow.isDestroyed()) await navigateTo(mainWindow, route);
       } catch (err) {
         const t = strings();
         const message = err instanceof Error ? err.message : String(err);

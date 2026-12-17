@@ -67,13 +67,29 @@ export function testStartupLocale(desktopFixture) {
     assert.ok(decodeURIComponent(again.splashes[0]).includes('Starting…'));
   });
 
+  test('the deferred uploader resolves the imported project and escapes both path segments', async () => {
+    const { importedCanvasRoute } = await import('../src/import-bundle.ts');
+    const project = { id: 'a/b', activeCanvasId: 'c d' };
+    assert.equal(importedCanvasRoute({ project, canvas: { id: 'e/f' } }), '/projects/a%2Fb/canvas/e%2Ff');
+    assert.equal(importedCanvasRoute({ project }), '/projects/a%2Fb/canvas/c%20d');
+    assert.equal(importedCanvasRoute({ project: { id: 'p' } }), '/projects/p/canvas');
+    assert.equal(importedCanvasRoute({}), undefined);
+  });
+
   test('bundle loading waits for a file and reports a missing chunk in the selected language', async t => {
     let attempts = 0;
     const uploaded = [];
+    const { importedCanvasRoute } = await import('../src/import-bundle.ts');
     const modules = {
       get ['./import-bundle.ts']() {
         if (++attempts === 1) throw new Error('chunk unavailable');
-        return { uploadBundle: async (origin, file) => { uploaded.push([origin, file]); return {}; } };
+        return {
+          importedCanvasRoute,
+          async uploadBundle(origin, file) {
+            uploaded.push([origin, file]);
+            return { project: { id: 'p' } };
+          },
+        };
       },
     };
     const f = await desktopFixture(t, 'darwin', false, 'silent', {}, 'ja-JP', { modules });
@@ -87,6 +103,7 @@ export function testStartupLocale(desktopFixture) {
     assert.equal(attempts, 2);
     assert.deepEqual(f.errors, [nativeStrings['ja-JP'].importFailed('Error: chunk unavailable')]);
     assert.deepEqual(uploaded, [['http://localhost', file]]);
+    assert.equal(f.navigations.at(-1), 'http://localhost/projects/p/canvas');
   });
 
   test('the splash follows the native locale before the workspace loads', async t => {
