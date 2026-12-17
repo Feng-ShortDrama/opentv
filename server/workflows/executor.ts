@@ -188,7 +188,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     costUsd?: number;
   }>;
 
-  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
+  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
@@ -2171,7 +2171,7 @@ export class WorkflowExecutor {
         }, order.jobId ?? order.id, revision);
         return { status: order.status, canvas };
       }
-      return { status: order.status };
+      return { status: order.status, waitTimedOut: order.waitTimedOut };
     }
     signal?.throwIfAborted();
     const current = await this.store.getCanvas(projectId, canvasId);
@@ -2475,7 +2475,7 @@ export class WorkflowExecutor {
           if (result.status === 'failed') {
             throw new NodeValidationError(`Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
           }
-          if (!result.canvas) throw new VideoPendingError(taskId, !!order.waitTimedOut);
+          if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false);
           if (guarded) await receipt.rememberRecovery(jobId);
           canvas = result.canvas;
           const node = canvas.nodes.find(n => n.id === nodeId)!;

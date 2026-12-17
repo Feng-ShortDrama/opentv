@@ -328,7 +328,7 @@ export function formatUserError(
   }
 
   // 14. Content Safety / Moderation
-  if (/content[_\s]*policy|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw)) {
+  if (/content[_\s]*policy|input[_\s]*policy|sensitive[_\s]*content|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw)) {
     return isZh
       ? '提示词或参考图触发了安全审核，请调整描述后重试'
       : 'Your prompt or reference image triggered content safety checks. Adjust it and try again.';

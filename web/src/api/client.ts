@@ -651,7 +651,7 @@ export const api = {
     return unwrap<WorkflowJob[]>(data, 'jobs');
   },
 
-  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; canvas?: CanvasDocument }> {
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; waitTimedOut?: boolean | 'needs_reconciliation'; canvas?: CanvasDocument }> {
     return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
       method: 'POST', body: '{}',
     });

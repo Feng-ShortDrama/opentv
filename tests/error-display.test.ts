@@ -259,3 +259,20 @@ describe('formatUserError', () => {
     );
   });
 });
+
+describe('OPEND-7565: content moderation rejections show a clear message', () => {
+  const body = JSON.stringify({ error: { code: 'content_policy_violation', message: 'InputImageSensitiveContentDetected.PrivacyInformation' } });
+  const messages = [
+    new OpenDesignMediaError('video', 400, body).message,
+    createOpenDesignTaskFailureError('video', 'failed', { code: 'content_policy_violation', message: 'rejected' }, ' (task_id=vwt_x)').message,
+    createOpenDesignTaskFailureError('video', 'failed', { code: 'input_policy', message: 'The input image may contain real person.' }).message,
+    createOpenDesignTaskFailureError('video', 'failed', { code: 'InputImageSensitiveContentDetected.PrivacyInformation' }).message,
+  ];
+  for (const [index, message] of messages.entries()) {
+    it(`maps rejection ${index + 1} to the content safety message`, () => {
+      assert.equal(formatUserError(message, 'zh-CN', { context: 'node' }), '提示词或参考图触发了安全审核，请调整描述后重试');
+      assert.equal(formatUserError(message, 'en-US', { context: 'node' }),
+        'Your prompt or reference image triggered content safety checks. Adjust it and try again.');
+    });
+  }
+});

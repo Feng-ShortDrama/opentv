@@ -235,6 +235,7 @@ export const zh = {
     openMembership: '开通会员',
     budgetBadge: '1/10价模型',
     exportSettings: '导出成片',
+    addNodeBeforeExport: '请先在画布中添加节点',
     shareBundle: '分享项目包',
     saveTemplate: '存为模板',
     undo: '撤销',

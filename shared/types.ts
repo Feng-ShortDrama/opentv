@@ -98,7 +98,7 @@ export interface VideoOrder {
   jobId?: string;
   /** Server-only receipt. Always rebuild the authenticated request from the current account. */
   taskUrl?: string;
-  waitTimedOut?: boolean;
+  waitTimedOut?: boolean | 'needs_reconciliation';
   taskId: string;
   workspaceId?: string;
   accountHash: string;

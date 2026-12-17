@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { createServer as createStudio } from './fixtures/server.ts';
 import { computeStructuralCanvasRevision, TurnGuard } from '../server/agents/turn-guard.ts';
 import { clearOpenDesignCaches, OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { VideoPendingError } from '../server/providers/errors.ts';
 import { getOpenDesignVideoQueue } from '../server/providers/opendesign-video-queue.ts';
 import { CanvasRevisionConflictError } from '../server/projects/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
@@ -60,6 +61,8 @@ async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptions = {}
           | { status: number; body: unknown; headers?: Record<string, string> }
           | undefined)
       | undefined,
+    /** Optional per-task poll override (e.g. `phase: needs_reconciliation`). */
+    pollHandler: undefined as ((taskId: string) => Record<string, unknown> | undefined) | undefined,
     /** Optional image gate for multi-level tests. */
     holdImageCompletion: undefined as Promise<void> | undefined,
     videoAttempts: [] as MockVideoAttempt[],
@@ -272,6 +275,8 @@ async function createQuotaFixture(t: TestContext, opts: QuotaFixtureOptions = {}
     const pollMatch = /^\/api\/v1\/media\/videos\/tasks\/([^/]+)$/.exec(url);
     if (req.method === 'GET' && pollMatch) {
       const taskId = decodeURIComponent(pollMatch[1]);
+      const override = state.pollHandler?.(taskId);
+      if (override) return json(override);
       if (state.holdVideoCompletion && !state.completedVideoTasks.has(taskId)) {
         return json({ status: 'running' });
       }
@@ -1215,4 +1220,77 @@ test('OPEND-7395 review: batchCount > 1 clears videoTask/runningStartedAt when q
     idempotencyKey: 'batch-guarded-2',
   });
   assert.equal(followUp.job.status, 'completed');
+});
+
+test('OPEND-7565: needs_reconciliation releases the video slot, keeps the original order, and recovers it later without a new order', { timeout: 60_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 4 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Needs Reconciliation' });
+  await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [createVideoNode('r1', '镜1', 'recon-1'), createVideoNode('r2', '镜2', 'queued-2')],
+  });
+  const reconTaskId = 'vwt_recon_1';
+  let reconciling = true;
+  let reconPolls = 0;
+  state.faultHandler = ({ prompt }) => prompt === 'recon-1'
+    ? { status: 409, body: { code: 'request_state_unknown', task_id: reconTaskId } }
+    : undefined;
+  state.pollHandler = (taskId) => {
+    if (taskId !== reconTaskId) return undefined;
+    reconPolls += 1;
+    return reconciling
+      ? { task_id: taskId, status: 'running', phase: 'needs_reconciliation' }
+      : { task_id: taskId, status: 'succeeded', actual_cost_usd: 0.24 };
+  };
+  const reconAttempts = () => state.videoAttempts.filter((a) => a.prompt === 'recon-1').length;
+
+  // One local video slot: shot 2 waits behind the unconfirmed shot 1.
+  const first = studio.executor.runNode(project.id, canvas.id, 'r1', { queueMaxConcurrency: 1 });
+  await t.waitFor(() => assert.equal(reconAttempts(), 1));
+  const second = studio.executor.runNode(project.id, canvas.id, 'r2', { queueMaxConcurrency: 1 });
+  await t.waitFor(() => {
+    assert.ok(studio.executor.listJobs(project.id).find((j) => j.nodeId === 'r2' && j.status === 'queued'));
+  });
+
+  await assert.rejects(first, (err: unknown) =>
+    err instanceof VideoPendingError && err.taskId === reconTaskId && err.timedOut === 'needs_reconciliation');
+  const secondResult = await second;
+  assert.equal(secondResult.node.data.status, 'completed', 'queued shot gets the released slot');
+  assert.ok(reconPolls >= 1 && reconPolls <= 4, `short confirmation only, got ${reconPolls} polls`);
+
+  let saved = await studio.store.getProject(project.id);
+  const order = saved.videoOrders?.find((o) => o.taskId === reconTaskId);
+  assert.ok(order, 'original task id is kept for recovery');
+  assert.equal(order.status, 'pending');
+  assert.equal(order.waitTimedOut, 'needs_reconciliation');
+  let nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === 'r1');
+  assert.notEqual(nodeAfter?.data.status, 'error', 'unconfirmed is not a failure');
+
+  const projectRes = await studio.app.request(`/api/projects/${project.id}`);
+  const clientOrder = ((await projectRes.json()) as { project: { videoOrders?: Array<Record<string, unknown>> } })
+    .project.videoOrders?.find((o) => o.taskId === reconTaskId);
+  assert.equal(clientOrder?.waitTimedOut, 'needs_reconciliation');
+  assert.equal(clientOrder?.taskUrl, undefined);
+
+  // Repeated recovery and re-running the shot only query the original task.
+  for (let i = 0; i < 2; i++) {
+    const res = await studio.app.request(`/api/projects/${project.id}/video-orders/${order.id}/recover`, { method: 'POST' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'pending', waitTimedOut: 'needs_reconciliation' });
+  }
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, 'r1'),
+    (err: unknown) => err instanceof VideoPendingError && err.timedOut === 'needs_reconciliation');
+  assert.equal(reconAttempts(), 1, 'no new video order while the result is unconfirmed');
+
+  // AMR later reconciles the task as succeeded: recovery fetches the original video.
+  reconciling = false;
+  const recovered = await studio.app.request(`/api/projects/${project.id}/video-orders/${order.id}/recover`, { method: 'POST' });
+  assert.equal(recovered.status, 200);
+  assert.equal(((await recovered.json()) as { status: string }).status, 'saved');
+  nodeAfter = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === 'r1');
+  assert.equal(nodeAfter?.data.status, 'completed');
+  assert.equal(nodeAfter?.data.outputAssets?.length, 1);
+  saved = await studio.store.getProject(project.id);
+  const done = saved.videoOrders?.find((o) => o.taskId === reconTaskId);
+  assert.equal(done?.status, 'saved');
+  assert.equal(reconAttempts(), 1, 'recovery never re-submits the generation');
 });

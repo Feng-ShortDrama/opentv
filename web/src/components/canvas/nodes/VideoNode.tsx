@@ -19,7 +19,7 @@ import {
   findCurrentModelForNode,
   resolveNodeModeSwitchPatch,
 } from '@/components/canvas/nodeModeSelection';
-import { videoOrders } from '@/i18n/video-orders';
+import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
@@ -253,7 +253,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     >
       {order && nodeData.status !== 'running' && (
         <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-          <div>{order.status === 'pending' ? copy.timedOut : copy.ready}</div>
+          <div>{order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
           <div className="otv-muted">{order.taskId}</div>
           <Button type="button" size="sm" variant="secondary" disabled={checking}
             data-testid="check-video-task"
