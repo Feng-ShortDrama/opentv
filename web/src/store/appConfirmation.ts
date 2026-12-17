@@ -1,7 +1,4 @@
 import type { StoreApi } from 'zustand';
-import { getDirectorBranches } from '@shared/canvas-graph';
-import { getTranslations } from '../i18n';
-import type { CanvasDocument } from '@shared/types';
 import { agentDraftScope, type AppState } from './useAppStore';
 
 export interface ConfirmationState {
@@ -33,13 +30,4 @@ export function createConfirmationRequest(getStore: () => StoreApi<AppState>, si
       store.setState({ confirmation: { message, trigger, finish } });
     });
   };
-}
-
-// Refresh and Run From Here expand a selection implicitly. Keep deliberate
-// node selections exact, but flag additional branches before these shortcuts.
-export function confirmOtherBranches(state: AppState, canvas: CanvasDocument, ids: string[]) {
-  const branches = getDirectorBranches(canvas.nodes, canvas.edges);
-  if (!branches) return true;
-  const count = ids.filter(id => branches.other.has(id)).length;
-  return !count || state.requestConfirmation(getTranslations(state.locale).app.runOtherBranches(count));
 }

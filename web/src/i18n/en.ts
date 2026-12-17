@@ -108,6 +108,7 @@ export const en = {
     copied: 'Copied',
     close: 'Close',
     cancel: 'Cancel',
+    noStaleNodes: 'No nodes need to be regenerated',
     runOtherBranches: (count: number) => `This will also run ${count} node(s) on other branches. Additional charges may apply. Continue?`,
     confirm: 'Confirm',
     save: 'Save',

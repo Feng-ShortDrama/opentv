@@ -1,4 +1,4 @@
-import { confirmOtherBranches, createConfirmationRequest, type ConfirmationState } from './appConfirmation';
+import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -38,8 +38,6 @@ import {
 import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
-  findDownstreamNodeIds,
-  getStaleNodeIds,
   markDownstreamStale,
   type AlignMode,
 } from '@shared/canvas-graph';
@@ -1395,6 +1393,13 @@ function createAppStore(
     if (signal.aborted || !doc) return false;
     const current = store.getState().getActiveCanvas();
     return current === doc || Boolean(current && acknowledged.get(doc) === current);
+  }
+
+  async function runExpandedWorkflow(nodeId?: string) {
+    const canvas = store.getState().getActiveCanvas();
+    if (!canvas) return;
+    const actions = await import('./workflowActions');
+    if (stillOnCanvas(canvas)) await actions.runExpandedWorkflow(workflowContext, canvas, nodeId);
   }
 
   // A send and a local run share the same precondition. Do not let a newer edit
@@ -3437,26 +3442,8 @@ function createAppStore(
     return runWorkflow(workflowContext, target);
   },
 
-  runStaleNodes: async () => {
-    const canvas = get().getActiveCanvas();
-    if (!canvas) return;
-    const staleIds = getStaleNodeIds(canvas.nodes);
-    if (staleIds.length === 0) {
-      get().pushToast(
-        get().locale === 'zh-CN' ? '当前画布没有需要重新生成的节点' : 'No nodes need to be regenerated',
-        'info',
-      );
-      return;
-    }
-    if (await confirmOtherBranches(get(), canvas, staleIds) && stillOnCanvas(canvas)) await get().runWorkflow({ nodeIds: staleIds });
-  },
-
-  runFromNode: async (nodeId) => {
-    const canvas = get().getActiveCanvas();
-    if (!canvas) return;
-    const downstream = findDownstreamNodeIds(canvas.edges, [nodeId]);
-    if (await confirmOtherBranches(get(), canvas, downstream) && stillOnCanvas(canvas)) await get().runWorkflow({ nodeIds: [nodeId, ...downstream] });
-  },
+  runStaleNodes: () => runExpandedWorkflow(),
+  runFromNode: nodeId => runExpandedWorkflow(nodeId),
 
   stitchCanvas: async (opts, onSubmitted) => {
     const { activeProjectId, activeCanvasId } = get();

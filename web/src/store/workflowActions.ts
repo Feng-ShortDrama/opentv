@@ -1,3 +1,5 @@
+import { findDownstreamNodeIds, getDirectorBranches, getStaleNodeIds } from '@shared/canvas-graph';
+import { getTranslations } from '../i18n';
 import type { StoreApi } from 'zustand';
 import { isWorkflowSource } from '@shared/node-validation';
 import { mediaLimitMessage } from '@shared/media-limit';
@@ -658,5 +660,26 @@ export async function cancelJob(
     }
   } catch (err) {
     get().pushToast(err instanceof Error ? err.message : 'Failed to cancel job', 'error');
+  }
+}
+
+// Refresh and Run From Here expand a selection implicitly. Keep deliberate
+// node selections exact, but flag additional branches before these shortcuts.
+function confirmOtherBranches(state: AppState, canvas: CanvasDocument, ids: string[]) {
+  const branches = getDirectorBranches(canvas.nodes, canvas.edges);
+  if (!branches) return true;
+  const count = ids.filter(id => branches.other.has(id)).length;
+  return !count || state.requestConfirmation(getTranslations(state.locale).app.runOtherBranches(count));
+}
+
+export async function runExpandedWorkflow(ctx: WorkflowActionContext, canvas: CanvasDocument, nodeId?: string) {
+  const state = ctx.store.getState();
+  const ids = nodeId === undefined ? getStaleNodeIds(canvas.nodes) : findDownstreamNodeIds(canvas.edges, [nodeId]);
+  if (nodeId === undefined && !ids.length) {
+    state.pushToast(getTranslations(state.locale).app.noStaleNodes, 'info');
+    return;
+  }
+  if (await confirmOtherBranches(state, canvas, ids) && ctx.stillOnCanvas(canvas)) {
+    await ctx.store.getState().runWorkflow({ nodeIds: nodeId === undefined ? ids : [nodeId, ...ids] });
   }
 }
