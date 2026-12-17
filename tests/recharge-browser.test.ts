@@ -101,6 +101,16 @@ test('Pricing sends one AMR intent through the real sidecar and refreshes the wa
     const label = bonus.getBoundingClientRect();
     return label.left >= price.right && label.top >= price.top && label.bottom <= price.bottom;
   })), 'Keep each bonus to the right of its price');
+  for (const width of [1540, 960]) {
+    await page.setViewport({ width, height: 850 });
+    assert.ok(await page.$eval('.tv-custom', form => {
+      const label = form.querySelector('label')!.getBoundingClientRect();
+      const field = form.querySelector('input')!.getBoundingClientRect();
+      const action = form.querySelector('button')!.getBoundingClientRect();
+      return label.bottom < field.top && label.bottom < action.top &&
+        field.right < action.left && form.scrollWidth <= form.clientWidth;
+    }), `Keep the custom amount label above the field and action at ${width}px`);
+  }
   await page.focus('#tv-amount');
   await page.keyboard.press('Backspace');
   await page.type('#tv-amount', '2');

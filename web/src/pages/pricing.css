@@ -7,7 +7,7 @@
   line-height: 1.55;
   color: var(--otv-text-1);
 }
-.tv-title, .tv-custom, .tv-sales { display: flex; align-items: center; flex-wrap: wrap; }
+.tv-title, .tv-sales { display: flex; align-items: center; flex-wrap: wrap; }
 .tv-title { justify-content: space-between; gap: var(--od-space-8); }
 .tv-wallet { display: flex; align-items: center; flex-wrap: wrap; gap: var(--od-space-8) var(--od-space-14); min-width: 0; }
 .tv-workspace { overflow-wrap: anywhere; }
@@ -44,10 +44,18 @@
 .tv-info { display: inline-flex; height: auto; padding: var(--od-space-2); border: none; background: transparent; color: var(--otv-text-3); cursor: help; }
 .tv-info:is(:hover, :focus-visible) { color: var(--otv-text-1); }
 .tv-packs article .tv-pay { width: 100%; }
-.tv-custom { margin-top: var(--od-space-18); gap: var(--od-space-14); padding: var(--od-space-16); }
-.tv-custom label { font-weight: 650; }
-.tv-custom input { width: 126px; height: 42px; }
+.tv-custom {
+  display: grid;
+  grid-template-columns: auto auto auto 1fr auto;
+  align-items: center;
+  margin-top: var(--od-space-18);
+  gap: var(--od-space-12);
+  padding: var(--od-space-20);
+}
+.tv-custom label { grid-column: 1 / -1; font-size: var(--od-text-step-18); font-weight: 650; line-height: 1.3; }
+.tv-custom input { width: 144px; max-width: 100%; min-width: 0; height: 42px; }
 .tv-custom #tv-min { color: var(--otv-success); font-size: var(--od-text-md); }
+.tv-custom :where(input) + #tv-min { grid-column: 3 / -2; }
 .tv-custom input[aria-invalid=true] + #tv-min { color: var(--otv-danger); }
 .tv-custom button { grid-column: -2; margin-left: auto; }
 .tv-sales { gap: var(--od-space-10); padding: var(--od-space-14) var(--od-space-16); font-size: var(--od-text-md); }
@@ -76,7 +84,6 @@
 .tv-examples span { display: flex; align-items: center; white-space: nowrap; }
 .tv-examples svg { color: var(--otv-success); margin-right: var(--od-space-6); }
 .tv-examples img { margin-left: var(--od-space-8); }
-.tv-custom #tv-min { flex: 1 1 210px; }
 .tv-estimates > div > span { white-space: nowrap; }
 .tv-tiers {
   display: flex;
@@ -92,12 +99,17 @@
 .tv-categories { margin-bottom: var(--od-space-14); }
 .tv-estimates b { white-space: nowrap; }
 .tv-rates .tv-info { margin-left: var(--od-space-4); vertical-align: middle; }
-.tv-custom { display: grid; grid-template-columns: auto auto 112px auto 1fr auto; }
 @container (max-width: 880px) {
-  .tv-custom { grid-template-columns: auto auto 1fr auto; gap: var(--od-space-8); }
-  .tv-examples { grid-column: 1 / 4; margin: 0; }
+  .tv-custom { grid-template-columns: auto minmax(0, 1fr) auto; padding: var(--od-space-16); }
+  .tv-examples { grid-column: 1 / -1; margin: 0; }
   .tv-custom #tv-min { grid-column: 1 / -1; }
-  .tv-custom button { grid-area: 1 / 4; }
+  .tv-custom button { grid-area: 2 / -2; }
+}
+@container (max-width: 370px) {
+  .tv-custom { grid-template-columns: auto minmax(0, 1fr); }
+  .tv-custom input { width: 100%; }
+  .tv-custom button { grid-area: auto / 1 / auto / -1; width: 100%; }
+  .tv-examples span { flex-wrap: wrap; white-space: normal; }
 }
 .tv-rates td:first-child { width: 45%; }
 .tv-rates td:last-child { font-variant-numeric: tabular-nums; white-space: normal; }
