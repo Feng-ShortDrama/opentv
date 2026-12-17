@@ -155,3 +155,70 @@ test('OPEND-7565 model switch: a workflow run checks the original order and orde
   assert.deepEqual(accepted().map((a) => a.model), ['seedance-2-5-flash', 'magi-2']);
   assert.equal((await orders()).filter((o) => o.take.modelId === 'opendesign:magi-2').length, 1);
 });
+
+// Providers other than the OpenDesign account (BYOK) never report a receipt.
+function withoutReceipts(studio: { executor: unknown }) {
+  const providers = (studio.executor as { providers: { generateVideo: (input: Record<string, unknown>) => Promise<unknown> } }).providers;
+  const generate = providers.generateVideo.bind(providers);
+  providers.generateVideo = (input) => generate({ ...input, onReceipt: undefined });
+}
+
+test('OPEND-7565 model switch: a confirmed new order without a receipt still supersedes the original order', { timeout: 90_000 }, async (t) => {
+  const { studio, project, canvas, oldOrder, orders, setFilm, accepted, setOriginal } =
+    await switchedModelFixture(t, 'Confirmed BYOK order');
+  await setFilm({ model: 'opendesign:magi-2' });
+  withoutReceipts(studio);
+
+  const confirmed = await studio.executor.runNode(project.id, canvas.id, 'film', { confirmedVideoOrderId: oldOrder.id });
+  assert.equal(confirmed.job.status, 'completed');
+  assert.equal(accepted().length, 2);
+  assert.equal((await orders()).find((o) => o.id === oldOrder.id)?.supersededBy, confirmed.job.id);
+  const newOutput = confirmed.node.data.outputAssets?.[0]?.relativePath;
+
+  await assert.rejects(studio.executor.runNode(project.id, canvas.id, 'film', { confirmedVideoOrderId: oldOrder.id }),
+    /Video order changed/);
+  assert.equal(accepted().length, 2, 'a replayed confirmation orders nothing');
+
+  setOriginal('succeeded');
+  const late = await studio.app.request(`/api/projects/${project.id}/video-orders/${oldOrder.id}/recover`, { method: 'POST' });
+  assert.equal(((await late.json()) as { status: string }).status, 'saved');
+  const film = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === 'film')!;
+  assert.equal(film.data.outputAssets?.[0]?.relativePath, newOutput, 'the new result stays active');
+  assert.equal(film.data.takeHistory?.length, 2);
+});
+
+test('OPEND-7565 model switch: confirming one new order submits one task even with a batch count', { timeout: 90_000 }, async (t) => {
+  const { studio, project, canvas, oldOrder, orders, setFilm, accepted } = await switchedModelFixture(t, 'Batch confirm');
+  await setFilm({ model: 'opendesign:magi-2', batchCount: 3 });
+  const confirmed = await studio.executor.runNode(project.id, canvas.id, 'film', { confirmedVideoOrderId: oldOrder.id });
+  assert.equal(confirmed.job.status, 'completed');
+  assert.deepEqual(accepted().map((a) => a.model), ['seedance-2-5-flash', 'magi-2'], 'exactly one new task');
+  assert.equal((await orders()).filter((o) => o.id !== oldOrder.id).length, 1);
+});
+
+test('OPEND-7565 model switch: a superseded order does not pause an adaptation run after another failure', { timeout: 90_000 }, async (t) => {
+  const { studio, state, createVideoNode } = await createQuotaFixture(t, { videoQuota: 4 });
+  const { project, canvas } = await studio.store.createProject({ name: 'Superseded adaptation', tags: ['adaptation'] });
+  const saved = await studio.store.updateCanvas(project.id, canvas.id, {
+    nodes: [createVideoNode('a1', '镜1', 'ad-1'), createVideoNode('a2', '镜2', 'ad-2')],
+  });
+  await studio.store.addProjectCost(project.id, 0, {
+    id: 'job-old', jobId: 'job-old', taskId: 'vwt_old', accountHash: 'acct', workspaceId: 'ws_team', canvasId: canvas.id,
+    nodeId: 'a1', status: 'pending', waitTimedOut: 'needs_reconciliation', supersededBy: 'job-new',
+    take: { id: 'take-old', createdAt: new Date().toISOString(), prompt: 'ad-1', modelId: 'opendesign:seedance-2-5-flash' },
+  });
+  state.faultHandler = ({ prompt }) => prompt === 'ad-1'
+    ? { status: 400, body: { error: { code: 'invalid_request', message: 'bad request' } } } : undefined;
+  let failure: unknown;
+  try {
+    await studio.executor.runWorkflow(project.id, canvas.id, {
+      all: true, concurrency: 1, stopOnError: false, expectedRevision: saved.revision,
+    });
+  } catch (error) {
+    failure = error;
+  }
+  assert.doesNotMatch(String(failure ?? ''), /视频订单待确认/);
+  assert.ok(state.videoAttempts.some((a) => a.prompt === 'ad-2' && a.status === 200), 'the next shot still runs');
+  const a1 = (await studio.store.getCanvas(project.id, canvas.id)).nodes.find((n) => n.id === 'a1')!;
+  assert.doesNotMatch(a1.data.errorMessage ?? '', /视频订单待确认/);
+});

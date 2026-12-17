@@ -42,6 +42,8 @@ test('video order inputs: unchanged requests and prompt edits keep checking the 
   assert.equal(videoOrderInputsChanged(order, project, canvasWith(node), node), false);
   const edited = film({ prompt: 'a different prompt' });
   assert.equal(videoOrderInputsChanged(order, project, canvasWith(edited), edited), false);
+  const upper = film({ resolution: '720P' });
+  assert.equal(videoOrderInputsChanged(order, project, canvasWith(upper), upper), false, 'resolution case');
   const prefixless = film({ model: 'seedance-2-5-flash' });
   assert.equal(videoOrderInputsChanged(order, project, canvasWith(prefixless), prefixless), false);
 });
@@ -50,6 +52,7 @@ test('video order inputs: model, duration, resolution, ratio and first frame cha
   const order = orderFor(film());
   for (const change of [
     { model: 'opendesign:magi-2' }, { durationSec: 10 }, { resolution: '1080p' }, { aspectRatio: '16:9' as const },
+    { generateAudio: true },
   ]) {
     const node = film(change);
     assert.equal(videoOrderInputsChanged(order, project, canvasWith(node), node), true, JSON.stringify(change));
