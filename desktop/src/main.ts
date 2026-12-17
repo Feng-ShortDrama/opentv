@@ -27,6 +27,7 @@ import type { createUpdateTracking } from './updateTracking.ts';
 import type { UpdateBanner } from './updateBanner.ts';
 import { guardCanvasLeave } from './canvasLeave.ts';
 import { startDiagnostics } from './observability.ts';
+import { resolveIsolatedDesktopHome } from '../../server/config-path.ts';
 import { resolveDesktopConfigPath, readPersistedDesktopPreferences, resolveDesktopStartupTheme } from './preferences.ts';
 import { desktopRecovery } from './desktopRecovery.ts';
 import { DesktopSidecarManager } from './sidecar.ts';
@@ -172,9 +173,10 @@ const isCandidate = Boolean(candidate) || updateChannel !== 'stable';
 const tracker = app.isPackaged ? createDesktopTracker(appRoot, app.getVersion(), candidate?.home) : undefined;
 let startupFailed = false;
 let shutdown: ReturnType<typeof createShutdown>;
+const isolatedHome = resolveIsolatedDesktopHome(desktopEnvironment);
 const diagnostics = startDiagnostics({
   tracker, logs, crashDumps, dist: srcDir, channel: isCandidate ? 'candidate-' + API_ENV : 'stable',
-  config: resolveDesktopConfigPath({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env }),
+  config: resolveDesktopConfigPath({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env }),
   locale: currentLocale, window: () => mainWindow, stopping: () => startupFailed || !!shutdown?.active,
   archive: client => sidecar.archive(client),
 });
@@ -220,7 +222,7 @@ const sidecar: DesktopSidecarManager = new DesktopSidecarManager({
 });
 
 function readDesktopPreferences() {
-  return readPersistedDesktopPreferences({ candidateHome: candidate?.home, apiEnv: API_ENV, appRoot, env: process.env });
+  return readPersistedDesktopPreferences({ candidateHome: isolatedHome, apiEnv: API_ENV, appRoot, env: process.env });
 }
 
 // Match the renderer's first-run default before its preference sync is available.
