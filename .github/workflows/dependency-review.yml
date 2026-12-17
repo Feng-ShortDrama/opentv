@@ -56,6 +56,9 @@ jobs:
         run: npm --prefix "$PROJECT" ci --ignore-scripts --include=optional --no-audit --no-fund
       - name: Verify registry signatures and provenance
         run: npm --prefix "$PROJECT" audit signatures
+      # Covers every platform's optional packages and pins locked integrity to the signed value.
+      - name: Verify locked tarballs against signed registry metadata
+        run: node --experimental-strip-types scripts/ci/verify-lockfile-signatures.ts "$PROJECT/package-lock.json"
       - name: Report high-severity advisories
         if: github.event_name != 'pull_request'
         run: npm --prefix "$PROJECT" audit --audit-level=high

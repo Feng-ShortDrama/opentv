@@ -525,3 +525,56 @@ test('dependency review gates development and unknown scopes as well as runtime'
   // Electron and the packaging toolchain are devDependencies that ship or build the app.
   assert.deepEqual(String(action.with['fail-on-scopes']).split(/,\s*/).sort(), ['development', 'runtime', 'unknown']);
 });
+
+test('locked tarballs must match signed registry metadata on every platform', async () => {
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { lockedTarballs, checkTarball, verifyLockfiles, REGISTRY } = await import('../scripts/ci/verify-lockfile-signatures.ts');
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const keys = [{ keyid: 'SHA256:test', key: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') }];
+  const integrity = 'sha512-' + Buffer.alloc(64, 1).toString('base64');
+  const tarball = REGISTRY + '@vela/cli-win32-x64/-/cli-win32-x64-1.0.0.tgz';
+  const meta = (overrides: { integrity?: string; sig?: string; tarball?: string } = {}) => {
+    const signed = overrides.integrity ?? integrity;
+    const sig = overrides.sig ?? sign('sha256', Buffer.from('@vela/cli-win32-x64@1.0.0:' + signed), privateKey).toString('base64');
+    return { name: '@vela/cli-win32-x64', version: '1.0.0',
+      dist: { tarball: overrides.tarball ?? tarball, integrity: signed, signatures: [{ keyid: 'SHA256:test', sig }] } };
+  };
+  // A Windows-only optional package is checked even though this runner would not install it.
+  const lock = { packages: {
+    '': { name: 'app' },
+    'node_modules/@vela/cli-win32-x64': { version: '1.0.0', resolved: tarball, integrity, optional: true, os: ['win32'], cpu: ['x64'] },
+    'node_modules/a/node_modules/b': { version: '1.0.0', inBundle: true },
+  } };
+  const [entry] = lockedTarballs(lock, 'lock');
+  assert.equal(lockedTarballs(lock, 'lock').length, 1);
+  checkTarball(entry, meta(), keys);
+  assert.throws(() => checkTarball(entry, meta({ integrity: 'sha512-' + Buffer.alloc(64, 2).toString('base64') }), keys), /integrity differs/);
+  assert.throws(() => checkTarball(entry, meta({ sig: Buffer.alloc(70).toString('base64') }), keys), /signature/);
+  assert.throws(() => checkTarball(entry, meta(), [{ ...keys[0], keyid: 'other' }]), /signature/);
+  assert.throws(() => checkTarball(entry, meta({ tarball: 'https://evil.invalid/x.tgz' }), keys), /Tarball URL/);
+  for (const bad of [
+    { resolved: 'git+https://github.com/x/y.git' }, { resolved: 'file:../x' }, { resolved: 'https://evil.invalid/x.tgz' },
+    { integrity: undefined }, { integrity: 'sha1-abc' },
+  ]) {
+    const entryLock = { packages: { 'node_modules/x': { version: '1.0.0', resolved: REGISTRY + 'x/-/x-1.0.0.tgz', integrity, ...bad } } };
+    assert.throws(() => lockedTarballs(entryLock, 'lock'), /Non-registry|Unverifiable|Weak/);
+  }
+  // The four project lockfiles only use verifiable registry entries.
+  for (const path of ['package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json', 'integrations/dsh/package-lock.json']) {
+    assert.ok(lockedTarballs(JSON.parse(read(path)), path).length > 0, path);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'opentv-lock-'));
+  try {
+    writeFileSync(join(dir, 'package-lock.json'), JSON.stringify(lock));
+    const get = async (url: string) => url.endsWith('/-/npm/v1/keys') ? { keys } : meta();
+    assert.equal(await verifyLockfiles([join(dir, 'package-lock.json')], get), 1);
+    await assert.rejects(verifyLockfiles([join(dir, 'package-lock.json')], async url =>
+      url.endsWith('/-/npm/v1/keys') ? { keys } : meta({ integrity: 'sha512-' + Buffer.alloc(64, 3).toString('base64') })), /integrity differs/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const audit = parse(read(workflows + 'dependency-review.yml')).jobs.audit;
+  assert.ok(audit.steps.some((step: { run?: string }) =>
+    step.run === 'node --experimental-strip-types scripts/ci/verify-lockfile-signatures.ts "$PROJECT/package-lock.json"'));
+});
