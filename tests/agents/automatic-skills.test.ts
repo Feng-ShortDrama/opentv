@@ -201,8 +201,8 @@ test('a failed first file rename leaves no empty destination blocking the next s
   assert.equal(await readFile(other, 'utf8'), 'bundled');
 });
 
-test('recovery recognizes the temporary file left by an interruption before the first rename', async t => {
-  const { options, other } = await fixture(t);
+test('recovery retries a staged skill and preserves a user directory created after interruption', async t => {
+  const { options, agents, other } = await fixture(t);
   const { InstallTransaction } = await import('../../server/mcp/install-transaction.ts');
   const rename = fs.rename;
   let staged = '';
@@ -221,8 +221,12 @@ test('recovery recognizes the temporary file left by an interruption before the 
   assert.ok(staged.startsWith(other + '.tmp-'));
   await mkdir(path.dirname(other), { recursive: true });
   await writeFile(staged, 'bundled');
+  const unstarted = path.join(agents, 'opentv-director');
+  await mkdir(unstarted);
   const retry = await bootstrapDetectedMcpHosts(options);
-  assert.deepEqual(retry.updatedSkills, ['another', 'opentv-director']);
+  assert.deepEqual(retry.updatedSkills, ['another']);
+  assert.deepEqual(retry.skippedSkills, ['opentv-director']);
+  assert.deepEqual(await readdir(unstarted), []);
   assert.equal(await readFile(other, 'utf8'), 'bundled');
   assert.ok(!existsSync(staged));
 });

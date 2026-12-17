@@ -190,8 +190,11 @@ export class Transaction {
         // the first file, before its rename. Never glob for other temp files.
         if (current === null && record.before === null && record.newParentCount && record.tempId) {
           const temp = record.file + '.tmp-' + record.tempId;
+          // The journal includes future writes. Only a staged file proves this
+          // installation actually reached the directory before interruption.
+          if (await readBytes(temp) === null) continue;
           assertLocked();
-          await rm(temp, { force: true });
+          await rm(temp);
           await removeNewParents(record);
           continue;
         }
