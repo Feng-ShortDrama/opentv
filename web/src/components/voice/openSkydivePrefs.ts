@@ -2,7 +2,7 @@
 // and SettingsCenter -> OpenSkydive page continuously synchronized.
 
 export type OpenSkydiveMode = 'drive' | 'guide' | 'dry-run';
-export type OpenSkydiveSttEngine = 'stream' | 'local' | 'browser';
+export type OpenSkydiveSttEngine = 'duplex' | 'stream' | 'local' | 'browser';
 
 export interface VisionModelOption {
   spec: string;
@@ -62,7 +62,8 @@ export function readOpenSkydivePrefs(): OpenSkydivePrefs {
       customLocalUrl:
         readPrefItem(KEY_LOCAL_URL) || 'http://127.0.0.1:11434/v1/chat/completions',
       mode: modeRaw === 'guide' || modeRaw === 'dry-run' ? modeRaw : 'drive',
-      sttEngine: sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
+      sttEngine:
+        sttRaw === 'duplex' || sttRaw === 'local' || sttRaw === 'browser' ? sttRaw : 'stream',
       ttsOn: ttsRaw === null ? true : ttsRaw !== '0',
       screenControl: screenControlRaw === null ? true : screenControlRaw !== '0',
       // Default to compact floating orb at bottom-right so the top navigation bar is never obstructed.

@@ -2,6 +2,7 @@ import { jaStageActors, koStageActors } from './stage3d.ts';
 import { en as enBase } from './en.ts';
 import { zh as zhBase } from './zh.ts';
 import { enCanvasDraft, zhCanvasDraft } from './canvas-draft.ts';
+import { openskydiveJa, openskydiveKo } from './openskydive.ts';
 import type { Locale } from './locale.ts';
 export type { Locale } from './locale.ts';
 
@@ -10,6 +11,7 @@ const zh = { ...zhBase, canvasDraft: zhCanvasDraft };
 export type TranslationDict = typeof zh;
 
 const ja = { ...en,
+  openskydive: openskydiveJa,
   stageActors: jaStageActors,
   review: { captions: '字幕', version: 'バージョン', download: 'ダウンロード' },
   agentStatus: {
@@ -26,6 +28,7 @@ const ja = { ...en,
   darkMode: 'ダークモード', lightMode: 'ライトモード', newProject: '新規プロジェクト', projectSwitcher: 'プロジェクトを切り替える',
 } };
 const ko = { ...en,
+  openskydive: openskydiveKo,
   stageActors: koStageActors,
   review: { captions: '자막', version: '버전', download: '다운로드' },
   agentStatus: {
