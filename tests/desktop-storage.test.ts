@@ -12,7 +12,7 @@ import { clearRuntimeStateIfOwned, readRuntimeState, writeRuntimeState } from '.
 import { uploadBundle } from '../desktop/src/import-bundle.ts';
 import { findActivation, parseLink } from '../desktop/src/activation.ts';
 import { DesktopLogger, logFiles, streams } from '../desktop/src/logger.ts';
-import { createInventory as openInventory } from '../desktop/src/storage.ts';
+import { createInventory as openInventory, manageStorage } from '../desktop/src/storage.ts';
 import { initializeStorage, storageLayout, updateCacheRoot, type Paths } from '../desktop/src/storageLayout.ts';
 import { directorySafe, pruneCache, reserveH3, rotateH3Log } from '../server/storage-maintenance.ts';
 import type { TestContext } from 'node:test';
@@ -601,4 +601,25 @@ test('Crashpad cleanup protects recent Windows reports and never touches queued 
   assert.equal(row?.reclaimable, 0);
   await inventory.clean('crashes', async () => assert.fail('no expired reports'));
   for (const file of paths) assert.equal(await readFile(file, 'utf8'), 'new');
+});
+
+test('concurrent storage IPC requests prompt once and cancellation permits a new confirmation', async t => {
+  const { paths } = await fixture(t);
+  const storage = initializeStorage(paths);
+  const archive = path.join(paths.logs, 'sidecar.1.log');
+  await writeFile(archive, 'keep until approved');
+  let prompts = 0;
+  const clean = () => manageStorage(storage, 'clean', 'logs', {
+    trusted: () => true,
+    loadFailed: () => assert.fail('storage translations unavailable'),
+    currentLocale: () => 'en-US',
+    openPath: async () => assert.fail('unexpected reveal'),
+    showMessageBox: async () => ({ response: prompts++ === 0 ? 0 : 1 }),
+  });
+  await Promise.all([clean(), clean()]);
+  assert.equal(prompts, 1);
+  assert.equal(await readFile(archive, 'utf8'), 'keep until approved');
+  await clean();
+  assert.equal(prompts, 2);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
 });
