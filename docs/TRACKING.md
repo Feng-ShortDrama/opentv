@@ -245,6 +245,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 
 独立版 Pricing 入口使用 `element_clicked` 的 `open_pricing`，目标为 `nav_target=pricing`。侧栏链接和账号菜单使用 `sidebar_pricing`，首页横幅使用 `home_banner_pricing`，活动弹窗使用 `home_campaign_pricing`，画布使用 `canvas_header_pricing`。每次点击只上报一次。直接访问页面、轮询余额和返回窗口不补发点击事件。事件不含金额、工作区、登录意图或支付地址。
 
+Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。仅当 Prism 的 `tracking.campaignId` 命中 `seedance_26_launch` 时，曝光、点击套餐和关闭操作增加 `option_value=seedance_26_launch`。统计本次活动时按此值筛选，避免计入默认模型推广条。其他活动标识、素材地址、链接和文案不透传。
+
 **Pricing 充值分析**（独立版，排除演示数据）
 
 - 用 `page_view(page=pricing)` 统计到达，按会话关联入口。用 `pricing.top_up` 统计充值意向，每次有效操作生成一个 `entry_id`。未登录时 `next_step=login`，沿用该 ID 关联登录点击与结果。登录请求和浏览器授权等待期间忽略重复点击，失败后重试生成新 ID。已登录时记录 `amr` 或 `blocked`。禁用态的错误提示按 `recharge_blocked` 曝光统计。

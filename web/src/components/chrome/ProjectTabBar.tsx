@@ -32,7 +32,7 @@ import { canOpenPricingPage } from '../billing/Billing';
 import { CommunityChat } from '../common/CommunityChat';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { GlobalAccountMenu } from './GlobalAccountMenu';
-import { HomeCampaignDialog } from './HomeCampaignDialog';
+import { HomeCampaignBanner, HomeCampaignDialog } from './HomeCampaignDialog';
 import { useHomePlacements } from './useHomePlacements';
 import { useProjectActions } from './ProjectActions';
 
@@ -134,7 +134,7 @@ export function ProjectTabBar() {
     showAnnouncement ? campaign.banner?.id ?? 'home_banner:promo' : null,
     'home_banner',
     'promo_banner',
-    { hook_id: 'home_banner_pricing' },
+    { hook_id: 'home_banner_pricing', ...campaign.banner?.tracking },
   );
 
   const handleCloseTab = async (pid: string) => {
@@ -335,13 +335,19 @@ export function ProjectTabBar() {
         </aside>
       )}
       {campaign.modal && (
-        <HomeCampaignDialog item={campaign.modal} onClose={campaign.close}
-          onPricing={() => openPricingPage('home_campaign_pricing')} />
+        <HomeCampaignDialog locale={locale} item={campaign.modal} onClose={campaign.close}
+          onPricing={() => openPricingPage('home_campaign_pricing', false, campaign.modal?.tracking)} />
       )}
-      {showAnnouncement && (
-        <aside className="otv-announcement" data-campaign={campaign.banner?.id} ref={campaign.banner ? observeNoticeHeight : undefined} style={windowInsets}>
+      {campaign.banner ? (
+        <aside className="otv-announcement" data-campaign={campaign.banner.id} aria-label={campaign.banner.label}
+          ref={observeNoticeHeight} style={windowInsets}>
+          <HomeCampaignBanner locale={locale} item={campaign.banner} onClose={campaign.dismiss}
+            onPricing={() => openPricingPage('home_banner_pricing', false, campaign.banner?.tracking)} />
+        </aside>
+      ) : showAnnouncement && (
+        <aside className="otv-announcement" style={windowInsets}>
           <div className="otv-announcement-content">
-            <span className="otv-announcement-copy">{campaign.banner?.label ?? t.home.announcement}</span>
+            <span className="otv-announcement-copy">{t.home.announcement}</span>
             <Button
               type="button"
               variant="ghost"
@@ -354,7 +360,7 @@ export function ProjectTabBar() {
                 openModal('pricing', undefined, 'home_banner_pricing');
               }}
             >
-              {campaign.banner?.cta ?? t.home.viewModels}
+              {t.home.viewModels}
               <RiArrowRightLine size={13} aria-hidden="true" />
             </Button>
           </div>
@@ -364,8 +370,7 @@ export function ProjectTabBar() {
             size="xs"
             onClick={() => {
               trackUiClick('home_banner', 'dismiss');
-              if (campaign.banner) campaign.dismiss();
-              else dismissAnnouncement();
+              dismissAnnouncement();
             }}
             aria-label={t.home.dismissBanner}
             data-testid="dismiss-banner"

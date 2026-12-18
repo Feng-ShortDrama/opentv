@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readHomePlacements, selectPlacements } from '../web/src/api/homePlacements.ts';
+import { readHomePlacements, remainingMs, selectPlacements } from '../web/src/api/homePlacements.ts';
+import { pricingPageAreas } from '../web/src/tracking/pricing.ts';
 import { UI_VIEW_REGISTRY, UI_CLICK_REGISTRY } from '../shared/tracking-registry.ts';
 import { API_ENV, endpoints } from '../shared/api-environment.ts';
 
@@ -32,6 +33,48 @@ test('never returns HTML or remote destinations, and checks placements independe
   assert.equal(selectPlacements({ modals: { items: [null, { ...offer, enabled: false }, offer] } }, start).modal?.id, 'launch');
 });
 
+test('split cards keep separate lines and emphasis without using CMS styles, markup or links', () => {
+  const item = {
+    ...offer, media: { videoUrl: 'https://example.invalid' },
+    contentHtml: '<span style="color:red"><b>Launch</b> · Plans</span>',
+    bodyHtml: '<div style="background:url(https://example.invalid)"><div>Launch<br>Save</div>' +
+      '<h2>Annual<br>Plans</h2><p>From <strong style="color:red">$1</strong><br>For <strong>7 days</strong></p></div>',
+  };
+  const result = pick(item);
+  assert.deepEqual(result.banner?.offer, { lead: 'Launch', rest: ' · Plans' });
+  assert.deepEqual(result.modal?.card, {
+    title: 'Launch\nSave', heading: 'Annual\nPlans',
+    details: [
+      { value: 'From ', strong: false }, { value: '$1', strong: true },
+      { value: '\nFor ', strong: false }, { value: '7 days', strong: true }, { value: '', strong: false },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(result), /example.invalid|[<>]|color:red/);
+  for (const tag of ['<img src="bad">', '<a href="bad">x</a>', '<strong onclick="bad">x</strong>', '<script>x</script>']) {
+    const invalid = { ...item, bodyHtml: item.bodyHtml.replace('From', tag), contentHtml: item.contentHtml.replace('Launch', tag) };
+    assert.equal(pick(invalid).modal, undefined);
+    assert.equal(pick(invalid).banner?.offer, undefined);
+    assert.equal(selectPlacements({ modals: { items: [invalid, offer] } }, start).modal?.lines[0], 'Pro');
+  }
+});
+
+test('timers start at the campaign epoch, cycle together and stop at the final cutoff', () => {
+  const cycle = 43_200_000;
+  const countdown = { enabled: true, label: 'Ends in', cycleSeconds: cycle / 1000, showCentiseconds: true };
+  const first = { ...offer, countdown, endsAt: new Date(start + 2 * cycle + 10_000).toISOString() };
+  const { modal, banner } = pick(first);
+  assert.ok(modal && banner);
+  assert.equal(modal.countdown?.centiseconds, true);
+  assert.equal(banner.countdown?.centiseconds, false);
+  for (const item of [banner, modal]) {
+    assert.equal(remainingMs(item, start + 10_000), cycle - 10_000);
+    assert.equal(remainingMs(item, start + cycle), cycle);
+    assert.equal(remainingMs(item, item.end - 1234), 1234);
+    assert.equal(remainingMs(item, item.end + 1), 0);
+  }
+  assert.equal(pick({ ...first, countdown: { ...countdown, enabled: false } }).modal?.countdown, undefined);
+});
+
 test('delivery stays in the selected environment, language and resource', async t => {
   const resourceId = 'f76fe5c9-8406-4024-95ed-2f512d4d11e7';
   const environment = API_ENV === 'test' ? 'dev' : 'prod';
@@ -50,6 +93,12 @@ test('delivery stays in the selected environment, language and resource', async 
 });
 
 test('campaign modal tracking distinguishes dismissal and pricing navigation', () => {
+  assert.equal(pricingPageAreas.home_banner_pricing, 'home_banner');
+  assert.equal(pricingPageAreas.home_campaign_pricing, 'home_campaign');
+  const active = pick({ ...offer, tracking: { campaignId: 'seedance_26_launch', hookId: 'unknown' } });
+  assert.deepEqual(active.banner?.tracking, { option_value: 'seedance_26_launch' });
+  assert.deepEqual(active.modal?.tracking, active.banner?.tracking);
+  assert.equal(pick({ ...offer, tracking: { campaignId: 'unknown' } }).modal?.tracking, undefined);
   assert.equal(UI_VIEW_REGISTRY.home_campaign.modal.tier, 'core');
   assert.equal(UI_CLICK_REGISTRY.home_campaign.open_pricing.navTarget, 'pricing');
   assert.equal(UI_CLICK_REGISTRY.home_campaign.dismiss.tier, 'utility');
