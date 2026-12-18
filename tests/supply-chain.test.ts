@@ -167,7 +167,7 @@ test('release preflight rejects self-hosted substitutes before checkout or signi
   const { jobs } = parse(read(workflows + 'desktop-candidate.yml'));
   const guard = jobs.release_package.steps[0];
   assert.equal(guard.id, 'attest_runner');
-  assert.equal(guard.if, "needs.validate.outputs.attest == 'true'");
+  assert.equal(guard.if, "needs.validate.outputs.attest == 'true' || inputs.rehearsal_sha != ''");
   assert.equal(guard.shell, 'bash');
   assert.equal(guard['continue-on-error'], undefined);
   const blacksmith = 'blacksmith-6vcpu-macos-15';

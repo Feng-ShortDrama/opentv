@@ -144,13 +144,35 @@ node scripts/release/draft-notes.ts "$tag" --to "$sha" --out "docs/release-notes
 
 要预览卡片，请按第 4 节用已发布的 tag 预演 `release-sync.yml`。在运行摘要或 `desktop-release-preview` 产物的 `card.json` 中核对卡片。预演不会发送通知，下载按钮指向 GitHub，实际同步成功后指向 R2。下方 `desktop-release.yml` 的发布预演不会生成卡片。预览或重跑最新正式版时，不传比例会沿用公网更新源当前的推送比例：已全量的保持全量，灰度中的保持当前比例，只有尚未上线的新版本才按 10% 首发。
 
-## 2. 打 tag 并核对候选
+## 2. 在 main 预演正式版，再打 tag
+
+### 先验证目标版本和提交
+
+正式版先运行 [Rehearse desktop release](../.github/workflows/desktop-rehearsal.yml)。在 Actions 选择 **Run workflow**，分支选 **main**，输入不带 v 的三段式版本和完整的 40 位小写提交 SHA。也可以运行以下命令。
+
+```sh
+version=0.1.5
+sha=FINAL_APPROVED_COMMIT_SHA
+gh workflow run desktop-rehearsal.yml -R nexu-io/opentv --ref main \
+  -f version="$version" -f sha="$sha"
+```
+
+1. 在运行页核对标题中的版本和 SHA。`target` 要求该提交在 main 历史中，最近一次对应的 main 推送 `ci.yml` 和其中的 `OpenTV checks` 均成功，并校验该提交的正式发布说明和飞书摘要。main 可以继续前进，打包和升级始终检出输入的 SHA。
+2. 按原流程批准 `macos-signing`、`windows-signing`。检查 `candidate` 的 Apple 芯片、Intel 和 Windows 签名、两台 Mac 公证、三平台安装后的界面冒烟。打包使用目标版本、生产 API 和 stable 更新渠道。
+3. 确认 `upgrade` 的三个 Verify 作业从同一 GitHub Latest 安装包升级到本次候选，最后的 **Confirm** 复核签名、冒烟和升级结果并在临时目录组装校验。整次运行成功后才可推送相同版本和 SHA 的正式 tag。失败时先修复，提交或版本变化后重新预演。
+4. 预演只保留 Actions 产物，不创建 tag 或 Release，不写 R2、更新源或 Sentry，不发飞书，不签发构建来源或 SBOM 证明，不进入生产发布审批。正式 tag 会重新签名打包、演练升级并按原流程审批。测试版 `vX.Y.Z-test.N` 不需要这一步。
+
+正式 tag 的推送与手动重试都会在调度候选前检查 main 上该版本和 SHA 最近一次预演及 Confirm 作业。若已推送 tag 才发现缺少预演，先补跑，成功后重跑原发布任务，保留原 tag。第 3 节的 `dry_run` 不能代替这里的签名预演。
+
+**紧急开关** 仅在获得应急批准后，由管理员将仓库 Actions 变量 `DESKTOP_REQUIRE_REHEARSAL` 临时设为精确的 `false`。它会跳过预演记录检查，并在运行摘要标出 **EMERGENCY BYPASS** 和对应的 tag、SHA。该开关影响期间所有正式 tag，使用后立即删除变量或改回 `true`。未设置和其他值均强制校验。标签保护、签名审批、正式打包、升级与生产审批照常执行。
+
+### 推送已通过预演的正式 tag 或测试 tag
 
 以下命令会触发真实签名和发布流程。取得逐项批准后，将 `sha` 替换为已审核的最终提交。每次只推送一个新标签。先确认没有同名分支、同版本草稿、历史发布或不带 v 的别名。
 
 ```sh
 git fetch origin main --tags
-tag=v0.1.4
+tag=v0.1.5
 sha=FINAL_APPROVED_COMMIT_SHA
 git merge-base --is-ancestor "$sha" origin/main &&
   git tag -a "$tag" "$sha" -m "OpenTV $tag" &&
