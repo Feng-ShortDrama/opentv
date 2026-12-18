@@ -388,11 +388,11 @@ test('OPEND-7818: sculta-3d modal is blocked when Sculta3D feature is missing or
 
   cloud.switchWorkspace('one');
   useAppStore.getState().openModal('sculta-3d');
-  assert.equal(useAppStore.getState().modal.kind, 'none');
+  assert.equal(useAppStore.getState().modal, null);
 
   cloud.cloudScope()!.features = { ...cloudFeatures, Sculta3D: false };
   useAppStore.getState().openModal('sculta-3d');
-  assert.equal(useAppStore.getState().modal.kind, 'none');
+  assert.equal(useAppStore.getState().modal, null);
 
   cloud.cloudScope()!.features = { ...cloudFeatures, Sculta3D: true };
   useAppStore.getState().openModal('sculta-3d', 'assets/stage.glb');
