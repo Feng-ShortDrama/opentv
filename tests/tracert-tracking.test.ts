@@ -2854,24 +2854,23 @@ exec sleep 30`);
     assert.equal(normalizeTrackingAgentId('my-private-cli'), 'custom');
     const validTiers = new Set<string>(TRACKING_UI_TIERS);
     const snakeCaseRe = /^[a-z][a-z0-9_]*$/;
-    for (const [area, elements] of Object.entries(UI_VIEW_REGISTRY)) {
-      assert.match(area, snakeCaseRe, `UI_VIEW_REGISTRY area must be snake_case: ${area}`);
-      for (const [element, spec] of Object.entries(elements)) {
-        assert.match(element, snakeCaseRe, `UI_VIEW_REGISTRY element must be snake_case: ${area}.${element}`);
-        assert.ok(validTiers.has(spec.tier), `Invalid view tier on ${area}.${element}`);
+    for (const [key, registry] of Object.entries({ UI_VIEW_REGISTRY, UI_CLICK_REGISTRY })) {
+      for (const [area, elements] of Object.entries<Record<string, { tier: string }>>(registry)) {
+        assert.match(area, snakeCaseRe, `${key} area must be snake_case: ${area}`);
+        for (const [element, spec] of Object.entries(elements)) {
+          assert.match(element, snakeCaseRe, `${key} element must be snake_case: ${area}.${element}`);
+          assert.ok(validTiers.has(spec.tier), `Invalid tier on ${key}.${area}.${element}`);
+        }
       }
+    }
+    assert.equal(UI_CLICK_REGISTRY.remake.build_workflow.navTarget, 'canvas');
+    for (const removed of ['create_session', 'generate_cast', 'start_job']) {
+      assert.equal(removed in UI_CLICK_REGISTRY.remake, false);
     }
     assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.tier, 'core');
     assert.equal(UI_CLICK_REGISTRY.canvas_run.run_stale.navTarget, 'none');
     assert.equal('open_usage_balance' in UI_CLICK_REGISTRY.sidebar, false, 'The balance is part of the account menu button');
     assert.equal(UI_CLICK_REGISTRY.sidebar.open_account_menu.navTarget, 'popover');
-    for (const [area, elements] of Object.entries(UI_CLICK_REGISTRY)) {
-      assert.match(area, snakeCaseRe, `UI_CLICK_REGISTRY area must be snake_case: ${area}`);
-      for (const [element, spec] of Object.entries(elements)) {
-        assert.match(element, snakeCaseRe, `UI_CLICK_REGISTRY element must be snake_case: ${area}.${element}`);
-        assert.ok(validTiers.has(spec.tier), `Invalid click tier on ${area}.${element}`);
-      }
-    }
 
     // Billing route & whitelist normalizers
     assert.equal(resolveTrackingBillingRoute('opendesign-account'), 'platform');
