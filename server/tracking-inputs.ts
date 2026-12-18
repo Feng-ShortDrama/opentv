@@ -16,7 +16,6 @@ export interface SaveInstallationAttributionOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly execArgv?: readonly string[];
   readonly forceAllowInTests?: boolean;
-  readonly readMachineId?: () => string | null;
 }
 
 export interface RequestTrackingContext {

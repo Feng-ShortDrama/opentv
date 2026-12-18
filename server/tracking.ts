@@ -1,11 +1,11 @@
 import type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 export type { TrackingIdentity, SaveInstallationAttributionOptions, RequestTrackingContext, BrowserRuntimeConfigOptions, OpenTvTrackerOptions } from './tracking-inputs.ts';
 import type { TurnFinished, ToolCallFinished, GenerationFinished, ExportFinished, WorkCreated, WorkflowRunFinished } from './tracking-inputs.ts';
+import { preferenceVersion, readTelemetryPreferenceFileSync } from './tracking-preference.ts';
 import { telemetryConsent } from '../shared/telemetry-consent.ts';
 import { AUTH_STAGES, LOGIN_ERRORS, type AuthStage, type LoginError } from '../shared/account-login.ts';
 import { endpoints } from '../shared/api-environment.ts';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { TracertNode, type FlushResult } from '@powerformer/lens/plugins/tracert/node';
@@ -140,15 +140,10 @@ export function saveInstallationAttribution(
     return existing;
   }
 
-  const machineDeviceId = resolveMachineDeviceId({
-    env,
-    readRaw: options.readMachineId,
-    bypassCache: options.env !== undefined,
-  });
   const filePath = path.join(configDir, 'tracking-identity.json');
   if (!existing) {
     const created: TrackingIdentity = Object.freeze({
-      installation_id: machineDeviceId ?? randomUUID(),
+      installation_id: randomUUID(),
       utm_source: safeUtm.utm_source,
       ...(safeUtm.utm_medium ? { utm_medium: safeUtm.utm_medium } : {}),
       ...(safeUtm.utm_campaign ? { utm_campaign: safeUtm.utm_campaign } : {}),
@@ -161,7 +156,7 @@ export function saveInstallationAttribution(
   }
 
   const updated: TrackingIdentity = Object.freeze({
-    installation_id: machineDeviceId ?? existing.installation_id,
+    installation_id: existing.installation_id,
     utm_source: safeUtm.utm_source,
     ...(safeUtm.utm_medium ? { utm_medium: safeUtm.utm_medium } : {}),
     ...(safeUtm.utm_campaign ? { utm_campaign: safeUtm.utm_campaign } : {}),
@@ -316,29 +311,6 @@ function resolveRuntime(options: OpenTvTrackerOptions): ResolvedTrackerRuntime {
   };
 }
 
-// Multiple writes can share an mtime. Also detect replacements and in-place edits.
-function preferenceVersion(file: string): string {
-  try {
-    const st = statSync(file, { bigint: true });
-    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
-    throw error;
-  }
-}
-
-function readTelemetryPreferenceFileSync(configFilePath: string) {
-  try {
-    const version = preferenceVersion(configFilePath);
-    if (version === 'missing') return { version, ...telemetryConsent(undefined) };
-    const parsed = JSON.parse(readFileSync(configFilePath, 'utf8'));
-    const unreadable = !parsed || typeof parsed !== 'object' || Array.isArray(parsed);
-    return { version, ...telemetryConsent(parsed?.settings, unreadable) };
-  } catch {
-    return { version: null, ...telemetryConsent(undefined, true) };
-  }
-}
-
 // Desktop needs capture and lifecycle support, but never emits server business events.
 export class OpenTvTrackingClient {
   protected readonly runtime: ResolvedTrackerRuntime;
@@ -361,6 +333,7 @@ export class OpenTvTrackingClient {
   protected identity: TrackingIdentity | null = null;
   private telemetryEnabled: boolean;
   private diagnosticsEnabled: boolean;
+  private revocation?: number;
   private lastConfigVersion: string | null = null;
   private client: TracertNode | null = null;
   private initFailed = false;
@@ -392,6 +365,7 @@ export class OpenTvTrackingClient {
       ? readTelemetryPreferenceFileSync(this.configFilePath)
       : { version: null, ...telemetryConsent({ telemetryEnabled: options.initialTelemetryEnabled }) };
     this.lastConfigVersion = pref.version;
+    this.revocation = pref.revocation;
     this.telemetryEnabled = pref.telemetryEnabled;
     this.diagnosticsEnabled = pref.diagnosticsEnabled;
   }
@@ -403,7 +377,9 @@ export class OpenTvTrackingClient {
       const pref = readTelemetryPreferenceFileSync(this.configFilePath);
       this.lastConfigVersion = pref.version;
       this.diagnosticsEnabled = pref.diagnosticsEnabled;
-      if (pref.telemetryEnabled !== this.telemetryEnabled) this.applyTelemetryEnabled(pref.telemetryEnabled);
+      if (pref.revocation !== this.revocation) this.applyTelemetryEnabled(false);
+      this.revocation = pref.revocation;
+      this.applyTelemetryEnabled(pref.telemetryEnabled);
     } catch {
       this.lastConfigVersion = null;
       this.diagnosticsEnabled = false;
@@ -428,7 +404,6 @@ export class OpenTvTrackingClient {
       this.identity = loadOrCreateTrackingIdentity(
         this.configDir,
         this.startupUtm,
-        this.resolveMachineDeviceIdOnce(),
       );
     }
     return this.identity;
@@ -436,6 +411,10 @@ export class OpenTvTrackingClient {
 
   getInstallationId(): string {
     return this.getTrackingIdentity().installation_id;
+  }
+
+  getDeviceId(): string {
+    return this.resolveMachineDeviceIdOnce() ?? this.getInstallationId();
   }
 
   getDesktopTrackingContext() {
@@ -532,7 +511,7 @@ export class OpenTvTrackingClient {
     }
 
     try {
-      this.client = new TracertNode({
+      const client: TracertNode = new TracertNode({
         spmA: this.runtime.spmA,
         endpoint: this.runtime.nodeEndpoint,
         environment: this.runtime.environment,
@@ -548,7 +527,13 @@ export class OpenTvTrackingClient {
             properties: sanitizeTrackingProperties(draft.properties),
           };
         },
-        ...(this.fetchImpl ? { fetch: this.fetchImpl } : {}),
+        // beforeSend runs at enqueue only. Gate every batch, timer and retry,
+        // including the final drain while capture is already closed.
+        fetch: async (url, init) => {
+          this.syncPreferenceFromDiskIfNeeded();
+          if (!this.telemetryEnabled || this.client !== client) throw new Error('Telemetry disabled');
+          return (this.fetchImpl ?? globalThis.fetch)(url, init);
+        },
         ...(this.flushIntervalMs !== undefined || this.batchSize !== undefined
           ? {
               transport: {
@@ -558,7 +543,8 @@ export class OpenTvTrackingClient {
             }
           : {}),
       });
-      return this.client;
+      this.client = client;
+      return client;
     } catch {
       this.initFailed = true;
       this.client = null;
@@ -577,7 +563,8 @@ export class OpenTvTrackingClient {
       const client = this.ensureClient();
       if (!client) return;
       const identity = this.getTrackingIdentity();
-      const anonymousId = ctx?.anonymousId || identity.installation_id;
+      const deviceId = this.resolveMachineDeviceIdOnce() ?? identity.installation_id;
+      const anonymousId = ctx?.anonymousId || deviceId;
       const sessionId = ctx?.sessionId === null ? null : ctx?.sessionId || this.processSessionId;
       // A sidecar process UUID is not a renderer session when SDK headers are absent.
       const joinSession = ctx?.fromRequest ? ctx.sessionId : sessionId;
@@ -620,7 +607,7 @@ export class OpenTvTrackingClient {
   }
 
   async flush(timeoutMs = 3000): Promise<FlushResult | null> {
-    if (!this.client) return null;
+    if (!this.isActive() || !this.client) return null;
     try {
       return await this.client.flush({ timeoutMs });
     } catch {
@@ -629,9 +616,10 @@ export class OpenTvTrackingClient {
   }
 
   async shutdown(timeoutMs = 3000): Promise<void> {
+    if (this.closed) return;
+    this.syncPreferenceFromDiskIfNeeded();
     this.closed = true;
     const active = this.client;
-    this.client = null;
     if (!active) return;
     try {
       await active.shutdown({ timeoutMs });
@@ -641,6 +629,8 @@ export class OpenTvTrackingClient {
       } catch {
         // Ignore teardown failures.
       }
+    } finally {
+      this.client = null;
     }
   }
 }

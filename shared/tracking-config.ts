@@ -350,16 +350,11 @@ const FORBIDDEN_PROPERTY_KEYS = /* @__PURE__ */ new Set([
   'email',
   'authorization',
   'cookie',
-  'rootdir',
-  'root_dir',
+  'rootdir', 'root_dir',
   'sourcedir',
   'source_dir',
   'skillsdirectory',
   'skills_directory',
-  'filepath',
-  'file_path',
-  'abspath',
-  'abs_path',
   'stderr',
   'stdout',
 ]);
@@ -638,7 +633,9 @@ export function normalizeFeedbackReasons(
 function isForbiddenKey(key: string): boolean {
   const normalized = key.trim().toLowerCase();
   if (!normalized || normalized.length > MAX_KEY_LENGTH) return true;
-  return FORBIDDEN_PROPERTY_KEYS.has(normalized);
+  return FORBIDDEN_PROPERTY_KEYS.has(normalized) ||
+    /(?:path|pathname|url|uri|href|referrer|referer|title|file_?name|(?:project|canvas|page)_?(?:name|id))$/.test(normalized) ||
+    /^(?:spm(?:_[bcd]|_pre)?|query|search|hash|fragment|file|name)$/.test(normalized);
 }
 
 function sanitizeValue(value: unknown, depth: number): unknown {
@@ -647,6 +644,7 @@ function sanitizeValue(value: unknown, depth: number): unknown {
     return Number.isFinite(value) ? value : undefined;
   }
   if (typeof value === 'string') {
+    if (/(?:^|\s)(?:[a-z][\w+.-]*:\/\/|[a-z]:[\\/]|[~/]?\/|\\\\)|\/projects\//i.test(value)) return undefined;
     return value.length > MAX_STRING_LENGTH ? value.slice(0, MAX_STRING_LENGTH) : value;
   }
   if (depth >= MAX_DEPTH) return undefined;
@@ -667,7 +665,9 @@ function sanitizeValue(value: unknown, depth: number): unknown {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (count >= MAX_OBJECT_KEYS) break;
       if (isForbiddenKey(k)) continue;
-      const sanitized = sanitizeValue(v, depth + 1);
+      const sanitized = k === 'work_id' && v !== 'none'
+        ? toTrackingWorkId(typeof v === 'string' ? v : undefined)
+        : sanitizeValue(v, depth + 1);
       if (sanitized !== undefined) {
         out[k] = sanitized;
         count += 1;

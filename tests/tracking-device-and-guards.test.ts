@@ -262,16 +262,18 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
     await waitForCondition(() => collector.events.length >= 2);
     await Promise.all([trackerA.shutdown(), trackerB.shutdown()]);
 
-    assert.equal(trackerA.getInstallationId(), expectedDeviceId);
-    assert.equal(trackerB.getInstallationId(), expectedDeviceId);
+    assert.equal(trackerA.getDeviceId(), expectedDeviceId);
+    assert.equal(trackerB.getDeviceId(), expectedDeviceId);
+    assert.notEqual(trackerA.getInstallationId(), trackerB.getInstallationId());
     for (const evt of collector.events) {
       assert.equal(evt.identity?.anonymous_id, expectedDeviceId);
       assert.equal(evt.identity?.device_id, expectedDeviceId);
     }
     assert.ok(!JSON.stringify(collector.events).includes(rawMachineId), 'Raw OS machine ID must never appear in telemetry');
-    assert.equal(readTrackingIdentitySync(dirA)?.installation_id, expectedDeviceId);
+    assert.equal(readTrackingIdentitySync(dirA)?.installation_id, trackerA.getInstallationId());
 
-    // 3. Existing legacy tracking-identity.json keeps first-touch UTM while unifying installation_id to hashed OS ID.
+    // 3. Existing legacy tracking-identity.json keeps per-profile installation_id & first-touch UTM
+    //    while unifying emitted device identity onto the hashed OS machine ID.
     await writeFile(
       path.join(dirLegacy, 'tracking-identity.json'),
       JSON.stringify({
@@ -287,23 +289,45 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography
       environment: 'test',
       env: {},
       execArgv: [],
+      flushIntervalMs: 30,
+      batchSize: 1,
       forceAllowInTests: true,
       readMachineId: () => rawMachineId,
     });
-    assert.equal(legacyTracker.getInstallationId(), expectedDeviceId);
+    assert.equal(legacyTracker.getInstallationId(), '11111111-2222-4333-8444-555555555555');
+    assert.equal(legacyTracker.getDeviceId(), expectedDeviceId);
     assert.equal(legacyTracker.getInstallUtmReadOnly()?.utm_source, 'github');
+    const beforeLegacy = collector.events.length;
+    legacyTracker.trackWorkCreated({ source: 'blank' });
+    await legacyTracker.flush(3000);
+    await waitForCondition(() => collector.events.length > beforeLegacy);
+    assert.equal(collector.events.at(-1)?.identity?.anonymous_id, expectedDeviceId);
+    assert.equal(collector.events.at(-1)?.identity?.device_id, expectedDeviceId);
     await legacyTracker.shutdown();
 
-    // 4. Fallback to persisted random UUID when OS machine ID probe returns null.
+    // 4. Fallback to persisted random installation_id when OS machine ID probe returns null.
     const dirFallback = await mkdtemp(path.join(os.tmpdir(), 'opentv-mid-fb-'));
     t.after(() => rm(dirFallback, { recursive: true, force: true }));
     const saved = saveInstallationAttribution(
       dirFallback,
       { utm_source: 'discord' },
-      { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true, readMachineId: () => null },
+      { env: { OPENTV_TRACERT_ENV: 'test' }, execArgv: [], forceAllowInTests: true },
     );
     assert.ok(saved && saved.installation_id.length === 36);
     assert.equal(saved.utm_source, 'discord');
+    const fallbackTracker = new OpenTvTracker({
+      configDir: dirFallback,
+      spmA: 9,
+      endpoint: collector.url,
+      environment: 'test',
+      env: {},
+      execArgv: [],
+      forceAllowInTests: true,
+      readMachineId: () => null,
+    });
+    assert.equal(fallbackTracker.getDeviceId(), saved.installation_id);
+    assert.equal(fallbackTracker.getDeviceIdReadOnly(), saved.installation_id);
+    await fallbackTracker.shutdown();
   });
 
   it('blocks headless UA and local dev ports on prod HTTP routes and isolates deviceId in hosted/public mode', async (t) => {

@@ -1,7 +1,7 @@
 /**
  * Persistence helpers for `~/.opentv/tracking-identity.json` and startup install UTM.
- * Prefers the one-way hashed OS machine device ID when available while preserving
- * immutable first-touch attribution and fail-closed file safety.
+ * Preserves per-profile `installation_id` and immutable first-touch attribution
+ * with atomic, fail-closed file safety.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -200,19 +200,13 @@ export function replaceIdentityFileAtomic(filePath: string, identity: TrackingId
 export function loadOrCreateTrackingIdentity(
   configDir: string,
   startupUtm: UtmTouch | null,
-  machineDeviceId: string | null,
 ): TrackingIdentity {
   const existing = readTrackingIdentitySync(configDir);
-  if (existing) {
-    if (machineDeviceId && existing.installation_id !== machineDeviceId) {
-      return Object.freeze({ ...existing, installation_id: machineDeviceId });
-    }
-    return existing;
-  }
+  if (existing) return existing;
 
   const filePath = path.join(configDir, 'tracking-identity.json');
   const created: TrackingIdentity = Object.freeze({
-    installation_id: machineDeviceId ?? randomUUID(),
+    installation_id: randomUUID(),
     utm_source: startupUtm?.utm_source ?? null,
     ...(startupUtm?.utm_medium ? { utm_medium: startupUtm.utm_medium } : {}),
     ...(startupUtm?.utm_campaign ? { utm_campaign: startupUtm.utm_campaign } : {}),
