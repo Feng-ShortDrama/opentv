@@ -16,6 +16,7 @@ import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/s
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
+import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopPolicy, desktopConsentChanged, desktopFailure, desktopFault, desktopRequest, monitorDesktopFaults } from './desktop-diagnostics.ts';
 import { mountLazyVoice } from './lazy-voice.ts';
@@ -144,18 +145,10 @@ import type { PrismTemplateCatalog, PrismTemplateCatalogOptions } from './projec
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
-import { buildH3NcnnConnectMeta } from './providers/h3-ncnn.ts';
+import { connectLocalH3Provider, type ConnectLocalH3Input } from './providers/h3-connect.ts';
+import { runLocalH3Doctor } from './providers/local-video.ts';
 import {
-  DEFAULT_LOCAL_H3_URL,
-  runLocalH3Doctor,
-  verifyLocalH3Engine,
-} from './providers/local-video.ts';
-import {
-  createWorkflowProviderAdapter,
-  getProviderService,
-  loadLocalEnvOnce,
-  MissingProviderCredentialsError,
-  ProviderService,
+  createWorkflowProviderAdapter, getProviderService, loadLocalEnvOnce, MissingProviderCredentialsError, ProviderService,
 } from './providers/store.ts';
 import { isModelAvailable } from '../shared/model-capabilities.ts';
 import { currentTextTarget } from './agents/text-target.ts';
@@ -178,6 +171,7 @@ import {
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { observeConnection } from './connection-tracking.ts';
+import { resolveProjectCreateTracking } from './tracking-inputs.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
 import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
@@ -224,6 +218,7 @@ export interface ServerOptions {
   host?: string;
   projectsDir?: string;
   templatesPath?: string;
+  membershipConfig?: Parameters<typeof membershipRoutes>[2];
   prismCatalog?: PrismTemplateCatalog | PrismTemplateCatalogOptions;
   configPath?: string;
   webDistDir?: string;
@@ -696,8 +691,7 @@ export async function createServer(
       aspectRatio?: AspectRatio;
       description?: string;
       rootDir?: string;
-      initialPrompt?: string;
-      draftId?: string;
+      initialPrompt?: string; draftId?: string; source?: string; entryId?: string;
       tags?: string[];
     };
 
@@ -736,12 +730,8 @@ export async function createServer(
     });
 
     tracker.trackWorkCreated({
-      workId: result.project.id,
-      draftId: body.draftId,
-      source: body.rootDir?.trim() ? 'link_folder' : body.initialPrompt?.trim() ? 'home_prompt' : 'blank',
-      kind: result.project.kind,
-      aspectRatio: result.project.aspectRatio,
-      caller: 'ui',
+      workId: result.project.id, draftId: body.draftId, ...resolveProjectCreateTracking(body),
+      kind: result.project.kind, aspectRatio: result.project.aspectRatio, caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
 
@@ -2482,7 +2472,7 @@ export async function createServer(
   api.post('/models/estimate', async (c) => {
     try {
       const costUsd = await providers.estimateMediaCostUsd(await c.req.json(), c.req.header('X-OpenTV-Account-Scope'));
-      return c.json({ costUsd: costUsd ?? null });
+      return c.json(costUsd && typeof costUsd === 'object' ? costUsd : { costUsd: costUsd ?? null });
     } catch {
       return c.json({ costUsd: null, error: 'estimate_unavailable' });
     }
@@ -2679,22 +2669,10 @@ export async function createServer(
   api.post('/local-h3/connect', async (c) => {
     await initialPolicy;
     if (!h3Enabled()) return unavailable(c);
-    const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: string; engine?: 'freevideo' | 'comfyui' | 'sglang' | 'h3c' | 'h3-ncnn'; roughMode?: number };
-    const report = await runLocalH3Doctor(REPO_ROOT, { refresh: true });
-    const engine = body.engine ?? report.activeEngine ?? (report.recommendedEngine !== 'cloud-fallback' ? report.recommendedEngine : 'freevideo');
-    if ((engine === 'h3c' || engine === 'h3-ncnn') && !(await verifyLocalH3Engine(report, engine))) {
-      return c.json({ error: engine === 'h3-ncnn' ? 'Failed to verify h3-ncnn-vulkan binary and weights.' : '无法验证 h3.c，请检查 macOS 版本、Metal 设备和 FL2VA 权重后重试。' }, 400);
-    }
-    const ncnnMeta = engine === 'h3-ncnn' ? buildH3NcnnConnectMeta(report, body.baseUrl, body.roughMode) : undefined;
-    const baseUrl = engine === 'h3c'
-      ? report.services.find((item) => item.engine === 'h3c')?.endpoint
-      : ncnnMeta ? ncnnMeta.baseUrl : body.baseUrl?.trim() || report.activeEndpoint || DEFAULT_LOCAL_H3_URL;
-    if (!h3Enabled()) return unavailable(c);
-    const provider = await providers.upsertProvider({
-      id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3 (Free)', enabled: true, baseUrl,
-      defaultVideoModel: 'local/minimax-h3-fl2va', defaultImageModel: 'local/minimax-h3-image', notes: ncnnMeta?.notes ?? `engine=${engine}`,
-    });
-    return c.json({ provider, report });
+    const body = (await c.req.json().catch(() => ({}))) as ConnectLocalH3Input;
+    const outcome = await connectLocalH3Provider(providers, REPO_ROOT, body, h3Enabled);
+    if (!outcome.ok) return outcome.unavailable ? unavailable(c) : c.json({ error: outcome.error }, outcome.status);
+    return c.json({ provider: outcome.provider, report: outcome.report });
   });
 
   api.post('/local-h3/start', async (c) => {
@@ -3579,6 +3557,7 @@ export async function createServer(
     // Hono has finalized the downstream response. Replace it to withhold an in-flight intent.
     if (!config().featureFlags.pricingPageEnabled) c.res = unavailable();
   });
+  app.route(standaloneApiPrefix + '/billing', membershipRoutes(providers, failure('pricing_sync'), options.membershipConfig));
   app.route(standaloneApiPrefix + '/billing', rechargeRoutes(() => providers.getAccountStatus()));
   api.get('/pricing/go', async c => c.json(await goPricing()));
   api.get('/pricing/config', async c => {

@@ -71,6 +71,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
    - 更新渠道 `test` 和 `none` 都标为 `candidate`。只有 `none` 禁止主进程、sidecar、渲染器和打包的 MCP 向生产 Tracert 上报，联调时显式指定 `OPENTV_TRACERT_ENV=test`。签发的 `test.N` 候选包使用 Prod API 时默认上报 prod，供发版放行看板使用。Sentry 沿用独立的授权和环境检查。
    - 源码桌面进程、源码下的 `NODE_ENV=development` 和显式 `OPENTV_DESKTOP_PACKAGED=0` 适用开发静默规则。已打包程序继承的 `NODE_ENV=development` 不影响上报。旧版受管 MCP 启动器只设置 `OPENTV_DESKTOP_APP=1` 和应用版本，缺少打包变量时按编译渠道处理，无需重写启动器。
    - 仅显式指定 `forceAllowInTests: true` 且上报环境为 `test` 的自动化测试可联调。单独指定站点 ID 不能绕过隔离。当 `environment !== 'test'` 时，前端（[`web/src/tracking/browser-guards.ts`](../web/src/tracking/browser-guards.ts)）与服务端（[`shared/tracking-guards.ts`](../shared/tracking-guards.ts)、[`server/tracking.ts`](../server/tracking.ts)）双端拦截 `navigator.webdriver === true`、自动化 UA（`HeadlessChrome` / `Playwright` / `Puppeteer` / `PhantomJS` / `Selenium` / `Cypress`）、自动化全局标记、Vite `import.meta.env.DEV` 及回环开发/预览端口（`127.0.0.1` / `localhost` / `[::1]` 的 `5173–5199` 与 `4173`）——不加载 `vendor-tracking`、出站链接退化干净 URL、随 API 请求发送 `X-OpenTV-DNT: 1` 且服务端同步停报。自动化标志本身不清除已存归因，仍按用户授权、DNT 和 GPC 决定是否清除；`environment === 'test'` 正常放行以支持无头浏览器回归验收。
+   - 桌面 CI 在打包冒烟、安装检查和升级演练时同时设置 `OPENTV_TELEMETRY=0` 和 `DO_NOT_TRACK=1`。两者从 0.1.0 起可关闭 Tracert。MCP 自检启动子进程时会清理 `OPENTV_*`，保留 `DO_NOT_TRACK`。0.1.4 的自动化检测（#556）依赖环境变量、浏览器或请求特征，无法单凭正式包的身份识别由系统重启的应用。
+   - 升级前在一次性用户配置中写入 `settings.telemetryEnabled=false` 和 `settings.diagnosticsEnabled=false`，交给安装器重启前复核。0.1.3 的 Sentry 和 Tracert 共用前一项，0.1.4 起分开授权。查看冒烟日志中的 `Telemetry check`，直接启动须显示 `environment lock=true`。ShipIt 或 Explorer 重启可能丢失环境变量，此时仍须确认两项授权关闭、未返回设备 ID 且未生成追踪身份文件。
    - 本地 E2E/演示脚本（`scripts/browser-e2e.mjs`、`scripts/run-dramas.ts`）显式传入 `tracking: { spmA: null }`，防止污染 `prod` 数仓。
 4. **字段脱敏与自由命名白名单红线**：
    - Web 和桌面渲染器在 SDK 入队前先从事件自身的路径推导 `work_id`、`page` 和 `scene`，再用受控路由模板重建页面字段。未知路径归入 `/other`，不复制挂载前缀、主机、查询串、片段、标题、文件名或来源 URL。独立版文档使用 `strict-origin`，包括同源采集请求在内的 HTTP `Referer` 最多携带源。经校验的 UTM 和外部来源域名仍按第 5 节处理。
@@ -110,8 +112,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update_download_started` | 业务事实 | Electron 主进程 | 开始等待自动下载或缓存校验 | 同上 | 下载尝试次数 |
 | `desktop_update_download_finished` | 业务事实 | Electron 主进程 | macOS 或 Windows NSIS 下载并验证完成或失败 | 同上 | 下载成功率、耗时和差分占比 |
 | `desktop_update_prompt_failed` | 业务事实 | Electron 主进程 | 静音通知、弹窗调用、打开下载页或写入跳过版本失败 | 同上 | 提示及操作错误分布 |
-| `desktop_update_install_skipped` | 业务事实 | Electron 主进程 | 位置不支持、离线或撤回 | 同上 | 未安装原因 |
-| `desktop_update_install_started` | 业务事实 | Electron 主进程 | 准备退出安装或立即重启安装 | 同上 | 安装尝试次数 |
+| `desktop_update_install_skipped` | 业务事实 | Electron 主进程 | 位置不支持、离线、撤回或启动补装条件不满足 | 同上 | 未安装原因 |
+| `desktop_update_install_started` | 业务事实 | Electron 主进程 | 准备退出安装、立即重启安装或启动补装 | 同上 | 安装尝试次数 |
 | `desktop_update_install_finished` | 业务事实 | Electron 主进程 | 安装报错或下次启动确认目标版本 | [更新流程](../desktop/src/updates.ts)、[更新埋点](../desktop/src/updateTracking.ts) | 已确认的安装结果 |
 | `account_sign_in_result` | 业务事实 | Node 服务端 | `POST /api/account/login` 或 MCP `opentv_account_login` 启动的 OpenDesign (`vela`) 登录到达终态 | [`server/index.ts`](../server/index.ts)、[`server/mcp/account.ts`](../server/mcp/account.ts) | 账号登录转化率、各触点 `hook_id` 归因与失败分布 |
 | `work_created` | 业务事实 | Node 服务端 / MCP | 项目创建（空白 / 首页 Prompt / 模板 / 目录关联 / ZIP 导入）成功，含 UI 与外部 MCP | [`server/index.ts`](../server/index.ts)、[`server/mcp/tools.ts`](../server/mcp/tools.ts) | 发起创作数、入口来源分布、模板复用率 |
@@ -167,8 +169,11 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update` | `prompt` | `utility` | `prompt_kind`、更新公参（见 4.6） | 原生对话框打开、静音通知触发 `show`，或应用内「新版本已就绪」卡片进入可见状态 |
 | `home_campaign` | `modal` | `core` | `hook_id: 'home_campaign_pricing'` | 首页活动弹窗实际打开，同一活动每天首次展示 |
 | `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部活动或默认模型推广公告横幅曝光 |
+| `home_banner` | `seedance_banner` | `core` | `option_value: 'seedance_26_launch'`、`entry_id`（与点击和 `work_created` 共用） | 首页 Seedance 2.6 动态视频宣传横幅进入视口曝光 |
 | `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
 | `provider_setup` | `modal` | `core` | `trigger`（`home_launch \| agent_message \| run_node \| run_workflow \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
+| `pricing` | `membership` / `membership_campaign` | `core` | 会员上下文 | 会员方案及页面内活动横幅分别进入视口，活动需在有效期内 |
+| `pricing` | `wallet` | `core` | `signed_in` | 按量充值面板标题进入视口 |
 | `pricing` | `model_info` / `recharge_blocked` | `core` | `model_slug`、`placement`、档位 `amount_usd` 或 `reason` | 悬停或聚焦连续 500 ms 的模型说明（仅内置目录标识，其他记为 `other`），或无权限、余额不可用提示 |
 | `pricing_modal` | `modal` | `core` | `hook_id`（来源触点）、`entry_id`、`work_id` | 套餐 / 积分定价弹窗打开 |
 | `export_modal` | `modal` / `upgrade_banner` | `core` | `hook_id`、`entry_id`（仅升级横幅）、`work_id` | 导出成片 / ZIP 弹窗或内嵌首次升级横幅曝光 |
@@ -207,7 +212,9 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `desktop_update` | `prompt` | `utility` | `option_value`、`prompt_kind`、更新公参（见 4.6） | 原生更新对话框返回用户选择、用户点击就绪通知，或点击应用内卡片及设置里的重启按钮 |
 | `sidebar` | `brand_logo` / `nav_item` / `open_pricing` / `open_account_menu` / `switch_theme` / `switch_locale` / `open_settings` / `open_shortcuts` / `open_feedback` / `open_help` | `navigation` / `core` / `utility` | `option_value`（导航项/主题/语言）、`nav_target`、`hook_id` | 首页左侧栏全部导航、社区入口、会员/账户菜单与右下角帮助 |
 | `home_campaign` | `open_pricing` / `dismiss` | `core` / `utility` | 打开套餐页携带 `hook_id: 'home_campaign_pricing'` | 首页活动弹窗进入套餐页或关闭 |
-| `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | `hook_id: 'home_banner_pricing'` | 顶部活动或默认模型推广横幅点击与关闭 |
+| `home_banner` | `open_pricing` / `dismiss` | `core` / `utility` | 打开套餐页携带 `hook_id: 'home_banner_pricing'` | 顶部活动或默认模型推广横幅点击与关闭 |
+| `home_banner` | `launch_seedance_banner` | `core` | `option_value: 'seedance_26_launch'`、`entry_id`、`nav_target: 'canvas'` | 首页 Seedance 2.6 动态横幅直达视频节点 |
+| `home_banner` | `toggle_seedance_preview` | `utility` | `option_value: 'pause' \| 'play'` | 首页 Seedance 2.6 动态横幅预览暂停或播放 |
 | `project_tab_bar` | `back_home` / `switch_project_tab` / `close_project_tab` / `open_project_switcher` / `open_feedback` / `open_github` | `navigation` / `core` / `utility` | `work_id`、`trigger`（`tab \| project_switcher \| host_select`） | 顶部全局项目标签栏回首页、切/关项目标签、项目下拉、问题反馈与 GitHub Star |
 | `skill_marketplace` | `filter_category` | `core` | `category`（`'all'` 或分类组 ID） | 技能广场切换分类筛选 |
 | `skill_marketplace` | `view_detail` | `core` | `skill_id`（自定义本地导入统一脱敏为 `'custom'`）、`category`、`origin`（`'official' \| 'hosted' \| 'custom'`） | 打开技能详情弹窗 |
@@ -230,11 +237,13 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `template_quick_edit` | `select_step` / `dismiss` | `core` / `utility` | `work_id` | 模板快速编辑切步或关闭 |
 | `stage3d` | `add_stage3d` / `open_sculta` / `open_director_3d` / `sync_cameras` / `build_scene` | `core` | `trigger`、`option_value`、`work_id` | 左侧 3D 场景按钮、3D 节点与 Sculta 工作室交互 |
 | `storyboard` | `stitch_all` | `core` | `work_id` | 故事板一键合成成片 |
-| `interactive` | `create_story` / `import_canvas` / `switch_mode` / `play_story` / `swap_media` / `generate_media` / `canvas_sync` / `run_simulation` / `export_story` | `core` / `navigation` | `work_id`、`option_value`、`trigger` | 互动影游大厅与工作台建树、画布导入、模式切换、立即试玩、换片、节点 AI 生图/生视频、主画布精修同步、全路径模拟与离线导出 |
+| `interactive` | `create_story` / `import_canvas` / `switch_mode` / `play_story` / `swap_media` / `generate_media` / `canvas_sync` / `run_simulation` / `export_story` / `share_story` | `core` / `navigation` | `work_id`、`template_id`、`option_value`、`trigger` | 互动影游大厅与工作台建树、画布导入、模式切换、立即试玩、换片、节点 AI 生图/生视频、主画布精修同步、全路径模拟、离线导出与云端公开分享 |
 | `workspace_chrome` / `overlay` | `switch_view_mode` / `open_modal` | `navigation` / `core` | `view_mode`、`nav_target`、`modal_kind`、`work_id` | 切换无限画布 / 故事板视图与打开 3D 导演/剪辑工作台 |
 | `agent_panel` | `open_session_drawer` / `create_session` / `compact_session` / `export_session_md` / `toggle_dock` / `starter_prompt` / `open_attach_menu` / `open_mention` / `open_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `switch_followup_mode` / `send_message` / `stop_turn` | `core` / `navigation` / `utility` | `option_value`（归一化 Agent / 模式 / 策略 / 停靠态）、`model_id`、`position`、`trigger`（`button \| enter`）、`work_id`、`chat_id` | 右侧导演助手顶栏、空态示例卡、输入工具栏、切模型/策略与发送/中止 |
 | `agent_card` | `confirm_choice` / `approve_tool` / `reject_tool` | `core` | `work_id`、`chat_id`、`turn_id` | 选择卡确认与危险操作审批通过/拒绝 |
 | `agent_error` / `billing_toast` / `session_expired_bar` / `model_picker` | `signin_cta` / `agent_topup` / `agent_upgrade` / `toast_billing_topup` / `toast_billing_upgrade` / `dismiss` / `model_picker_upgrade` | `core` | `hook_id`、`entry_id`、出站参数、`work_id` | 各类报错卡、计费 Toast、会话过期条与模型选择器升级转化 |
+| `pricing` | `switch_tab` / `switch_period` | `navigation` | 会员上下文、`option_value` | 手动切换到 `plans` / `wallet` 或 `month` / `year`，默认选中和重复点击不计 |
+| `pricing` | `subscribe` / `manage_subscription` | `core` | 会员上下文、`plan_action`、订阅的 `target_plan`、外跳归因 | 点击订阅或管理订阅，每次只发一个外跳事件 |
 | `pricing` | `top_up` / `custom_amount` / `contact_sales` | `core` | 充值上下文、金额或校验结果、`large_amount` | 发起充值、自定义金额编辑完成、联系销售 |
 | `pricing` | `model_category` / `refresh_balance` | `navigation` / `utility` | `option_value` 或充值上下文 | 切换模型分类或手动刷新余额 |
 | `provider_setup` / `pricing_modal` / `export_modal` | `open_byok` / `open_local_h3` / `continue_after_ready` / `open_pricing` / `open_upgrade` / `open_recharge` / `start_stitch` / `download_bundle` / `export_first_upgrade` / `dismiss_upgrade` / `dismiss` | `core` | `hook_id`、`entry_id`、`trigger`、`work_id` | 三大核心转化弹窗主动作、外链转化与对称关闭 |
@@ -242,6 +251,10 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `settings_local_h3` / `settings_providers` / `settings_account` / `settings_usage` / `account` | `connect_local_h3` / `start_local_h3` / `save_provider` / `test_provider` / `open_go` / `open_console` / `manage_subscription` / `open_recharge` / `signin_click` / `signout_click` | `core` | `provider_id`、`hook_id`、`entry_id`、`work_id` | 本地 H3、供应商配置、官网/订阅跳转与全站登录/登出 |
 
 桌面签名配置关闭定价时，隐藏的定价入口和付费按钮不产生点击或曝光。维护公告替换推广横幅期间不计入 `promo_banner`，公告正文不进入埋点。
+
+**独立版会员转化**。会员上下文包含 `signed_in`、`current_plan`（未登录 guest、缺数据 unknown、未知档 other）、可用时的 `current_interval`、所选 `billing_interval`（month / year）以及有效活动的 `campaign_id`。当前套餐反映本工作区的状态，无法判断用户历史上是否付过费。切换周期记录切换后的值。活动 ID 取配置中的短标识，禁止发送标题、工作区 ID、名称或余额。面板和活动在前台可见时分别计一次，离开再进入重新计，倒计时、价格刷新和月年切换不重复计。会员配置解析前不记旧推广横幅、充值面板及受限提示，`recharge_blocked` 仅在充值提示可见时计入。
+
+会员页沿用 `pricing_modal_upgrade` 的云端来源，按 `od_placement_id` 区分 `tv_membership_subscribe` 和 `tv_membership_manage`。订阅的 `plan_action` 取报价动作 purchase / upgrade / switch_to_yearly，`target_plan` 保留子档（如 ultra_200），`recommended_plan` 保留基础档。管理动作为 manage，不计订阅。活动订阅把活动标识作为 `utm_campaign`。TV 点击 `entry_id` 与外链 `od_entry_id` 一致，关联 AMR `checkout_payment_started.entry_id` 后按 `operation_id` 匹配 `workspace_billing_payment_result` 的 success，按订单去重。实际购买的套餐、周期和支付结果以 AMR 为准。未授权统计时使用无归因链接。
 
 独立版 Pricing 入口使用 `element_clicked` 的 `open_pricing`，目标为 `nav_target=pricing`。侧栏链接和账号菜单使用 `sidebar_pricing`，首页横幅使用 `home_banner_pricing`，活动弹窗使用 `home_campaign_pricing`，画布使用 `canvas_header_pricing`。每次点击只上报一次。直接访问页面、轮询余额和返回窗口不补发点击事件。事件不含金额、工作区、登录意图或支付地址。
 
@@ -282,8 +295,9 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - 可选 `exit_code` 为已知的进程退出码（整数）。可选 `auth_stage` 只取匹配本次尝试的 jsonl-v1 阶段 `attempt_started | device_auth_create_result | activation_ready | browser_open_result | device_authorization_result | token_exchange_result | credential_persist_result`。不上传授权 URL、设备码、原始输出、错误文本或凭据。
 - **`work_created`**
   - 首页提交（含配置供应商后继续）可附带经 UUID 校验的 `draft_id`，不写入项目文件。
-  - `work_id`: 匿名化项目 ID（必填）
-  - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake 与短剧改编 Adapt）
+  - 从首页 Seedance 2.6 动态横幅创建项目时记录 `source='seedance_banner'` 并附带经 UUID 校验的 `entry_id`（不写入项目文件、不占用 `template_id`），用于将 `home_banner.seedance_banner` → `home_banner.launch_seedance_banner` → `work_created` → 下游同 `work_id` 的生成与付费事件完整串联；非白名单 `source` 回退为 `'blank'`。
+  - `work_id` 为必填的匿名化项目 ID。从 0.1.5 起，用 Prism 模板 ZIP 新建项目时，每次分配独立的 `proj-<UUID>`，经 `toTrackingWorkId` 得到 `work_<16hex>`。按模板聚合用 `template_id`。在已有项目中添加模板画布沿用目标项目的 `work_id`。普通 ZIP 导入规则和已有项目 ID 不变，历史碰撞不回填。
+  - `source`: `'blank' | 'home_prompt' | 'template' | 'link_folder' | 'import_zip' | 'remake' | 'adapt' | 'seedance_banner'`（必填；含项目模板、画布模板 `/canvases/from-template`、翻拍 Remake、短剧改编 Adapt 与首页 Seedance 横幅直达）
   - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
   - `project_kind`: `string`（可选）；`template_id`: `string`（可选，官方原值 / 自建 `'custom'`）；`aspect_ratio`: `string`（可选）
 - **生成和导出的采样与节流**。每个服务端或 MCP 跟踪实例对 `generation_started` 和 `export_started` 分别计数。每个 60 秒窗口前 60 次全报，之后每 10 次取 1 次，每类最多 120 条。拒绝采集的请求不计入窗口。终态沿用全量口径，每次执行只记录首个终态。计算开始到完成的转化率时，按执行 ID 关联已采样的开始事件和对应终态。费用汇总使用全部终态。
@@ -296,6 +310,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
   - `t1_ms` 准备与上传、`t2_ms` 等待视频并发位、`t3_ms` 媒体提交、`t4_ms` 生成与轮询、`t5_ms` 结果下载与保存。使用单调时钟，各阶段多次进入累加，未进入记 0。无法拆分的直接调用计入 T4。五项取整之和为 `duration_ms`，终点为本次业务终态。
   - `model`: 归一化模型 ID（自定义供应商归一 `'custom_model'`，Sculta 固定 `'sculta-3d'`）；`model_provider`: 白名单供应商 ID（自定义 ID 按已解析的类型归类，`local-video` 记为 `local-minimax-h3`，`opendesign-account`、`openai-compatible` 等白名单类型沿用类型名，未知类型记为 `custom_byok`。Sculta 为 `'sculta'`）
   - `billing_route` 取 `platform | local | byok | unknown`。优先采用实际解析的供应商和模型，自定义 ID 的本地视频供应商按类型归入 `local`。画布本地编码 Agent 按 `local` 计费，保留明确的零费用，模型与供应商统一记 `local-agent`，不上传 Agent 名称。直接提取上一段尾帧时取 `local`，不沿用未调用的云供应商。缺失的 `model` / `model_provider` 取 `unknown`，对应 `model_unknown_reason` / `model_provider_unknown_reason` 取 `no_model_required | not_reported | failure | cancelled`，模型过滤另有 `redacted`。
+  - `director` 节点使用平台默认文本模型时，即使生成请求因余额不足返回 402，仍记录 `billing_route=platform`、`model_provider=opendesign-account` 和已解析的 `model`（去掉 `opendesign:` 前缀）。计费通道由供应商决定，不能仅凭 402 推断。
   - `estimated_cost_usd` 有有效估值时为数字，免费或明确零费用保留 0。批量执行优先累计已结算金额（精确到小数点后六位），仅未报告金额的批次使用估值。Remake 同一关键帧多轮换角累计各轮费用，校验或保存失败仍保留已知费用。平台图片或音频生成成功且有结果链接时，在下载前保留可用估价，实际结算金额优先。视频成功回执的估价按批次去重，翻拍和补拍下载失败时也保留。未定价或未取得费用时取字符串 `unknown`，附 `estimated_cost_usd_unknown_reason=not_priced | failure | cancelled`。聚合费用使用 `TRY_CAST` 并单列未知占比，不用零补缺。
   - `attempt_no`: `number`（该节点第几次生成尝试，从 1 递增，便于区分首次生成与失败/不满意重试）
   - `caller`: `'ui' | 'agent' | 'external_mcp'`（必填）
@@ -345,12 +360,12 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 | --- | --- |
 | `desktop_update_check_started`、`desktop_update_check_finished` | 两者都带 `trigger`，取首次发起的 `startup`、`scheduled`（每四小时随机浮动 ±15 分钟与唤醒复查）或 `manual`。并发加入同一次检查只计一次。`metadata_only=true` 表示仅检查元数据，包括已有就绪版本时的定时复查、便携版和 AppImage。手动操作也复查就绪版本。安装前的安全复查不独立上报。结束时带整数毫秒 `duration_ms`（检查开始到元数据返回或失败）及 `outcome=current / available / failure`，发现新版后下载失败不改变检查结果。 |
 | `desktop_update_download_started` | 仅自动下载路径在发现新版后记录一次，含校验缓存包，不含已有就绪包的元数据复检。 |
-| `desktop_update_download_finished` | `outcome=success / failure`、整数毫秒 `duration_ms`、布尔值 `differential`。根据 electron-updater 6.8 的差分与回退日志前缀在本地判断，回退全量或未观察到差分时为 `false`。`transferred_bytes` 和 `total_bytes` 是最后一次下载进度回调的已传输字节及计划传输字节（差分时为增量，回退时为全量），无进度回调则不传。macOS 下载完成指 ZIP 摘要已校验，Squirrel 验签延至安装前。复用已暂存版本或交给浏览器下载不计。 |
+| `desktop_update_download_finished` | `outcome=success / failure`、整数毫秒 `duration_ms`、布尔值 `differential`。根据 electron-updater 6.8 的差分与回退日志前缀在本地判断，回退全量或未观察到差分时为 `false`。`transferred_bytes` 和 `total_bytes` 是最后一次下载进度回调的已传输字节及计划传输字节（差分时为增量，回退时为全量），无进度回调则不传。全量下载收到 HTTP 4xx 或 5xx 时，`error_category` 记为 `network`，不采集下载地址、响应文本或状态码。macOS 下载完成指 ZIP 摘要已校验，Squirrel 验签延至安装前。复用已暂存版本或交给浏览器下载不计。 |
 | `element_viewed`、`element_clicked` | `area=desktop_update`、`element=prompt`、`ui_tier=utility`、`page=other`、`prompt_kind=restart / release / notification / banner / settings`。静音通知以系统 `show` 为曝光，通知本体和操作按钮点击合计一次 `restart_install`。`banner` 是主窗口里的「新版本已就绪」常驻卡片：更新下载并校验完成且没有最低版本强制升级时显示，与系统通知是否弹出无关。每段可见期（就绪后首次显示、稍后到期再现、换版本或下次启动）只记一次曝光，渲染进程重载或重开窗口不重复计；点击记 `restart_install` 或 `later`，`later` 让本版本卡片隐藏 24 小时或到下次启动，到期由定时器、Mac 唤醒或窗口重新获得焦点触发再现。同一版本累计最多曝光 3 次，达到上限并收起后只保留可展开的小标记，不重复计曝光（跨启动计数，用户数据目录的 `update-reminders.json` 只记版本号和次数），设置里也保留状态和重启按钮。`settings` 是设置「关于」里的重启按钮，只记点击不记曝光。两者都由 Electron 主进程经更新埋点上报，受同一遥测同意控制；点击重启后按正常的 `install_started` 流程计安装，有任务运行而被拒绝时没有后续安装事件。点击的 `option_value` 为 `restart_install / later / open_download / skip_version`，仅打开下载页时 `nav_target=external`，其余为 `none`。 |
 | `desktop_update_prompt_failed` | `outcome=failure`、`prompt_kind`、`action=show / open / skip`。打开下载页失败仍保留用户的点击意图。`prompt_kind=notification` 时 `error_category` 只取有界类别：`notification_disabled`（Windows 设置或应用能力阻止通知 0x803E0111 / 0x803E0112 / 0x803E0114，macOS 未授权通知）、`platform_unavailable`（通知平台不可用 0x803E0105 或权限不足 0x803E0208）、`dropped`（未展示即被丢弃 0x803E0207），其余为 `other`；不上报 Electron 返回的原文。通知失败或系统不支持通知时，应用内就绪卡片照常显示。 |
-| `desktop_update_install_skipped` | `reason=location / offline / withdrawn`。位置不符合且有可用更新时才记 location 跳过。macOS 预检和检查事件携带有界 `install_location=applications / volume / translocated / outside / read_only`，无本地路径。退出复检离线或 3 秒超时只跳过安装。立即重启时仍按原口径上报复检错误。 |
-| `desktop_update_install_started` | 同进程内成功下载后再安装时附 `time_since_download_ms`（单调时钟整数毫秒，含缓存命中后的等待时间）。停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart`（正常退出 / 立即重启）。用户数据目录的 `pending-update.json` 记录目标版本、方式、来源版本、开始时间和必要的补报状态。安装前复查不通过时取消安装。退出安装和重启安装均在停止服务前排空一次。停服失败不记开始，成功后将开始事件和下载等待时间写入固定用户目录，下一进程按原 ID 依次补报开始和结果。没有标记时不补报。开始和完成事件各自持久化随机 UUID，重试沿用相同的 SDK 事件 ID，采集端可按 ID 去重。 |
-| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。附 `from_version` 和从安装开始到首启或报错的 `duration_ms`（含用户等待时间，时钟回拨按零计）。旧标记无来源时记 unknown，缺时间则不传耗时。下次启动消费标记并立即排空，运行版本匹配才记成功。首次启动先原子写入独立的 `pending-update-results.json`，保留最近 8 次首次观察结果和时间供补报。每个结果最多在 3 次启动中尝试，超过上限后丢弃并记日志。确认排空或撤回授权后删除，不覆盖新安装标记。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败或停止服务失败直接记录失败。停服后发生的安装错误沿用原 ID 记入标记，下次启动补报。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。停服后补发的安装开始和已知错误使用原进程会话，首启观察的结果保留首次观察时的会话。旧标记缺少会话或 UUID 无效时仍保留失败事实，`identity.session_id` 为 null，省略 `context.custom.tracert_session_id`。未确认的安装没有终态。 |
+| `desktop_update_install_skipped` | `reason=location / offline / withdrawn`。位置不符合且有可用更新时才记 location 跳过。macOS 预检和检查事件携带有界 `install_location=applications / volume / translocated / outside / read_only`，无本地路径。退出复检离线或 3 秒超时只跳过安装。立即重启时仍按原口径上报复检错误。Windows 启动补装附 `install_mode=startup`，复用 `offline`（复查离线或 3 秒超时）和 `withdrawn`（撤回、替换或灰度未命中），另有 `not_newer`（版本不高）、`elevation`（需提权或无法确认按用户安装）、`launch_args`（打开参数或复查期间收到激活请求）、`already_attempted`（该版本已尝试）、`policy`（紧急控制、最低版本或策略不可用）、`verification`（缓存、清单或签名校验失败）、`busy`（无法确认服务空闲）、`storage`（无法写入防循环标记）。不发送路径、参数、签名或错误原文。 |
+| `desktop_update_install_started` | 同进程内成功下载后再安装时附 `time_since_download_ms`（单调时钟整数毫秒，含缓存命中后的等待时间）。停止本机服务后，按首个已就绪版本记录 `install_mode=quit / restart / startup`（正常退出 / 立即重启 / Windows 冷启动补装）。用户数据目录的 `pending-update.json` 记录目标版本、方式、来源版本、开始时间和必要的补报状态。安装前复查不通过时取消安装。三种方式均在停止服务前排空一次。启动补装只复查已有缓存，不重复计检查和下载。停服失败不记开始，成功后将开始事件和下载等待时间写入固定用户目录，下一进程按原 ID 依次补报开始和结果。没有标记时不补报。开始和完成事件各自持久化随机 UUID，重试沿用相同的 SDK 事件 ID，采集端可按 ID 去重。 |
+| `desktop_update_install_finished` | `install_mode`、`outcome=success / failure`。附 `from_version` 和从安装开始到首启或报错的 `duration_ms`（含用户等待时间，时钟回拨按零计）。旧标记无来源时记 unknown，缺时间则不传耗时。下次启动消费标记并立即排空，运行版本匹配才记成功。首次启动先原子写入独立的 `pending-update-results.json`，保留最近 8 次首次观察结果和时间供补报。每个结果最多在 3 次启动中尝试，超过上限后丢弃并记日志。确认排空或撤回授权后删除，不覆盖新安装标记。两个有效版本不符且无已知错误时记 `failure / not_applied`，无法区分安装器失败、取消和手动换版。已知错误优先，授权撤回或标记非法时丢弃。立即重启时，联网复核失败、Squirrel 验签失败或停止服务失败直接记录失败。停服后发生的安装错误沿用原 ID 记入标记，下次启动补报。安装前复核报错可以没有对应的 `install_started`，撤回或替换安装包不算安装失败。停服后补发的安装开始和已知错误使用原进程会话，首启观察的结果保留首次观察时的会话。旧标记缺少会话或 UUID 无效时仍保留失败事实，`identity.session_id` 为 null，省略 `context.custom.tracert_session_id`。未确认的安装没有终态。启动补装后仍是旧版且无已知错误时沿用 `not_applied`。用户目录下独立的空文件 `startup-install-<版本>` 保证每个目标版本最多补装一次，关闭遥测时仍生效，不用于上报。 |
 
 ### 4.7 桌面启动与会话健康
 
@@ -362,6 +377,7 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 - `startup_type=cold / warm` 保留 4.8 的配置判定，始终反映进程启动前 Chromium Preferences 是否存在。冷启动成功时另附 `home_interactive_ms`，沿用字段名表示首页或直达画布首次可交互的近似值。窗口启动耗时和运行状态在加载、显示时确定，仅发送等待首帧，最多等 10 秒。超时、观察失败、关闭、崩溃或首次热唤起时先报已有结果，缺失值不填 0，不因晚到首帧重报。等待首帧时若主进程意外退出，下次同渠道启动按原会话补报成功及已到达节点耗时。旧版中断记录可能没有 `startup_type`。
 - 启动异常记 `outcome=failure`、`failure_stage=electron / sidecar / window`、`classifyTrackingError` 分类的 `error_category` 和已到达节点耗时，退出前最多排空 1 秒。若进程消失且只留下启动阶段，下次启动补记 `error_category=interrupted`，不推测耗时。用户确认退出或关闭尚在加载的窗口后取消启动记录，不算失败。选择「留下」则继续记录启动结果。启动失败不再计入运行期会话。
 - `desktop_session_ended` 在下次同渠道启动时回报已成功启动的上一会话。按事件属性 `current_version`、`arch` 和原 `identity.session_id` 归属，采集时的 `context.app_version` 可能已升级。接受三段数字版本及其 `-test.N` 后缀（N 为 1–9 位数字），可带前缀 `v`。版本无法解析时，当次启动记为 `unknown`，下次启动丢弃无法归属版本的记录。主窗口渲染器 `crashed` / `oom` 或未正常退出且期间发现新 Crashpad `.dmp` 记 `status=crashed`。正常退出、系统关机或注销沿用 `status=exited`。无崩溃证据的非正常退出记 `abnormal`，单独观察。只检查文件时间，不读内容、不传文件名或路径。检查本地 Crashpad 目录及当前渠道独立的上传目录。Crashpad 启动失败或转储已清理时，主进程崩溃可能落入 `abnormal`。
+  - 例如，`0.1.3-test.27` 启动成功后渲染器崩溃，升级到 `0.1.4-test.1` 再启动时，补报的 `desktop_session_ended` 仍取 `current_version=0.1.3-test.27` 和原启动会话 ID，`status=crashed`。
   - `session_duration_ms` 为上次会话的非负整数毫秒数。正常结束用进程运行时长，渲染器崩溃后未退出时用最后记录的崩溃时长，只有转储时用会话内最后一次转储修改时间估算。旧记录或异常中断无法确定时为 `null`，不把两次启动之间的停机时间算入。
   - `process_role` 取 `main`（正常退出）、`renderer`（主窗口渲染器崩溃或内存不足）、`unknown`（只有转储或异常中断）。不从转储文件名推断进程。
   - `incident_id` 为上次启动生成的随机诊断编号，与该次 Sentry 事件的同名标签一致。旧记录缺少编号或格式不合法时省略，不补用本次启动的编号。

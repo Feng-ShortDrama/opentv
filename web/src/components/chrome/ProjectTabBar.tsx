@@ -1,3 +1,4 @@
+import { usePricingSurface } from '../../store/usePricingSurface';
 import { BRAND } from '@shared/brand';
 import { visibleInterval } from '@/utils/visibleInterval';
 import { API_ENV } from '@shared/api-environment';
@@ -105,10 +106,13 @@ export function ProjectTabBar() {
   const navigate = useNavigate();
 
   const notices = useAppStore(s => s.runtimeConfig.notices);
-  const promotionEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled) && !notices.length;
+  const surface = usePricingSurface();
+  const homeTab = pathToHomeTab(location.pathname);
+  const viewingMembership = homeTab === 'pricing' && surface !== 'wallet';
+  const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
+  const promotionEnabled = pricingEnabled && !viewingMembership && !notices.length;
   const announcementDismissed = useAppStore(s => s.announcementDismissed);
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
-  const homeTab = pathToHomeTab(location.pathname);
   const isHome = homeTab === 'home';
 
   const { projects, navigateToProject, busy, handleQuickNew } = useProjectActions();

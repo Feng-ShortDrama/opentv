@@ -505,9 +505,9 @@ Windows builds warn and produce an unsigned installer when `sign=false`
 or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
 signing, configure these settings in order.
 
-1. Create the GitHub environment `windows-signing` with required reviewers
-   and allow protected `v*` tags for release builds. Review the selected commit before
-   approval. The publication and sync environment must also allow those tags.
+1. Restrict the GitHub environment `windows-signing` to `main` and protected
+   `v*` tags without required reviewers. Review the commit before tagging.
+   The `desktop-production-release` environment requires approval before publication.
 2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
    TOTP seed, never a one-time code. Check the authenticator URI. A bare
    Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.
@@ -545,7 +545,7 @@ It writes the account email, certificate details and a signing-capable
 bearer token in plaintext to `ssign/session.json`. The TOTP seed stays out
 of the file. Only ssign receives the fresh session path under `RUNNER_TEMP`.
 Its Windows ACL grants access only to the runner account. Other processes
-running as that account could still read it, so approve only trusted code.
+running as that account could still read it, so sign only trusted code.
 The directory is outside all caches and artifact uploads. An always-run step
 removes it and checks that it is gone, even after a packaging failure.
 

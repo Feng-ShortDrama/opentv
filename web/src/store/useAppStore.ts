@@ -888,7 +888,7 @@ export interface AppState extends ConfirmationState {
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;
-    initialPrompt?: string; draftId?: string;
+    initialPrompt?: string; draftId?: string; source?: 'seedance_banner'; entryId?: string;
     initialFiles?: File[];
     launchAgent?: boolean;
     agentId?: string;
@@ -1599,15 +1599,14 @@ function createAppStore(
   let accountRequest = 0;
   let loginAttempt = 0;
   let lastLoginHook: OpenTvHookId = 'settings_account_signin';
-  let openLoginTab = false;
+  let fallbackLoginId: string | undefined;
   function openAuthorization(status: AccountStatus) {
-    if (!openLoginTab || !status.authUrl || !status.loginPending) return;
-    openLoginTab = false;
+    // Vela opens the browser first. A later poll may already describe another tab's login.
+    if (!fallbackLoginId || status.loginId !== fallbackLoginId || !status.loginPending || !status.browserOpenFailed) return;
     const url = safeAuthorizationUrl(status.authUrl);
-    if (url && getHost().surface === 'web') {
-      // A browser may block the asynchronous popup. The manual link stays visible.
-      try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
-    }
+    if (!url || getHost().surface !== 'web') return;
+    fallbackLoginId = undefined;
+    try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
   }
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 
@@ -2126,7 +2125,7 @@ function createAppStore(
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
-      initialPrompt: input.initialPrompt, draftId: input.draftId,
+      initialPrompt: input.initialPrompt, draftId: input.draftId, source: input.source, entryId: input.entryId,
     }, needsDraftScope(get()));
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
@@ -3893,7 +3892,7 @@ function createAppStore(
     const attempt = ++loginAttempt;
     ++accountRequest;
     stopLoginPoll?.();
-    openLoginTab = false;
+    fallbackLoginId = undefined;
     set({ loginNotice: 'starting' });
     try {
       await api.cancelAccountLogin(id);
@@ -3931,7 +3930,6 @@ function createAppStore(
     const version = ++accountRequest;
     if (localLogin) {
       lastLoginHook = hookId;
-      openLoginTab = true;
       set({ loginNotice: 'starting', loginIncomplete: false });
     }
     const result = await changingAccount(capabilities.auth.login(
@@ -3945,6 +3943,8 @@ function createAppStore(
       return false;
     }
     const { account, started } = result.data;
+    const loginId = account?.local?.loginId;
+    if (localLogin && loginId !== get().accountStatus?.loginId) fallbackLoginId = loginId;
     if (localLogin && version !== accountRequest) {
       if (get().loginNotice === 'starting') set({ loginNotice: undefined });
       await get().refreshAccount(true, { skipModels: true });
@@ -3978,7 +3978,7 @@ function createAppStore(
     ++loginAttempt;
     const version = ++accountRequest;
     cancelCheckout();
-    openLoginTab = false;
+    fallbackLoginId = undefined;
     set({ sessionExpired: false, loginNotice: undefined, loginIncomplete: false });
     trackUiClick('account', 'signout_click');
     const result = await changingAccount(capabilities.auth.logout());

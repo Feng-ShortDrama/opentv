@@ -819,13 +819,6 @@ export function getCurrentUtmSnapshot(): UtmAttributionSnapshot {
 export function buildAttributedOutboundUrl(
   input: Omit<OutboundAttributionInput, 'telemetryEnabled' | 'locale'> & { locale?: string },
 ): BuiltOutboundLink {
-  if (mounted) {
-    return buildOpenDesignOutboundUrl({
-      ...input,
-      locale: input.locale ?? currentLocale,
-      telemetryEnabled: false,
-    });
-  }
   return buildOpenDesignOutboundUrl({
     ...input,
     locale: input.locale ?? currentLocale,
@@ -834,6 +827,7 @@ export function buildAttributedOutboundUrl(
 }
 
 export function trackOutboundClick<A extends UiClickArea>(input: {
+  membership?: ReturnType<typeof import('./pricing').membershipAction>;
   area: A;
   element: UiClickElement<A>;
   target: OutboundConversionTarget;
@@ -856,6 +850,7 @@ export function trackOutboundClick<A extends UiClickArea>(input: {
       ui_tier: spec.tier,
       nav_target: spec.navTarget ?? 'external',
       target: input.target,
+      ...input.membership,
       source_product: OPENTV_PRODUCT,
       hook_id: input.link.hookId,
       entry_id: input.link.entryId,
