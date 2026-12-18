@@ -276,6 +276,12 @@ test('parses remote checkoutMode from shared pricing resource, honors forceRefre
       if (url.pathname === '/api/v1/auth/intents' && req.method === 'POST') {
         return Response.json({ intentId: 'fallback-intent-99' });
       }
+      if (url.pathname.endsWith('/desktop-recharges') && req.method === 'POST') {
+        return Response.json({
+          operation: { operationId: '11111111-2222-4333-8444-555555555511' },
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_live_switch',
+        });
+      }
     }
     return new Response(null, { status: 404 });
   });
@@ -316,10 +322,45 @@ test('parses remote checkoutMode from shared pricing resource, honors forceRefre
   assert.ok(upstreamPaths.includes('POST /api/v1/auth/intents'));
   assert.ok(upstreamPaths.every(p => !p.includes('/desktop-recharges')));
 
-  // 3. `?refresh=true` bypasses the 5-minute Prism cache and observes updated checkoutMode immediately.
+  // 3. Ordinary GET /api/pricing/config (without refresh=true) observes direct <-> console immediately,
+  //    while `?refresh=false` explicitly opts into the cached config and POST /api/billing/recharge switches live.
   remoteCheckoutMode = 'direct';
-  const cachedRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US`);
+  const cachedRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US&refresh=false`);
   assert.equal(((await cachedRes.json()) as { checkoutMode: string }).checkoutMode, 'console');
-  const refreshedRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US&refresh=true`);
-  assert.equal(((await refreshedRes.json()) as { checkoutMode: string }).checkoutMode, 'direct');
+
+  const directCfgRes = await nativeFetch(`${url}/api/pricing/config?locale=en-US`);
+  assert.equal(((await directCfgRes.json()) as { checkoutMode: string }).checkoutMode, 'direct');
+
+  const directRechargeRes = await nativeFetch(`${url}/api/billing/recharge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-OpenTV-Account-Scope': account.accountScope,
+      Origin: url,
+    },
+    body: JSON.stringify({ workspaceId: 'ws-1', amountUsd: 20, locale: 'en-US' }),
+  });
+  assert.equal(directRechargeRes.status, 200);
+  assert.equal(((await directRechargeRes.json()) as { mode: string }).mode, 'direct');
+
+  // Switch back to console: ordinary GET /api/pricing/config immediately reflects console and recharge follows.
+  remoteCheckoutMode = 'console';
+  const consoleAgainCfg = await nativeFetch(`${url}/api/pricing/config?locale=en-US`);
+  assert.equal(((await consoleAgainCfg.json()) as { checkoutMode: string }).checkoutMode, 'console');
+  const consoleAgainRecharge = await nativeFetch(`${url}/api/billing/recharge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-OpenTV-Account-Scope': account.accountScope,
+      Origin: url,
+    },
+    body: JSON.stringify({ workspaceId: 'ws-1', amountUsd: 20, locale: 'en-US' }),
+  });
+  assert.equal(consoleAgainRecharge.status, 200);
+  assert.deepEqual(await consoleAgainRecharge.json(), { mode: 'intent', intentId: 'fallback-intent-99' });
+
+  // maxAgeMs: 0 forces a fresh Prism read even without forceRefresh.
+  remoteCheckoutMode = 'direct';
+  const freshByMaxAge = await getOpenTvPricingConfig({ environment: 'prod', locale: 'en-US', maxAgeMs: 0 });
+  assert.equal(freshByMaxAge.checkoutMode, 'direct');
 });

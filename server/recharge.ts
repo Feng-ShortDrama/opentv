@@ -111,7 +111,7 @@ function hasTrustedOrigin(originHeader: string, requestHostHeader: string | unde
 export function rechargeRoutes(
   account: AccountReader,
   credentials: CredentialsReader = getRechargeCredentials,
-  readCheckoutMode: CheckoutModeReader = async (locale) => (await getOpenTvPricingConfig({ locale })).checkoutMode,
+  readCheckoutMode: CheckoutModeReader = async (locale) => (await getOpenTvPricingConfig({ locale, maxAgeMs: 2_000 })).checkoutMode,
   options?: RechargeRoutesOptions,
 ) {
   const routes = new Hono();
@@ -406,22 +406,33 @@ export function rechargeRoutes(
           const rawOperation = cancelRes.data && typeof cancelRes.data === 'object' && 'operation' in cancelRes.data
             ? (cancelRes.data as { operation?: unknown }).operation
             : cancelRes.data;
+          const paymentStatus = readStringField(rawOperation, 'paymentStatus');
           const entitlementStatus = readStringField(rawOperation, 'entitlementStatus') ?? 'pending';
-          await verifyCredentials(scope, userId);
-          if (entitlementStatus === 'applied') {
+          if (paymentStatus === 'failed' || paymentStatus === 'expired') {
             await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
             clearRecentlyChecked(wallet.workspaceId, prevOpId);
           } else {
-            await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: prevOpId, updatedAt: Date.now() });
-            markRecentlyChecked(wallet.workspaceId, prevOpId);
+            await verifyCredentials(scope, userId);
+            if (isTerminalRechargeStatus(paymentStatus ?? 'paid', entitlementStatus)) {
+              await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+              clearRecentlyChecked(wallet.workspaceId, prevOpId);
+            } else {
+              await pendingStore?.save({ workspaceId: wallet.workspaceId, operationId: prevOpId, updatedAt: Date.now() });
+              markRecentlyChecked(wallet.workspaceId, prevOpId);
+            }
+            return c.json({
+              mode: 'already_paid',
+              operationId: prevOpId,
+              paymentStatus: paymentStatus ?? 'paid',
+              entitlementStatus,
+            });
           }
-          return c.json({ mode: 'already_paid', operationId: prevOpId, entitlementStatus });
-        }
-        if (cancelStatus !== 'cancelled' && cancelStatus !== 'already_expired') {
+        } else if (cancelStatus !== 'cancelled' && cancelStatus !== 'already_expired') {
           return c.json({ error: 'wallet_unavailable' }, 502);
+        } else {
+          await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
+          clearRecentlyChecked(wallet.workspaceId, prevOpId);
         }
-        await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
-        clearRecentlyChecked(wallet.workspaceId, prevOpId);
       } else if (cancelRes.status === 404) {
         await pendingStore?.clearIfMatches(wallet.workspaceId, prevOpId);
         clearRecentlyChecked(wallet.workspaceId, prevOpId);
@@ -476,7 +487,7 @@ export function rechargeRoutes(
       }
       if (createRes.status === 503 && readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
         resetPricingCmsCache();
-        return createConsoleIntent();
+        throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
       }
       if (createRes.status === 400) return c.json({ error: 'invalid_selection' }, 400);
       if (createRes.networkError) {

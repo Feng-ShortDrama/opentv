@@ -16,16 +16,21 @@ const CONFIG_CACHE_TTL_MS = 5 * 60_000;
 const CONFIG_ERROR_BACKOFF_MS = 60_000;
 
 interface ConfigCacheEntry {
+  fetchedAt: number;
   expires: number;
   config: OpenTvPricingCmsConfig;
 }
 
 const configCaches = new Map<string, ConfigCacheEntry>();
 const pendingConfigs = new Map<string, Promise<OpenTvPricingCmsConfig>>();
+const keyGenerations = new Map<string, number>();
+let resetGeneration = 0;
 
 export function resetPricingCmsCache(): void {
+  resetGeneration += 1;
   configCaches.clear();
   pendingConfigs.clear();
+  keyGenerations.clear();
 }
 
 export interface GetOpenTvPricingConfigOptions {
@@ -33,6 +38,7 @@ export interface GetOpenTvPricingConfigOptions {
   locale?: string;
   environment?: PricingPrismEnv;
   forceRefresh?: boolean;
+  maxAgeMs?: number;
   sharedPricingResourceId?: string;
   desktopPricingResourceId?: string;
   modelsResourceId?: string;
@@ -68,14 +74,20 @@ export async function getOpenTvPricingConfig(
 
   const cacheKey = `${environment}:${prismLocale}:${sharedPricingResourceId}:${desktopPricingResourceId}:${modelsResourceId ?? ''}`;
   const cached = configCaches.get(cacheKey);
-  if (!options?.forceRefresh && cached && cached.expires > Date.now()) {
+  const now = Date.now();
+  const withinMaxAge = Boolean(cached && (options?.maxAgeMs === undefined || now - cached.fetchedAt < options.maxAgeMs));
+  if (!options?.forceRefresh && cached && cached.expires > now && withinMaxAge) {
     return cached.config;
   }
 
-  const inflightKey = options?.forceRefresh ? `${cacheKey}:refresh` : cacheKey;
+  const bypassCache = Boolean(options?.forceRefresh || (cached && !withinMaxAge));
+  const inflightKey = bypassCache ? `${cacheKey}:refresh` : cacheKey;
   const inflight = pendingConfigs.get(inflightKey);
   if (inflight) return inflight;
 
+  if (bypassCache) keyGenerations.set(cacheKey, (keyGenerations.get(cacheKey) ?? 0) + 1);
+  const startResetGen = resetGeneration;
+  const startKeyGen = keyGenerations.get(cacheKey) ?? 0;
   const client = pricingClient(environment);
 
   const promise = (async (): Promise<OpenTvPricingCmsConfig> => {
@@ -150,15 +162,23 @@ export async function getOpenTvPricingConfig(
 
     if (anyPrismHit) {
       config.source = 'prism';
-      configCaches.set(cacheKey, { config, expires: Date.now() + CONFIG_CACHE_TTL_MS });
+      const fetchedAt = Date.now();
+      if (startResetGen === resetGeneration && startKeyGen === (keyGenerations.get(cacheKey) ?? 0)) {
+        configCaches.set(cacheKey, { config, fetchedAt, expires: fetchedAt + CONFIG_CACHE_TTL_MS });
+      }
       return config;
     }
 
     const fallback = cached?.config ?? config;
-    configCaches.set(cacheKey, { config: fallback, expires: Date.now() + CONFIG_ERROR_BACKOFF_MS });
+    const fetchedAt = Date.now();
+    if (startResetGen === resetGeneration && startKeyGen === (keyGenerations.get(cacheKey) ?? 0)) {
+      configCaches.set(cacheKey, { config: fallback, fetchedAt, expires: fetchedAt + CONFIG_ERROR_BACKOFF_MS });
+    }
     return fallback;
   })().finally(() => {
-    pendingConfigs.delete(inflightKey);
+    if (pendingConfigs.get(inflightKey) === promise) {
+      pendingConfigs.delete(inflightKey);
+    }
   });
 
   pendingConfigs.set(inflightKey, promise);

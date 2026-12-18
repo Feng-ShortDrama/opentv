@@ -1013,21 +1013,29 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
         return void respond({ mode: 'direct', operationId: OP_PREV, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_prev' });
       }
       if (rechargeMode === 'already_paid_pending') {
-        return void respond({ mode: 'already_paid', operationId: OP_PREV, entitlementStatus: 'pending' });
+        // Unrelated +$0.01 wallet bump while order is still paid/not_started must NOT trigger false credited toast (OPEND-7764).
+        balanceCents = 1001;
+        return void respond({ mode: 'already_paid', operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'not_started' });
       }
       return void respond({ error: rechargeMode }, 409);
     }
     if (target.pathname === `/api/billing/recharge/${OP_PREV}` && req.method() === 'GET') {
       pollCount += 1;
       if (pollCount === 1) {
-        // Hold the first poll until info-toast assertions finish so fast test timers cannot
+        return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'not_started' });
+      }
+      if (pollCount === 2) {
+        // Hold the second poll until info-toast assertions finish so fast test timers cannot
         // advance past the 60s window or prematurely replace the info toast on slow runners.
-        void allowSettle.promise.then(() => respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'pending' })).catch(() => {
+        void allowSettle.promise.then(() => {
+          balanceCents = 3001;
+          return respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'applied' });
+        }).catch(() => {
           // fail-open: ignore intercepted request cleanup if the test exits early.
         });
         return;
       }
-      balanceCents = 2000;
+      balanceCents = 3001;
       return void respond({ operationId: OP_PREV, paymentStatus: 'paid', entitlementStatus: 'applied' });
     }
     void req.continue();
@@ -1061,8 +1069,9 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
   await page.waitForSelector('.tv-wallet strong');
   await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
 
-  // C16: start $20 -> switch to $40 -> already_paid with entitlementStatus=pending and unchanged balance ->
-  // must show info toast (NOT success toast), keep polling OP_PREV, then show success toast once applied.
+  // C16 + OPEND-7764: start $20 -> switch to $40 -> already_paid with paid/not_started even when balance
+  // independently rises $10.00 -> $10.01 -> must show info toast (NOT success toast), update balance display,
+  // keep polling OP_PREV, then show success toast only once entitlementStatus=applied.
   await page.click('.tv-packs article:nth-child(1) .tv-pay');
   await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_prev');
   await page.evaluate(() => { delete document.documentElement.dataset.opened; });
@@ -1071,11 +1080,12 @@ test('Pricing distinguishes 409 account_changed from workspace_changed and avoid
   await page.waitForFunction(() =>
     /Payment is being confirmed/.test(document.querySelector('.otv-toast[data-variant="info"]')?.textContent ?? ''));
   assert.equal(await page.$('.otv-toast[data-variant="success"]'), null);
+  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$10.01'));
   assert.equal(await page.evaluate(() => document.documentElement.dataset.opened), undefined);
-  // Release gated polling so poll #1 returns paid+pending and poll #2 settles paid+applied automatically without blur/focus.
+  // Release gated polling so poll #2 settles paid+applied automatically without blur/focus.
   allowSettle.resolve();
   await page.waitForSelector('.otv-toast[data-variant="success"]');
-  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$20.00'));
+  await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent?.includes('$30.01'));
   assert.ok(pollCount >= 2);
 
   // C25: 409 account_changed from POST /billing/recharge shows distinct account-changed warning (NOT Workspace changed).

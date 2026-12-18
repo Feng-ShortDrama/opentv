@@ -466,3 +466,137 @@ test('official Link text keeps the native fetch path when a BYOK proxy is config
   assert.equal((await fixture.generate()).content, 'ok');
   assert.deepEqual(dispatchers, [false]);
 });
+
+test('OPEND-7766: stale test-lane profile sends zero requests and does not block launching login for the active test environment', { skip }, async t => {
+  const { readFile } = await import('node:fs/promises');
+  const { AMR_PROFILE_ENDPOINTS } = await import('../shared/link-billing.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-lane-mismatch-'));
+  const runtime = manageOpenDesignFixture(t, home);
+  const bin = path.join(home, 'vela');
+  const envLog = path.join(home, 'login-api-url.txt');
+  const testEndpoints = AMR_PROFILE_ENDPOINTS.test;
+  const testVela = `#!/bin/sh
+cfg="$AMR_HOME/config.json"
+case "$1" in
+whoami)
+  grep -q new-lane-control "$cfg" 2>/dev/null || exit 1
+  echo 'ID: user-new-lane'
+  exit 0 ;;
+logout) rm -f "$cfg"; exit 0 ;;
+login)
+  printf '%s' "$VELA_API_URL" > "$AMR_HOME/login-api-url.txt"
+  echo "Open this URL to continue: ${testEndpoints.loginUrl.replace('/cloud/login', '')}/mock/$$"
+  while [ ! -f "$AMR_HOME/success" ]; do sleep 0.05; done
+  exit 0 ;;
+*) exit 1 ;;
+esac
+`;
+  runtime.setEnvironment({
+    HOME: home,
+    AMR_HOME: home,
+    OPENTV_AMR_PROFILE: 'test',
+    OPENTV_VELA_BIN: bin,
+    OPENTV_TELEMETRY: '0',
+  });
+  await writeFile(bin, testVela, { mode: 0o700 });
+  await logoutOpenDesign();
+
+  // Seed a stale profile from an old test lane.
+  const cfgPath = path.join(home, 'config.json');
+  await writeFile(cfgPath, JSON.stringify({
+    profiles: {
+      test: {
+        apiUrl: 'https://old-lane.example.invalid',
+        linkUrl: 'https://old-link.example.invalid',
+        controlKey: 'stale-old-lane-key',
+        user: { id: 'old-user' },
+      },
+    },
+  }));
+
+  const seenRequests: Array<{ url: string; auth: string | null }> = [];
+  const ws = {
+    workspaceId: 'ws-new',
+    activeWorkspaceId: 'ws-new',
+    workspaceName: 'New Lane',
+    lifecycleState: 'active',
+    permissions: { canManageBilling: true },
+    workspaceMemberId: 'm1',
+    role: 'owner',
+    workspaceType: 'personal',
+    isDefault: true,
+  };
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    seenRequests.push({ url: req.url, auth: req.headers.get('authorization') });
+    if (req.url === `${testEndpoints.apiUrl}/api/v1/workspaces`) return Response.json({ items: [ws] });
+    if (req.url === `${testEndpoints.apiUrl}/api/v1/workspaces/ws-new/current`) return Response.json(ws);
+    if (req.url === `${testEndpoints.apiUrl}/api/v1/workspaces/ws-new/billing/snapshot`) {
+      return Response.json({ ...ws, wallet: { balanceUsd: '15' }, apiWallet: { enabled: true, balanceUsd: '15' }, plan: { tier: 'free' }, permissions: { canRecharge: true } });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  // Low-level opendesign.getAccountStatus(true) keeps throwing (preserving tests/fixtures/api-environment.ts:144).
+  await assert.rejects(getAccountStatus(true), /do not match/);
+  assert.equal(seenRequests.length, 0);
+
+  // ProviderService / GET /api/account/status returns signedIn=false without sending the stale key anywhere.
+  const studio = await createServer({
+    projectsDir: path.join(home, 'projects'),
+    configPath: path.join(home, 'studio.json'),
+    templatesPath: path.join(home, 'templates.json'),
+    enableWatcher: false,
+    writeRuntimeState: false,
+  });
+  runtime.trackStudio(studio);
+  const statusRes = await studio.app.request('/api/account/status?refresh=true');
+  assert.equal(statusRes.status, 200);
+  const before = (await statusRes.json()) as { account: { signedIn: boolean; error?: string } };
+  assert.equal(before.account.signedIn, false);
+  assert.match(before.account.error ?? '', /do not match/);
+  assert.equal(seenRequests.length, 0);
+
+  // POST /api/account/login recovers from the stale-lane mismatch and launches vela login with the active test VELA_API_URL.
+  const loginRes = await studio.app.request('/api/account/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hookId: 'pricing_modal_signin' }),
+  });
+  assert.equal(loginRes.status, 200);
+  const started = (await loginRes.json()) as { account: { loginPending?: boolean; loginId?: string; error?: string } };
+  assert.equal(started.account.loginPending, true);
+  assert.equal(seenRequests.length, 0);
+  assert.equal(await readFile(envLog, 'utf8'), testEndpoints.apiUrl);
+
+  // Mid-login poll while stale profile is STILL on disk must keep loginPending=true with NO error (prevents poller abort).
+  const midPollRes = await studio.app.request('/api/account/status?refresh=true');
+  assert.equal(midPollRes.status, 200);
+  const midPoll = (await midPollRes.json()) as { account: { signedIn: boolean; loginPending?: boolean; loginId?: string; error?: string } };
+  assert.equal(midPoll.account.signedIn, false);
+  assert.equal(midPoll.account.loginPending, true);
+  assert.equal(midPoll.account.loginId, started.account.loginId);
+  assert.equal(midPoll.account.error, undefined);
+  assert.equal(seenRequests.length, 0);
+
+  // Complete login with a matching profile for the new test lane -> account signs in cleanly.
+  await writeFile(cfgPath, JSON.stringify({
+    profiles: {
+      test: {
+        apiUrl: testEndpoints.apiUrl,
+        linkUrl: testEndpoints.linkUrl,
+        controlKey: 'new-lane-control',
+        user: { id: 'user-new-lane' },
+      },
+    },
+  }));
+  await writeFile(path.join(home, 'success'), '');
+  const deadline = Date.now() + 5000;
+  while (isLoginPending() && Date.now() < deadline) await new Promise(r => setTimeout(r, 30));
+  const afterRes = await studio.app.request('/api/account/status?refresh=true');
+  assert.equal(afterRes.status, 200);
+  const after = (await afterRes.json()) as { account: { signedIn: boolean; workspaceId?: string } };
+  assert.equal(after.account.signedIn, true);
+  assert.equal(after.account.workspaceId, 'ws-new');
+  assert.ok(seenRequests.every(r => !r.url.includes('old-lane.example.invalid') && r.auth !== 'Bearer stale-old-lane-key'));
+});

@@ -261,7 +261,7 @@ test('synchronously cancels previousOperationId when switching amounts and abort
     previousOperationId: OP_ID_1,
   });
   assert.equal(alreadyPaid.status, 200);
-  assert.deepEqual(await alreadyPaid.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'pending' });
+  assert.deepEqual(await alreadyPaid.json(), { mode: 'already_paid', operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'pending' });
   const paidCalls = f.requests.splice(0);
   assert.equal(paidCalls.length, 3); // current, snapshot, cancel (NO create call)
   assert.equal(paidCalls[2].url, `${OPENDESIGN_API_URL}/api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_1}/cancel`);
@@ -599,11 +599,13 @@ test('persists pending direct recharge across restart and reconciles on /balance
   });
   assert.equal(createRes.status, 200);
 
-  // Verify zero-PII persisted JSON
-  const saved = JSON.parse(await readFile(pendingStorePath, 'utf8')) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(saved).sort(), ['operationId', 'updatedAt', 'workspaceId']);
-  assert.equal(saved.workspaceId, 'A');
-  assert.equal(saved.operationId, OP_ID_1);
+  // Verify zero-PII persisted JSON (multi-workspace entries array)
+  const saved = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<Record<string, unknown>> };
+  assert.deepEqual(Object.keys(saved), ['entries']);
+  assert.equal(saved.entries.length, 1);
+  assert.deepEqual(Object.keys(saved.entries[0]).sort(), ['operationId', 'updatedAt', 'workspaceId']);
+  assert.equal(saved.entries[0].workspaceId, 'A');
+  assert.equal(saved.entries[0].operationId, OP_ID_1);
 
   // Simulate process restart with a fresh rechargeRoutes instance; /balance reconciles BEFORE reading wallet.
   calls.length = 0;
@@ -650,9 +652,9 @@ test('persists pending direct recharge across restart and reconciles on /balance
     body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
   });
   assert.equal(uncredited.status, 200);
-  assert.deepEqual(await uncredited.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'pending' });
-  const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as Record<string, unknown>;
-  assert.equal(persisted.operationId, OP_ID_1);
+  assert.deepEqual(await uncredited.json(), { mode: 'already_paid', operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'pending' });
+  const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ operationId: string }> };
+  assert.equal(persisted.entries[0]?.operationId, OP_ID_1);
 
   cancelOutcome = 'already_applied';
   const credited = await app2.request('/recharge', {
@@ -661,7 +663,7 @@ test('persists pending direct recharge across restart and reconciles on /balance
     body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
   });
   assert.equal(credited.status, 200);
-  assert.deepEqual(await credited.json(), { mode: 'already_paid', operationId: OP_ID_1, entitlementStatus: 'applied' });
+  assert.deepEqual(await credited.json(), { mode: 'already_paid', operationId: OP_ID_1, paymentStatus: 'paid', entitlementStatus: 'applied' });
   await assert.rejects(() => readFile(pendingStorePath, 'utf8'));
 });
 
@@ -793,16 +795,16 @@ test('throttles /balance pending-recharge reconciliation and rejects symlink tar
   assert.equal(statusQueries, 2);
 });
 
-test('auto-falls back to console intent on 503 desktop_recharge_disabled and cancels persisted pending order across restart', async t => {
+test('returns 503 wallet_unavailable without console fallback on desktop_recharge_disabled, preserves multi-workspace pending orders, and splits already_completed cancel statuses', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-r03-r05-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const pendingStorePath = path.join(dir, 'pending-recharge.json');
 
-  const current = {
-    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team',
+  let activeWorkspaceId = 'A';
+  const makeWorkspace = (id: string) => ({
+    workspaceId: id, activeWorkspaceId: id, workspaceMemberId: 'member', workspaceName: 'Team ' + id,
     role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
-  };
-  const snapshot = { ...current, plan: { tier: 'free' }, permissions: { canRecharge: true }, apiWallet: { enabled: true, balanceUsd: '0.0000' } };
+  });
   let createStatus = 503;
   let createBody: Record<string, unknown> = { error: 'desktop_recharge_disabled' };
   let cancelStatus = 200;
@@ -812,8 +814,15 @@ test('auto-falls back to console intent on 503 desktop_recharge_disabled and can
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
     const req = new Request(url, init);
     calls.push(`${req.method} ${new URL(url).pathname}`);
-    if (url.endsWith('/current')) return Response.json(current);
-    if (url.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (url.endsWith('/current')) return Response.json(makeWorkspace(activeWorkspaceId));
+    if (url.endsWith('/billing/snapshot')) {
+      return Response.json({
+        ...makeWorkspace(activeWorkspaceId),
+        plan: { tier: 'free' },
+        permissions: { canRecharge: true },
+        apiWallet: { enabled: true, balanceUsd: '0.0000' },
+      });
+    }
     if (url.endsWith('/auth/intents')) return Response.json({ intentId: 'emergency-console-intent' });
     if (url.endsWith('/cancel')) return Response.json(cancelBody, { status: cancelStatus });
     if (url.endsWith('/billing/desktop-recharges')) return Response.json(createBody, { status: createStatus });
@@ -821,25 +830,26 @@ test('auto-falls back to console intent on 503 desktop_recharge_disabled and can
   });
 
   const makeApp = () => rechargeRoutes(
-    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: activeWorkspaceId, userId: 'user-owner-1' }),
     async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
     async () => 'direct',
     { pendingStorePath },
   );
   const headers = { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' };
 
-  // R-03a: 503 desktop_recharge_disabled with no pending order auto-falls back to console mode=intent.
+  // A10: 503 desktop_recharge_disabled stays in-page with 503 wallet_unavailable and never opens /auth/intents.
   const app1 = makeApp();
-  const fallbackRes = await app1.request('/recharge', {
+  const disabledRes = await app1.request('/recharge', {
     method: 'POST',
     headers,
     body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
   });
-  assert.equal(fallbackRes.status, 200);
-  assert.deepEqual(await fallbackRes.json(), { mode: 'intent', intentId: 'emergency-console-intent' });
-  assert.ok(calls.includes('POST /api/v1/auth/intents'));
+  assert.equal(disabledRes.status, 503);
+  assert.equal(disabledRes.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await disabledRes.json(), { error: 'wallet_unavailable' });
+  assert.equal(calls.includes('POST /api/v1/auth/intents'), false);
 
-  // R-03b: Ordinary 503 billing_unavailable does NOT fall back to console intent.
+  // Ordinary 503 billing_unavailable also returns 503 without calling /auth/intents.
   calls.length = 0;
   createBody = { error: 'billing_unavailable' };
   const ordinary503 = await app1.request('/recharge', {
@@ -850,19 +860,7 @@ test('auto-falls back to console intent on 503 desktop_recharge_disabled and can
   assert.equal(ordinary503.status, 503);
   assert.equal(calls.includes('POST /api/v1/auth/intents'), false);
 
-  // R-03c: Unresolved previousOperationId whose /cancel fails with 503 does NOT fall back to console intent.
-  calls.length = 0;
-  cancelStatus = 503;
-  cancelBody = { error: 'desktop_recharge_disabled' };
-  const unresolvedCancel = await app1.request('/recharge', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
-  });
-  assert.equal(unresolvedCancel.status, 503);
-  assert.equal(calls.includes('POST /api/v1/auth/intents'), false);
-
-  // R-05: After restart, POST /recharge without explicit previousOperationId cancels persisted OP_ID_1 first.
+  // Legacy single-record file format remains backward compatible after restart: cancels OP_ID_1 first.
   await writeFile(pendingStorePath, JSON.stringify({ workspaceId: 'A', operationId: OP_ID_1, updatedAt: Date.now() }));
   const appAfterRestart = makeApp();
   calls.length = 0;
@@ -893,4 +891,66 @@ test('auto-falls back to console intent on 503 desktop_recharge_disabled and can
   });
   assert.equal(sameOpReplay.status, 200);
   assert.equal(calls.some(c => c.endsWith('/cancel')), false);
+
+  // OPEND-7763: Multi-workspace A (OP_ID_2) -> B (OP_ID_B) -> restart -> A ($100) cancels A's OP_ID_2 and keeps B's record.
+  const OP_ID_B = '33333333-4444-4555-8666-777777777777';
+  const OP_ID_A3 = '44444444-5555-4666-8777-888888888888';
+  activeWorkspaceId = 'B';
+  calls.length = 0;
+  createBody = { operation: { operationId: OP_ID_B }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_ws_b' };
+  const wsBRes = await appAfterRestart.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'B', amountUsd: 40, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(wsBRes.status, 200);
+  assert.equal(calls.some(c => c.endsWith('/cancel')), false);
+
+  const appRestart2 = makeApp();
+  activeWorkspaceId = 'A';
+  calls.length = 0;
+  createBody = { operation: { operationId: OP_ID_A3 }, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_ws_a3' };
+  const wsA100Res = await appRestart2.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 100, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(wsA100Res.status, 200);
+  assert.ok(calls.includes(`POST /api/v1/workspaces/A/billing/desktop-recharges/${OP_ID_2}/cancel`));
+  const storedRaw = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ workspaceId: string; operationId: string }> };
+  assert.equal(storedRaw.entries.find(e => e.workspaceId === 'B')?.operationId, OP_ID_B);
+  assert.equal(storedRaw.entries.find(e => e.workspaceId === 'A')?.operationId, OP_ID_A3);
+
+  // OPEND-7764 / AMR #2131: cancel already_completed with paymentStatus=failed or expired proceeds to create replacement order.
+  for (const terminalUnpaid of ['failed', 'expired'] as const) {
+    calls.length = 0;
+    cancelBody = { status: 'already_completed', operation: { paymentStatus: terminalUnpaid, entitlementStatus: 'not_started' } };
+    createBody = { operation: { operationId: OP_ID_1 }, checkoutUrl: `https://checkout.stripe.com/c/pay/cs_after_${terminalUnpaid}` };
+    const replacementRes = await appRestart2.request('/recharge', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, previousOperationId: OP_ID_A3, clientOperationId: CLIENT_OP_1 }),
+    });
+    assert.equal(replacementRes.status, 200);
+    assert.deepEqual(await replacementRes.json(), {
+      mode: 'direct',
+      operationId: OP_ID_1,
+      checkoutUrl: `https://checkout.stripe.com/c/pay/cs_after_${terminalUnpaid}`,
+    });
+  }
+
+  // cancel already_completed with paymentStatus=paid & entitlementStatus=not_started returns already_paid with both fields.
+  cancelBody = { status: 'already_completed', operation: { paymentStatus: 'paid', entitlementStatus: 'not_started' } };
+  const paidUnappliedRes = await appRestart2.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, previousOperationId: OP_ID_1, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(paidUnappliedRes.status, 200);
+  assert.deepEqual(await paidUnappliedRes.json(), {
+    mode: 'already_paid',
+    operationId: OP_ID_1,
+    paymentStatus: 'paid',
+    entitlementStatus: 'not_started',
+  });
 });

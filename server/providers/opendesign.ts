@@ -10,7 +10,8 @@ import {
 } from './vela-login.ts';
 import { DesktopAccount, desktopAccountDir } from './desktop-account.ts';
 import { desktopSecrets } from './desktop-secrets.ts';
-import { readVelaProfile, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
+import { assertVelaProfileEndpoints, buildEndpointMismatchAccountStatus, isProfileEndpointMismatchError, readVelaProfile, recoverEndpointMismatch, resolveLegacyVelaIdentity, type VelaProfile } from './vela-profile.ts';
+export async function endpointMismatchAccountStatus(error: unknown): Promise<AccountStatus | null> { return isProfileEndpointMismatchError(error) ? buildEndpointMismatchAccountStatus({ connectorInstalled: Boolean(await resolveVelaBinary()), loginFields: pendingLogin ? loginFields(pendingLogin) : undefined, lastLoginError, errorMessage: error.message }) : null; }
 import { writePrivateConfig } from './private-config.ts';
 import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
@@ -851,7 +852,7 @@ async function resolveActiveCredentials(strict = false): Promise<{ amrHome?: str
     const { profile } = await resolveLegacyCredentials(strict);
     return profile?.controlKey && !profile.pendingLogin ? profile : null;
   });
-  return { profile };
+  return { profile: assertVelaProfileEndpoints(profile, resolveAmrProfile()) };
 }
 
 async function resolveLegacyCredentials(strict: boolean): Promise<{
@@ -1193,8 +1194,7 @@ export async function getAccountStatus(
     token = signedIn ? controlKey : undefined;
     runtimeHash = hashToken(nonEmptyString(profile?.runtimeKey));
     apiUrl = (nonEmptyString(profile?.apiUrl) || resolveAmrProfile().apiUrl).replace(/\/$/, '');
-    ({ email, userId, identityVerified, identityFailed } = await resolveLegacyVelaIdentity(
-      { signedIn, token, apiUrl, endpoints: resolveAmrProfile(), email, userId, fetchMe: fetchOpenDesignJson }));
+    ({ email, userId, identityVerified, identityFailed } = await resolveLegacyVelaIdentity({ signedIn, token, apiUrl, endpoints: resolveAmrProfile(), email, userId, fetchMe: fetchOpenDesignJson }));
   } else {
     connectorInstalled = true;
     const [{ amrHome, profile }, version] = await Promise.all([
@@ -1390,13 +1390,13 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
 
   const generation = loginGeneration;
   if (hookId === 'session_expired_401' && !reauth) {
-    const { profile } = await resolveActiveCredentials();
+    const { profile } = await resolveActiveCredentials().catch(e => recoverEndpointMismatch(e, () => ({ profile: null })));
     const tokenHash = hashToken(nonEmptyString(profile?.controlKey));
     if (tokenHash && !profile?.pendingLogin && !reauth && !pendingLogin) {
       reauth = { tokenHash, runtimeHash: hashToken(nonEmptyString(profile?.runtimeKey)), controlRejected: false };
     }
   }
-  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope);
+  const { loginError: _previous, ...current } = await getAccountStatus(true, options?.accountScope).catch(e => recoverEndpointMismatch(e, async (): Promise<AccountStatus> => ({ mode: 'byok', signedIn: false, connectorInstalled: Boolean(await resolveVelaBinary()), checkedAt: new Date().toISOString() })));
   if (current.signedIn) return current;
   if (generation !== loginGeneration) {
     finishOnce('cancelled', 'cancelled');
