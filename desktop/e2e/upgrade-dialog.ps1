@@ -55,6 +55,12 @@ public static class UpgradeWindows {
         return clicked;
     }
 
+    public static bool ClickTaskDialogOk(IntPtr dialog, uint appPid) {
+        const uint TDM_CLICK_BUTTON = 0x0400 + 102;
+        const int IDOK = 1;
+        return IsDialog(dialog, appPid) && PostMessage(dialog, TDM_CLICK_BUTTON, (IntPtr)IDOK, IntPtr.Zero);
+    }
+
     public static bool IsDialog(IntPtr hwnd, uint appPid) {
         GetWindowThreadProcessId(hwnd, out uint pid);
         if (pid != appPid || !IsWindowVisible(hwnd)) return false;
@@ -79,14 +85,16 @@ $label = $property::new($element::NameProperty, $Message)
 $action = [System.Windows.Automation.AndCondition]::new(
   # Windows localizes standard OK (IDOK). Electron supplies the custom labels.
   $(if ($Button -eq 'OK') {
-    # Classic dialogs expose IDOK as 1. Electron's TaskDialog uses DirectUI.
-    [System.Windows.Automation.OrCondition]::new(
-      $property::new($element::AutomationIdProperty, '1'),
-      $property::new($element::AutomationIdProperty, 'CommandButton_1'))
+    $property::new($element::AutomationIdProperty, '1')
   } else {
     $property::new($element::NameProperty, $Button)
   }),
   $property::new($element::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button),
+  $property::new($element::IsEnabledProperty, $true))
+# DirectUI exposes TaskDialog's standard OK as a pane with HWND control ID 0.
+$taskOk = [System.Windows.Automation.AndCondition]::new(
+  $property::new($element::AutomationIdProperty, 'CommandButton_1'),
+  $property::new($element::ClassNameProperty, 'CCPushButton'),
   $property::new($element::IsEnabledProperty, $true))
 while (!$app.HasExited) {
   try {
@@ -98,6 +106,8 @@ while (!$app.HasExited) {
       if (!$text) { continue }
       $target = $window.FindFirst($scope::Descendants, $action)
       if (!$target) {
+        if ($Button -eq 'OK' -and $window.FindFirst($scope::Descendants, $taskOk) -and
+            [UpgradeWindows]::ClickTaskDialogOk($handle, $AppPid)) { return }
         if ([UpgradeWindows]::ClickNativeButton($handle, $AppPid, $Button)) { return }
         continue
       }
