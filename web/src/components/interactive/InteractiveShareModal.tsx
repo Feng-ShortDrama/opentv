@@ -496,12 +496,6 @@ export function InteractiveShareModal({
                     </div>
                   )}
 
-                  {errorMsg && (
-                    <p className="otv-ig-share-hint" role="alert" data-testid="interactive-share-error">
-                      {errorMsg}
-                    </p>
-                  )}
-
                   {blocked && (
                     <div className="otv-ig-share-issues" role="alert" data-testid="interactive-share-blocked">
                       <strong>{studio.resolveIssues}</strong>
@@ -604,6 +598,11 @@ export function InteractiveShareModal({
                     )}
                   </div>
                 </>
+              )}
+              {errorMsg && (
+                <p className="otv-ig-share-hint" role="alert" data-testid="interactive-share-error">
+                  {errorMsg}
+                </p>
               )}
             </div>
           </Dialog.Popup>

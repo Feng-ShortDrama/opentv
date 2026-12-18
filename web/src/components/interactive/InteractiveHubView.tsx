@@ -170,6 +170,7 @@ function TemplateLibrary({ zh, busy, creatingTemplateId, templates: catalog, ref
 
 export function InteractiveHubView() {
   const locale = useAppStore(state => state.locale);
+  const standalone = useAppStore(state => state.standalone);
   const { hub, isZh: zh } = getInteractiveStudioCopy(locale);
   const shareCopy = getInteractiveShareCopy(locale);
   const projects = useAppStore(state => state.projects);
@@ -304,7 +305,7 @@ export function InteractiveHubView() {
               <Badge dot variant={item.publishable ? 'success' : 'warning'} />
               {item.publishable ? hub.ready
                 : item.errorCount ? hub.issues(item.errorCount) : hub.reviewNeeded}
-              {item.share?.status === 'published' && (
+              {standalone && item.share?.status === 'published' && (
                 <span data-testid={`interactive-shared-badge-${item.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-4)' }}>
                   <Badge dot variant="success" />
                   {typeof item.share.plays === 'number'
@@ -317,7 +318,7 @@ export function InteractiveHubView() {
               <Button size="sm" disabled={busy} onClick={() => open(item.projectId, item.id)}>{hub.edit}</Button>
               <Button size="sm" variant="secondary" icon={<RiPlayFill />} disabled={busy} data-testid={`interactive-play-${item.id}`}
                 onClick={() => open(item.projectId, item.id, true)}>{hub.playNow}</Button>
-              <IconButton
+              {standalone && <IconButton
                 variant="ghost"
                 icon={<RiShareForwardLine />}
                 disabled={busy}
@@ -329,8 +330,8 @@ export function InteractiveHubView() {
                   const loaded = await interactiveApi.getStory(item.projectId, item.id);
                   setShareTarget({ projectId: item.projectId, story: loaded.story });
                 })}
-              />
-              {item.share?.status === 'published' && item.share.url && (
+              />}
+              {standalone && item.share?.status === 'published' && item.share.url && (
                 <IconButton
                   variant="ghost"
                   icon={<RiFileCopyLine />}
@@ -458,7 +459,7 @@ export function InteractiveHubView() {
           </section>
         </div>
       </div>
-      {shareTarget && (
+      {standalone && shareTarget && (
         <InteractiveShareModal
           projectId={shareTarget.projectId}
           story={shareTarget.story}

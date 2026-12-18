@@ -137,7 +137,8 @@ function parseShareLink(record: Record<string, unknown>, cloudProjectId: string,
 
 function selectWorkspace(workspaces: InteractiveShareWorkspace[]): InteractiveShareWorkspace {
   return (
-    workspaces.find(w => w.workspaceType === 'personal' && w.isDefault)
+    workspaces.find(w => w.isSelected)
+    ?? workspaces.find(w => w.workspaceType === 'personal' && w.isDefault)
     ?? workspaces.find(w => w.workspaceType === 'personal')
     ?? workspaces.find(w => w.isDefault)
     ?? workspaces[0]
@@ -176,8 +177,8 @@ export class InteractiveShareService {
 
   private shareDir(): string {
     const root = this.store.userDataRoot;
-    if (!root) {
-      throw Object.assign(new Error('Cloud sharing requires an active user workspace.'), {
+    if (this.store.hosted || !root) {
+      throw Object.assign(new Error('Cloud sharing is only available in standalone mode.'), {
         status: 403, code: 'SHARE_SCOPE_UNAVAILABLE',
       });
     }
@@ -342,7 +343,7 @@ export class InteractiveShareService {
   async listShareSummaries(): Promise<Map<string, InteractiveShareSummary>> {
     const map = new Map<string, InteractiveShareSummary>();
     const root = this.store.userDataRoot;
-    if (!root) return map;
+    if (this.store.hosted || !root) return map;
     const dir = path.join(root, '.interactive-shares');
     let entries: string[];
     try {
@@ -454,7 +455,7 @@ export class InteractiveShareService {
   }
 
   async deleteShareState(projectId: string, storyId: string): Promise<void> {
-    if (!this.store.userDataRoot) return;
+    if (this.store.hosted || !this.store.userDataRoot) return;
     await this.withStoryLock(projectId, storyId, async () => {
       await rm(this.statePath(projectId, storyId), { force: true }).catch(() => undefined);
     });

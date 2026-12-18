@@ -25,6 +25,7 @@ export interface InteractiveShareWorkspace {
   workspaceType: 'personal' | 'team';
   workspaceMemberId: string;
   isDefault?: boolean;
+  isSelected?: boolean;
 }
 
 export interface InteractiveShareAccountState {
@@ -184,7 +185,12 @@ export function createOpenDesignShareAccount(options: OpenDesignShareAccountOpti
           status: 403, code: 'WORKSPACE_UNAVAILABLE',
         });
       }
-      return workspaces;
+      const selectedId = nonEmpty(bearer.workspaceId);
+      return selectedId
+        ? workspaces.map(workspace => (
+            workspace.workspaceId === selectedId ? { ...workspace, isSelected: true } : workspace
+          ))
+        : workspaces;
     },
 
     async runVela(args, extraEnv = {}, runOptions = {}): Promise<string> {

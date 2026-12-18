@@ -99,7 +99,7 @@ function decodeEntities(raw: string): string {
 export function sanitizeSvgBytes(bytes: Buffer): Buffer {
   let cleaned = bytes.toString('utf8');
   // Iterate to a fixed point so nested tag smuggling (e.g. <sc<script/>ript>) or XML namespace prefixes cannot reassemble active content.
-  const nsTag = '(?:[a-z0-9_-]+:)?';
+  const nsTag = '(?:[a-z0-9_.-]+:)?';
   const activeBlocks = new RegExp(
     `<(${nsTag}(?:script|foreignObject|animate\\w*|set|iframe|object|embed|handler))\\b[\\s\\S]*?<\\/\\1\\s*>`,
     'gi',
@@ -118,7 +118,7 @@ export function sanitizeSvgBytes(bytes: Buffer): Buffer {
       .replace(activeOpenOrSelfClosing, '')
       .replace(/[\s/]+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
       .replace(
-        /(\b(?:[a-z0-9_-]+:)?href\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/gi,
+        /(\b(?:[a-z0-9_.-]+:)?href\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/gi,
         (match, prefix: string, dq?: string, sq?: string, bare?: string) => {
           const value = dq ?? sq ?? bare ?? '';
           const normalized = decodeEntities(value).replace(/[\u0000-\u0020]+/g, '').toLowerCase();

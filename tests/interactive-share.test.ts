@@ -11,7 +11,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { sanitizeSvgBytes } from '../server/interactive/exporter-assets.ts';
 import { registerInteractiveRoutes } from '../server/interactive/routes.ts';
 import { InteractiveStoryService } from '../server/interactive/service.ts';
-import { parseShareWorkspacesPayload, parseVelaStructuredError, type InteractiveShareAccountClient } from '../server/interactive/share-account.ts';
+import { parseShareWorkspacesPayload, parseVelaStructuredError, type InteractiveShareAccountClient, type InteractiveShareWorkspace } from '../server/interactive/share-account.ts';
 import { buildInteractiveShareBundle } from '../server/interactive/share-bundle.ts';
 import {
   cloudProjectIdForInteractive,
@@ -205,21 +205,14 @@ function verifyAndDecodeQr(qr: { version: number; size: number; modules: boolean
   assert.equal(ecLevel, 0b01, `v${version}: expected Level L format bits`);
 
   // Rebuild function mask per ISO/IEC 18004 (skipping only the 3 finder-overlapping corners)
-  const alignmentsByVer: Record<number, number[]> = {
-    1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30],
-    6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50],
-  };
+  const alignmentsByVer: Record<number, number[]> = { 1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50] };
   const blocksByVer: Record<number, { ec: number; blocks: Array<[number, number]> }> = {
-    1: { ec: 7, blocks: [[1, 19]] }, 2: { ec: 10, blocks: [[1, 34]] }, 3: { ec: 15, blocks: [[1, 55]] },
-    4: { ec: 20, blocks: [[1, 80]] }, 5: { ec: 26, blocks: [[1, 108]] }, 6: { ec: 18, blocks: [[2, 68]] },
-    7: { ec: 20, blocks: [[2, 78]] }, 8: { ec: 24, blocks: [[2, 97]] }, 9: { ec: 30, blocks: [[2, 116]] },
-    10: { ec: 18, blocks: [[2, 68], [2, 69]] },
+    1: { ec: 7, blocks: [[1, 19]] }, 2: { ec: 10, blocks: [[1, 34]] }, 3: { ec: 15, blocks: [[1, 55]] }, 4: { ec: 20, blocks: [[1, 80]] }, 5: { ec: 26, blocks: [[1, 108]] },
+    6: { ec: 18, blocks: [[2, 68]] }, 7: { ec: 20, blocks: [[2, 78]] }, 8: { ec: 24, blocks: [[2, 97]] }, 9: { ec: 30, blocks: [[2, 116]] }, 10: { ec: 18, blocks: [[2, 68], [2, 69]] },
   };
   const fixed = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
   const mark = (r: number, c: number) => { if (r >= 0 && r < size && c >= 0 && c < size) fixed[r][c] = true; };
-  for (const [fr, fc] of [[0, 0], [0, size - 7], [size - 7, 0]]) {
-    for (let dy = -1; dy <= 7; dy++) for (let dx = -1; dx <= 7; dx++) mark(fr + dy, fc + dx);
-  }
+  for (const [fr, fc] of [[0, 0], [0, size - 7], [size - 7, 0]]) for (let dy = -1; dy <= 7; dy++) for (let dx = -1; dx <= 7; dx++) mark(fr + dy, fc + dx);
   for (let i = 8; i < size - 8; i++) { mark(6, i); mark(i, 6); }
   for (const r of alignmentsByVer[version]) {
     for (const c of alignmentsByVer[version]) {
@@ -234,12 +227,7 @@ function verifyAndDecodeQr(qr: { version: number; size: number; modules: boolean
   for (let i = 0; i < 8; i++) mark(8, size - 1 - i);
   for (let i = 0; i < 7; i++) mark(size - 1 - i, 8);
   mark(size - 8, 8);
-  if (version >= 7) {
-    for (let i = 0; i < 18; i++) {
-      const a = Math.floor(i / 3), b = size - 11 + (i % 3);
-      mark(a, b); mark(b, a);
-    }
-  }
+  if (version >= 7) for (let i = 0; i < 18; i++) { const a = Math.floor(i / 3), b = size - 11 + (i % 3); mark(a, b); mark(b, a); }
 
   const maskFn = (r: number, c: number) => [
     (r + c) % 2 === 0, r % 2 === 0, c % 3 === 0, (r + c) % 3 === 0,
@@ -267,30 +255,19 @@ function verifyAndDecodeQr(qr: { version: number; size: number; modules: boolean
   for (const [count, words] of blocks) for (let i = 0; i < count; i++) blockDefs.push(words);
   const totalBytes = blockDefs.reduce((s, w) => s + w, 0) + blockDefs.length * ec;
   const codewords = new Uint8Array(totalBytes);
-  for (let i = 0; i < totalBytes; i++) {
-    let val = 0;
-    for (let b = 0; b < 8; b++) val = (val << 1) | bits[i * 8 + b];
-    codewords[i] = val;
-  }
+  for (let i = 0; i < totalBytes; i++) { let val = 0; for (let b = 0; b < 8; b++) val = (val << 1) | bits[i * 8 + b]; codewords[i] = val; }
 
   // De-interleave data and EC blocks and verify every RS syndrome is zero
   const dataBlocks = blockDefs.map(len => new Uint8Array(len));
   const ecBlocks = blockDefs.map(() => new Uint8Array(ec));
   let ptr = 0;
   const maxData = Math.max(...blockDefs);
-  for (let i = 0; i < maxData; i++) {
-    for (let b = 0; b < blockDefs.length; b++) if (i < blockDefs[b]) dataBlocks[b][i] = codewords[ptr++];
-  }
-  for (let i = 0; i < ec; i++) {
-    for (let b = 0; b < blockDefs.length; b++) ecBlocks[b][i] = codewords[ptr++];
-  }
+  for (let i = 0; i < maxData; i++) for (let b = 0; b < blockDefs.length; b++) if (i < blockDefs[b]) dataBlocks[b][i] = codewords[ptr++];
+  for (let i = 0; i < ec; i++) for (let b = 0; b < blockDefs.length; b++) ecBlocks[b][i] = codewords[ptr++];
 
   const gfExp = new Uint8Array(512);
   const gfLog = new Uint8Array(256);
-  for (let x = 1, i = 0; i < 255; i++) {
-    gfExp[i] = x; gfLog[x] = i;
-    x <<= 1; if (x & 0x100) x ^= 0x11d;
-  }
+  for (let x = 1, i = 0; i < 255; i++) { gfExp[i] = x; gfLog[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
   for (let i = 255; i < 512; i++) gfExp[i] = gfExp[i - 255];
   const gfMul = (a: number, b: number) => (a === 0 || b === 0 ? 0 : gfExp[gfLog[a] + gfLog[b]]);
 
@@ -519,7 +496,7 @@ test('interactive share REST lifecycle: publish, stats refresh, update, stop, re
   }
 });
 
-test('interactive share fails closed on missing publish URL and hosted missing userDataRoot', async () => {
+test('interactive share fails closed on missing publish URL, hosted scope, and missing userDataRoot', async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'opentv-ig-share-failclosed-'));
   try {
     // 1. Hosted store without userDataScope fails fast with 403 on GET, POST, and DELETE before calling Vela/account
@@ -539,14 +516,25 @@ test('interactive share fails closed on missing publish URL and hosted missing u
     });
     const hostedCreated = await hostedService.createStory(hostedProject.id, { mode: 'template', templateId: 'midnight-station' });
     const hostedUrl = `/api/projects/${hostedProject.id}/interactive/${hostedCreated.story.id}/share`;
-    assert.equal((await hostedApp.request(hostedUrl)).status, 403);
-    assert.equal((await hostedApp.request(hostedUrl, { method: 'DELETE' })).status, 403);
-    const hostedRes = await hostedApp.request(hostedUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'publish' }),
+    const checkHosted = async (method: string) => {
+      const res = await hostedApp.request(hostedUrl, method === 'POST'
+        ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'publish' }) }
+        : { method });
+      assert.equal(res.status, 403);
+      const payload = await res.json();
+      assert.equal(payload.code, 'SHARE_SCOPE_UNAVAILABLE');
+      assert.equal(payload.error, 'Cloud sharing is only available in standalone mode.');
+    };
+    for (const method of ['GET', 'POST', 'DELETE']) await checkHosted(method);
+    await hostedStore.withUserDataScope({ accountId: 'tenant-a', workspaceId: 'ws-tenant-a' }, async () => {
+      assert.ok(hostedStore.userDataRoot, 'hosted scoped store exposes a tenant userDataRoot');
+      for (const method of ['GET', 'POST', 'DELETE']) await checkHosted(method);
+      const listRes = await hostedApp.request('/api/interactive/stories');
+      assert.equal(listRes.status, 200);
+      const listed = (await listRes.json()).stories as Array<{ share?: unknown }>;
+      assert.ok(listed.length > 0);
+      assert.ok(listed.every(item => item.share === undefined), 'hosted stories must omit share summaries');
     });
-    assert.equal(hostedRes.status, 403);
     assert.equal(hostedAccountChecks, 0, 'hosted GET must not leak host account status');
     assert.equal(hostedMock.calls.length, 0, 'hosted failure must abort before invoking Vela');
 
@@ -584,9 +572,9 @@ test('interactive share fails closed on missing publish URL and hosted missing u
     assert.equal(statusJson.active, null, 'failed publish with missing URL must not persist published state');
 
     // 3. SVG sanitizer strips XML namespace-prefixed active tags, custom href prefixes, DOCTYPE/ENTITY, and xml-stylesheet
-    const dirtySvg = '<?xml-stylesheet href="x.xsl"?><!DOCTYPE svg [<!ENTITY x "1">]><svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><svg:script>alert(1)</svg:script><svg:set attributeName="href"/><a x:href="javascript:alert(2)"><rect width="10" height="10"/></a></svg:svg>';
+    const dirtySvg = '<?xml-stylesheet href="x.xsl"?><!DOCTYPE svg [<!ENTITY x "1">]><svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><svg:script>alert(1)</svg:script><svg:set attributeName="href"/><a x:href="javascript:alert(2)"><rect width="10" height="10"/></a><a.b:script>alert(3)</a.b:script><a x.y:href="javascript:alert(4)"><rect width="10" height="10"/></a></svg:svg>';
     const cleanSvg = sanitizeSvgBytes(Buffer.from(dirtySvg, 'utf8')).toString('utf8');
-    for (const bad of ['xml-stylesheet', 'DOCTYPE', 'ENTITY', 'svg:script', 'alert(1)', 'svg:set', 'javascript:']) {
+    for (const bad of ['xml-stylesheet', 'DOCTYPE', 'ENTITY', 'svg:script', 'a.b:script', 'alert(1)', 'alert(3)', 'alert(4)', 'svg:set', 'javascript:']) {
       assert.equal(cleanSvg.includes(bad), false, `sanitized SVG must strip ${bad}`);
     }
     assert.ok(cleanSvg.includes('<rect width="10" height="10"/>'));
@@ -595,10 +583,10 @@ test('interactive share fails closed on missing publish URL and hosted missing u
     let releaseStatus!: () => void;
     const statusGate = new Promise<void>(resolve => { releaseStatus = resolve; });
     const raceMock = createMockVelaAccount({ signedIn: true });
-    let activeWorkspace = { workspaceId: 'ws-a', workspaceName: 'A', workspaceType: 'personal' as const, workspaceMemberId: 'member-owner-1', isDefault: true };
+    let activeWorkspaces: InteractiveShareWorkspace[] = [{ workspaceId: 'ws-a', workspaceName: 'A', workspaceType: 'personal', workspaceMemberId: 'member-owner-1', isDefault: true }];
     const raceAccount: InteractiveShareAccountClient = {
       ...raceMock.client,
-      async listWorkspaces() { return [activeWorkspace]; },
+      async listWorkspaces() { return activeWorkspaces; },
       async runVela(args, extraEnv, opts) {
         if (args[0] === 'share' && args[1] === 'status') await statusGate;
         return raceMock.client.runVela(args, extraEnv, opts);
@@ -618,11 +606,15 @@ test('interactive share fails closed on missing publish URL and hosted missing u
     await pendingRefresh;
     const afterRace = await (await raceApp.request(raceUrl)).json();
     assert.equal(afterRace.active.status, 'stopped', 'stale refresh must not overwrite concurrent stop');
-    activeWorkspace = { workspaceId: 'ws-b', workspaceName: 'B', workspaceType: 'personal', workspaceMemberId: 'member-owner-1', isDefault: true };
+    activeWorkspaces = [{ workspaceId: 'ws-b', workspaceName: 'B', workspaceType: 'personal', workspaceMemberId: 'member-owner-1', isDefault: true }];
     const switchedRes = await raceApp.request(raceUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(switchedRes.status, 200);
     const switchedPub = await switchedRes.json();
     assert.notEqual(switchedPub.publication.cloudProjectId, firstPub.publication.cloudProjectId, 'workspace switch must allocate fresh cloudProjectId');
+    activeWorkspaces = [...activeWorkspaces, { workspaceId: 'ws-team', workspaceName: 'Team', workspaceType: 'team', workspaceMemberId: 'member-owner-1', isSelected: true }];
+    const teamRes = await raceApp.request(raceUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(teamRes.status, 200);
+    assert.equal((await teamRes.json()).publication.workspaceId, 'ws-team', 'confirmed team workspace must win over default personal workspace');
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

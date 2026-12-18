@@ -77,6 +77,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const { studio, locale, isZh: zh } = getInteractiveStudioCopy(useAppStore(state => state.locale));
   const shareCopy = getInteractiveShareCopy(locale);
   const activeCanvasId = useAppStore(state => state.activeCanvasId);
+  const standalone = useAppStore(state => state.standalone);
   const projectAssets = useAppStore(state => state.projectAssets[projectId]);
   const refreshProjectAssets = useAppStore(state => state.refreshProjectAssets);
   const openCanvas = useAppStore(state => state.openCanvas);
@@ -180,7 +181,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   }, [projectId, refreshProjectAssets]);
 
   useEffect(() => {
-    if (!story?.id) { setShareStatus(null); return; }
+    if (!standalone || !story?.id) { setShareStatus(null); return; }
     let cancelled = false;
     interactiveApi.getShareStatus(projectId, story.id).then(res => {
       if (!cancelled) setShareStatus(res);
@@ -189,7 +190,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
       if (!cancelled) setShareStatus(null);
     });
     return () => { cancelled = true; };
-  }, [projectId, story?.id]);
+  }, [projectId, story?.id, standalone]);
 
   useEffect(() => {
     mounted.current = true;
@@ -502,6 +503,11 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
   const fixTiming = (id: string) => run(async () => {
     if (story) apply((await interactiveApi.fixNodeTiming(projectId, story.id, id)).story);
   });
+  const exportItems = (['html', 'zip'] as const).map(format => (
+    <DropdownItem key={format} icon={<RiDownloadLine size={14} />} data-testid={`studio-export-${format}`} onClick={() => exportFilm(format)}>
+      {format === 'html' ? studio.exportHtml : studio.exportZip}
+    </DropdownItem>
+  ));
   const graph = story && <StoryGraphCanvas story={story} locale={locale} validation={validation}
     selectedNodeId={selected} activePlayNodeId={mode === 'split' ? session?.currentNodeId : undefined}
     onProduceNode={openNodeProduction} generatingNodeId={generatingNodeId}
@@ -638,37 +644,32 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
                 </DropdownContent>
               </Dropdown>
             </>}
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<RiShareForwardLine size={14} />}
-              disabled={busy}
-              data-testid="studio-share"
-              onClick={() => {
-                trackUiClick('interactive', 'share_story', { work_id: projectId, option_value: 'open' });
-                setShowShare(true);
-              }}
-            >
-              {shareStatus?.active?.status === 'published' && (shareStatus.freshness === 'outdated' || saving !== 'saved') && (
-                <Badge dot variant="warning" />
-              )}
-              {shareCopy.button}
-            </Button>
+            {standalone ? (
+              <Button size="sm" variant="primary" icon={<RiShareForwardLine size={14} />} disabled={busy} data-testid="studio-share"
+                onClick={() => { trackUiClick('interactive', 'share_story', { work_id: projectId, option_value: 'open' }); setShowShare(true); }}>
+                {shareStatus?.active?.status === 'published' && (shareStatus.freshness === 'outdated' || saving !== 'saved') && <Badge dot variant="warning" />}
+                {shareCopy.button}
+              </Button>
+            ) : (
+              <Dropdown>
+                <DropdownTrigger render={
+                  <Button size="sm" variant="primary" icon={<RiDownloadLine size={14} />} disabled={busy}>
+                    {studio.export}
+                    <RiArrowDownSLine size={13} aria-hidden="true" />
+                  </Button>
+                } />
+                <DropdownContent container={portalContainer} placement="bottom-end" positionerClassName="otv-od-positioner">
+                  {exportItems}
+                </DropdownContent>
+              </Dropdown>
+            )}
             <Dropdown>
               <DropdownTrigger render={
                 <IconButton size="sm" variant="ghost" disabled={busy} icon={<RiMoreLine size={16} />}
                   aria-label={studio.moreActions} />
               } />
               <DropdownContent container={portalContainer} placement="bottom-end" positionerClassName="otv-od-positioner">
-                <DropdownItem icon={<RiDownloadLine size={14} />} data-testid="studio-export-html"
-                  onClick={() => exportFilm('html')}>
-                  {studio.exportHtml}
-                </DropdownItem>
-                <DropdownItem icon={<RiDownloadLine size={14} />} data-testid="studio-export-zip"
-                  onClick={() => exportFilm('zip')}>
-                  {studio.exportZip}
-                </DropdownItem>
-                <DropdownSeparator />
+                {standalone && <>{exportItems}<DropdownSeparator /></>}
                 <DropdownItem icon={<RiAspectRatioLine size={14} />} data-testid="studio-aspect"
                   shortcut={story.aspectRatio}
                   onClick={() => edit({ ...story, aspectRatio: story.aspectRatio === '16:9' ? '9:16' : '16:9' })}>
@@ -762,15 +763,15 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
             mode="player"
             locale={locale}
             onExit={() => switchMode('edit')}
-            onShare={() => {
+            {...(standalone ? { onShare: () => {
               trackUiClick('interactive', 'share_story', { work_id: projectId, option_value: 'open', trigger: 'ending' });
               setShowShare(true);
-            }}
+            } } : {})}
           />
         )}
         {blocked && <ExportIssuesDialog report={blocked.report} zh={zh} onFocus={focusIssue}
           onClose={() => setBlocked(undefined)} onRetry={() => exportFilm(blocked.format, true)} />}
-        {showShare && (
+        {standalone && showShare && (
           <InteractiveShareModal
             projectId={projectId}
             story={story}
