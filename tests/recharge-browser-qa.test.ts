@@ -857,4 +857,145 @@ test('QA #7839698184, #7839698505, and bonusOverrides / custom validation UI saf
     assert.equal(postedRecharges[1]?.expectedBonusCents, 500);
     await page.close();
   }
+
+  // Part D: Review P2 #3 — optimistic checkoutMode sync works even when /api/pricing/config returns 503 (fallback -> console AND console -> direct -> console).
+  {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    let configStatus: 200 | 503 = 503;
+    let rechargeMode: 'intent' | 'direct' = 'intent';
+    page.on('request', req => {
+      const target = new URL(req.url());
+      const respond = (data: unknown, status = 200) =>
+        req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+      if (target.pathname === '/api/pricing/go') return void respond([]);
+      if (target.pathname === '/api/models') return void respond({ models: [] });
+      if (target.pathname === '/api/pricing/config') {
+        if (configStatus === 503) return void respond({ error: 'unavailable' }, 503);
+        return void respond({ ...buildFallbackPricingConfig('prod', 'en'), source: 'prism', checkoutMode: 'console' });
+      }
+      if (target.pathname === '/api/account/status') {
+        return void respond({ account: { signedIn: true, userId: 'u-p2-3', workspaceId: 'A', accountScope: 'scope-p2-3' } });
+      }
+      if (target.pathname === '/api/billing/balance') {
+        return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 1000, canRecharge: true });
+      }
+      if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+        if (rechargeMode === 'intent') return void respond({ mode: 'intent', intentId: 'intent-p2-3' });
+        return void respond({
+          mode: 'direct',
+          operationId: '11111111-2222-4333-8444-555555555203',
+          checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_p2_3_direct',
+        });
+      }
+      void req.continue();
+    });
+    await page.evaluateOnNewDocument(() => {
+      Object.assign(window, { __OPENTV_DESKTOP__: {
+        platform: 'darwin',
+        openExternal: async (link: string) => {
+          document.documentElement.dataset.opened = link;
+          return { ok: true };
+        },
+      } });
+    });
+
+    // 1) Initial /pricing/config returns 503 (fallback direct) -> click $20 returns intent -> button MUST flip to "Open top-up window".
+    await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Top up $20');
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.documentElement.dataset.opened?.includes('intentId=intent-p2-3'));
+    await page.waitForFunction(() => document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Open top-up window');
+
+    // 2) Reload with 200 console, then /pricing/config returns 503 during console -> direct -> console -> must NOT stick on direct!
+    configStatus = 200;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Open top-up window');
+    configStatus = 503;
+    rechargeMode = 'direct';
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Top up $20');
+    rechargeMode = 'intent';
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.querySelector('.tv-packs article:nth-child(1) .tv-pay')?.textContent === 'Open top-up window');
+    await page.close();
+  }
+
+  // Part E: Review P2 #4 — settledCreditOperationId clears an in-flight attemptOrder (operationId: undefined) after dropped response.
+  {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    const OP_20 = '11111111-2222-4333-8444-555555555204';
+    const OP_40 = '11111111-2222-4333-8444-555555555205';
+    let postCount = 0;
+    let settleOnReconcile = false;
+    const postedBodies: Array<Record<string, unknown>> = [];
+    page.on('request', req => {
+      const target = new URL(req.url());
+      const respond = (data: unknown, status = 200) =>
+        req.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
+      if (target.origin !== url && target.protocol !== 'data:') return void req.abort();
+      if (target.pathname === '/api/pricing/go') return void respond([]);
+      if (target.pathname === '/api/models') return void respond({ models: [] });
+      if (target.pathname === '/api/pricing/config') return void respond(buildFallbackPricingConfig('off', 'en'));
+      if (target.pathname === '/api/account/status') {
+        return void respond({ account: { signedIn: true, userId: 'u-p2-4', workspaceId: 'A', accountScope: 'scope-p2-4' } });
+      }
+      if (target.pathname === '/api/billing/balance') {
+        if (settleOnReconcile && target.searchParams.get('reconcile') === '1') {
+          settleOnReconcile = false;
+          return void respond({
+            workspaceId: 'A',
+            workspaceName: 'Studio A',
+            balanceCents: 5000,
+            canRecharge: true,
+            settledCreditOperationId: OP_40,
+          });
+        }
+        return void respond({ workspaceId: 'A', workspaceName: 'Studio A', balanceCents: 1000, canRecharge: true });
+      }
+      if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
+        postCount += 1;
+        postedBodies.push(JSON.parse(req.postData() ?? '{}') as Record<string, unknown>);
+        if (postCount === 1) {
+          return void respond({ mode: 'direct', operationId: OP_20, checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_p2_4_20' });
+        }
+        if (postCount === 2) {
+          return void req.abort('failed');
+        }
+        return void respond({ mode: 'direct', operationId: '11111111-2222-4333-8444-555555555206', checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_p2_4_40_new' });
+      }
+      void req.continue();
+    });
+    await page.evaluateOnNewDocument(() => {
+      Object.assign(window, { __OPENTV_DESKTOP__: {
+        platform: 'darwin',
+        openExternal: async (link: string) => {
+          document.documentElement.dataset.opened = link;
+          return { ok: true };
+        },
+      } });
+    });
+
+    await page.goto(url + '/pricing?lang=en', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
+    // 1) $20 -> OP_20
+    await page.click('.tv-packs article:nth-child(1) .tv-pay');
+    await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_p2_4_20');
+    // 2) $40 -> dropped network response (leaves attemptOrder with operationId=undefined, pendingCancelOperationId=OP_20)
+    await page.click('.tv-packs article:nth-child(2) .tv-pay');
+    await page.waitForSelector('.tv-packs article:nth-child(2) [role="alert"]');
+    // 3) Manual Refresh settles OP_40 via settledCreditOperationId -> clears activeOrdersRef & shows credited toast.
+    settleOnReconcile = true;
+    await page.click('.tv-wallet .tv-refresh');
+    await page.waitForFunction(() => document.querySelector('.tv-wallet strong')?.textContent === 'API Wallet · $50.00');
+    await page.waitForSelector('.otv-toast[data-variant="success"]');
+    // 4) Next $40 click MUST generate a brand-new clientOperationId and carry NO stale previousOperationId!
+    await page.click('.tv-packs article:nth-child(2) .tv-pay');
+    await page.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_p2_4_40_new');
+    assert.notEqual(postedBodies[2]?.clientOperationId, postedBodies[1]?.clientOperationId);
+    assert.equal(postedBodies[2]?.previousOperationId, undefined);
+    await page.close();
+  }
 });

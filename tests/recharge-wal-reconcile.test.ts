@@ -390,3 +390,151 @@ test('QA #7839697784: GET /balance returns pendingOperation / settledCreditOpera
   assert.equal(body3.pendingOperation, undefined);
   await assert.rejects(() => readFile(pendingStorePath, 'utf8'));
 });
+
+test('review P2 #1: replaying an already-persisted order that receives 429/401/503 preserves the disk record so switching amounts still cancels it', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-review-p2-1-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team A',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = {
+    ...current,
+    plan: { tier: 'free' },
+    permissions: { canRecharge: true },
+    apiWallet: { enabled: true, balanceUsd: '10.0000' },
+  };
+
+  let createBehavior: 'ok' | 429 | 401 | 'disabled' = 'ok';
+  const cancelledTargets: string[] = [];
+
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    const pathname = new URL(url).pathname;
+    if (pathname.endsWith('/current')) return Response.json(current);
+    if (pathname.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    const cancelMatch = pathname.match(/\/billing\/desktop-recharges\/([^/]+)\/cancel$/);
+    if (cancelMatch && req.method === 'POST') {
+      cancelledTargets.push(decodeURIComponent(cancelMatch[1]));
+      return Response.json({ status: 'cancelled' });
+    }
+    if (pathname.endsWith('/billing/desktop-recharges') && req.method === 'POST') {
+      const body = await req.json() as { amountUsd: string; clientOperationId: string };
+      if (createBehavior === 429) return Response.json({ error: 'rate_limited' }, { status: 429 });
+      if (createBehavior === 401) return Response.json({ error: 'unauthorized' }, { status: 401 });
+      if (createBehavior === 'disabled') return Response.json({ error: 'desktop_recharge_disabled' }, { status: 503 });
+      const opId = deriveDesktopOperationId('A', body.clientOperationId);
+      return Response.json({
+        operation: { operationId: opId },
+        checkoutUrl: `https://checkout.stripe.com/c/pay/cs_p2_1_${body.amountUsd}`,
+      });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const app = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+  const headers = { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' };
+
+  const created = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  assert.equal(created.status, 200);
+  const op20 = deriveDesktopOperationId('A', CLIENT_OP_1);
+
+  for (const failure of [429, 401, 'disabled'] as const) {
+    createBehavior = failure;
+    const replay = await app.request('/recharge', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+    });
+    assert.equal(replay.status, failure === 'disabled' ? 503 : failure);
+    const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ operationId: string }> };
+    assert.equal(persisted.entries[0]?.operationId, op20, `Persisted op20 must survive replay failure ${String(failure)}`);
+  }
+
+  createBehavior = 'ok';
+  const switched = await app.request('/recharge', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 40, clientOperationId: CLIENT_OP_2 }),
+  });
+  assert.equal(switched.status, 200);
+  assert.deepEqual(cancelledTargets, [op20]);
+});
+
+test('review P2 #2: concurrent GET /balance (and ?reconcile=1) during in-flight POST /recharge must not delete the pre-written WAL on upstream 404', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-review-p2-2-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pendingStorePath = path.join(dir, 'pending-recharge.json');
+
+  const current = {
+    workspaceId: 'A', activeWorkspaceId: 'A', workspaceMemberId: 'member', workspaceName: 'Team A',
+    role: 'owner', lifecycleState: 'active', permissions: { canManageBilling: true },
+  };
+  const snapshot = {
+    ...current,
+    plan: { tier: 'free' },
+    permissions: { canRecharge: true },
+    apiWallet: { enabled: true, balanceUsd: '10.0000' },
+  };
+
+  const createStarted = Promise.withResolvers<void>();
+  const releaseCreate = Promise.withResolvers<void>();
+  let upstreamStatusPolls = 0;
+
+  t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
+    const req = new Request(url, init);
+    const pathname = new URL(url).pathname;
+    if (pathname.endsWith('/current')) return Response.json(current);
+    if (pathname.endsWith('/billing/snapshot')) return Response.json(snapshot);
+    if (pathname.endsWith('/billing/desktop-recharges') && req.method === 'POST') {
+      createStarted.resolve();
+      await releaseCreate.promise;
+      throw new TypeError('socket hang up after upstream commit');
+    }
+    if (pathname.includes('/billing/desktop-recharges/') && req.method === 'GET') {
+      upstreamStatusPolls += 1;
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+
+  const app = rechargeRoutes(
+    async () => ({ signedIn: true, accountScope: 'scope', workspaceId: 'A', userId: 'user-owner-1' }),
+    async () => ({ apiUrl: OPENDESIGN_API_URL, token: 'mock-control', userId: 'user-owner-1' }),
+    async () => 'direct',
+    { pendingStorePath },
+  );
+
+  const createPromise = app.request('/recharge', {
+    method: 'POST',
+    headers: { 'X-OpenTV-Account-Scope': 'scope', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 'A', amountUsd: 20, clientOperationId: CLIENT_OP_1 }),
+  });
+  await createStarted.promise;
+
+  // Both ordinary /balance and forced /balance?reconcile=1 run while POST /desktop-recharges is still in flight.
+  const bal1 = await app.request('/balance', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  const bal2 = await app.request('/balance?reconcile=1', { headers: { 'X-OpenTV-Account-Scope': 'scope' } });
+  assert.equal(bal1.status, 200);
+  assert.equal(bal2.status, 200);
+  assert.equal(upstreamStatusPolls, 0);
+
+  releaseCreate.resolve();
+  const createRes = await createPromise;
+  assert.equal(createRes.status, 502);
+
+  // Pre-written WAL MUST still exist on disk after the concurrent /balance calls and network drop!
+  const persisted = JSON.parse(await readFile(pendingStorePath, 'utf8')) as { entries: Array<{ operationId: string }> };
+  assert.equal(persisted.entries[0]?.operationId, deriveDesktopOperationId('A', CLIENT_OP_1));
+});

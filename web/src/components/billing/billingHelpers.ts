@@ -156,8 +156,9 @@ export function createUsePricingCms(preview: boolean) {
         });
       return () => controller.abort();
     }, [locale, refreshToken, enabled]);
+    const fallbackConfig = useMemo(() => buildFallbackPricingConfig('prod', locale), [locale]);
     return {
-      config: loaded?.locale === locale ? loaded.config : buildFallbackPricingConfig('prod', locale),
+      config: loaded?.locale === locale ? loaded.config : fallbackConfig,
       ready: preview || settledLocale === locale,
     };
   };
@@ -176,13 +177,18 @@ export function createUseManagedPricingCms(preview: boolean) {
         ? { ...rawCmsConfig, checkoutMode: observedMode.mode }
         : rawCmsConfig
     ), [rawCmsConfig, observedMode]);
+    const cmsConfigRef = useRef(cmsConfig);
+    cmsConfigRef.current = cmsConfig;
     const bumpPricingConfig = () => setVersion(v => v + 1);
     const syncObservedCheckoutMode = (mode: PricingCheckoutMode) => {
-      const currentConfig = rawCmsConfigRef.current;
-      if (currentConfig.checkoutMode !== mode) {
-        setObservedMode({ baseConfig: currentConfig, mode });
-        setVersion(v => v + 1);
+      if (cmsConfigRef.current.checkoutMode === mode) return;
+      const baseConfig = rawCmsConfigRef.current;
+      if (baseConfig.checkoutMode === mode) {
+        setObservedMode(undefined);
+      } else {
+        setObservedMode({ baseConfig, mode });
       }
+      setVersion(v => v + 1);
     };
     const lastFocusRefreshRef = useRef(0);
     useEffect(() => {

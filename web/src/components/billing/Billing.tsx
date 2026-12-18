@@ -271,10 +271,15 @@ function useWallet() {
           }
           if (walletData.settledCreditOperationId) {
             const trackedSettled = activeOrdersRef.current.get(workspaceId);
-            if (trackedSettled?.operationId?.toLowerCase() === walletData.settledCreditOperationId.toLowerCase()) {
+            const matchesTracked = Boolean(
+              trackedSettled &&
+              (!trackedSettled.operationId ||
+                trackedSettled.operationId.toLowerCase() === walletData.settledCreditOperationId.toLowerCase()),
+            );
+            setBonusOverrides(undefined);
+            controller.clearCheckout();
+            if (matchesTracked) {
               activeOrdersRef.current.delete(workspaceId);
-              setBonusOverrides(undefined);
-              controller.clearCheckout();
               if (!signal.aborted) {
                 toast(tRef.current.rechargeCredited, 'success');
               }

@@ -147,6 +147,8 @@ export async function getOpenTvPricingConfig(
     const sharedLocaleKey = `${environment}:${prismLocale}:${sharedPricingResourceId}`;
     const desktopKey = `${environment}:${prismLocale}:${desktopPricingResourceId}`;
     const modelsEnvKey = `${environment}:${modelsResourceId ?? ''}`;
+    const isLatestGeneration = () =>
+      startResetGen === resetGeneration && startKeyGen === (keyGenerations.get(cacheKey) ?? 0);
     let anyPrismHit = false;
     let partialFailure = false;
 
@@ -193,7 +195,7 @@ export async function getOpenTvPricingConfig(
       if (repeatTiers?.length) {
         config.repeatTiers = repeatTiers;
       }
-      if (startResetGen === resetGeneration) {
+      if (isLatestGeneration()) {
         lastKnownSharedByEnv.set(sharedEnvKey, sharedCheckoutMode);
         lastKnownSharedByLocale.set(sharedLocaleKey, {
           checkoutMode: sharedCheckoutMode,
@@ -231,13 +233,14 @@ export async function getOpenTvPricingConfig(
       anyPrismHit = true;
       config.meta.modelsCatalogVersion = modelsSnapshot.version;
       config.modelMicrosBySlug = { ...modelsSnapshot.imageMicrosBySlug };
-      if (startResetGen === resetGeneration) {
+      if (isLatestGeneration()) {
         lastKnownModelsByEnv.set(modelsEnvKey, {
           modelMicrosBySlug: { ...modelsSnapshot.imageMicrosBySlug },
           modelsCatalogVersion: modelsSnapshot.version,
         });
       }
     } else {
+      partialFailure = true;
       const prevModels = lastKnownModelsByEnv.get(modelsEnvKey);
       if (prevModels) {
         config.modelMicrosBySlug = { ...prevModels.modelMicrosBySlug };
@@ -251,7 +254,7 @@ export async function getOpenTvPricingConfig(
     if (desktopResult) {
       anyPrismHit = true;
       applyDesktopOverrides(config, desktopResult.data, desktopResult.meta.version);
-      if (startResetGen === resetGeneration) {
+      if (isLatestGeneration()) {
         lastKnownDesktopByKey.set(desktopKey, {
           data: desktopResult.data,
           version: desktopResult.meta.version,
@@ -269,7 +272,7 @@ export async function getOpenTvPricingConfig(
       config.source = 'prism';
       const fetchedAt = Date.now();
       const ttlMs = partialFailure ? CONFIG_ERROR_BACKOFF_MS : CONFIG_CACHE_TTL_MS;
-      if (startResetGen === resetGeneration && startKeyGen === (keyGenerations.get(cacheKey) ?? 0)) {
+      if (isLatestGeneration()) {
         configCaches.set(cacheKey, { config, fetchedAt, expires: fetchedAt + ttlMs });
       }
       return config;
@@ -277,7 +280,7 @@ export async function getOpenTvPricingConfig(
 
     const fallback = cached?.config ?? config;
     const fetchedAt = Date.now();
-    if (startResetGen === resetGeneration && startKeyGen === (keyGenerations.get(cacheKey) ?? 0)) {
+    if (isLatestGeneration()) {
       configCaches.set(cacheKey, { config: fallback, fetchedAt, expires: fetchedAt + CONFIG_ERROR_BACKOFF_MS });
     }
     return fallback;
