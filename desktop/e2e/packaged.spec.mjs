@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { checkLoopbackConnections, packagedChecks, sampleMemory } from './startup.mjs';
@@ -106,6 +106,45 @@ test('home drafts follow the renderer across sidecar ports', async ({ desktop })
   await expect(next.ui('home-composer-input')).toHaveValue(draft);
   await next.stop();
 });
+
+for (const port of ['49201', '41730']) {
+  test(`unmarked renderer storage survives ${port} → random → ${port}`, async ({ desktop }) => {
+    test.skip(process.platform !== 'linux', 'Uses the isolated XDG profile to simulate an older install');
+    desktop.env.OPENTV_PORT = port;
+    const first = await desktop.start();
+    expect(new URL(first.origin).port).toBe(port);
+    await first.ui('home-composer-input').fill('Before upgrade');
+    const cdp = await first.page.context().newCDPSession(first.page);
+    await cdp.send('DOMStorage.setDOMStorageItem', {
+      storageId: { securityOrigin: first.origin, isLocalStorage: true }, key: 'test.preference', value: 'original',
+    });
+    await first.stop();
+    const root = desktop.env.XDG_CONFIG_HOME;
+    const markers = readdirSync(root, { recursive: true }).filter(file => path.basename(file) === 'renderer-port');
+    expect(markers).toHaveLength(1);
+    unlinkSync(path.join(root, markers[0]));
+
+    desktop.env.OPENTV_PORT = '0';
+    const next = await desktop.start();
+    expect(next.origin).not.toBe(first.origin);
+    const read = async session => {
+      const client = await session.page.context().newCDPSession(session.page);
+      const { entries } = await client.send('DOMStorage.getDOMStorageItems', {
+        storageId: { securityOrigin: session.origin, isLocalStorage: true },
+      });
+      return [await session.ui('home-composer-input').inputValue(), new Map(entries).get('test.preference')];
+    };
+    const migrated = await read(next);
+    await next.stop();
+
+    desktop.env.OPENTV_PORT = port;
+    const back = await desktop.start();
+    expect(back.origin).toBe(first.origin);
+    const returned = await read(back);
+    await back.stop();
+    expect([migrated, returned]).toEqual([['Before upgrade', 'original'], ['Before upgrade', 'original']]);
+  });
+}
 
 test('manual HTTP setup explains session lifetime and the persistent transport', async ({ desktop }) => {
   const { page, origin, ui, stop, runtime } = await desktop.start();
