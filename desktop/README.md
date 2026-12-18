@@ -14,7 +14,7 @@ npm --prefix desktop run pack:linux
 ```
 
 This produces `desktop/release/linux-unpacked/opentv` and
-`desktop/release/OpenDesign-TV-0.1.0-linux-x86_64.AppImage`. Use `pack:dir` to skip
+`desktop/release/OpenTV-0.1.4-linux-x86_64.AppImage`. Use `pack:dir` to skip
 the AppImage. The first build downloads Electron and builder tools.
 No signing or publishing is required.
 
@@ -26,10 +26,21 @@ can fall back to Electron in Node mode while the installation is available.
 
 ## Sidecar networking
 
-At startup, Electron resolves the active API host's HTTP and HTTPS routes
-through the default session, including system PAC settings. The local server
-uses this snapshot for outbound requests. Restart the app after changing the
-proxy. A PAC script that selects different routes by destination cannot be
+The local server starts with shell and fixed system proxy settings while
+Electron resolves the active API host's HTTP and HTTPS routes, including
+PAC. IPC readiness, the local UI, settings and project list do not wait.
+When Chromium has not answered yet, remote API work and signed configuration
+refresh wait for a routing decision. The two-second lookup deadline starts
+after Electron is ready. An incomplete first lookup retries immediately
+before falling back to available routes and the initial settings.
+Electron refreshes routes on focus, resume and once a minute. Changes apply
+to new requests and newly launched tools. Already running external tools
+keep their launch environment. Live agent updates use the bundled Node
+runtime. Older runtimes without the dynamic proxy API and custom
+`OPENTV_NODE_BINARY` executables keep the previous bounded startup lookup
+(up to two seconds for PAC) and require a restart for proxy changes.
+
+A PAC script that selects different routes by destination cannot be
 fully represented by environment variables. Only HTTP and HTTPS proxies are
 supported. The address-pinned video importer keeps its direct connections.
 
@@ -50,7 +61,7 @@ Fully quit the app before changing it. For example, on macOS launch the GUI
 from Terminal using your installed app’s path.
 
 ```sh
-open --env OPENTV_EXTRA_CA_CERTS="/absolute path/company roots.pem" "/Applications/OpenDesign TV.app"
+open --env OPENTV_EXTRA_CA_CERTS="/absolute path/company roots.pem" "/Applications/OpenTV.app"
 ```
 
 The main process reserves this setting for the local service. The service
@@ -104,10 +115,10 @@ credentials. Production desktop builds ignore these overrides.
 | Prism templates | r.open-design.ai | `prism` |
 | Release-only template files | releases.open-design.ai | Blocked |
 | Hosted skill catalog | releases.open-design.ai | Use bundled skills |
-| OpenDesign TV Tracert | tracert-analytics.com | Disabled |
+| OpenTV Tracert | tracert-analytics.com | Disabled |
 
 Test has no configured R2 release mirror. Templates that depend on
-production-only downloads may be unavailable. OpenDesign TV does not substitute
+production-only downloads may be unavailable. OpenTV does not substitute
 production links when a Test service is unavailable.
 
 ## Profiles, storage and activation
@@ -125,7 +136,7 @@ Switching the API environment keeps the candidate identity. Both apps can
 still access the same projects and local weights. Avoid editing the same
 project in both windows. On macOS, keep the candidate in a separate folder or
 rename its app bundle before copying it into Applications. The test installer
-script uses `OpenDesign TV Candidate.app` for the new bundle identifier.
+script uses `OpenTV Candidate.app` for the new bundle identifier.
 
 **Settings → General → Storage and cache** scans the configured projects
 folder, default MiniMax H3 directory, template bundles, Vision binaries,
@@ -200,7 +211,7 @@ a directory and temporary path without spaces. Installed paths can contain space
 
 In resources/app-server/media see MEDIA.txt, SOURCES.txt, the license
 texts, and sources/ with corresponding build sources and build script.
-OpenDesign TV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
+OpenTV uses FFmpeg under [LGPL 2.1+](https://ffmpeg.org/legal.html).
 Keep all notices and sources in distributed packages. Review H.264/AAC
 patent licensing before distribution. [Cisco's binary program](https://www.openh264.org/faq.html)
 does not cover our self-built OpenH264. Inventory the exact artifacts
@@ -287,13 +298,24 @@ only after the user chooses a destination, keeping the startup limit unchanged.
 
 The PR probe measures fork through IPC readiness with an isolated profile.
 Each platform's packaging hook measures process entry through listen inside
-Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Linux
+Electron's Node runtime. Both allow 5 s and 250 MiB RSS at startup. Installed Linux, macOS and Windows
 renderer smoke also measures launch through the full health response (6 s)
 and visible home (9 s), on fresh and reused profiles. Sidecar RSS limits
 are 250 MiB on home and 384 MiB on canvas. Renderer processes together
 have a 512 MiB limit at each checkpoint. Time and memory warn above 80%.
 These are initial safety ceilings for heterogeneous runners. Review job
 logs and explain any intentional increase alongside the corresponding change.
+
+Before attestation and upload, `node desktop/scripts/check-package.mjs`
+checks every DMG (198 MB), updater ZIP (192 MB), NSIS installer (180 MB),
+AppImage (201 MB) and the packaged ASAR (1.85 MB). These decimal limits
+allow about 5% over the largest 0.1.3-test.3 download per format and
+about 11% for the ASAR. The AppImage and ASAR references were built on
+Linux x64 at a25a4215. The Actions summary compares unpacked resources
+with `scripts/package-resources.json` from the same build. Review changes
+to shared resources separately from expected platform differences in media,
+Vela and H3. To refresh after review, serialize the result of
+`inventory('release/linux-unpacked/resources')` from the same script.
 
 Only an external development API uses HTTP readiness checks. The bundled
 sidecar announces its bound origin over IPC. A single supervisor starts
@@ -329,13 +351,13 @@ are silent. Development builds and packages with `update_channel=none` skip chec
   the macOS application menu also offers **Restart to Install** with the
   staged version, even if notifications are off. Closing the last Mac
   window leaves the app running, so use **Quit** to install on exit.
-- OpenDesign TV checks the running Mac app once per process with `codesign` and waits for Squirrel
+- OpenTV checks the running Mac app once per process with `codesign` and waits for Squirrel
   to verify and stage the update only after that final check. Unsigned and ad-hoc Mac builds skip checks.
   Keep the main executable named `OpenTV` in both the DMG and ZIP. ShipIt
-  then updates an original `OpenTV.app` in place and treats a fresh
-  `OpenDesign TV.app` as a renamed bundle, preserving its path as well.
-  Both use the OpenDesign TV display name. Keep the signed `OpenTV Helper`
-  alongside the regular `OpenDesign TV Helper` so an existing Agent can run
+  updates the installed bundle in place. Check both the current `OpenTV.app`
+  path and the older `OpenDesign TV.app` path. Both display OpenTV.
+  Ship the signed `OpenTV Helper` and the compatibility copy
+  `OpenDesign TV Helper` so an existing Agent can run
   `~/.opentv/run-mcp.mjs` even after an update on quit, before first launch.
 - The per-user Windows installer runs silently on exit. For new downloads,
   electron-updater checks the SHA-512 digest and verifies the Authenticode
@@ -422,21 +444,22 @@ The optional portable target has its own filename and only prompts for updates.
 
 ## Manual candidate workflow
 
-Desktop candidates runs only via workflow_dispatch. It creates Actions
+Protected release tags dispatch Desktop candidates at the tagged commit.
+Previews and nightlies call the same workflow with a pinned preview SHA. It creates Actions
 artifacts for Apple silicon and Windows x64 NSIS by default. Enable
 `include_mac_x64` for Intel Macs or `include_linux` for the Linux x64
 AppImage. Both options default to false. The workflow never tags or
 publishes releases.
 
-Apple silicon builds default to Blacksmith's `blacksmith-6vcpu-macos-15`.
-For manual stable releases, `mac_arm64_runner` can also select GitHub's
-`macos-15` or `macos-26`. Before checkout and signing, those GitHub labels
-require `runner.environment` to be `github-hosted`. The Blacksmith option
-requires a self-hosted macOS ARM64 runner whose name starts with
-`blacksmith-6vcpu-macos-15-`. The persistent `opentv-macos-arm64` Mac minis
-are excluded from public attestations. PR previews keep
+Apple silicon builds default to GitHub-hosted `macos-15`. Stable releases
+can also use `macos-26`. Before checkout and signing, the attested jobs
+require `runner.environment` to be `github-hosted`, so every public
+attestation passes `gh attestation verify --deny-self-hosted-runners`.
+Blacksmith's `blacksmith-6vcpu-macos-15` and the persistent
+`opentv-macos-arm64` Mac minis remain available for candidates but never
+mint public attestations. Persistent minis reject signed builds and never write the R2 release cache. PR previews keep
 GitHub's `macos-15`. [Verify release attestations](../docs/releasing-desktop.md#验证安装包来源和-sbom)
-against the candidate workflow and the main branch.
+against the candidate workflow and the protected release tag.
 Intel builds use GitHub's `macos-15-intel` so media tools, the Vela CLI and
 packaged smoke tests all run on the target architecture.
 
@@ -483,8 +506,8 @@ or the repository variable `WINDOWS_SIGNER` is unset or `none`. To enable
 signing, configure these settings in order.
 
 1. Create the GitHub environment `windows-signing` with required reviewers
-   and allow the `main` branch only. Review the selected commit before
-   approval. Release sync only copies published files and needs no tag access.
+   and allow protected `v*` tags for release builds. Review the selected commit before
+   approval. The publication and sync environment must also allow those tags.
 2. Add environment secrets `CERTUM_EMAIL` and `CERTUM_OTP`. The latter is a
    TOTP seed, never a one-time code. Check the authenticator URI. A bare
    Base32 secret means SHA-256, six digits and 30 seconds in ssign v0.1.12.
@@ -528,7 +551,7 @@ removes it and checks that it is gone, even after a packaging failure.
 
 Microsoft SignTool verifies the installer and every installed EXE and DLL.
 Trusted third-party files retain their signatures and must match their
-pre-install SHA-256 hashes. OpenDesign TV, its bundled tools and the NSIS installer
+pre-install SHA-256 hashes. OpenTV, its bundled tools and the NSIS installer
 and uninstaller must share one Certum certificate matching `WINDOWS_PUBLISHER`.
 SignTool must find a valid timestamp on each (`/tw`). The timestamp
 certificate's issuer organization must be listed for a server in
@@ -546,7 +569,7 @@ with both reviewed names in the list. Update the exact-list assertion in
 
 1. Check that the signed candidate job passed the installer verification step.
    On a clean Windows 11 VM, inspect the UAC dialog and cancel it. Expect
-   **OpenDesign TV** and **上海智启心源人工智能科技有限公司**. Install per user and
+   **OpenTV** and **上海智启心源人工智能科技有限公司**. Install per user and
    confirm the same publisher in Installed apps.
 2. Start from a signed release-profile build that already contains the pin.
    Test-profile builds disable updates. In an isolated VM, serve the stable

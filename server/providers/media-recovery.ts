@@ -1,4 +1,6 @@
+import { amrFetch } from './link.ts';
 import { setTimeout as delay } from 'node:timers/promises';
+import { currentGeneration } from '../generation-tracking.ts';
 
 const ACTIVE_VIDEO_TASK_STATUSES = new Set(['running', 'processing', 'downloading', 'uploading']);
 
@@ -58,10 +60,12 @@ export async function submitImageWithRecovery(
     signal?.throwIfAborted();
     await check();
     const deadline = AbortSignal.timeout(90_000);
-    return fetch(url, {
+    const response = await amrFetch(url, {
       method: 'POST', headers, body,
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
+    currentGeneration()?.response(response.status);
+    return response;
   };
   const res = await send();
   if (res.status !== 503 || !headers['Idempotency-Key'] || res.headers.has('Retry-After')) return res;
@@ -86,7 +90,7 @@ export async function downloadVideoContent(
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let status: number | undefined;
     try {
-      const res = await fetch(url, { headers, signal: combined });
+      const res = await amrFetch(url, { headers, signal: combined });
       status = res.status;
       if (!res.ok) {
         if (onHttpError) await onHttpError(res);

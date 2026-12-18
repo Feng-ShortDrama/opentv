@@ -1,11 +1,21 @@
+import { mcpZh } from './mcp-session.ts';
+import { zhTelemetry } from './telemetry.ts';
+import { zhAgentToolTitles } from './agent-tool-titles.ts';
+import { credentialsZh } from './credentials.ts';
 import { zhEditorSave } from './editor-save.ts';
 import { zhExportTask } from './export-task.ts';
-import { openskydiveZh } from './openskydive.ts';
-
+import { zhStageActors, zhStageRecording } from './stage3d.ts';
+import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
+import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
-  exportTask: zhExportTask,
-  editorSave: zhEditorSave,
+  review: { captions: '字幕', version: '版本', download: '下载' },
+  exportTask: zhExportTask, editorSave: zhEditorSave, stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
+  agentStatus: {
+    step: '逐步确认', auto: '自动放行', change: '点击切换确认策略', unread: (count: number) => `${count} 条未读`,
+  },
+  desktopControls: { projects: '已打开的项目', model: '模型名称', script: '建模脚本' },
+  transcriptionUnavailable: '语音识别不可用。请设置 OPENTV_VOICE_WHISPER_URL 后重启，或使用文字输入。',
   agentFeedback: {
     destinationChanged: '画布或会话已变更，请返回原对话后继续。',
     modelsFailed: '模型列表加载失败。',
@@ -13,18 +23,7 @@ export const zh = {
     providerReady: '模型服务已就绪',
     sendFailed: '发送消息失败',
     chooseModel: '请重新选择模型',
-    toolTitles: {
-      opentv_write_canvas_file: '写入或覆盖画布脚本',
-      opentv_build_3d_sculta: '在本机运行 Sculta（可能下载软件）',
-      opentv_render_3d_views: '渲染 3D 视图（可能下载并运行 Sculta）',
-      opentv_stage_update: '更新 3D 舞台（可能下载并运行 Sculta）',
-      opentv_run_node: '运行画布节点',
-      opentv_run_workflow: '运行画布工作流',
-      opentv_extract_entities: '提取故事实体',
-      opentv_delete_node: '删除画布节点',
-      opentv_disconnect_nodes: '断开节点连线',
-      opentv_batch_build_workflow: '替换现有工作流',
-    },
+    toolTitles: zhAgentToolTitles,
     openFailed: '无法打开充值页面',
     stopped: '已停止生成。',
     dshMissingProvider: '请为 Agent 选择模型和服务商后重试。',
@@ -58,7 +57,9 @@ export const zh = {
     undoFailed: '未能恢复节点，请刷新画布后重试。',
   },
   app: {
-    name: 'OpenDesign TV',
+    mediaPreview: { original: '查看原文件', insertHint: '拖到画布或点击 + 添加', add: '添加到画布', saved: '已保存', failed: '文件保存失败，请重试。' },
+    name: BRAND.displayName,
+    ...voiceLauncherZh,
     tagline: '本地优先 · Agent 原生无限画布 AI 视频与短剧工作室',
     home: '创作',
     adaptDrama: '短剧改编',
@@ -208,9 +209,9 @@ export const zh = {
     },
   },
   workspace: {
-    cameraRecorded: '已录制 3D 运镜白模并自动连线「AI 白模视频重绘 (HappyWan V2V)」，可再连风格参考图或直接点击生成',
-    cameraRecordingFailed: '录制 3D 运镜白模失败',
-    cameraTranscodeFailed: '已保存原始运镜视频，但 MP4 转码失败。AI 视频重绘可能无法使用此视频。',
+    portraitHint: '含写实人脸的参考图可能受到限制。',
+    editRejectedInput: '修改输入',
+    ...zhStageRecording,
     matchFirstFrame: '跟随首帧',
     firstFrameRatioHint: '输出比例跟随首帧图片。',
     matchSourceVideo: '跟随原片',
@@ -320,7 +321,7 @@ export const zh = {
   plugins: {
     title: '插件与内置技能',
     subtitle: '管理内置创作技能与本地工作区扩展。',
-    mcpEndpoint: 'HTTP Streamable MCP 地址',
+    ...mcpZh,
     stdioCommand: 'Stdio MCP 启动命令',
     builtInSkills: '内置创作技能',
     localAgents: '已检测本地 Agent CLI',
@@ -339,7 +340,7 @@ export const zh = {
     refreshFailed: '刷新模板失败，请检查网络连接后重试',
     refreshSyncFailed: '云端模板同步失败，当前展示本地缓存模板，请稍后重试',
     challengeTitle: '创作者挑战赛',
-    academyTitle: 'OpenDesign TV 创作学院',
+    academyTitle: `${BRAND.displayName} 创作学院`,
     comingSoon: {
       challenge: { title: '挑战赛即将开启', desc: '赛题和奖励正在准备中。现在就回首页做一部短剧或漫剧，开赛时直接拿来参赛。' },
       academy: { title: '创作课程即将上线', desc: '课程正在准备中。现在就回首页，用一句话或一个模板做出你的第一部作品。' },
@@ -348,6 +349,7 @@ export const zh = {
     },
   },
   settings: {
+    ...credentialsZh,
     personal: '个人',
     general: '通用',
     notifications: '通知',
@@ -359,7 +361,7 @@ export const zh = {
     computerControl: '操作电脑',
     other: '其他',
     feedback: '问题反馈',
-    about: '关于 OpenDesign TV',
+    about: `关于 ${BRAND.displayName}`,
     agentModelsTab: 'Agent 模型',
     genModelsTab: '生成模型',
     addProvider: '添加供应商',
@@ -384,9 +386,9 @@ export const zh = {
     pricingTitle: '会员中心与权益方案',
     exportTitle: '导出与分享',
     shortcutsTitle: '画布快捷键',
-    helpTitle: 'OpenDesign TV 使用指南',
+    helpTitle: `${BRAND.displayName} 使用指南`,
     selectFolderFailed: '无法选择文件夹',
-    linkFolderTitle: '关联本地文件夹作为 OpenDesign TV 项目',
+    linkFolderTitle: `关联本地文件夹作为 ${BRAND.displayName} 项目`,
     canvasDelete: {
       title: '确认删除画布？',
       activeBadge: '当前画布',
@@ -412,6 +414,8 @@ export const zh = {
   },
   remake: {
     studio: {
+      editedPortraitAuto: '编辑过的写实人像可能触发当前视频模型的审核，自动拍摄已暂停。请在模型设置中换用其他模型，或手动指定当前模型。',
+      editedPortraitFixed: '如果首帧包含编辑过的写实人像，当前模型可能拒绝生成。建议先试拍或更换视频模型。',
       title: '短剧改编',
       subtitle: '从视频或故事中拆解人物与剧情，选择改编方向，制作你的短剧。',
       sources: '参考素材来源',
@@ -792,5 +796,5 @@ export const zh = {
       VIDEO_FAILED: '镜头视频生成失败',
     },
   },
-  openskydive: openskydiveZh,
+  voiceCompanion: voiceCompanionZh, openskydive: openskydiveZh, telemetry: zhTelemetry,
 } as const;

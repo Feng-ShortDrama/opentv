@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -28,8 +29,7 @@ import {
 } from '../server/providers/opendesign.ts';
 import { loadLocalEnvOnce, ProviderService } from '../server/providers/store.ts';
 import {
-  computeEstimatedCostUsd,
-  findCuratedModel,
+  computeEstimatedCostUsd, findCuratedModel,
   estimateModelGenerationCostUsd,
   quoteModelGenerationCostUsd,
   resolveModelAlias,
@@ -2137,8 +2137,8 @@ test('OPEND-7139: usage keeps both labels pending until sign-out is confirmed', 
 
   unavailable = false;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(sel => /OpenDesign TV 开源社区版|OpenDesign TV Open Source/.test(
-    document.querySelector(sel)?.textContent ?? ''), {}, headline);
+  await page.waitForFunction((sel, name) => ['开源社区版', 'Open Source'].some(label =>
+    document.querySelector(sel)?.textContent?.includes(`${name} ${label}`)), {}, headline, BRAND.displayName);
   assert.match(await page.$eval(tier, el => el.textContent ?? ''), /开源本地版|Local Studio/);
 });
 

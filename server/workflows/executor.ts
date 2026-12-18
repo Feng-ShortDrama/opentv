@@ -1,4 +1,8 @@
+import { toAssetRef } from '../projects/asset-paths.ts';
+import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
+import { GenerationTrace } from '../generation-tracking.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
+import { BRAND } from '../../shared/brand.ts';
 import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
@@ -14,13 +18,13 @@ import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
+import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
+import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
-import {
-  computeEstimatedCostUsd,
-} from '../../shared/model-presets.ts';
+import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
 import { applyImageScenarioToPrompt } from '../../shared/image-scenarios.ts';
 import {
   applyNodeOverrides,
@@ -39,7 +43,6 @@ import {
 } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
-  AssetItem,
   AssetRef,
   CanvasDocument,
   CanvasEdge,
@@ -63,7 +66,7 @@ import {
 } from '../providers/opendesign.ts';
 import { getOpenDesignVideoQueue } from '../providers/opendesign-video-queue.ts';
 import { castVoices, compatibleVoice, speechVoices } from '../../shared/speech-voices.ts';
-import { emitEvent } from '../events.ts';
+import { emitEvent, type WorkflowOutcome } from '../events.ts';
 import {
   buildEditorSrt,
   ffmpegMedia,
@@ -78,7 +81,6 @@ import {
 } from '../projects/account-models.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import {
-  resolveTrackingBillingRoute,
   type TrackingCaller,
   type TrackingRunScope,
 } from '../../shared/tracking-config.ts';
@@ -126,24 +128,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     signal?: AbortSignal,
     contexts?: ReadonlyMap<string, NodeModelValidationContext>,
   ): Promise<void>;
-  resolveNodeModelBinding?(input: {
-    nodeType: CanvasNode['type'];
-    model?: string;
-    providerId?: string;
-    mode?: string;
-    audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
-    hasFirstFrame?: boolean;
-    hasLastFrame?: boolean;
-    hasReferenceImages?: boolean;
-    hasVideoInput?: boolean;
-    aspectRatio?: AspectRatio;
-    resolution?: string;
-    durationSec?: number;
-  }): Promise<{
-    model?: string;
-    providerId?: string;
-    reconciledParams?: Partial<Pick<CanvasNode['data'], 'aspectRatio' | 'resolution' | 'durationSec'>>;
-  }>;
+  resolveNodeModelBinding?(input: NodeModelBindingInput): Promise<NodeModelBindingResult>;
 
   generateText(input: {
     beforeDispatch?: () => Promise<void>;
@@ -186,6 +171,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     model: string;
     providerId?: string;
     costUsd?: number;
+    imageEdited?: boolean;
   }>;
 
   recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
@@ -302,34 +288,6 @@ export interface RunWorkflowOptions extends ExecutionOptions {
   tracking?: ExecutionTrackingContext;
 }
 
-// Use the same provider for preflight and generation without mutating the stored node.
-function hasPriorAtlasCloudTake(node: CanvasNode): boolean {
-  if (node.data.providerId !== 'atlascloud') return false;
-  if (node.data.model?.trim().startsWith('opendesign:')) return false;
-  return Boolean(node.data.takeHistory?.some((take) => take.providerId === 'atlascloud'));
-}
-
-function bindExecutionProvider(node: CanvasNode, options: ExecutionOptions) {
-  const type = node.type;
-  const isMedia = type === 'image' || type === 'video' || type === 'audio';
-  let required = isMedia
-    ? options.requiredProviderIds?.[type] ?? options.requiredProviderId
-    : undefined;
-  // Preserve explicit AtlasCloud BYOK billing boundary when a node already ran on AtlasCloud
-  // so clearing the BYOK key blocks instead of silently switching to platform OpenDesign credits.
-  if (!required && isMedia && hasPriorAtlasCloudTake(node)) {
-    required = 'atlascloud';
-  }
-  const requiredProviderId = required === 'opendesign' ? 'opendesign-account' : required;
-  if (requiredProviderId !== undefined && !requiredProviderId.trim()) {
-    throw new NodeValidationError('An explicit provider ID cannot be empty.');
-  }
-  return {
-    node: requiredProviderId ? { ...node, data: { ...node.data, providerId: requiredProviderId } } : node,
-    requiredProviderId,
-  };
-}
-
 function preserveShotNodeBindings(
   prevShots: ScriptShot[] | undefined,
   nextShots: ScriptShot[],
@@ -421,24 +379,6 @@ function resolveEditorShots(
   return matched.size ? clipNodeIds.map((_, i) => matched.get(i) ?? {}) : [];
 }
 
-function toAssetRef(item: AssetItem): AssetRef {
-  return {
-    id: item.id,
-    relativePath: item.relativePath,
-    url: item.url,
-    kind: item.kind,
-    category: item.category,
-    role: item.role,
-    mimeType: item.mimeType,
-    name: item.name,
-    width: item.width,
-    height: item.height,
-    durationSec: item.durationSec,
-    sizeBytes: item.sizeBytes,
-    createdAt: item.createdAt,
-  };
-}
-
 function extFromMime(mimeType: string | undefined, fallbackExt: string): string {
   if (!mimeType) return fallbackExt;
   const lower = mimeType.toLowerCase();
@@ -527,17 +467,6 @@ function parseShotsFromLlm(raw: string): {
 
 export { NodeValidationError };
 
-function outstandingVideoOrder(project: ProjectMetadata, canvasId: string, nodeId: string) {
-  return project.videoOrders?.findLast(order => order.canvasId === canvasId && order.nodeId === nodeId &&
-    (order.status === 'pending' || order.status === 'succeeded'));
-}
-
-// Keep the existing manual recovery requirement for settled guarded downloads.
-// A timeout can also be settled if a previous status check failed to download.
-function recoveringJobId(order?: VideoOrder) {
-  return order && (order.status === 'pending' || order.waitTimedOut) ? order.jobId ?? order.id : undefined;
-}
-
 function cancellationMessage(job?: WorkflowJob) {
   return job?.videoTask || job?.videoDispatch
     ? '仅停止本地等待，仍可能扣费 / Stopped locally. Charges may still apply.'
@@ -583,15 +512,13 @@ function classifyNodeStatusPatch(_status: NodeStatus, extra: Partial<CanvasNode[
   return 'transient';
 }
 
-export interface JobRetention {
-  ttlMs?: number;
-  maxFinished?: number;
-}
+export interface JobRetention { ttlMs?: number; maxFinished?: number }
 
 export class WorkflowExecutor {
   private retention: JobRetention;
   private finished = new Map<string, NodeJS.Timeout>();
-  private managed = new Set<string>();
+  private managed = new Map<string, WorkflowOutcome | undefined>();
+  private settled = new Map<string, WorkflowJob>(); // Final state of an HTTP job until finishJob.
   onForget?: (id: string) => void;
 
   private store: ProjectStore;
@@ -823,9 +750,12 @@ export class WorkflowExecutor {
     }
   }
 
-  close() {
+  close(drained?: Promise<void>) {
     for (const controller of this.abortControllers.values()) controller.abort();
-    for (const id of this.finished.keys()) this.forgetJob(id);
+    const forget = () => this.finished.forEach((_, id) => this.forgetJob(id));
+    if (!drained) return forget();
+    this.finished.forEach(clearTimeout);
+    return drained.finally(forget);
   }
 
   forgetJob(id: string): void {
@@ -833,6 +763,7 @@ export class WorkflowExecutor {
     this.finished.delete(id);
     this.onForget?.(id);
     this.jobs.delete(id);
+    this.settled.delete(id);
     this.cancelledJobs.delete(id);
     this.abortControllers.delete(id);
   }
@@ -844,21 +775,26 @@ export class WorkflowExecutor {
   }
 
   submitJob(job: WorkflowJob, controller: AbortController) {
-    this.managed.add(job.id);
+    this.managed.set(job.id, undefined);
     this.abortControllers.set(job.id, controller);
     return this.upsertJob(job);
   }
 
+  settledJob = (id: string) => this.settled.get(id) ?? this.jobs.get(id);
+
   // HTTP completion is published only once its result is readable.
   finishJob(job: WorkflowJob) {
+    const outcome = this.managed.get(job.id);
     this.managed.delete(job.id);
+    this.settled.delete(job.id);
     this.abortControllers.delete(job.id);
-    this.upsertJob(job);
+    this.upsertJob(job, outcome);
     this.retain(job.id);
   }
 
-  private upsertJob(job: WorkflowJob): WorkflowJob {
-    if (job.finishedAt && this.managed.has(job.id)) return job;
+  private upsertJob(job: WorkflowJob, outcome?: WorkflowOutcome): WorkflowJob {
+    if (outcome && this.managed.has(job.id)) this.managed.set(job.id, outcome);
+    if (job.finishedAt && this.managed.has(job.id)) return this.settled.set(job.id, job), job;
     const current = this.jobs.get(job.id);
     if (current?.status === 'cancelled') {
       if (job.finishedAt) this.retain(job.id);
@@ -875,7 +811,7 @@ export class WorkflowExecutor {
       nodeId: stamped.nodeId,
       jobId: stamped.id,
       payload: { job: stamped },
-    });
+    }, outcome);
     return stamped;
   }
 
@@ -2179,7 +2115,14 @@ export class WorkflowExecutor {
     if (!node) throw new NodeValidationError('Original video node unavailable / 原视频节点不存在');
     const history = node.data.takeHistory ?? [];
     let canvas = current;
-    if (!history.some(take => take.id === order.take.id)) {
+    if (order.supersededBy && !history.some(take => take.id === order.take.id)) {
+      const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [{ buffer, mimeType: 'video/mp4' }]);
+      // A newer confirmed order stays active. This video becomes another version.
+      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle', {
+        takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], errorCode: node.data.errorCode,
+      }, undefined, revision);
+      emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
+    } else if (!history.some(take => take.id === order.take.id)) {
       const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
         [{ buffer, mimeType: 'video/mp4' }]);
       canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
@@ -2204,12 +2147,14 @@ export class WorkflowExecutor {
     options: RunNodeOptions = {},
     workflowRevision?: ExecutionRevision,
   ): Promise<{ node: CanvasNode; canvas: CanvasDocument; job: WorkflowJob }> {
-    const run = () => this.executeNode(projectId, canvasId, nodeId, options, workflowRevision);
+    const trace = new GenerationTrace(this.tracker);
+    const run = () => trace.run(() => this.executeNode(trace, projectId, canvasId, nodeId, options, workflowRevision));
     if (workflowRevision) return run();
     return this.providers.withWorkflowAccount?.(run) ?? run();
   }
 
   private async executeNode(
+    trace: GenerationTrace,
     projectId: string,
     canvasId: string | undefined,
     nodeId: string,
@@ -2263,13 +2208,14 @@ export class WorkflowExecutor {
 
     // Validate required inputs by nodeType + mode BEFORE creating any job,
     // transitioning node status to running, resolving models, or calling providers.
-    const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(applyNodeOverrides(
-      targetNode,
-      options.overrides as Record<string, unknown> | undefined,
-    ), options);
-    // Recovery uses the submitted take. A draft may have lost its prompt,
-    // references or model since the gateway accepted the order.
-    const accepted = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
+    const requestedNode = applyNodeOverrides(targetNode, options.overrides as Record<string, unknown> | undefined);
+    const { node: effectiveNode, requiredProviderId } = bindExecutionProvider(requestedNode, options);
+    // Recovery uses the submitted take. A draft may have lost its prompt or references
+    // since the gateway accepted the order. Changed settings are a new request.
+    const outstanding = targetNode.type === 'video' ? outstandingVideoOrder(project, canvas.id, nodeId) : undefined;
+    const switched = Boolean(outstanding && videoOrderInputsChanged(outstanding, project, canvas, requestedNode));
+    const accepted = switched ? undefined : outstanding;
+    let invalidInputs: unknown;
     const inputs = accepted ? undefined : await this.prepareAndValidateNodeInputs(
       project,
       canvas,
@@ -2277,7 +2223,10 @@ export class WorkflowExecutor {
       undefined,
       options.signal,
       options.canAccessProject,
-    );
+    ).catch(error => { // Changed settings still check the original order. Only a new order needs valid inputs.
+      if (!switched) throw error;
+      invalidInputs = error;
+    });
     const reader: TakeReviewer | undefined = !accepted && !guarded && project.adaptationMeta && project.tags?.includes('adaptation') &&
       !options.overrides?.model && !options.overrides?.mode && this.providers.reviewVideo
       ? input => this.providers.reviewVideo!({ ...input, checkAccount: options.checkAccount }) : undefined;
@@ -2288,41 +2237,18 @@ export class WorkflowExecutor {
     const validationContext = inputs ? this.buildModelValidationContext(
       effectiveNode, inputs.upstream, project, inputs.videoMode, inputs.firstFramePath, inputs.lastFramePath,
     ) : {};
-    const preStartMs = Date.now();
-    const attemptKey = `${project.id}:${canvas.id}:${targetNode.id}`;
-    let committedAttemptNo: number | undefined;
-    const emitGenerationFinished = (input: {
-      nodeType: CanvasNode['type'];
-      model?: string;
-      modelProvider?: string;
-      durationMs: number;
-      estimatedCostUsd?: number;
-      outcome: 'success' | 'failure' | 'cancelled';
-      error?: unknown;
-    }) => {
+    const startGeneration = () => trace.start({
+      workId: project.id, nodeType: effectiveNode.type,
+      chatId: options.tracking?.chatId, turnId: options.tracking?.turnId,
+      caller: options.tracking?.caller, runScope: options.tracking?.runScope, ctx: options.tracking?.ctx,
+    });
+    const emitGenerationFinished = (input: Parameters<GenerationTrace['finish']>[0]) => {
       if (!this.tracker) return;
-      if (committedAttemptNo === undefined) {
-        committedAttemptNo =
-          Math.max(targetNode.data.takeHistory?.length ?? 0, this.nodeAttemptCounts.get(attemptKey) ?? 0) + 1;
-        this.nodeAttemptCounts.set(attemptKey, committedAttemptNo);
-      }
-      this.tracker.trackGenerationFinished({
-        workId: project.id,
-        chatId: options.tracking?.chatId,
-        turnId: options.tracking?.turnId,
-        nodeType: input.nodeType,
-        model: input.model,
-        modelProvider: input.modelProvider,
-        billingRoute: resolveTrackingBillingRoute(input.modelProvider),
-        attemptNo: committedAttemptNo,
-        caller: options.tracking?.caller ?? 'ui',
-        runScope: options.tracking?.runScope ?? 'single_node',
-        durationMs: input.durationMs,
-        ...(input.estimatedCostUsd !== undefined ? { estimatedCostUsd: input.estimatedCostUsd } : {}),
-        outcome: input.outcome,
-        ...(input.error !== undefined ? { error: input.error } : {}),
-        ctx: options.tracking?.ctx,
-      });
+      const key = `${project.id}:${canvas.id}:${targetNode.id}`;
+      const attemptNo = Math.max(targetNode.data.takeHistory?.length ?? 0, this.nodeAttemptCounts.get(key) ?? 0) + 1;
+      this.nodeAttemptCounts.set(key, attemptNo);
+      startGeneration();
+      trace.finish({ ...input, attemptNo });
     };
     if (requiredProviderId) validationContext.requireProvider = true;
     try {
@@ -2334,10 +2260,8 @@ export class WorkflowExecutor {
     } catch (error) {
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
         emitGenerationFinished({
-          nodeType: effectiveNode.type,
           model: effectiveNode.data.model,
           modelProvider: effectiveNode.data.providerId,
-          durationMs: Date.now() - preStartMs,
           outcome: options.signal?.aborted ? 'cancelled' : 'failure',
           error,
         });
@@ -2390,7 +2314,11 @@ export class WorkflowExecutor {
     const controller = this.abortControllers.get(jobId) ?? new AbortController();
     this.abortControllers.set(jobId, controller);
     this.activeNodeJobs.set(nodeExecKey, jobId);
+    let costUsd: number | undefined;
+    let recovering = Boolean(accepted);
     let videoOrder: VideoOrder | undefined;
+    let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
+    const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
     const setVideoOrder = (order: VideoOrder) => {
       videoOrder = order;
@@ -2463,19 +2391,29 @@ export class WorkflowExecutor {
       if (targetNode.type === 'video') {
         const latest = await this.store.getProject(project.id);
         const order = outstandingVideoOrder(latest, canvas.id, nodeId);
-        if (accepted && order?.id !== accepted.id) {
+        if (outstanding && order?.id !== outstanding.id) {
           throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
         }
-        if (order) {
+        // The user confirmed one new order for changed settings. Once it is accepted, the
+        // original order stays recoverable, but its result never replaces the new one.
+        const supersede = order?.status === 'pending' && switched && !guarded && options.confirmedVideoOrderId === order.id;
+        if (supersede) supersededOrder = order;
+        recheck: if (order && !supersede) {
+          recovering = true;
           if (guarded) await receipt.check(recoveringJobId(order));
           await checkCurrent();
           const { taskId, workspaceId, status, actualCostUsd } = order;
           job = this.upsertJob({ ...job, videoTask: { taskId, workspaceId, status, actualCostUsd } });
           const result = await this.restoreVideoOrder(latest, order, revision, controller.signal);
+          if (result.status === 'failed' && switched && !guarded) { // Final: submit the changed settings once.
+            job = this.upsertJob({ ...job, videoTask: undefined });
+            recovering = false;
+            break recheck;
+          }
           if (result.status === 'failed') {
             throw new NodeValidationError(`Cloud task ${taskId} failed. No new order placed. / 云端任务（${taskId}）未成功，未重复下单。`);
           }
-          if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false);
+          if (!result.canvas) throw new VideoPendingError(taskId, order.waitTimedOut ?? false, switched ? { orderId: order.id, nodeId } : undefined);
           if (guarded) await receipt.rememberRecovery(jobId);
           canvas = result.canvas;
           const node = canvas.nodes.find(n => n.id === nodeId)!;
@@ -2488,14 +2426,17 @@ export class WorkflowExecutor {
           return { node, canvas, job };
         }
         const last = latest.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId);
-        if (options.confirmedVideoOrderId && options.confirmedVideoOrderId !== last?.id) {
+        if (options.confirmedVideoOrderId && (options.confirmedVideoOrderId !== last?.id || last.supersededBy)) {
           throw new NodeValidationError('Video order changed. Check Jobs again. / 视频订单已变化，请重新核对任务队列。');
         }
-        if (last?.waitTimedOut && (guarded || options.confirmedVideoOrderId !== last.id)) {
+        // A failed original order is final, so changed settings need no reorder confirmation.
+        const failedBefore = !guarded && last?.status === 'failed' && videoOrderInputsChanged(last, latest, canvas, requestedNode);
+        if (last?.waitTimedOut && !last.supersededBy && !failedBefore && (guarded || options.confirmedVideoOrderId !== last.id)) {
           if (guarded) await receipt.check();
           throw new NodeValidationError('Confirm a new order on the video node. Another charge may apply. / 请在视频节点确认重新下单，可能重复扣费。');
         }
       }
+      if (!inputs && invalidInputs) throw invalidInputs;
       if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
       const { upstream, videoMode, firstFramePath, lastFramePath } = inputs;
       if (guarded) {
@@ -2517,6 +2458,7 @@ export class WorkflowExecutor {
         currentNodeVisualStatus = initialVisualStatus;
       }
       started = true;
+      startGeneration();
       if (controller.signal.aborted || this.cancelledJobs.has(jobId)) {
         throw new Error('Job cancelled');
       }
@@ -2526,7 +2468,6 @@ export class WorkflowExecutor {
 
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
 
-      let costUsd = 0;
       const updatePatch: Partial<CanvasNode['data']> = {};
       const modeLower = (effectiveNode.data.mode || '').toLowerCase();
       const executionIdempotencyKey =
@@ -2539,6 +2480,7 @@ export class WorkflowExecutor {
 
       const mediaRoute = { requiredProviderId, providerId: effectiveNode.data.providerId };
       await checkCurrent();
+      trace.move('generate');
       if (effectiveNode.type === 'text') {
         if (effectiveNode.data.model || modeLower === 'llm') {
           const model = effectiveNode.data.model?.trim() || undefined;
@@ -2550,7 +2492,7 @@ export class WorkflowExecutor {
             providerId: effectiveNode.data.providerId,
             prompt: combinedPrompt,
             systemPrompt:
-              '你是 OpenDesign TV 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。',
+              `你是 ${BRAND.displayName} 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。`,
             signal: controller.signal,
           });
           updatePatch.outputText = res.text;
@@ -2581,6 +2523,10 @@ export class WorkflowExecutor {
             responseFormatJson: true,
             signal: controller.signal,
           });
+          usedModel = res.model;
+          usedProviderId = res.providerId ?? usedProviderId;
+          costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
+          trace.move('save');
           const parsed = parseShotsFromLlm(res.text);
           updatePatch.scriptShots = preserveShotNodeBindings(
             effectiveNode.data.scriptShots,
@@ -2593,9 +2539,6 @@ export class WorkflowExecutor {
                 `Shot ${s.index} [${s.title}] (${s.durationSec}s): ${s.scene}${s.dialogue ? ` | 台词: "${s.dialogue}"` : ''}`,
             )
             .join('\n');
-          usedModel = res.model;
-          usedProviderId = res.providerId ?? usedProviderId;
-          costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         }
       } else if (effectiveNode.type === 'director') {
         const nodesById = new Map(canvas.nodes.map((n) => [n.id, n]));
@@ -2631,10 +2574,14 @@ export class WorkflowExecutor {
           providerId: effectiveNode.data.providerId,
           prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
           systemPrompt:
-            '你是 OpenDesign TV AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。',
+            `你是 ${BRAND.displayName} AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。`,
           responseFormatJson: true,
           signal: controller.signal,
         });
+        usedModel = res.model;
+        usedProviderId = res.providerId ?? usedProviderId;
+        costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
+        trace.move('save');
         const parsed = parseShotsFromLlm(res.text);
         const shouldAutoWire =
           options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
@@ -2649,9 +2596,6 @@ export class WorkflowExecutor {
         updatePatch.outputText = parsed.shots
           .map((s) => `Shot ${s.index}: ${s.title} — ${s.scene}`)
           .join('\n');
-        usedModel = res.model;
-        usedProviderId = res.providerId ?? usedProviderId;
-        costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
 
         if (shouldAutoWire && !options.authorizedNodeIds) {
           canvas = await this.autoWireDirectorShots(
@@ -2708,6 +2652,7 @@ export class WorkflowExecutor {
         const extraTakes: NodeTake[] = [];
 
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
+          trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
           const batchSeed =
             effectiveNode.data.seed !== undefined
@@ -2751,6 +2696,10 @@ export class WorkflowExecutor {
             hasProviderCost = true;
           }
 
+          costUsd = hasProviderCost ? totalImageCost : usedModel
+            ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, savedRefs.length + res.outputs.length) }) : 0;
+          trace.batchCompleted(costUsd);
+          trace.move('save');
           const batchRefs: AssetRef[] = [];
           for (let i = 0; i < res.outputs.length; i++) {
             const out = res.outputs[i];
@@ -2765,6 +2714,14 @@ export class WorkflowExecutor {
               mimeType: out.mimeType,
               canvasId: canvas.id,
               nodeId: effectiveNode.id,
+              imageOrigin: usedModel ? {
+                model: usedModel,
+                providerId: res.providerId,
+                mode: usedModel === 'local:previous-frame' ? 'extracted-frame'
+                  : imageMode === 'upscale' ? 'upscale'
+                  : (res.imageEdited ?? (imageMode === 'image-to-image' || validationContext.imagePaths?.length ||
+                    validationContext.consistencyImagePaths?.length)) ? 'image-to-image' : 'text-to-image',
+              } : undefined,
               model: usedModel,
               prompt: combinedPrompt,
               source: 'generated',
@@ -2798,11 +2755,6 @@ export class WorkflowExecutor {
         if (extraTakes.length > 0) {
           (updatePatch as Record<string, unknown>).__extraTakes = extraTakes;
         }
-        costUsd = hasProviderCost
-          ? totalImageCost
-          : usedModel
-            ? computeEstimatedCostUsd(usedModel, { count: Math.max(1, savedRefs.length) })
-            : 0;
       } else if (effectiveNode.type === 'video') {
         const isLipsync = videoMode === 'lipsync';
         const isUpscale = videoMode === 'upscale';
@@ -2827,7 +2779,8 @@ export class WorkflowExecutor {
 
         const usesVideoInput =
           isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
-        const batchCount = Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
+        const inputKey = videoOrderInputKey(project, canvas, requestedNode);
+        const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const savedRefs: AssetRef[] = [];
         let totalVideoCost = 0;
         let hasVideoProviderCost = false;
@@ -2835,6 +2788,7 @@ export class WorkflowExecutor {
         const sharedQueueTicket =
           options.queueTicket ?? (batchCount > 1 ? getOpenDesignVideoQueue().allocateTicket() : undefined);
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
+          trace.move('generate');
           dispatched = !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const orderId = batchIdx === batchCount - 1 ? jobId : `${jobId}-b${batchIdx}`;
@@ -2937,14 +2891,16 @@ export class WorkflowExecutor {
             onReceipt: async event => {
               const { modelId, estimatedCostUsd, ...task } = event;
               const { taskId, workspaceId, status, actualCostUsd } = task;
+              trace.videoReceipt(event);
               const take = {
                 id: `take-${orderId}`, createdAt: startedAt, modelId, providerId: 'opendesign-account',
                 prompt: combinedPrompt, aspectRatio, durationSec: resolvedTakeDurationSec, resolution: resolvedTakeResolution,
                 mode: validationContext.mode, costUsd: actualCostUsd ?? estimatedCostUsd,
               };
               job = this.upsertJob({ ...job, videoDispatch: undefined, videoTask: { taskId, workspaceId, status, actualCostUsd } });
+              await markSuperseded();
               await setVideoOrder({
-                ...task, id: orderId, jobId, canvasId: canvas.id, nodeId, take,
+                ...task, id: orderId, jobId, canvasId: canvas.id, nodeId, take, inputKey,
                 completionDigest: guarded ? receipt.completionDigest : undefined,
               });
             },
@@ -2981,6 +2937,7 @@ export class WorkflowExecutor {
             },
             signal: controller.signal,
           });
+          await markSuperseded();
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
           if (typeof res.costUsd === 'number') {
@@ -2988,6 +2945,10 @@ export class WorkflowExecutor {
             hasVideoProviderCost = true;
           }
 
+          costUsd = hasVideoProviderCost ? totalVideoCost : usedModel
+            ? computeEstimatedCostUsd(usedModel, { durationSec }) * (batchIdx + 1) : 0;
+          trace.batchCompleted(costUsd);
+          trace.move('save');
           // Retain the gateway duration for asset indexing if probing fails, but never label it as measured.
           const savedVideo = await this.saveVideoOutputs(
             project.id,
@@ -3046,11 +3007,6 @@ export class WorkflowExecutor {
           const observed = await noteEnding(canvas, nodeId, ref, file, reader, controller.signal);
           if (observed) updatePatch.adaptContinuity = { ...observed, sourceAssetId: state?.source.id };
         }
-        costUsd = hasVideoProviderCost
-          ? totalVideoCost
-          : usedModel
-            ? computeEstimatedCostUsd(usedModel, { durationSec }) * batchCount
-            : 0;
       } else if (effectiveNode.type === 'audio') {
         const audioMode = normalizeAudioMode(
           effectiveNode.data.mode,
@@ -3096,6 +3052,8 @@ export class WorkflowExecutor {
         usedModel = res.model || requestedModel;
         usedProviderId = res.providerId || usedProviderId;
 
+        costUsd = res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel) : 0);
+        trace.move('save');
         if (audioMode === 'text-to-speech' && res.voiceId) {
           updatePatch.voiceId = updatePatch.speakerVoice = res.voiceId;
           updatePatch.voiceSource = effectiveVoiceId ? effectiveNode.data.voiceSource ?? 'selected' : 'default';
@@ -3151,7 +3109,6 @@ export class WorkflowExecutor {
           });
         }
         updatePatch.outputAssets = savedRefs;
-        costUsd = res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel) : 0);
       } else if (effectiveNode.type === 'editor') {
         const clips =
           upstream.visualClips.length > 0
@@ -3199,6 +3156,7 @@ export class WorkflowExecutor {
           keepClipAudio: effectiveNode.data.keepClipAudio,
           smoothClipAudio: adaptation,
         });
+        trace.move('save');
 
         // A shutdown or an external signal can still abort during the final mux.
         if (controller.signal.aborted) {
@@ -3248,6 +3206,8 @@ export class WorkflowExecutor {
       }
 
       controller.signal.throwIfAborted();
+      trace.move('save');
+      costUsd ??= 0;
       const durationMs = Date.now() - startMs;
       job = this.upsertJob({ ...job, cancellable: false });
       const latestNode = canvas.nodes.find((n) => n.id === nodeId) ?? currentNode;
@@ -3389,10 +3349,8 @@ export class WorkflowExecutor {
             ? 'failure'
             : 'success';
       emitGenerationFinished({
-        nodeType: finalNode.type,
         model: usedModel ?? finalNode.data.model,
         modelProvider: finalProviderId,
-        durationMs,
         estimatedCostUsd: finalNode.data.lastCostUsd ?? job.totalCostUsd,
         outcome: finalOutcome,
         ...(finalOutcome !== 'success' && job.error ? { error: job.error } : {}),
@@ -3456,12 +3414,11 @@ export class WorkflowExecutor {
         message: msg,
         finishedAt: new Date().toISOString(),
       });
-      if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
+      if (trace.started || (!recovering && !(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError))) {
         emitGenerationFinished({
-          nodeType: effectiveNode.type,
           model: usedModel ?? effectiveNode.data.model,
           modelProvider: usedProviderId ?? effectiveNode.data.providerId,
-          durationMs: Date.now() - startMs,
+          estimatedCostUsd: costUsd,
           outcome: isCancelled ? 'cancelled' : 'failure',
           error,
         });
@@ -3632,6 +3589,7 @@ export class WorkflowExecutor {
         .resolveNodeModelBinding?.({
           nodeType: 'audio',
           mode: 'text-to-speech',
+          initializeVoice: true,
           audioTrackKind: 'voiceover',
         })
         .catch(() => undefined),
@@ -3764,6 +3722,7 @@ export class WorkflowExecutor {
             prompt: shot.dialogue,
             ...(audBinding?.model ? { model: audBinding.model } : {}),
             ...(audBinding?.providerId ? { providerId: audBinding.providerId } : {}),
+            ...audBinding?.reconciledParams,
             mode: 'text-to-speech',
             audioTrackKind: 'voiceover',
           },
@@ -3973,7 +3932,8 @@ export class WorkflowExecutor {
 
     // A stale selection can invalidate every take. Refresh once for this run's
     // scope, including downstream video, before charging for any upstream asset.
-    const recovering = (node: CanvasNode) => node.type === 'video' && outstandingVideoOrder(project, initialCanvas.id, node.id);
+    const recovering = (node: CanvasNode) => restoreOnlyVideoOrder(project, initialCanvas,
+      applyNodeOverrides(node, { ...options.reviewedOverrides?.get(node.id) }));
     if (isAdaptation && totalNodes && this.providers.preflightAdaptationMedia) {
       const selected = levels.flat().filter(node => !recovering(node)).map(node => bindExecutionProvider(node, options).node);
       if (selected.length) await this.providers.preflightAdaptationMedia(selected, options.signal);
@@ -4107,8 +4067,7 @@ export class WorkflowExecutor {
       incoming.set(edge.target, sources);
     }
     let executedNodes = 0;
-    let succeededNodes = 0;
-    let failedNodes = 0;
+    let succeededNodes = 0, failedNodes = 0, heldNodes = 0;
     let cancelledNodes = 0;
     let firstFailureError: unknown;
     let totalCostUsd = 0;
@@ -4183,6 +4142,7 @@ export class WorkflowExecutor {
             }
             const problem = message || '请先核对这一镜的首帧与相邻镜头。';
             unavailable.add(id);
+            heldNodes++;
             failures.push(problem);
             await this.setNodeStatus(project.id, initialCanvas.id, id, 'error', {
               adaptFrameReview: review, errorMessage: problem,
@@ -4471,8 +4431,8 @@ export class WorkflowExecutor {
               ) {
                 adaptationPauseError = new Error('当前工作区套餐不含此模型。请在「模型与声音设置」更换模型，已完成的素材会保留。');
               } else if (node.type === 'video') {
-                const orders = (await this.store.getProject(project.id).catch(() => project)).videoOrders;
-                if (orders?.some((o) => o.canvasId === initialCanvas.id && o.nodeId === node.id && o.status === 'pending')) {
+                const latest = await this.store.getProject(project.id).catch(() => project);
+                if (outstandingVideoOrder(latest, initialCanvas.id, node.id)?.status === 'pending') {
                   adaptationPauseError = new Error('视频订单待确认，已暂停后续拍摄。请先查询原订单。');
                 }
               }
@@ -4646,7 +4606,7 @@ export class WorkflowExecutor {
         message: error ?? `工作流执行完成 (${succeededNodes}/${totalNodes})`,
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),
-      });
+      }, { failedNodes: failures.length, succeededNodes, cancelledNodes });
       const wfOutcome: 'success' | 'failure' | 'cancelled' =
         failedNodes > 0
           ? 'failure'
@@ -4670,8 +4630,7 @@ export class WorkflowExecutor {
       });
       return { canvas: finalCanvas, job };
     } catch (error) {
-      const isCancelled =
-        this.cancelledJobs.has(jobId) || signal.aborted;
+      const isCancelled = this.cancelledJobs.has(jobId) || signal.aborted;
       const msg = isCancelled
         ? '工作流已取消'
         : error instanceof Error
@@ -4682,9 +4641,8 @@ export class WorkflowExecutor {
         status: isCancelled ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
         progress: Math.round((succeededNodes / totalNodes) * 100),
         ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
-        message: msg,
-        finishedAt: new Date().toISOString(),
-      });
+        message: msg, finishedAt: new Date().toISOString(),
+      }, { failedNodes: failedNodes + heldNodes, succeededNodes, cancelledNodes });
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {
         this.tracker?.trackWorkflowRunFinished({
           workId: project.id,

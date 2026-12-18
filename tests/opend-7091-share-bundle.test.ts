@@ -9,6 +9,7 @@ import JSZip from 'jszip';
 import { launchBrowser } from './helpers/browser.ts';
 import { type HTTPRequest } from 'puppeteer-core';
 import { createServer } from './fixtures/server.ts';
+import { BRAND } from '../shared/brand.ts';
 import { storagePrefix } from '../web/src/store/preferences.ts';
 import type { CanvasNode, ProjectMetadata } from '../shared/types.ts';
 
@@ -344,7 +345,8 @@ describe('OPEND-7091 Share Bundle & Export Modal', () => {
     assert.ok(!enModal.modalText.includes('Drag the bundle'));
     await page.click('[data-testid="export-import-help"]');
     await page.waitForSelector('.otv-export-help', { visible: true });
-    assert.match(await page.$eval('.otv-export-help', el => el.textContent ?? ''), /Drag the bundle into OpenDesign TV/);
+    const help = await page.$eval('.otv-export-help', el => el.textContent ?? '');
+    assert.ok(help.includes(`Drag the bundle into ${BRAND.displayName} to continue editing.`), help);
     await page.keyboard.press('Escape');
     await page.waitForSelector('.otv-export-help', { hidden: true, timeout: 3000 });
     assert.equal(enModal.bodyLeaksRootDir, false, 'UI must never display or toast local project.rootDir');

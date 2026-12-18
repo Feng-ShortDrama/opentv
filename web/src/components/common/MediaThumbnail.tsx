@@ -16,20 +16,32 @@ type Props = Omit<ComponentProps<'img'>, 'src' | 'onClick' | 'onLoadedMetadata'>
 
 function VideoFrame({ src, alt, className, onClick, onLoadedMetadata, loading }: Props) {
   const ref = useRef<HTMLVideoElement>(null);
+  // RecoverableMedia starts its timeout at mount. Even an offscreen eager
+  // thumbnail must deliver its first loadedmetadata before we can detach it.
+  const [awaitingMetadata, setAwaitingMetadata] = useState(loading === 'eager');
   const [visible, setVisible] = useState(loading === 'eager');
+  const attached = visible || awaitingMetadata;
   useEffect(() => {
-    if (visible || !ref.current) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setVisible(true);
+    const video = ref.current;
+    if (!video) return;
+    const observer = new IntersectionObserver(entries => {
+      setVisible(entries[entries.length - 1].isIntersecting);
     });
-    observer.observe(ref.current);
+    observer.observe(video);
     return () => observer.disconnect();
-  }, [visible]);
+  }, []);
+  useEffect(() => {
+    // Removing src alone leaves the previous resource selected in Chromium.
+    if (!attached && ref.current?.currentSrc) ref.current.load();
+  }, [attached]);
 
   return (
-    <video ref={ref} src={visible ? src : undefined} muted playsInline preload="metadata"
+    <video ref={ref} src={attached ? src : undefined} muted playsInline preload="metadata"
       className={className} aria-label={alt || undefined} draggable={false}
-      onClick={onClick} onLoadedMetadata={onLoadedMetadata} />
+      onClick={onClick} onLoadedMetadata={event => {
+        setAwaitingMetadata(false);
+        onLoadedMetadata?.(event);
+      }} />
   );
 }
 

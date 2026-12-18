@@ -1,5 +1,9 @@
+import { BRAND } from '../shared/brand.ts';
+import { postSpeech, voiceReadiness } from './voice-readiness.ts';
+import { voiceServices } from './voice-services.ts';
 import path from 'node:path';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { amphionEndpoint, amphionWorker, probeAmphionLiveStatus } from './amphion-live.ts';
 import { runCommand as execFileAsync } from './child-processes.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
 import type { ProviderService } from './providers/store.ts';
@@ -22,13 +26,9 @@ import {
   stopLocalVlmServer,
 } from './local-models.ts';
 
-const STREAMING_ASR_URL = process.env.OPENTV_VOICE_STREAMING_ASR_URL || 'http://127.0.0.1:8082';
-export const STREAMING_ASR_WS_URL = STREAMING_ASR_URL.replace(/^http/, 'ws');
-const SENSEVOICE_URL = process.env.OPENTV_VOICE_SENSEVOICE_URL || 'http://127.0.0.1:8081/v1/audio/transcriptions';
-const WHISPER_URL = process.env.OPENTV_VOICE_WHISPER_URL || 'http://127.0.0.1:8080/v1/audio/transcriptions';
-const DEXTER_URL = process.env.OPENTV_VOICE_DEXTER_URL || 'http://127.0.0.1:8084';
-const LIVEKIT_EOU_URL = process.env.OPENTV_VOICE_LIVEKIT_EOU_URL || 'http://127.0.0.1:8085';
-const LOCAL_MLX_URL = process.env.OPENTV_VOICE_LOCAL_MLX_URL || 'http://127.0.0.1:8083/v1/chat/completions';
+const voiceEnv = process.env;
+const voice = voiceServices(voiceEnv);
+export const streamingAsrWsUrl = () => voice.streaming?.replace(/^http/, 'ws');
 const LOCAL_MLX_MODEL =
   process.env.OPENTV_VOICE_LOCAL_MLX_MODEL ||
   path.join(resolveOpenSkydiveHome(), 'mlx-router', 'qwen2.5-3b-4bit');
@@ -39,13 +39,14 @@ let cachedMlxReady: { ok: boolean; checkedAt: number; probing?: boolean } = { ok
 
 // Verify MLX weights are actually loaded (not merely accepting /v1/models while downloading).
 async function isLocalMlxAvailable(): Promise<boolean> {
+  if (!voice.mlx) return false;
   const now = Date.now();
   if (cachedMlxReady.ok && now - cachedMlxReady.checkedAt < 10_000) return true;
   if (!cachedMlxReady.ok && now - cachedMlxReady.checkedAt < 8_000) return false;
   if (cachedMlxReady.probing) return cachedMlxReady.ok;
   cachedMlxReady.probing = true;
   try {
-    const res = await fetch(LOCAL_MLX_URL, {
+    const res = await fetch(voice.mlx, { redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -530,15 +531,15 @@ const MACOS_APP_ALIASES: Record<string, string[]> = {
 };
 
 async function executeMacOsAction(action: VoiceAction): Promise<{ ok: boolean; summary: string }> {
-  if (action.type === 'os.openApp' && action.appName) {
+  if (action.type === 'os.openApp' && typeof action.appName === 'string') {
     const key = action.appName.trim().toLowerCase();
-    const candidates = MACOS_APP_ALIASES[key] || MACOS_APP_ALIASES[action.appName.trim()] || [action.appName.trim()];
+    const candidates = Object.hasOwn(MACOS_APP_ALIASES, key) ? MACOS_APP_ALIASES[key] : [];
     for (const candidate of candidates) {
       try {
         await execFileAsync('open', ['-a', candidate], { timeout: 5000 });
         return { ok: true, summary: `已打开系统应用：${candidate}` };
       } catch {
-        // Try next alias.
+        // fail-open: A localized alias may be unavailable. Try the next allowed name.
       }
     }
     return { ok: false, summary: `未在本机找到应用：${action.appName}` };
@@ -567,7 +568,8 @@ async function runLiveKitEou(
   history?: Array<{ role: 'user' | 'assistant'; text: string }>,
 ): Promise<{ probability: number; threshold: number; complete: boolean; ms: number } | null> {
   try {
-    const res = await fetch(`${LIVEKIT_EOU_URL}/eou`, {
+    if (!voice.livekit) return null;
+    const res = await fetch(`${voice.livekit}/eou`, { redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: transcript, history: history?.slice(-2) || [], lang: 'zh' }),
@@ -575,7 +577,7 @@ async function runLiveKitEou(
     });
     if (!res.ok) return null;
     return (await res.json()) as { probability: number; threshold: number; complete: boolean; ms: number };
-  } catch {
+  } catch { // fail-open: Missing optional EOU service falls back to the local planner.
     return null;
   }
 }
@@ -602,7 +604,7 @@ interface VisionDexterStep {
   label?: string;
 }
 
-const VISION_STREAM_SYSTEM_PROMPT = `你是 OpenDesign TV 的「流式逐行纯视觉操作规划器」，下方连接了本地鼠标模型 Dexter-1-0.8B。
+const VISION_STREAM_SYSTEM_PROMPT = `你是 ${BRAND.displayName} 的「流式逐行纯视觉操作规划器」，下方连接了本地鼠标模型 Dexter-1-0.8B。
 你会收到当前最新的 1280x720 屏幕截图、用户目标、以及已执行过的历史步骤。
 
 严格按 NDJSON 格式逐行输出（每行一个合法 JSON，严禁 markdown 代码块、严禁数组包装、严禁多余文字）：
@@ -786,7 +788,7 @@ async function planVisionDexterSteps(input: {
   }
   const commaIdx = input.jpegBase64.indexOf(',');
   const cleanB64 = commaIdx >= 0 ? input.jpegBase64.slice(commaIdx + 1) : input.jpegBase64;
-  const systemPrompt = `你是 OpenDesign TV 的「闭环纯视觉操作规划器」，下方连接了本地鼠标模型 Dexter-1-0.8B。
+  const systemPrompt = `你是 ${BRAND.displayName} 的「闭环纯视觉操作规划器」，下方连接了本地鼠标模型 Dexter-1-0.8B。
 你会收到当前最新的 1280x720 屏幕截图、用户目标、以及已执行过的历史步骤。
 
 严格输出单行 JSON（禁止 markdown）：
@@ -876,7 +878,7 @@ const EOU_SPLITTER_SYSTEM_PROMPT = `你是通用中文口语断句器（End-of-U
 输入: "把音量调大一点" -> {"ready":"把音量调大一点","waiting":false}`;
 
 // Brain 2 (High-precision cloud planner: deepseek-v4.1-flash): full tool routing with zero 3B hallucination.
-const HIGH_PRECISION_ROUTER_SYSTEM_PROMPT = `你是 OpenDesign TV 的「实时语音副导演」。根据用户口语指令 text 与界面状态 ui，输出最精准的操控动作列表（可组合多个动作）。
+const HIGH_PRECISION_ROUTER_SYSTEM_PROMPT = `你是 ${BRAND.displayName} 的「实时语音副导演」。根据用户口语指令 text 与界面状态 ui，输出最精准的操控动作列表（可组合多个动作）。
 只输出严格单行 JSON（禁止 markdown）：
 {"actions":[...],"reply":"<=14字中文回复"}
 
@@ -901,10 +903,10 @@ const HIGH_PRECISION_ROUTER_SYSTEM_PROMPT = `你是 OpenDesign TV 的「实时�
 3. 闲聊讨论短剧想法不需动界面时，actions=[]，reply 给简短建议。`;
 
 async function runLocalMlxEou(transcript: string): Promise<{ ready: string; waiting: boolean } | null> {
-  if (!(await isLocalMlxAvailable())) return null;
+  if (!voice.mlx || !(await isLocalMlxAvailable())) return null;
   let raw = '';
   try {
-    const res = await fetch(LOCAL_MLX_URL, {
+    const res = await fetch(voice.mlx, { redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -941,6 +943,7 @@ async function runLocalMlxEou(transcript: string): Promise<{ ready: string; wait
       waiting: Boolean(parsed.waiting),
     };
   } catch {
+    // fail-open: Ignore an invalid speculative split and keep the original utterance for turn planning.
     return null;
   }
 }
@@ -1088,9 +1091,7 @@ async function completePlannerJson(options: {
     if (!response.ok) {
       throw new Error(`AMR HTTP ${response.status}`);
     }
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }>; };
     return data.choices?.[0]?.message?.content?.trim() || '{}';
   }
 
@@ -1154,67 +1155,35 @@ async function planTurnWithCloudRouter(input: {
   };
 }
 
-export function voiceCompanionRoutes(providers?: ProviderService): Hono {
+export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv): Hono {
   const routes = new Hono();
+  routes.get('/amphion-worker.js', c => {
+    const enabled = c.req.query('duplex') === '1' && c.req.header('sec-fetch-dest') === 'worker'
+      && c.req.header('sec-fetch-site') === 'same-origin';
+    return amphionWorker(amphionEndpoint(enabled, env));
+  });
 
-  routes.get('/status', async (c) => {
-    let streamingAsrReady = false;
-    let sensevoiceReady = false;
-    let whisperReady = false;
-    let livekitEouReady = false;
-    let dexterReady = false;
-    try {
-      const res = await fetch(`${STREAMING_ASR_URL}/`, { signal: AbortSignal.timeout(800) });
-      streamingAsrReady = res.ok;
-    } catch {
-      streamingAsrReady = false;
-    }
-    try {
-      const origin = new URL(SENSEVOICE_URL).origin;
-      const res = await fetch(`${origin}/`, { signal: AbortSignal.timeout(800) });
-      sensevoiceReady = res.ok;
-    } catch {
-      sensevoiceReady = false;
-    }
-    try {
-      const origin = new URL(WHISPER_URL).origin;
-      const res = await fetch(`${origin}/`, { signal: AbortSignal.timeout(800) });
-      whisperReady = res.ok;
-    } catch {
-      whisperReady = false;
-    }
-    try {
-      const res = await fetch(`${LIVEKIT_EOU_URL}/`, { signal: AbortSignal.timeout(800) });
-      livekitEouReady = res.ok;
-    } catch {
-      livekitEouReady = false;
-    }
-    try {
-      const res = await fetch(`${DEXTER_URL}/`, { signal: AbortSignal.timeout(800) });
-      dexterReady = res.ok;
-    } catch {
-      dexterReady = false;
-    }
+  routes.on(['GET', 'POST'], '/status', async (c) => {
+    const speechOnly = c.req.query('speech') === '1';
+    const [streamingAsrReady, sensevoiceReady, whisperReady, livekitEouReady, dexterReady] =
+      await voiceReadiness(voice, c.req.raw, speechOnly);
+    const speech = { streamingAsrReady, streamingAsrWsUrl: streamingAsrWsUrl(), sensevoiceReady, whisperReady,
+      ...(voice.sensevoice || voice.whisper ? { transcriptionConfigured: true } : {}) };
+    const endpoint = amphionEndpoint(c.req.query('duplex') === '1', env);
+    if (speechOnly && !endpoint) return c.json(speech);
+    const amphion = await probeAmphionLiveStatus(endpoint, c.req.raw.signal, speechOnly);
+    if (speechOnly) return c.json({ ...speech, amphionLiveReady: amphion.amphionLiveReady, amphionLiveWsUrl: amphion.amphionLiveWsUrl });
     const locale = c.req.query('locale');
     const localMlxReady = await isLocalMlxAvailable();
     const amrReady = Boolean(resolveVoiceAmrConfig());
     const visionModels = await listAvailableVisionModels(amrReady, providers, locale);
-    const defaultVisionModel = pickDefaultVisionModelSpec(visionModels);
     return c.json({
-      streamingAsrReady,
-      streamingAsrWsUrl: STREAMING_ASR_WS_URL,
-      sensevoiceReady,
-      whisperReady,
+      ...speech,
       livekitEouReady,
       dexterReady,
       localSttName: streamingAsrReady ? '流式Zipformer' : sensevoiceReady ? 'SenseVoice' : whisperReady ? 'Whisper' : 'none',
-      localMlxReady,
-      localMlxModel: LOCAL_MLX_MODEL,
-      amrReady,
-      model: AMR_MODEL,
-      visionModels,
-      defaultVisionModel,
-      platform: process.platform,
+      localMlxReady, localMlxModel: LOCAL_MLX_MODEL, amrReady, model: AMR_MODEL, visionModels,
+      defaultVisionModel: pickDefaultVisionModelSpec(visionModels), platform: process.platform, ...amphion,
     });
   });
 
@@ -1241,8 +1210,10 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     const mode: FreefallMode = body.mode === 'guide' || body.mode === 'dry-run' ? body.mode : 'drive';
     let dexterReady = false;
     try {
-      const res = await fetch(`${DEXTER_URL}/`, { signal: AbortSignal.timeout(400) });
-      dexterReady = res.ok;
+      if (voice.dexter) {
+        const res = await fetch(`${voice.dexter}/`, { redirect: 'error', signal: AbortSignal.timeout(400) });
+        dexterReady = res.ok;
+      }
     } catch {
       dexterReady = false;
     }
@@ -1364,7 +1335,8 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       cursorY?: number;
     };
     try {
-      const res = await fetch(`${DEXTER_URL}/predict`, {
+      if (!voice.dexter) return c.json({ error: 'Dexter is not configured' }, 503);
+      const res = await fetch(`${voice.dexter}/predict`, { redirect: 'error',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -1397,8 +1369,8 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     }
 
     // Prefer local SenseVoiceSmall int8 (far stronger on Mandarin/English mixed speech & ~40ms latency).
-    try {
-      const svRes = await fetch(SENSEVOICE_URL, {
+    if (voice.sensevoice) try {
+      const svRes = await postSpeech(voice.sensevoice, {
         method: 'POST',
         headers: { 'Content-Type': 'audio/wav' },
         body: wavBytes,
@@ -1410,21 +1382,22 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
         return c.json({ text, ms: Math.round(performance.now() - t0), engine: 'sensevoice' });
       }
     } catch {
-      // Fall back to local Whisper server if SenseVoice is not running.
+      // fail-open: Fall back to local Whisper server if SenseVoice is not running.
     }
 
+    if (!voice.whisper) return c.json({ error: 'Local transcription unavailable', text: '' }, 503);
     const outbound = new FormData();
     outbound.append('model', 'whisper-1');
     outbound.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'audio.wav');
 
     try {
-      const res = await fetch(WHISPER_URL, {
+      const res = await postSpeech(voice.whisper, {
         method: 'POST',
         body: outbound,
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
-        return c.json({ error: `whisper HTTP ${res.status}`, text: '' }, 502);
+        return c.json({ error: `whisper HTTP ${res.status}`, text: '' }, res.status === 503 ? 503 : 502);
       }
       const data = (await res.json()) as { text?: string };
       const text = cleanWhisperText(data.text || '');
@@ -1669,6 +1642,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
     return c.json(result, result.ok ? 200 : 400);
   });
 
+  const localModelBody = (c: Context) => c.req.json<{ id?: string }>().catch((): { id?: string } => ({}));
   // Local model inventory, background download, cancel, and safe cleanup endpoints.
   routes.get('/local-models', async (c) => {
     const data = await listLocalModels(c.req.query('locale'));
@@ -1676,20 +1650,20 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
   });
 
   routes.post('/local-models/download', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { id?: string };
+    const body = await localModelBody(c);
     if (!body.id) return c.json({ ok: false, error: 'missing model id' }, 400);
     const res = await startLocalModelDownload(body.id);
     return c.json(res, res.ok ? 200 : 400);
   });
 
   routes.post('/local-models/cancel', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { id?: string };
+    const body = await localModelBody(c);
     if (!body.id) return c.json({ ok: false, error: 'missing model id' }, 400);
     return c.json(cancelLocalModelDownload(body.id));
   });
 
   routes.post('/local-models/start', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { id?: string };
+    const body = await localModelBody(c);
     const id = body.id || BUILTIN_LOCAL_VLM_MODEL_ID;
     if (id !== BUILTIN_LOCAL_VLM_MODEL_ID) {
       return c.json({ ok: false, error: '当前仅支持一键启动内置本地视觉模型' }, 400);
@@ -1699,7 +1673,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
   });
 
   routes.post('/local-models/stop', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { id?: string };
+    const body = await localModelBody(c);
     const id = body.id || BUILTIN_LOCAL_VLM_MODEL_ID;
     if (id !== BUILTIN_LOCAL_VLM_MODEL_ID) {
       return c.json({ ok: false, error: '不支持停止该模型服务' }, 400);
@@ -1773,11 +1747,11 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
       if ((kind === 'accessibility' || kind === 'both') && !parsed.accessibility) {
         await execFileAsync('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'], {
           timeout: 3000,
-        }).catch(() => undefined);
+        }).catch(() => { /* fail-open: System Settings deep-link is best-effort */ });
       } else if (kind === 'screen' && !parsed.screenCapture) {
         await execFileAsync('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'], {
           timeout: 3000,
-        }).catch(() => undefined);
+        }).catch(() => { /* fail-open: System Settings deep-link is best-effort */ });
       }
       return c.json(parsed);
     } catch (err) {
@@ -1787,7 +1761,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
 
   // Freefall-style 1-click macOS System Settings privacy pane deep-link (strict allowlist).
   routes.post('/open-permission-pane', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { pane?: string };
+    const body = (await c.req.json().catch(() => { /* fail-open: empty body defaults to Accessibility pane */ return {}; })) as { pane?: string };
     const allowedPanes = new Set([
       'Privacy_Accessibility',
       'Privacy_ScreenCapture',
@@ -1859,7 +1833,7 @@ export function voiceCompanionRoutes(providers?: ProviderService): Hono {
           {
             role: 'system',
             content:
-              '你是 OpenDesign TV 语音副导演的错误自愈模块。刚执行用户指令后界面报错了。请输出严格 JSON：{"canAutoHeal":true|false,"reply":"<=22字中文说明报错原因与补救措施","actions":[]}。若适合转交 Agent 解决，返回 [{"type":"agent.send","prompt":"...","label":"自愈：转交 Agent"}]；若无法自动修复，actions=[] 并简明告知用户下一步。',
+              `你是 ${BRAND.displayName} 语音副导演的错误自愈模块。刚执行用户指令后界面报错了。请输出严格 JSON：{"canAutoHeal":true|false,"reply":"<=22字中文说明报错原因与补救措施","actions":[]}。若适合转交 Agent 解决，返回 [{"type":"agent.send","prompt":"...","label":"自愈：转交 Agent"}]；若无法自动修复，actions=[] 并简明告知用户下一步。`,
           },
           {
             role: 'user',

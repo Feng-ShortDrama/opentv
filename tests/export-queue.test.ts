@@ -86,6 +86,8 @@ test('exports survive dismissal, cancel only the selected job, and retry the sub
   const res = await second;
   const original = res.request().postData();
   const failedId = (await res.json()).jobId;
+  // Submission returns before the worker reaches the mocked stitcher.
+  await t.waitFor(() => assert.equal(server.executor.getJob(failedId)?.status, 'error'));
   await page.keyboard.press('Escape');
   await page.locator('.otv-subbar-jobs-pill').click();
   mode = 'render';

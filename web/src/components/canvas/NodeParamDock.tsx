@@ -78,7 +78,6 @@ import {
   audioEditorPrompt,
   audioGenerationPrompt,
   connectedImageAssets,
-  lipsyncInputConflict,
   normalizeAudioMode,
   normalizeImageMode,
   normalizeVideoMode,
@@ -133,6 +132,7 @@ import {
   resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
 import { useI18n } from '@/store/useI18n';
+import { createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
 import { queueCopy } from '@/i18n/video-orders';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
 import { buildWorkspacePath } from '@/router/paths';
@@ -153,6 +153,7 @@ import {
   type IncompatibleModelEntry,
 } from './DockModelPickerContent';
 import { ImageSpecPopoverContent, VideoSpecPopoverContent } from './DockSpecControls';
+import { DockPortraitHint } from './DockPortraitHint';
 import { RatioGlyph } from './RatioGlyph';
 import { useDockCostLabel } from './useDockCostLabel';
 import {
@@ -477,7 +478,6 @@ const STAGE3D_LIGHTING_LABELS: Record<(typeof STAGE3D_LIGHTING_ORDER)[number], {
   cyber: { zh: '赛博光', en: 'Cyber' },
   golden: { zh: '落日光', en: 'Golden' },
 };
-const STAGE3D_FIGURE_COLORS = ['#22d3ee', '#fb7185', '#f5b942', '#a78bfa', '#34d399', '#fb923c'];
 const stage3dPromptDrafts = new Map<string, string>();
 const stage3dDraftListeners = new Set<() => void>();
 
@@ -537,7 +537,8 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
 
   const stage: Stage3DState = node.data.stage3d ?? { cameras: [], actors: [] };
   const lighting = (stage.lightingPreset ?? 'studio') as (typeof STAGE3D_LIGHTING_ORDER)[number];
-  const actorCount = Array.isArray(stage.actors) ? stage.actors.length : 0;
+  const copy = useI18n().stageActors;
+  const actors = resolveStageActors(stage.actors, copy.actor);
   const resolvedPopoverDirection = popoverDirection ?? (placement === 'top' ? 'down' : 'up');
 
   useEffect(() => {
@@ -574,30 +575,13 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
   };
 
   const handleAddReferenceFigure = () => {
-    const current = Array.isArray(stage.actors) ? stage.actors : [];
-    if (current.length >= 6) {
-      pushToast(isZh ? '最多支持 6 个比例人偶' : 'Maximum 6 reference figures', 'info');
+    const figure = createStageActor(actors, copy.figure, 0);
+    if (!figure) {
+      pushToast(copy.limit(STAGE_ACTOR_LIMIT), 'info');
       return;
     }
-    const idx = current.length;
-    const letter = String.fromCharCode(65 + idx);
-    patchStage({
-      actors: [
-        ...current,
-        {
-          id: `actor-${Date.now().toString(36)}`,
-          label: isZh ? `人偶 ${letter}` : `Figure ${letter}`,
-          color: STAGE3D_FIGURE_COLORS[idx % STAGE3D_FIGURE_COLORS.length],
-          position: [idx === 0 ? 0 : ((idx % 3) - 1) * 1.1, 0, idx === 0 ? 0 : -0.8],
-          rotationY: 0,
-          height: 1.72,
-        },
-      ],
-    });
-    pushToast(
-      isZh ? '已添加 1.7m 参考人偶（可在卡片「参考人偶」抽屉调整或移除）' : 'Added 1.7m scale figure',
-      'info',
-    );
+    patchStage({ actors: [...actors, figure] });
+    pushToast(copy.added, 'info');
   };
 
   const handleUploadGlb = async (files: FileList | null) => {
@@ -778,18 +762,10 @@ const Stage3DParamDock: React.FC<NodeParamDockProps> = ({
               variant="plain"
               className="otv-dock-inline-btn"
               onClick={handleAddReferenceFigure}
-              title={isZh ? '按需添加 1.7m 比例人偶（用于空间尺度或过肩构图参考）' : 'Optionally add a 1.7m scale figure'}
+              title={copy.hint}
             >
               <RiUserAddLine size={12} aria-hidden="true" />
-              <span>
-                {actorCount > 0
-                  ? isZh
-                    ? `+ 人偶 (${actorCount})`
-                    : `+ Figure (${actorCount})`
-                  : isZh
-                    ? '+ 比例人偶'
-                    : '+ Scale Figure'}
-              </span>
+              <span>+ {copy.figure} ({actors.length})</span>
             </Button>
 
             <span className="otv-dock-sep" aria-hidden="true" />
@@ -1201,7 +1177,12 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const catalogLabel = nodeModelCheck.catalogState === 'loading'
     ? (isZh ? '正在检查模型' : 'Checking model')
     : (isZh ? '目录加载失败' : 'Catalog error');
-  const conflict = lipsyncInputConflict(canvas, node, locale);
+  const validationIssue = useMemo(() => node.type === 'editor' ? null : validateCanvasNodeInputs(canvas, node, {
+    locale, entities: activeProjectEntities, models, mediaHealth: canvasMediaHealth,
+  }), [canvas, node, locale, activeProjectEntities, models, canvasMediaHealth]);
+  const frameConflict = validationIssue?.code === 'video_frame_reference_conflict';
+  const conflict = frameConflict || validationIssue?.code === 'video_lipsync_model_conflict' ||
+    validationIssue?.code === 'video_lipsync_input_conflict' ? validationIssue : null;
   const conflictAction = conflict?.code === 'video_lipsync_model_conflict'
     ? (isZh ? '请选择模型' : 'Choose model')
     : (isZh ? '请选择输入' : 'Choose inputs');
@@ -1362,6 +1343,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const audioModesFor = (model: ModelDescriptor) => model.supportedModes?.length
     ? model.supportedModes.map(mode => normalizeAudioMode(mode))
     : modeOptions.filter(mode => modelMatchesMediaMode(model, 'audio', mode.id)).map(mode => mode.id);
+
+  const selectModel = (m: ModelDescriptor, patch: Partial<CanvasNode['data']>) => {
+    const route = resolveTrackingBillingRoute(m.providerId);
+    const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
+    trackUiClick('node_dock', 'select_model', {
+      ...(safeModel ? { option_value: safeModel } : {}),
+      ...(activeProjectId ? { work_id: activeProjectId } : {}),
+    });
+    updateNode(node.id, patch);
+    setOpenPop(null);
+  };
 
   const handleSelectMode = (modeId: string) => {
     if (upscaler && modeId === 'upscale') {
@@ -1601,12 +1593,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       ...(pid ? { work_id: pid } : {}),
     });
     if (node.type !== 'editor') {
-      const validationIssue = validateCanvasNodeInputs(canvas, node, {
-        locale,
-        entities: activeProjectEntities,
-        models,
-        mediaHealth: canvasMediaHealth,
-      });
       if (validationIssue && validationIssue.code !== 'image_reference_model_conflict') {
         const promptFocusCodes = new Set<NodeValidationReasonCode>([
           'text_missing_input',
@@ -3384,7 +3370,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         </div>
 
         {conflict && (
-          <div role="alert" className="otv-dock-status-banner" data-testid="dock-lipsync-conflict">
+          <div role="alert" className="otv-dock-status-banner" data-testid={frameConflict ? 'dock-frame-conflict' : 'dock-lipsync-conflict'}>
             {conflict.message}
           </div>
         )}
@@ -3559,6 +3545,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 <RiArrowDownSLine size={11} className="otv-subtle" aria-hidden="true" />
               </Button>
 
+              {!isRunning && !isRunBlocked && canvas && effectiveModel && activeVideoMode && (
+                <DockPortraitHint canvasId={canvas.id} nodeId={node.id} model={effectiveModel} mode={activeVideoMode} />
+              )}
               {openPop?.kind === 'models' && (
                 <DockPopoverPortal
                   kind="models"
@@ -3611,16 +3600,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       useAppStore.getState().openSettings('local');
                     }}
                     onSelectModel={(m, selectionPlan) => {
-                      const route = resolveTrackingBillingRoute(m.providerId);
-                      const safeModel = normalizeTrackingModelId(m.id, route, m.providerId);
-                      trackUiClick('node_dock', 'select_model', {
-                        ...(safeModel ? { option_value: safeModel } : {}),
-                        ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                      });
-                      const nextPatch: Partial<CanvasNode['data']> = {
-                        model: m.id,
-                        providerId: m.providerId,
-                      };
+                      const nextPatch: Partial<CanvasNode['data']> = { model: m.id, providerId: m.providerId };
                       let crossModeToast: string | undefined;
                       if (node.type === 'audio') {
                         const normalizedModes = audioModesFor(m);
@@ -3641,30 +3621,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           nextPatch.mode = normalizedModes[0];
                         }
                       } else if (node.type === 'video' && m.modality === 'video') {
-                        const effectivePlan =
-                          selectionPlan ??
-                          resolveVideoModelSelectionPlan({
-                            model: m,
-                            currentMode: activeVideoMode ?? 'text-to-video',
-                            media: videoMediaInputs,
-                            isZh,
-                          });
+                        const effectivePlan = selectionPlan ?? resolveVideoModelSelectionPlan({
+                          model: m, currentMode: activeVideoMode ?? 'text-to-video', media: videoMediaInputs, isZh,
+                        });
                         if (effectivePlan.modeChanged) {
                           nextPatch.mode = effectivePlan.targetMode;
                           crossModeToast = effectivePlan.toastMessage;
                         }
                       }
                       if (node.type === 'image' || node.type === 'video') {
-                        Object.assign(
-                          nextPatch,
-                          reconcileDockParams({ ...node.data, ...nextPatch }, m),
-                        );
+                        Object.assign(nextPatch, reconcileDockParams({ ...node.data, ...nextPatch }, m));
                       }
-                      updateNode(node.id, nextPatch);
-                      if (crossModeToast) {
-                        pushToast(crossModeToast, 'info');
-                      }
-                      setOpenPop(null);
+                      selectModel(m, nextPatch);
+                      if (crossModeToast) pushToast(crossModeToast, 'info');
                     }}
                   />
                 </DockPopoverPortal>

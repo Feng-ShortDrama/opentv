@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import type { InteractiveTemplateMeta, InteractiveTemplateTopology } from '@shared/interactive-types';
 import { productMediaUrl } from '@/api/transport';
@@ -28,30 +29,42 @@ export function difficultyLabels(zh: boolean) {
 const pill = { background: 'var(--otv-stage-hud-bg)', color: 'var(--otv-stage-hud-text)', border: '1px solid var(--otv-stage-hud-border)' };
 
 export function TemplateTopologyPreview({ template, zh }: { template: InteractiveTemplateMeta; zh: boolean }) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const copy = getInteractiveStudioCopy(zh).topology;
-  const { nodes, edges } = template.topology?.nodes.length ? template.topology : fork;
+  const hasTopology = Boolean(template.topology?.nodes.length);
+  const { nodes, edges } = hasTopology ? template.topology! : fork;
   const points = new Map(nodes.map(node => [node.id, { ...node, x: node.x * 2.8 }]));
-  const kind = template.kind === 'skeleton' ? copy.template : copy.sample;
+  const kind = template.hasRealVideo
+    ? copy.realVideo
+    : template.kind === 'skeleton'
+      ? copy.template
+      : copy.sample;
   const backdrop = TEMPLATE_BACKDROPS[template.id];
-  return <div className="otv-ig-topology-card">
-    {backdrop && (
+  const fallbackCover = backdrop ? productMediaUrl(`/stills/ig-${backdrop.name}.webp`) : undefined;
+  const primaryCover = template.coverUrl && failedSrc !== template.coverUrl ? template.coverUrl : undefined;
+  const coverSrc = primaryCover ?? (fallbackCover && failedSrc !== fallbackCover ? fallbackCover : undefined);
+  const coverPosition = backdrop && !primaryCover ? backdrop.focus : '50% 22%';
+  return <div className={`otv-ig-topology-card${coverSrc ? '' : ' otv-ig-topology-card--no-cover'}`}>
+    {coverSrc && (
       <img
         className="otv-ig-topology-bg"
-        src={productMediaUrl(`/stills/ig-${backdrop.name}.webp`)}
-        style={{ objectPosition: backdrop.focus }}
+        src={coverSrc}
+        style={{ objectPosition: coverPosition }}
         alt=""
         loading="lazy"
         decoding="async"
+        onError={() => setFailedSrc(coverSrc)}
       />
     )}
     <div className="otv-ig-topology-scrim" aria-hidden="true" />
-    <div className="otv-ig-topology-content">
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-        <span className="otv-ig-chip" style={pill}>{copy.difficulty[template.difficulty ?? 'beginner']} · {kind}</span>
-        <span className="otv-ig-chip" style={pill}>{template.aspectRatio}</span>
-      </div>
-      <svg aria-hidden="true" viewBox="-12 -12 304 124" width="100%" style={{ display: 'block', maxHeight: 148 }}>
-        <g fill="none" strokeWidth="1.8" strokeLinecap="round" opacity=".82">
+    <div className="otv-ig-topology-hover-scrim" aria-hidden="true" />
+    <div className="otv-ig-topology-header">
+      <span className="otv-ig-chip" style={pill}>{copy.difficulty[template.difficulty ?? 'beginner']} · {kind}</span>
+      <span className="otv-ig-chip" style={pill}>{template.aspectRatio}</span>
+    </div>
+    <div className="otv-ig-topology-graph" aria-hidden="true">
+      <svg viewBox="-12 -12 304 124" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">
+        <g fill="none" strokeWidth="1.8" strokeLinecap="round" opacity=".88">
           {edges.map(({ from, to, dashed }, index) => {
             const a = points.get(from);
             const b = points.get(to);

@@ -2,8 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { partial, rollout } from './channel.ts';
+import { rollout } from './channel.ts';
+import { resolveGitHubRepository } from '../../shared/brand.ts';
 import { assemble } from './assemble.ts';
+import { releaseTarget, requireTagRules, tagCommit } from './tag.ts';
+import { githubApi, publishedNotes, releaseNotes } from './draft-notes.ts';
 import { sha256, sums, versionOf } from './manifest.ts';
 import { compareVersions } from '../../shared/desktop-version.ts';
 import { installerKey } from './installer-key.ts';
@@ -27,8 +30,8 @@ export function candidateCommit(run: Run, repo: string, id: string) {
 type Job = { conclusion: string; steps: { name: string; conclusion: string }[] };
 
 export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dryRun: boolean, prerelease = false) {
-  if ((!dryRun && workflowRef !== 'refs/heads/main') || run.head_branch !== 'main') {
-    throw new Error('CI publication requires a main candidate and must run from main');
+  if (!run.head_branch || workflowRef !== 'refs/tags/' + run.head_branch) {
+    throw new Error('CI publication requires a candidate from the same tag');
   }
   // A successful candidate alone can be unsigned or skip notarization.
   const count = (...names: string[]) => jobs.filter(job => job.conclusion === 'success' &&
@@ -62,9 +65,9 @@ function releaseApi(repo: string): Api {
 function checkReleaseEvidence(candidate: Run, stage: 'prerelease' | 'stable' | 'promotion', api: Api) {
   const sha = candidate.head_sha;
   const requireJobs = (workflow: string, event: 'push' | 'workflow_dispatch', label: string, title?: string) => {
-    // A dispatch runs at the current main tip. Its validated candidate run ID
-    // identifies the exact artifacts, even if main advanced during the build.
-    const query = `event=${event}&branch=main&per_page=100` + (event === 'push' ? `&head_sha=${sha}` : '');
+    // CI is the original main push. Rehearsals run at the exact release tag.
+    const ref = event === 'push' ? 'main' : candidate.head_branch;
+    const query = `event=${event}&head_sha=${sha}&per_page=100` + (event === 'push' ? '&branch=main' : '');
     let latest: Run | undefined;
     for (let page = 1; ; page++) {
       const result: { workflow_runs: Run[]; total_count: number } =
@@ -73,10 +76,10 @@ function checkReleaseEvidence(candidate: Run, stage: 'prerelease' | 'stable' | '
       latest = result.workflow_runs.find(run => !title || run.display_title === title);
       if (latest || result.workflow_runs.length < 100 || page * 100 >= result.total_count) break;
     }
-    if (latest?.status !== 'completed' || latest.conclusion !== 'success' || (event === 'push' && latest.head_sha !== sha) ||
-        latest.head_branch !== 'main' || latest.head_repository?.full_name !== candidate.head_repository.full_name ||
+    if (latest?.status !== 'completed' || latest.conclusion !== 'success' || latest.head_sha !== sha ||
+        latest.head_branch !== ref || latest.head_repository?.full_name !== candidate.head_repository.full_name ||
         latest.path !== `.github/workflows/${workflow}` || latest.event !== event) {
-      throw new Error(`${label} must pass on main for candidate commit ${sha}`);
+      throw new Error(`${label} must pass on ${ref} for candidate commit ${sha}`);
     }
     const jobs: (Job & { name: string; started_at: string })[] =
       JSON.parse(api(`actions/runs/${latest.id}/jobs?per_page=100`)).jobs;
@@ -146,20 +149,20 @@ export function checkPromotion(manifest: Promotion, releaseId: number, repo: str
   if (!match) throw new Error('Missing or invalid stable upgrade evidence in release notes');
   const [record, id, attempt, baseline, sha, digest, draftId] = match;
   // Release notes and assets are editable. Only trust a matching record from
-  // the main draft workflow, which can still be running its reusable sync job.
+  // the tag release workflow, which can still be running its reusable sync job.
   const draft: Run = JSON.parse(api(`actions/runs/${draftId}`));
   const proof = 'upgrade-' + evidenceHash(marker + record) + '-';
   const { artifacts }: { artifacts: { name: string; expired: boolean }[] } =
     JSON.parse(api(`actions/runs/${draftId}/artifacts?per_page=100`));
-  if (String(draft.id) !== draftId || draft.head_repository.full_name !== repo || draft.head_branch !== 'main' ||
-      draft.event !== 'workflow_dispatch' || draft.path !== '.github/workflows/desktop-release.yml' ||
+  if (String(draft.id) !== draftId || draft.head_repository.full_name !== repo || draft.head_branch !== manifest.tag || draft.head_sha !== sha ||
+      !['push', 'workflow_dispatch'].includes(draft.event) || draft.path !== '.github/workflows/desktop-release.yml' ||
       !artifacts.some(file => !file.expired && file.name.startsWith(proof))) {
-    throw new Error('Missing, expired or mismatched upgrade evidence from the main draft workflow');
+    throw new Error('Missing, expired or mismatched upgrade evidence from the tag release workflow');
   }
   const run: Run = JSON.parse(api(`actions/runs/${id}`));
-  if (candidateCommit(run, repo, id) !== sha || run.head_branch !== 'main' || String(run.run_attempt) !== attempt ||
+  if (candidateCommit(run, repo, id) !== sha || run.head_branch !== manifest.tag || String(run.run_attempt) !== attempt ||
       manifest.files.find(file => file.name === sums)?.sha256 !== digest ||
-      JSON.parse(api(`git/ref/tags/${manifest.tag}`)).object.sha !== sha) {
+      tagCommit(manifest.tag, api) !== sha) {
     throw new Error('Upgrade evidence does not match the candidate build, tag or checksums');
   }
   if (!promoting) return;
@@ -170,40 +173,43 @@ export function checkPromotion(manifest: Promotion, releaseId: number, repo: str
 
 if (import.meta.main) {
   const env = process.env;
-  const percentage = rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
-  if (partial(percentage) && env.PUBLISH_AND_SYNC !== 'true') throw new Error('Staging requires publish_and_sync');
-  const repo = env.GITHUB_REPOSITORY!;
+  rollout(env.STAGING_PERCENTAGE, env.MAC_PERCENTAGE, env.WINDOWS_PERCENTAGE);
+  const repo = resolveGitHubRepository(env);
   const id = env.CANDIDATE_RUN_ID!;
   const tag = env.RELEASE_TAG!;
-  const version = versionOf(tag);
+  const { prerelease } = releaseTarget(tag);
+  const dryRun = env.DRY_RUN === 'true';
+  if (env.GITHUB_REF !== 'refs/tags/' + tag || env.PRERELEASE !== String(prerelease)) {
+    throw new Error('Release tag, channel or protection mismatch');
+  }
   if (!/^[1-9]\d*$/.test(id)) throw new Error('Invalid candidate run ID');
   const api = releaseApi(repo);
-  let baseline: number | undefined;
   const run: Run = JSON.parse(api(`actions/runs/${id}`));
   const sha = candidateCommit(run, repo, id);
-  if (env.PRERELEASE !== 'true' || env.PUBLISH_AND_SYNC === 'true') {
-    const { jobs } = JSON.parse(api(`actions/runs/${id}/jobs?per_page=100`));
-    const dryRun = env.DRY_RUN === 'true';
-    const prerelease = env.PRERELEASE === 'true';
-    checkPublication(run, jobs, env.GITHUB_REF!, dryRun, prerelease);
-    if (!dryRun) baseline = checkReleaseEvidence(run, prerelease ? 'prerelease' : 'stable', api);
-  }
-  const pkg = JSON.parse(api(`contents/desktop/package.json?ref=${sha}`));
-  if (JSON.parse(Buffer.from(pkg.content, 'base64').toString()).version !== version) {
-    throw new Error(`Desktop version at ${sha} does not match ${tag}`);
-  }
+  if (sha !== env.GITHUB_SHA) throw new Error('Candidate commit does not match release tag');
+  const { jobs } = JSON.parse(api(`actions/runs/${id}/jobs?per_page=100`));
+  checkPublication(run, jobs, env.GITHUB_REF, dryRun, prerelease);
+  requireTagRules(tag, repo, api);
+  const baseline = dryRun ? undefined : checkReleaseEvidence(run, prerelease ? 'prerelease' : 'stable', api);
+  if (tagCommit(tag, api) !== sha) throw new Error('Release tag moved');
 
   const temp = env.RUNNER_TEMP!;
   const source = join(temp, 'candidates');
   const output = join(temp, 'assets');
-  if (env.NOTES_PATH) {
+  const curated = releaseNotes({
+    notesPath: prerelease ? undefined : `docs/release-notes/${tag}.md`, publish: true,
+    prerelease, tag, sha,
+  }, {
     // Read only a blob from the checked-out revision, never a runner file or a symlink target.
-    const notes = execFileSync('git', ['cat-file', 'blob', `HEAD:${env.NOTES_PATH}`]);
-    if (baseline && notes.includes(marker)) throw new Error('Reserved upgrade evidence marker in notes');
-    writeFileSync(join(temp, 'notes.md'), notes);
-  }
+    readBlob: path => execFileSync('git', ['cat-file', 'blob', `HEAD:${path}`], { encoding: 'utf8' }),
+    api: githubApi(repo),
+    warn: message => console.log(`::warning::${message}`),
+  });
+  const notes = publishedNotes(tag, sha, githubApi(repo), curated);
+  if (notes.includes(marker)) throw new Error('Reserved upgrade evidence marker in notes');
+  writeFileSync(join(temp, 'notes.md'), notes);
   execFileSync('gh', ['run', 'download', id, '--repo', repo, '--dir', source], { stdio: 'inherit' });
-  await assemble(source, output, { tag, prerelease: env.PRERELEASE === 'true', dryRun: env.DRY_RUN === 'true' });
+  await assemble(source, output, { tag, prerelease, dryRun });
   const checksums = readFileSync(join(output, sums), 'utf8');
   if (baseline) {
     if (!run.run_attempt || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error('Invalid candidate attempt');

@@ -108,6 +108,18 @@ test('real x64 and arm64 Electron framework layouts harden with codesign', {
   }
 });
 
+test('Windows requires a matching WER helper when Electron ships it', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'Open TV-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const binary = join(dir, 'OpenTV.exe');
+  await security.checkWindowsWer(binary, '43.9.2');
+  await writeFile(join(dir, 'electron_wer.dll'), 'unpaired');
+  await assert.rejects(security.checkWindowsWer(binary, '45.7.0'), /OpenTV_wer.dll/);
+  await writeFile(join(dir, 'OpenTV_wer.dll'), 'paired');
+  await security.checkWindowsWer(binary, '45.7.0');
+  await assert.rejects(security.checkWindowsWer(join(dir, 'OpenTV_wer.dll'), '45.7.0'), /exe/);
+});
+
 test('verify macOS plist and Windows PE integrity against the actual ASAR header', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'opentv-asar-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -138,6 +150,13 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
     type: 'INTEGRITY', id: 'ELECTRONASAR', lang: 1033, codepage: 0,
     bin: Buffer.from(JSON.stringify([{ file: 'resources\\app.asar', alg: 'SHA256', value: hash }])),
   });
+  const manifest = '<assembly><asmv3:application xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">' +
+    '<asmv3:windowsSettings><dpiAware>true/pm</dpiAware></asmv3:windowsSettings></asmv3:application>' +
+    '<trustInfo><requestedExecutionLevel level="asInvoker"/></trustInfo></assembly>';
+  resource.entries.push(
+    { type: 24, id: 1, lang: 1033, codepage: 0, bin: Buffer.from(manifest) },
+    { type: 10, id: 1, lang: 1033, codepage: 0, bin: Buffer.from(sentinel) },
+  );
   resource.outputResource(exe);
   await writeFile(binary, Buffer.from(exe.generate()));
   await security.checkIntegrity(mac, true);
@@ -155,6 +174,14 @@ test('verify macOS plist and Windows PE integrity against the actual ASAR header
   }
   await savePlistFile(plist, { ...metadata, NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } });
   await assert.rejects(security.checkIntegrity(mac, true));
+  for (let pass = 0; pass < 2; pass++) {
+    await security.harden(binary, 'win32');
+    const resources = NtExecutableResource.from(NtExecutable.from(await readFile(binary)));
+    const xml = Buffer.from(resources.entries.find(entry => entry.type === 24).bin).toString();
+    const setting = '<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>';
+    assert.ok(xml.includes(setting));
+    assert.equal(xml.replace(setting, ''), manifest);
+  }
   await security.checkIntegrity(binary, false);
   await writeFile(join(input, 'main.js'), 'modified-content');
   await createPackage(input, archive);
@@ -367,4 +394,38 @@ test('packaged smoke waits for native shutdown and only forces an unresponsive w
     await closePackagedApp(app, page, stuck ? 10 : 1000);
     assert.deepEqual(calls, stuck ? ['close', 'SIGKILL'] : ['close']);
   }
+});
+
+test('shell limits credentials to the live API origin and strips them on redirects', async () => {
+  const { sidecarHeaders } = await import('../src/window-security.ts');
+  const origin = 'http://127.0.0.1:42780';
+  const headers = sidecarHeaders({}, origin + '/api/opentv/events', origin, 'fixture');
+  assert.equal(headers['X-OpenTV-Token'], 'fixture');
+  for (const url of [origin + '/mcp', origin + '/', 'http://127.0.0.1:42781/api/p', 'https://outside.invalid/api/p']) {
+    assert.deepEqual(sidecarHeaders({ ...headers }, url, origin, 'fixture'), {});
+  }
+});
+
+test('managed API popups use the authenticated window download path, never the system browser', () => {
+  const origin = 'http://127.0.0.1:45678';
+  const session = {
+    webRequest: { onBeforeSendHeaders() {} },
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
+  };
+  const saved = [];
+  const external = [];
+  const webContents = Object.assign(new EventEmitter(), {
+    session, setWindowOpenHandler(fn) { this.popup = fn; },
+    downloadURL(url, opts) { saved.push([url, opts.headers['X-OpenTV-Token']]); },
+  });
+  let token = 'fixture';
+  secureWindow({ webContents }, () => origin, session, async url => external.push(url), { apiToken: () => token });
+  const urls = [origin + '/api/projects/p/agent/sessions/s/export', origin + '/api/opentv/media/video.mp4'];
+  for (const url of [...urls, 'https://example.org/api/page']) assert.deepEqual(webContents.popup({ url }), { action: 'deny' });
+  assert.deepEqual(external, ['https://example.org/api/page']);
+  assert.deepEqual(saved, urls.map(url => [url, 'fixture']));
+  token = undefined;
+  assert.deepEqual(webContents.popup({ url: urls[0] }), { action: 'deny' });
+  assert.deepEqual(external, ['https://example.org/api/page']);
+  assert.equal(saved.length, 2);
 });

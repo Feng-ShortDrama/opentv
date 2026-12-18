@@ -1,8 +1,9 @@
+import { BRAND } from '../../shared/brand.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { channelObjects, compareVersions, partial, setFloor, type Rollout } from './channel.ts';
+import { channelObjects, compareVersions, compatPayloadPairs, partial, setFloor, type Rollout } from './channel.ts';
 import { plan, readChecksums, sha256, sums, versionOf, type Manifest } from './manifest.ts';
 import { downloadPublic, writePointers, type Store } from './r2.ts';
 
@@ -17,16 +18,17 @@ type Options = {
   minVersion?: string;
   preflight?: (manifest: Manifest, promoting: boolean, sameVersion: boolean) => void;
   origin?: string;
+  brandPrefix?: string;
 };
 
 export async function updatePointers(dir: string, options: Options, store?: Store) {
-  const { channel, tag, rollbackTo, feedsOnly, percentage, origin = 'https://releases.open-design.ai' } = options;
+  const { channel, tag, rollbackTo, feedsOnly, percentage, origin = BRAND.internal.updateFeedOrigin } = options;
   if (channel !== 'stable' && channel !== 'test') throw new Error('Invalid pointer channel');
   if (feedsOnly ? !tag || rollbackTo : !rollbackTo || tag || percentage !== undefined) {
     throw new Error('Use feeds_only with tag, or rollback_to alone');
   }
   const version = versionOf((feedsOnly ? tag : rollbackTo)!);
-  const root = `opentv/desktop/${channel}`;
+  const root = `${BRAND.internal.updateFeedPrefix}/${channel}`;
   const files = join(dir, 'files');
   mkdirSync(files, { recursive: true });
 
@@ -128,7 +130,17 @@ export async function updatePointers(dir: string, options: Options, store?: Stor
     }
   }
 
-  const objects = channelObjects(manifest, files, percentage);
+  for (const pair of compatPayloadPairs(manifest, options.brandPrefix)) {
+    if (store) await store.check(pair.compatUrl, pair.size);
+    if (!feedsOnly) {
+      // Rollback feeds point at these bytes. Check them against the canonical
+      // checksum even when the public object has the expected length.
+      const path = join(dir, 'rollback-copy');
+      await download(pair.compatKey, path);
+      if (await sha256(path) !== pair.sha256) throw new Error(`Rollback checksum mismatch: ${pair.compatKey}`);
+    }
+  }
+  const objects = channelObjects(manifest, files, percentage, options.brandPrefix);
   if (objects.feeds.length !== 2) throw new Error('Expected both updater feeds');
   for (const feed of objects.feeds) {
     const yaml = parse(readFileSync(join(files, feed.name), 'utf8'), { maxAliasCount: 0 });

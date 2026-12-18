@@ -1,3 +1,4 @@
+import { BRAND } from '../../shared/brand.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -68,7 +69,7 @@ export function windowsSigning(env, run = spawnSync, sleep = sleepSync) {
     const file = basename(path) === 'elevate.exe' ? 'resources/elevate.exe'
       : relative(resolve('release/win-unpacked'), path).split(sep).join('/');
     const vendor = !isAbsolute(file) && !file.startsWith('../') &&
-      !/^(OpenTV\.exe|Uninstall OpenTV\.exe|resources\/app-server\/(media\/(ffmpeg|ffprobe)|connector\/vela)\.exe)$/i.test(file);
+      !/^(OpenTV\.exe|OpenTV_wer\.dll|Uninstall OpenTV\.exe|resources\/app-server\/(media\/(ffmpeg|ffprobe)|connector\/vela)\.exe)$/i.test(file);
     if (vendor && run(SIGNTOOL_PATH, ['verify', '/pa', '/all', path], { stdio: 'ignore' }).status === 0) {
       console.log(`Preserving trusted vendor signature on ${file}`);
       vendors[file] = createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -83,7 +84,7 @@ export function windowsSigning(env, run = spawnSync, sleep = sleepSync) {
       const out = join(env.RUNNER_TEMP, `opentv-signed-${randomUUID()}`);
       const server = (preferred + attempt) % servers.length;
       try {
-        const result = run(SSIGN_PATH, ['--timestamp-url', servers[server], '--name', 'OpenDesign TV',
+        const result = run(SSIGN_PATH, ['--timestamp-url', servers[server], '--name', BRAND.displayName,
           '--output-dir', out, path], {
           env: { ...env, CERTUM_EMAIL, CERTUM_OTP, XDG_RUNTIME_DIR: join(env.RUNNER_TEMP, SSIGN_SESSION) },
           stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: 180_000,

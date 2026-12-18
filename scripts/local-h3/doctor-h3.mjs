@@ -14,14 +14,20 @@
  *   node scripts/local-h3/doctor-h3.mjs [--json] [--port 8188] [--install-dir ~/.opentv/local-h3]
  */
 
+import { describeDisplay } from './display.mjs';
 import { modelDirectory, verifiedWeights } from './weights.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// The packaged doctor is copied without the source tree. The sidecar supplies its brand.
+const displayName = process.env.OPENTV_DOCTOR_DISPLAY_NAME ||
+  (await import('../../shared/brand.json', { with: { type: 'json' } })).default.brand.displayName;
+
 const DEFAULT_PORT = 8188;
 const PROBE_TIMEOUT_MS = 1500;
+const environment = process.env;
 
 function parseArgs(argv) {
   let json = false;
@@ -50,7 +56,12 @@ function round1(value) {
 
 function safeExec(cmd, args, timeoutMs = 2000) {
   try {
+    const env = { ...environment, LC_ALL: 'C' };
+    for (const key of Object.keys(env)) {
+      if (/^(ELECTRON_|OPENTV_)/i.test(key)) delete env[key];
+    }
     return execFileSync(cmd, args, {
+      env, windowsHide: true,
       encoding: 'utf8',
       timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -61,7 +72,7 @@ function safeExec(cmd, args, timeoutMs = 2000) {
 }
 
 function findBinaryOnPath(names) {
-  const pathEnv = process.env.PATH || '';
+  const pathEnv = environment.PATH || '';
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
   for (const name of names) {
     for (const dir of dirs) {
@@ -286,9 +297,9 @@ function detectFreeVideoInstallPath(installDir, platform) {
   if (platform === 'darwin') {
     candidates.push('/Applications/FreeVideo.app', path.join(os.homedir(), 'Applications', 'FreeVideo.app'));
   } else if (platform === 'win32') {
-    if (process.env.LOCALAPPDATA) {
-      candidates.push(path.join(process.env.LOCALAPPDATA, 'FreeVideo', 'FreeVideo.exe'));
-      candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'FreeVideo', 'FreeVideo.exe'));
+    if (environment.LOCALAPPDATA) {
+      candidates.push(path.join(environment.LOCALAPPDATA, 'FreeVideo', 'FreeVideo.exe'));
+      candidates.push(path.join(environment.LOCALAPPDATA, 'Programs', 'FreeVideo', 'FreeVideo.exe'));
     }
   }
   return candidates.find((p) => existsSync(p));
@@ -648,7 +659,7 @@ function evaluateRecommendation(hardware, services) {
     summary =
       activeService.engine === 'h3-ncnn' && hasVulkanH3Ncnn
         ? `${hardware.gpuName || 'Vulkan GPU'}${hardware.vramGb !== undefined ? ` (${hardware.vramGb} GB VRAM)` : ''} with h3-ncnn-vulkan + weights ready — click Connect to generate locally.`
-        : `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to OpenDesign TV.`;
+        : `Detected running local ${activeService.engine} service at ${activeService.endpoint}. Ready to connect to ${displayName}.`;
   } else if (hasVulkanH3Ncnn) {
     canRunLocally = true;
     recommendedEngine = 'h3-ncnn';
@@ -676,7 +687,7 @@ function evaluateRecommendation(hardware, services) {
         : hardware.appleSilicon
           ? `${hardware.gpuName || 'Apple Silicon'} (${hardware.totalRamGb} GB RAM)`
           : `${hardware.cpuModel || hardware.arch} (${hardware.totalRamGb} GB RAM, no CUDA GPU)`;
-    summary = `${hwDesc} is below the recommended local threshold (NVIDIA >= 8GB VRAM Compute 8.0+ or Apple Silicon >= 24GB unified RAM). Use OpenDesign TV cloud MiniMax H3 (minimax/h3-developer at $0.015/s) instead.`;
+    summary = `${hwDesc} is below the recommended local threshold (NVIDIA >= 8GB VRAM Compute 8.0+ or Apple Silicon >= 24GB unified RAM). Use ${displayName} cloud MiniMax H3 (minimax/h3-developer at $0.015/s) instead.`;
   }
 
   return {
@@ -703,7 +714,7 @@ function printPretty(report) {
     : { reset: '', bold: '', dim: '', green: '', yellow: '', cyan: '', red: '' };
 
   const hw = report.hardware;
-  console.log(`\n${c.bold}${c.cyan}OpenDesign TV Local MiniMax H3 Doctor${c.reset}`);
+  console.log(`\n${c.bold}${c.cyan}${displayName} Local MiniMax H3 Doctor${c.reset}`);
   console.log(`${c.dim}Checked at ${report.checkedAt}${c.reset}\n`);
 
   console.log(`${c.bold}Hardware${c.reset}`);
@@ -752,6 +763,7 @@ async function main() {
   const services = await probeServices(port, installDir, hardware);
   const evalResult = evaluateRecommendation(hardware, services);
   const commands = buildCommands();
+  describeDisplay(hardware, evalResult, safeExec);
 
   const report = {
     checkedAt: new Date().toISOString(),

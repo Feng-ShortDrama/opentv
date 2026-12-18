@@ -9,6 +9,9 @@ import { createServer as createSecureServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { artifactPrefixes } from '../../scripts/release/manifest.ts';
+import { compareVersions } from '../../shared/desktop-version.ts';
+import { compatFeedAssetName } from '../../scripts/release/channel.ts';
 
 export async function digest(path, algorithm, encoding) {
   const hash = createHash(algorithm);
@@ -22,7 +25,7 @@ export function versionParts(version) {
 }
 
 const host = 'releases.open-design.ai';
-const prefix = '/opentv/desktop/stable/';
+const feedPrefix = '/opentv/desktop/stable/';
 
 // Scope trust to this launch and this ephemeral key. Never edit the OS trust
 // store, the installed bundle or the updater's production URL policy.
@@ -40,38 +43,42 @@ async function certificate() {
 }
 
 export async function serveUpdate(directory, previous, {
-  platform = process.platform, arch = process.arch, oldDirectory, work, packaged = false,
+  platform = process.platform, arch = process.arch, oldDirectory, work, packaged = false, compat = false, stableOnly = false,
 } = {}) {
   const windows = platform === 'win32';
   const manifest = windows ? 'latest.yml' : 'latest-mac.yml';
   const { version, files } = parse(await readFile(join(directory, manifest), 'utf8'));
-  const old = versionParts(previous);
-  const delta = versionParts(version).map((v, i) => v - old[i]);
-  assert.ok(delta.find(Boolean) > 0, 'Candidate must be newer than the installed release');
+  if (stableOnly || packaged) versionParts(version);
+  assert.ok(compareVersions(version, previous) > 0, 'Candidate must be newer than the installed release');
   const suffix = windows ? 'win-x64-setup.exe' : 'mac-' + arch + '.zip';
-  const name = v => 'OpenDesign-TV-' + v + '-' + suffix;
-  const url = version + '/' + name(version);
-  const file = files.find(f => f.url === name(version) || f.url === url);
-  assert.ok(file, 'Missing update file in ' + manifest);
-  const payload = join(directory, name(version));
+  const name = (prefix, v) => prefix + '-' + v + '-' + suffix;
+  const prefix = artifactPrefixes().find(p => files.some(file =>
+    file.url === name(p, version) || file.url === version + '/' + name(p, version)));
+  assert.ok(prefix, 'Missing update file in ' + manifest);
+  const local = name(prefix, version);
+  const file = files.find(f => f.url === local || f.url === version + '/' + local);
+  const served = compat || compareVersions(previous, '0.1.3') <= 0 ? compatFeedAssetName(local, version, prefix) : local;
+  const url = version + '/' + served;
+  const payload = join(directory, local);
   const { size } = await stat(payload);
   assert.equal(size, file.size);
   const sha512 = await digest(payload, 'sha512', 'base64');
   assert.equal(sha512, file.sha512);
   const routes = new Map([['/' + url, payload], ['/' + url + '.blockmap', payload + '.blockmap']]);
   assert.ok((await stat(payload + '.blockmap')).size);
-  const previousMap = '/' + previous + '/' + name(previous) + '.blockmap';
+  const previousMap = '/' + url.replaceAll(version, previous) + '.blockmap';
   if (oldDirectory) {
-    const old = join(oldDirectory, name(previous));
-    let oldMap = old + '.blockmap';
+    const baselines = artifactPrefixes().map(p => join(oldDirectory, name(p, previous)));
+    const old = baselines.find(existsSync);
+    let oldMap = baselines.map(path => path + '.blockmap').find(existsSync);
     // The 0.1.2 public release shipped only the installer. NSIS caches
     // its bytes on install, so derive its map in the disposable workspace.
-    if (windows && work && !existsSync(oldMap)) {
+    if (windows && work && old && !oldMap) {
       const { buildBlockMap } = await import('app-builder-lib/out/targets/blockmap/blockmap.js');
       oldMap = join(work, 'baseline.blockmap');
       await buildBlockMap(old, 'gzip', oldMap);
     }
-    if (existsSync(oldMap)) routes.set(previousMap, oldMap);
+    if (oldMap) routes.set(previousMap, oldMap);
   }
   const body = JSON.stringify({ version, files: [{ url, size, sha512 }], path: url, sha512 });
   const stats = { manifests: 0, ranges: 0, full: 0, maps: 0 };
@@ -86,8 +93,8 @@ export async function serveUpdate(directory, previous, {
       if (req.method !== 'GET') return res.writeHead(405).end();
       if (tls) {
         const authority = req.headers.host?.toLowerCase();
-        if ((authority !== host && authority !== host + ':443') || !path.startsWith(prefix)) return res.writeHead(404).end();
-        path = path.slice(prefix.length - 1);
+        if ((authority !== host && authority !== host + ':443') || !path.startsWith(feedPrefix)) return res.writeHead(404).end();
+        path = path.slice(feedPrefix.length - 1);
       }
       if (offline) {
         if (path === '/' + manifest) offlineChecks++;
@@ -122,7 +129,7 @@ export async function serveUpdate(directory, previous, {
   await once(server, 'listening');
   const address = '127.0.0.1:' + server.address().port;
   return {
-    version, name: name(version), sha512, stats, url: (tls ? 'https://' : 'http://') + address + '/',
+    version, name: served, sha512, stats, url: (tls ? 'https://' : 'http://') + address + '/',
     size,
     get rangeBytes() { return rangeBytes; },
     requireRanges: windows && routes.has(previousMap),

@@ -255,3 +255,9 @@ test('workflow signs without exposing the private file and conditionally puts on
   assert.throws(() => publishConfig('test', pin, dir, { get: () => 'etag', put }), /Preserve all previously revoked/);
   assert.equal(written.length, 1);
 });
+
+test('only stable runtime config signing waits for runtime-config-stable approval', () => {
+  const environment = (channel: string) => new Function('inputs', 'return ' + workflow.jobs.sign.environment.slice(3, -2))({ channel });
+  assert.equal(environment('stable'), 'runtime-config-stable');
+  assert.equal(environment('test'), '');
+});

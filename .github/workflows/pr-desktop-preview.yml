@@ -10,12 +10,14 @@ on:
     workflows: [Desktop preview label]
     types: [completed]
   pull_request:
-    branches: [main]
+    # Stacked PRs also validate the contract. Only non-PR events can request a build.
     paths:
       - .github/workflows/desktop-preview-label.yml
       - .github/workflows/pr-desktop-preview.yml
       - .github/workflows/desktop-candidate.yml
       - .github/scripts/desktop-preview.ts
+      - shared/brand.json
+      - shared/brand.ts
   issue_comment:
     types: [created]
   schedule:
@@ -61,12 +63,15 @@ jobs:
       platforms: ${{ steps.plan.outputs.platforms }}
       sha: ${{ steps.plan.outputs.sha }}
       id: ${{ steps.plan.outputs.id }}
+      artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
     steps:
       # Only run control code from the base branch, including for issue_comment.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -112,7 +117,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -136,6 +143,7 @@ jobs:
           path: packages
       - name: Copy installers to the isolated test channel directory
         env:
+          ARTIFACT_PREFIX: ${{ needs.request.outputs.artifact_prefix }}
           BUCKET: ${{ vars.CLOUDFLARE_R2_RELEASES_BUCKET }}
           ENDPOINT: ${{ vars.CLOUDFLARE_R2_RELEASES_URL }}
           ORIGIN: ${{ vars.CLOUDFLARE_R2_RELEASES_PUBLIC_ORIGIN }}
@@ -146,7 +154,8 @@ jobs:
           set -euo pipefail
           : "${ORIGIN:?}"
           shopt -s nullglob
-          files=(packages/*/OpenDesign-TV-*-mac-arm64.dmg packages/*/OpenDesign-TV-*-win-x64-setup.exe)
+          [[ "$ARTIFACT_PREFIX" =~ ^[A-Za-z0-9-]+$ ]]
+          files=(packages/*/"${ARTIFACT_PREFIX}"-*-mac-arm64.dmg packages/*/"${ARTIFACT_PREFIX}"-*-win-x64-setup.exe)
           [[ ${#files[@]} == 2 && ${files[0]} == *.dmg && ${files[1]} == *.exe ]]
           for file in "${files[@]}"; do
             [[ -s "$file" && "$(cat "$(dirname "$file")/candidate-api-env.txt")" == test ]]

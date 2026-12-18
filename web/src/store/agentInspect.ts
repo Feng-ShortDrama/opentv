@@ -1,6 +1,7 @@
 import type { StoreApi } from 'zustand';
 import type { LocalAgentInfo } from '@shared/types';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
+import { getLocalAgentProbeCopy } from '../i18n/local-agents';
 import type { AppState } from './useAppStore';
 
 type InspectHelpers = {
@@ -27,6 +28,8 @@ export function runAgentInspect(
   agentId: string,
   helpers: InspectHelpers,
 ): Promise<LocalAgentInfo | null> {
+  const disabled = () => store.getState().runtimeConfig?.killSwitches?.localAgentsAutoDetect === false;
+  if (disabled()) return Promise.resolve(null);
   const canonical = helpers.normalizeAgentId(agentId);
   const inFlight = getInFlight(store);
   const existing = inFlight.get(canonical);
@@ -36,6 +39,7 @@ export function runAgentInspect(
   const run = (async (): Promise<LocalAgentInfo | null> => {
     try {
       const inspected = await api.inspectAgent(canonical, controller.signal);
+      if (disabled()) return null;
       store.setState((state) => {
         const allLocalAgents = state.allLocalAgents.some((a) => a.id === inspected.id)
           ? state.allLocalAgents.map((a) => (a.id === inspected.id ? inspected : a))
@@ -48,19 +52,13 @@ export function runAgentInspect(
       });
       return inspected;
     } catch (err) {
+      // The sidecar can reject discovery before the renderer sees the switch.
+      if (disabled() || (err instanceof ApiError && err.status === 503)) return null;
       const aborted =
         controller.signal.aborted ||
         (err instanceof Error && err.name === 'AbortError');
-      const isZh = store.getState().locale === 'zh-CN';
-      const message = aborted
-        ? isZh
-          ? '已取消检测，可随时手动重试。'
-          : 'Agent check was cancelled. Retry manually when ready.'
-        : err instanceof Error
-          ? err.message
-          : isZh
-            ? '检查 Agent 失败'
-            : 'Failed to inspect Agent';
+      const copy = getLocalAgentProbeCopy(store.getState().locale);
+      const message = aborted ? copy.cancelled : err instanceof Error ? err.message : copy.failed;
       store.setState((state) => {
         const allLocalAgents = state.allLocalAgents.map((a) =>
           a.id === canonical
@@ -103,4 +101,38 @@ export function cancelAgentInspect(
   if (active && !active.controller.signal.aborted) {
     active.controller.abort();
   }
+}
+
+export async function refreshAgents(store: StoreApi<AppState>, selectableAgents: InspectHelpers['selectableAgents'], refresh?: boolean) {
+  const disabled = () => store.getState().runtimeConfig.killSwitches?.localAgentsAutoDetect === false;
+  if (disabled()) return false;
+  const discovered = await api.listLocalAgents(refresh);
+  if (disabled()) return false;
+  store.setState({
+    restoringAgents: false,
+    localAgents: selectableAgents(discovered),
+    allLocalAgents: discovered,
+    customAgents: discovered.filter(a => a.isCustom),
+  });
+  return true;
+}
+
+export async function deleteCustomAgent(store: StoreApi<AppState>, agentId: string) {
+  await api.deleteCustomAgent(agentId);
+  // The discovery endpoint may be disabled while deletion remains available.
+  const keep = (agent: LocalAgentInfo) => !agent.isCustom || agent.id !== agentId;
+  store.setState(s => ({ allLocalAgents: s.allLocalAgents.filter(keep), customAgents: s.customAgents.filter(keep) }));
+  if (store.getState().runtimeConfig.killSwitches?.localAgentsAutoDetect !== false) await store.getState().refreshAgents(true);
+}
+
+export async function addCustomAgentModel(store: StoreApi<AppState>, agentId: string, modelId: string) {
+  const trimmed = modelId.trim();
+  if (!trimmed) return;
+  const prevMap = store.getState().userSettings.customAgentModels ?? {};
+  const prevList = prevMap[agentId] ?? [];
+  if (prevList.includes(trimmed)) return;
+  await store.getState().updateUserSettings({
+    customAgentModels: { ...prevMap, [agentId]: [...prevList, trimmed] },
+  });
+  if (store.getState().runtimeConfig.killSwitches?.localAgentsAutoDetect !== false) await store.getState().refreshAgents(true);
 }
