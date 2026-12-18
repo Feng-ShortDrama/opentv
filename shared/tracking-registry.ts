@@ -61,6 +61,9 @@ export const UI_VIEW_REGISTRY = {
     modal: { tier: 'core' },
   },
   pricing: {
+    membership: { tier: 'core' },
+    membership_campaign: { tier: 'core' },
+    wallet: { tier: 'core' },
     model_info: { tier: 'core' },
     recharge_blocked: { tier: 'core' },
   },
@@ -365,6 +368,10 @@ export const UI_CLICK_REGISTRY = {
     dismiss: { tier: 'core', navTarget: 'none' },
   },
   pricing: {
+    switch_tab: { tier: 'navigation', navTarget: 'none' },
+    switch_period: { tier: 'navigation', navTarget: 'none' },
+    subscribe: { tier: 'core', navTarget: 'external' },
+    manage_subscription: { tier: 'core', navTarget: 'external' },
     top_up: { tier: 'core', navTarget: 'external' },
     custom_amount: { tier: 'core', navTarget: 'none' },
     contact_sales: { tier: 'core', navTarget: 'external' },

@@ -74,6 +74,7 @@ export function useMembership(enabled = true) {
     tier: billing.planTier, interval: billingCycle(billing.billingInterval), status: billing.planStatus,
     periodEnd: billing.planPeriodEnd, availableUsd: billing.subscriptionCreditsUsd,
   } : undefined);
-  return { data, current, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
+  const resolving = standalone && (!account || Boolean(key && !result));
+  return { resolving, scopeKey: key, signedIn: !!account?.signedIn, data, current, campaign, grants, now, date, text, workspaceName: account?.activeWorkspace?.workspaceName,
     error: Boolean(result?.error), reload };
 }

@@ -1,4 +1,4 @@
-import { useViewingMembership } from '../../store/useViewingMembership';
+import { usePricingSurface } from '../../store/usePricingSurface';
 import { BRAND } from '@shared/brand';
 import { visibleInterval } from '@/utils/visibleInterval';
 import { API_ENV } from '@shared/api-environment';
@@ -104,12 +104,13 @@ export function ProjectTabBar() {
   const navigate = useNavigate();
 
   const notices = useAppStore(s => s.runtimeConfig.notices);
-  const viewingMembership = useViewingMembership();
+  const surface = usePricingSurface();
+  const homeTab = pathToHomeTab(location.pathname);
+  const viewingMembership = homeTab === 'pricing' && surface !== 'wallet';
   const showAnnouncement = useAppStore(s =>
     !viewingMembership && !s.announcementDismissed && s.runtimeConfig.featureFlags.pricingPageEnabled && !notices.length);
   const hasBanner = showAnnouncement || notices.length > 0;
   const dismissAnnouncement = useAppStore((s) => s.dismissAnnouncement);
-  const homeTab = pathToHomeTab(location.pathname);
   const isHome = homeTab === 'home';
 
   const { projects, navigateToProject, busy, handleQuickNew } = useProjectActions();

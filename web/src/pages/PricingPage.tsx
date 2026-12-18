@@ -1,3 +1,5 @@
+import { usePricingSurface } from '../store/usePricingSurface';
+import { usePricingImpression } from '../tracking/usePricingImpression';
 import { MembershipView } from '../components/billing/MembershipView';
 import { apiFetch } from '../api/transport';
 import { Button } from 'open-design-ui/button';
@@ -117,9 +119,13 @@ export default function PricingPage() {
   const customBonus = valid ? bonusFor(amount) : undefined;
   const context = pricingContext(signedIn, stale ? undefined : wallet);
   const blockedReason = forbidden ? 'no_permission' : stale ? 'unavailable' : null;
-  useElementViewed(!preview && signedIn && !!blockedReason, blockedReason, 'pricing', 'recharge_blocked', {
-    ...context, reason: blockedReason,
-  });
+  const walletVisible = usePricingSurface() === 'wallet' && !preview;
+  const walletHeading = useRef<HTMLDivElement>(null);
+  usePricingImpression(walletHeading, 'wallet', walletVisible ? workspaceId ?? 'guest' : undefined, { signed_in: signedIn });
+  usePricingImpression(accountNotice, 'recharge_blocked',
+    walletVisible && signedIn && blockedReason && failure?.source !== 'login'
+      ? JSON.stringify([workspaceId, blockedReason]) : undefined,
+    { ...context, reason: blockedReason });
   const dirty = useRef(false);
   function commitCustomAmount() {
     if (preview || !dirty.current) return;
@@ -217,7 +223,7 @@ export default function PricingPage() {
   return <section className="tv-pricing">
     <LazyStyle id="pricing" css={pricingCss} />
     <MembershipView busy={busy} contact={salesContact('membership')}>
-    <div className="tv-title">
+    <div className="tv-title" ref={walletHeading}>
       <div className="tv-title-heading">
         <h1>{t.title}</h1>
         <Button type="button" variant="plain" className="tv-info tv-expiry" aria-label={t.expiry} data-icon-tooltip={t.expiry}>

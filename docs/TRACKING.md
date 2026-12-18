@@ -170,6 +170,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `home_banner` | `promo_banner` | `core` | `hook_id: 'home_banner_pricing'` | 顶部 1/10 价模型推广公告横幅曝光 |
 | `home_composer` | `agent_picker` / `settings_popover` | `core` | — | 首页导演台智能体/模型选择器或执行设置浮层打开 |
 | `provider_setup` | `modal` | `core` | `trigger`（`home_launch \| agent_message \| run_node \| run_workflow \| manual`）、`hook_id: 'provider_setup_gate'`、`entry_id`、`work_id` | 冷启动未配置凭据引导弹窗打开 |
+| `pricing` | `membership` / `membership_campaign` | `core` | 会员上下文 | 会员方案及页面内活动横幅分别进入视口，活动需在有效期内 |
+| `pricing` | `wallet` | `core` | `signed_in` | 按量充值面板标题进入视口 |
 | `pricing` | `model_info` / `recharge_blocked` | `core` | `model_slug`、`placement`、档位 `amount_usd` 或 `reason` | 悬停或聚焦连续 500 ms 的模型说明（仅内置目录标识，其他记为 `other`），或无权限、余额不可用提示 |
 | `pricing_modal` | `modal` | `core` | `hook_id`（来源触点）、`entry_id`、`work_id` | 套餐 / 积分定价弹窗打开 |
 | `export_modal` | `modal` / `upgrade_banner` | `core` | `hook_id`、`entry_id`（仅升级横幅）、`work_id` | 导出成片 / ZIP 弹窗或内嵌首次升级横幅曝光 |
@@ -235,6 +237,8 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `agent_panel` | `open_session_drawer` / `create_session` / `compact_session` / `export_session_md` / `toggle_dock` / `starter_prompt` / `open_attach_menu` / `open_mention` / `open_slash` / `open_agent_picker` / `select_agent` / `select_model` / `open_settings` / `switch_agent_mode` / `toggle_permission` / `switch_followup_mode` / `send_message` / `stop_turn` | `core` / `navigation` / `utility` | `option_value`（归一化 Agent / 模式 / 策略 / 停靠态）、`model_id`、`position`、`trigger`（`button \| enter`）、`work_id`、`chat_id` | 右侧导演助手顶栏、空态示例卡、输入工具栏、切模型/策略与发送/中止 |
 | `agent_card` | `confirm_choice` / `approve_tool` / `reject_tool` | `core` | `work_id`、`chat_id`、`turn_id` | 选择卡确认与危险操作审批通过/拒绝 |
 | `agent_error` / `billing_toast` / `session_expired_bar` / `model_picker` | `signin_cta` / `agent_topup` / `agent_upgrade` / `toast_billing_topup` / `toast_billing_upgrade` / `dismiss` / `model_picker_upgrade` | `core` | `hook_id`、`entry_id`、出站参数、`work_id` | 各类报错卡、计费 Toast、会话过期条与模型选择器升级转化 |
+| `pricing` | `switch_tab` / `switch_period` | `navigation` | 会员上下文、`option_value` | 手动切换到 `plans` / `wallet` 或 `month` / `year`，默认选中和重复点击不计 |
+| `pricing` | `subscribe` / `manage_subscription` | `core` | 会员上下文、`plan_action`、订阅的 `target_plan`、外跳归因 | 点击订阅或管理订阅，每次只发一个外跳事件 |
 | `pricing` | `top_up` / `custom_amount` / `contact_sales` | `core` | 充值上下文、金额或校验结果、`large_amount` | 发起充值、自定义金额编辑完成、联系销售 |
 | `pricing` | `model_category` / `refresh_balance` | `navigation` / `utility` | `option_value` 或充值上下文 | 切换模型分类或手动刷新余额 |
 | `provider_setup` / `pricing_modal` / `export_modal` | `open_byok` / `open_local_h3` / `continue_after_ready` / `open_pricing` / `open_upgrade` / `open_recharge` / `start_stitch` / `download_bundle` / `export_first_upgrade` / `dismiss_upgrade` / `dismiss` | `core` | `hook_id`、`entry_id`、`trigger`、`work_id` | 三大核心转化弹窗主动作、外链转化与对称关闭 |
@@ -242,6 +246,10 @@ OpenDesign 账号请求仅对正式 API 和 Link 两个精确 HTTPS origin 发�
 | `settings_local_h3` / `settings_providers` / `settings_account` / `settings_usage` / `account` | `connect_local_h3` / `start_local_h3` / `save_provider` / `test_provider` / `open_go` / `open_console` / `manage_subscription` / `open_recharge` / `signin_click` / `signout_click` | `core` | `provider_id`、`hook_id`、`entry_id`、`work_id` | 本地 H3、供应商配置、官网/订阅跳转与全站登录/登出 |
 
 桌面签名配置关闭定价时，隐藏的定价入口和付费按钮不产生点击或曝光。维护公告替换推广横幅期间不计入 `promo_banner`，公告正文不进入埋点。
+
+**独立版会员转化**。会员上下文包含 `signed_in`、`current_plan`（未登录 guest、缺数据 unknown、未知档 other）、可用时的 `current_interval`、所选 `billing_interval`（month / year）以及有效活动的 `campaign_id`。当前套餐反映本工作区的状态，无法判断用户历史上是否付过费。切换周期记录切换后的值。活动 ID 取配置中的短标识，禁止发送标题、工作区 ID、名称或余额。面板和活动在前台可见时分别计一次，离开再进入重新计，倒计时、价格刷新和月年切换不重复计。会员配置解析前不记旧推广横幅、充值面板及受限提示，`recharge_blocked` 仅在充值提示可见时计入。
+
+会员页沿用 `pricing_modal_upgrade` 的云端来源，按 `od_placement_id` 区分 `tv_membership_subscribe` 和 `tv_membership_manage`。订阅的 `plan_action` 取报价动作 purchase / upgrade / switch_to_yearly，`target_plan` 保留子档（如 ultra_200），`recommended_plan` 保留基础档。管理动作为 manage，不计订阅。活动订阅把活动标识作为 `utm_campaign`。TV 点击 `entry_id` 与外链 `od_entry_id` 一致，关联 AMR `checkout_payment_started.entry_id` 后按 `operation_id` 匹配 `workspace_billing_payment_result` 的 success，按订单去重。实际购买的套餐、周期和支付结果以 AMR 为准。未授权统计时使用无归因链接。
 
 独立版 Pricing 入口使用 `element_clicked` 的 `open_pricing`，目标为 `nav_target=pricing`。侧栏链接和账号菜单使用 `sidebar_pricing`，首页横幅使用 `home_banner_pricing`，画布使用 `canvas_header_pricing`。每次点击只上报一次。直接访问页面、轮询余额和返回窗口不补发点击事件。事件不含金额、工作区、登录意图或支付地址。
 

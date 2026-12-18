@@ -22,3 +22,32 @@ export function pricingAmount(kind: 'preset' | 'custom', usd: number, bonusCents
       ? { estimated_bonus_cents: bonusCents } : {}),
   };
 }
+
+// Only normalized catalog dimensions leave the renderer, never workspace or account identifiers.
+function planTier(tier?: string) {
+  return tier && /^(?:free|go|plus|pro|max|ultra(?:_\d{1,5})?)$/.test(tier) ? tier : 'other';
+}
+
+export function membershipContext(
+  signedIn: boolean,
+  current: { tier: string; interval: 'month' | 'year' | null } | undefined,
+  interval: 'month' | 'year',
+  campaign?: string,
+) {
+  return {
+    signed_in: signedIn,
+    current_plan: !signedIn ? 'guest' : current ? planTier(current.tier) : 'unknown',
+    ...(signedIn && current?.interval ? { current_interval: current.interval } : {}),
+    billing_interval: interval,
+    ...(campaign && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(campaign) ? { campaign_id: campaign } : {}),
+  };
+}
+
+export function membershipAction(context: ReturnType<typeof membershipContext>, offer?: { tier: string; action: string }) {
+  if (!offer) return { ...context, plan_action: 'manage' };
+  return {
+    ...context,
+    target_plan: planTier(offer.tier),
+    plan_action: ['purchase', 'upgrade', 'switch_to_yearly'].includes(offer.action) ? offer.action : 'other',
+  };
+}

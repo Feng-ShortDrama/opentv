@@ -1,5 +1,9 @@
-import { useViewingMembership } from '../../store/useViewingMembership';
-import { useLayoutEffect, useState, type ReactNode } from 'react';
+import { usePricingSurface } from '../../store/usePricingSurface';
+import { membershipAction, membershipContext } from '../../tracking/pricing';
+import { trackUiClick } from '../../tracking/tracert';
+import { usePricingImpression } from '../../tracking/usePricingImpression';
+import { preview } from './Billing';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import RiFlashlightFill from 'open-design-ui/icons/flashlight-fill';
@@ -30,10 +34,12 @@ function Switch({ items, label, value, change }: {
 
 function Plans({ view, period, contact }: { view: View; period: Interval; contact: ReactNode }) {
   const { data, current, campaign, grants, text: t, date, now } = view;
-  useLayoutEffect(() => {
-    useViewingMembership.setState(true);
-    return () => useViewingMembership.setState(false);
-  }, []);
+  const context = membershipContext(view.signedIn, current, period, campaign?.id);
+  const panel = useRef<HTMLDivElement>(null);
+  const banner = useRef<HTMLElement>(null);
+  const visit = !preview && !view.resolving ? view.scopeKey : undefined;
+  usePricingImpression(panel, 'membership', visit, context);
+  usePricingImpression(banner, 'membership_campaign', visit && campaign && JSON.stringify([visit, campaign.id]), context);
   const [expanded, setExpanded] = useState(false);
   const paid = current && current.tier !== 'free';
   const label = current?.status;
@@ -46,8 +52,9 @@ function Plans({ view, period, contact }: { view: View; period: Interval; contac
     current.availableUsd != null && t.remaining + ' ' + dollars(current.availableUsd),
   ].filter(Boolean).join(' · ')}</div>;
   const manage = paid && <AttributedOutboundLink targetKind="billing_plan" hookId="pricing_modal_upgrade"
-    area="pricing_modal" element="open_upgrade" variant="plain">{t.access} ↗</AttributedOutboundLink>;
-  if (!data?.config) return <div className="tv-membership">{summary}{manage}{contact}</div>;
+    area="pricing" element="manage_subscription" placementId="tv_membership_manage"
+    membership={membershipAction(context)} variant="plain">{t.access} ↗</AttributedOutboundLink>;
+  if (!data?.config) return <div className="tv-membership" ref={panel}>{summary}{manage}{contact}</div>;
   const { config } = data;
   const perks = visiblePlanPerks(config.planPerks, now);
   const liveOffers = data.offers.filter(p => !p.expiresAt || Date.parse(p.expiresAt) > now);
@@ -93,8 +100,8 @@ function Plans({ view, period, contact }: { view: View; period: Interval; contac
     return Array.from(groups, ([label, names]) =>
       [models.length > 1 && model.name, names.join(' / '), label].filter(Boolean).join(' '));
   });
-  return <div className="tv-membership">
-    {campaign && <section className="tm-banner">
+  return <div className="tv-membership" ref={panel}>
+    {campaign && <section className="tm-banner" ref={banner}>
       <div className="tm-copy">
         <strong>{campaign.title}</strong>
         {best && <div className="tm-best">
@@ -161,7 +168,8 @@ function Plans({ view, period, contact }: { view: View; period: Interval; contac
             </div>)}
           </div>}
           {canChoose && !selected ? <AttributedOutboundLink
-            targetKind="billing_plan" hookId="pricing_modal_upgrade" area="pricing_modal" element="open_upgrade"
+            targetKind="billing_plan" hookId="pricing_modal_upgrade" area="pricing" element="subscribe"
+            placementId="tv_membership_subscribe" campaign={context.campaign_id} membership={membershipAction(context, offer)}
             recommendedPlan={tier.split('_')[0]} variant="primary" size="md">{t.choose}</AttributedOutboundLink>
             : (selected || offer?.action === 'current') && <Button type="button" variant="secondary" disabled>{t.current}</Button>}
           {unlimited.length > 0 && <div className="tm-benefits">
@@ -190,16 +198,31 @@ export function MembershipView({ children, busy, contact }: { children: ReactNod
   const [chosenPeriod, setPeriod] = useState<Interval>();
   const period = chosenPeriod ?? view.current?.interval ?? 'year';
   const [tab, setTab] = useState<string>();
-  if (!data?.config && !error && (!view.current || view.current.tier === 'free')) return children;
-  const selected = busy ? 'wallet' : tab ?? (campaign ? 'plans' : 'wallet');
+  const walletOnly = !data?.config && !error && (!view.current || view.current.tier === 'free');
+  const selected = walletOnly || busy ? 'wallet' : tab ?? (campaign ? 'plans' : 'wallet');
+  const surface = view.resolving ? null : selected === 'plans' ? 'plans' : 'wallet';
+  useLayoutEffect(() => {
+    usePricingSurface.setState(surface);
+    return () => usePricingSurface.setState(null);
+  }, [surface]);
+  if (walletOnly) return children;
+  const context = membershipContext(view.signedIn, view.current, period, campaign?.id);
   return <>
     <div className="tm-toolbar">
       <div className="tm-switch">
-        <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={setTab} />
+        <Switch label={t.plans} value={selected} items={[['plans', t.plans], ['wallet', t.wallet]]} change={next => {
+          if (busy || next === selected || (next !== 'plans' && next !== 'wallet')) return;
+          if (!preview) trackUiClick('pricing', 'switch_tab', { ...context, option_value: next });
+          setTab(next);
+        }} />
       </div>
       {selected === 'plans' && data?.config && <div className="tm-period">
         <Switch label={t.period} value={period} items={[['month', t.monthly], ['year', t.yearly]]}
-          change={next => setPeriod(next === 'month' ? 'month' : 'year')} />
+          change={next => {
+            if (next === period || (next !== 'month' && next !== 'year')) return;
+            if (!preview) trackUiClick('pricing', 'switch_period', { ...context, billing_interval: next, option_value: next });
+            setPeriod(next);
+          }} />
       </div>}
     </div>
     {error && <div className="tm-error" role="status">
