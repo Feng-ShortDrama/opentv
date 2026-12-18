@@ -16,8 +16,8 @@ import { windowAction as macWindowAction, windowTool } from './window.mjs';
 import { installation, reports, seedProject, verifyProject, win } from './install.mjs';
 
 const [baseline, candidateDir, requestedMode = 'restart'] = process.argv.slice(2);
-assert.ok(['restart', 'quit'].includes(requestedMode));
-// This driver exercises GitHub Latest (stable) against a production stable candidate.
+assert.ok(['restart', 'quit'].includes(requestedMode) || (win && requestedMode === 'startup'));
+// Startup needs a baseline built with the recovery code and a newer signed candidate.
 const installed = baselineInfo(basename(baseline));
 const previous = installed.version;
 versionParts(previous);
@@ -71,11 +71,12 @@ try {
   assert.equal(installedVersion(), previous);
   await mkdir(state, { recursive: true });
   await writeFile(config, JSON.stringify({ settings: { telemetryEnabled: false, locale: 'en-US' } }), { flag: 'wx' });
-  async function launchBaseline() {
+  async function launchBaseline(updateSplash = false) {
     app = await launchPackaged({ ...options, args: [
       // Enable Chromium's SPKI exception. Electron still uses the OS profile checked above.
       '--user-data-dir=' + join(work, 'chromium'), '--no-proxy-server', ...feed.args, '--noerrdialogs',
-    ] });
+    ], updateSplash });
+    if (updateSplash) return;
     const { page } = app;
     await page.getByTestId('home-view').waitFor();
     const current = await readRuntime(runtime, new URL(page.url()).origin);
@@ -84,6 +85,7 @@ try {
     return current;
   }
   let before = await launchBaseline();
+  if (mode === 'startup') await app.page.screenshot({ path: join(reports, 'before.png') });
   seed = await seedProject(before.origin, before.apiToken);
   if (!dialogs) {
     await backgroundCheck(feed, async () => {
@@ -105,12 +107,31 @@ try {
     }, 180_000));
   assert.equal(installedVersion(), previous);
   await verifyProject(seed, config, before.origin, before.apiToken);
-  const staged = win && mode === 'quit' ? await stagedInstaller(target.root, env.LOCALAPPDATA, feed) : undefined;
-  if (mode === 'restart') await restart();
+  const staged = win && mode !== 'restart' ? await stagedInstaller(target.root, env.LOCALAPPDATA, feed) : undefined;
+  let unexpectedWindow = false;
+  if (mode === 'startup') {
+    // Terminate the whole tree without before-quit or NSIS's quit hook.
+    execFileSync('taskkill.exe', ['/F', '/T', '/PID', String(child.pid)]);
+    await until(() => assert.ok(child.exitCode !== null && !alive(before.pid)));
+    await app.close();
+    app = undefined;
+    assert.equal(installedVersion(), previous);
+    const { manifests, ranges, full } = feed.stats;
+    await launchBaseline(true);
+    app.context.on('page', () => { unexpectedWindow = true; });
+    app.page.on('framenavigated', () => { unexpectedWindow = true; });
+    assert.equal(app.context.pages().length, 1);
+    assert.equal(await app.page.locator('span').textContent(), 'Finishing update…');
+    await app.page.screenshot({ path: join(reports, 'startup.png') });
+    await waitForUpgradeExit(app.child, 60_000);
+    assert.equal(unexpectedWindow, false, 'Old workspace opened before installation');
+    assert.ok(feed.stats.manifests > manifests, 'Missing cold-start feed recheck');
+    assert.deepEqual([feed.stats.ranges, feed.stats.full], [ranges, full], 'Unexpected payload transfer');
+  } else if (mode === 'restart') await restart();
   else await windowAction('Close', before.pid);
   // Squirrel can spend 120s verifying on quit. Only release the CDP
   // connection after the native exit, outside the launcher's kill deadline.
-  await waitForUpgradeExit(child, 180_000);
+  if (mode !== 'startup') await waitForUpgradeExit(child, 180_000);
   await app.close();
   app = undefined;
   await until(() => assert.equal(installedVersion(), feed.version), 180_000);
@@ -123,7 +144,7 @@ try {
     await next.getByTestId('home-view').waitFor();
     assert.equal(await next.evaluate(async () => (await window.__OPENTV_DESKTOP__.getAppInfo()).appVersion), feed.version);
   }
-  // In restart mode there is deliberately no launch fallback. ShipIt and
+  // In restart and startup modes there is deliberately no launch fallback. ShipIt and
   // Explorer do not preserve DevTools arguments or the parent environment.
   updated = await until(async () => {
     const current = await json(runtime);
