@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type * as oidc from 'openid-client';
 import type { Pool } from 'pg';
 import { standaloneApiPrefix } from '../../../shared/api-prefix.ts';
 import { cloudPrefix } from '../../../shared/cloud-contracts.ts';
@@ -15,11 +16,19 @@ import { materials } from './materials/index.ts';
 import { adapt } from './adapt/index.ts';
 import { interactive, preview } from './interactive/index.ts';
 import { mcp } from './mcp/index.ts';
+import { pilot, quotes } from './pilot/index.ts';
+import { sculta } from './sculta/index.ts';
 
 // Cookies are scoped to hostnames, independent of the port.
 const hostname = (url: URL) => url.hostname.replace(/\.$/, '');
 
-export function cloudApp(db: Pool, amr: Amr, storage: Storage, env: NodeJS.ProcessEnv) {
+export function cloudApp(
+  db: Pool,
+  amr: Amr,
+  storage: Storage,
+  env: NodeJS.ProcessEnv,
+  oidcOptions?: oidc.DiscoveryRequestOptions,
+) {
   const app = new Hono<CloudEnv>();
   const publicUrl = new URL(env.APP_PUBLIC_ORIGIN!);
   const previewUrl = new URL(env.INTERACTIVE_PREVIEW_PUBLIC_ORIGIN!);
@@ -46,15 +55,20 @@ export function cloudApp(db: Pool, amr: Amr, storage: Storage, env: NodeJS.Proce
     await db.query('SELECT 1 FROM tv_auth_sessions LIMIT 0');
     return c.text('ok');
   });
-  registerOidc(app, db, amr, env, publicUrl.origin);
+  registerOidc(app, db, amr, env, publicUrl.origin, oidcOptions);
   app.use(cloudPrefix + '/*', requireWorkspace(db, amr));
   app.get(cloudPrefix + '/features', c => c.json(cloudFeatures));
 
+  const adaptRoutes = adapt(db);
   app.route(cloudPrefix + '/projects', projects(db));
   app.route(cloudPrefix + '/assets', assets(db, storage));
   app.route(cloudPrefix + '/generation', generation(db));
   app.route(cloudPrefix + '/materials', materials(db));
-  app.route(cloudPrefix + '/adapt', adapt(db));
+  app.route(cloudPrefix + '/adapt', adaptRoutes);
+  app.route(cloudPrefix + '/remake', adaptRoutes);
+  app.route(cloudPrefix + '/3d/sculta', sculta(db));
+  app.route(cloudPrefix + '/pilot', pilot(db, amr));
+  app.route(cloudPrefix + '/quotes', quotes(db));
   app.route(cloudPrefix + '/interactive', interactive(db, previewUrl.origin));
   app.route(cloudPrefix + '/mcp', mcp());
   return app;
