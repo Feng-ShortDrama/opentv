@@ -63,6 +63,8 @@ test('mirror redirects reject unsafe URLs, unrelated sites and delegation by a s
     [mirror, 'https://objects.example.test.invalid/file'], [mirror, 'https://127.0.0.1/file'],
     ['https://one.co.uk', 'https://two.co.uk/file'], ['https://one.github.io', 'https://two.github.io/file'],
     [mirror, storage, 'https://third.example.test/file'],
+    [mirror, storage, mirror + '/again', 'https://third.example.test/file'],
+    [mirror, 'https://[::1]/file'], [mirror, 'https://localhost/file'],
     [mirror, 'https://cas-bridge.xethub.hf.co/file', storage],
     ['https://huggingface.co', 'https://other.huggingface.co/file'],
     ['https://hf-mirror.com', 'https://other.hf-mirror.com/file'],
@@ -101,4 +103,75 @@ test('the built-in Hub keeps its signed CDN redirects', async t => {
   await run('https://huggingface.co', async input =>
     String(input) === cdn ? new Response('good') : Response.redirect(cdn));
   assert.equal(await readFile(file, 'utf8'), 'good');
+});
+
+test('shared cloud services and unknown suffixes cannot delegate between tenants', async t => {
+  const { run } = await fixture(t);
+  for (const suffix of [
+    'aliyuncs.com', 'oss-cn-hangzhou.aliyuncs.com', 'amazonaws.com', 's3-accelerate.amazonaws.com',
+    's3.us-east-1.amazonaws.com', 'storage.googleapis.com', 'r2.cloudflarestorage.com',
+    'cos.ap-shanghai.myqcloud.com', 'obs.cn-north-4.myhuaweicloud.com', 'bj.bcebos.com', 'tos-cn-beijing.volces.com',
+    'blob.core.windows.net', 'com.cn', 'shared.unknown-suffix',
+  ]) {
+    let calls = 0;
+    await assert.rejects(run('https://a.' + suffix, async () => {
+      calls++;
+      return Response.redirect('https://b.' + suffix + '/file');
+    }), /Untrusted H3 download origin/, suffix);
+    assert.equal(calls, 1, suffix);
+  }
+});
+
+test('dotted hosts are rejected before they can bypass the built-in mirror policy', async t => {
+  const { run } = await fixture(t);
+  let calls = 0;
+  for (const host of ['huggingface.co.', 'hf-mirror.com.', 'mirror.example.test.']) {
+    await assert.rejects(run('https://' + host, async () => {
+      calls++;
+      return Response.redirect('https://other.' + host.slice(0, -1));
+    }), /trailing dot/);
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(run(mirror, async () => {
+    calls++;
+    return Response.redirect('https://objects.example.test./file');
+  }), /trailing dot/);
+  assert.equal(calls, 1);
+});
+
+test('custom mirrors can redirect to signed built-in CDNs', async t => {
+  const { file, run } = await fixture(t);
+  const cdn = 'https://cas-bridge.xethub.hf.co/file?Expires=123';
+  await run(mirror, async input => String(input) === cdn ? new Response('good') : Response.redirect(cdn));
+  assert.equal(await readFile(file, 'utf8'), 'good');
+});
+
+test('rejected redirects explain how to configure storage without echoing URL data', async t => {
+  const { run } = await fixture(t);
+  for (const [target, hint] of [
+    ['http://objects.example.test/hidden', /HTTPS/],
+    ['https://hidden@objects.example.test/file', /credentials/],
+    [storage + '?q=hidden', /query/], [storage + '#hidden', /fragment/],
+    ['https://objects.example.test:8443/hidden', /443/],
+    ['https://hidden.other.org/file', /HTTPS alias.*same registrable domain.*HF_ENDPOINT/],
+  ] as const) {
+    await assert.rejects(run(mirror, async () => Response.redirect(target)), (error: Error) => {
+      assert.match(error.message, hint);
+      assert.doesNotMatch(error.message, /hidden/);
+      return true;
+    });
+  }
+});
+
+test('a nonstandard mirror port can redirect to HTTPS port 443 and DNS names are canonicalized', async t => {
+  const { file, run } = await fixture(t);
+  for (const [endpoint, target] of [
+    [mirror + ':8443', mirror + '/file'],
+    ['https://MIRROR.BÜCHER.de', 'https://objects.xn--bcher-kva.de/file'],
+    ['https://a.oss-cn-hangzhou.aliyuncs.com', 'https://a.oss-cn-hangzhou.aliyuncs.com/file'],
+  ]) {
+    await run(endpoint, async input => String(input) === target ? new Response('good') : Response.redirect(target));
+    assert.equal(await readFile(file, 'utf8'), 'good');
+    await rm(file);
+  }
 });
