@@ -142,42 +142,46 @@ test('Linux test builds skip screenshot collection while Windows and Mac require
   assert.equal(screenshots.steps.at(-1).with['if-no-files-found'], 'error');
 });
 
-test('only the approved runners for the signed main production matrix can mint attestations', () => {
+test('only the approved runners for the signed protected tag production matrix can mint attestations', () => {
+  const changelog = validate.steps.find((step: { id?: string }) => step.id === 'changelog');
+  assert.equal(changelog.if, validate.outputs.attest);
   const gate = validate.outputs.attest.slice(3, -2);
   const allow = (override = {}, {
-    ref = 'refs/heads/main', signer = 'ssign', repositoryId = '1496612577', ready = 'true', channel = 'stable',
+    ref = 'refs/tags/v0.1.4', protectedTag = true, signer = 'ssign', repositoryId = '1496612577', ready = 'true', channel = 'stable',
     event = 'workflow_dispatch',
   } = {}) =>
     runInNewContext(gate, {
-      github: { repository_id: repositoryId, ref, event_name: event },
+      github: { repository_id: repositoryId, ref_type: ref.startsWith('refs/tags/') ? 'tag' : 'branch', ref_protected: false, event_name: event },
       inputs: {
         profile: 'release', api_env: 'prod', sign: true, notarize: true, include_mac_x64: true,
         mac_arm64_runner: workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default, ...override,
       },
       vars: { WINDOWS_SIGNER: signer },
-      steps: { signing: { outputs: { ready } }, channel: { outputs: { channel } } },
+      steps: { tag: { outcome: protectedTag ? 'success' : 'failure' }, signing: { outputs: { ready } }, channel: { outputs: { channel } } },
     });
-  assert.equal(allow(), 'true');
-  assert.equal(allow({}, { ready: '' }), 'false');
-  assert.equal(allow({ preview_sha: 'a'.repeat(40) }), 'false');
-  assert.equal(allow({ validate_only: true }), 'false');
+  assert.equal(allow(), true);
+  assert.equal(allow({}, { protectedTag: false }), false);
+  assert.equal(allow({}, { ref: 'refs/heads/main' }), false);
+  assert.equal(allow({}, { ready: '' }), false);
+  assert.equal(allow({ preview_sha: 'a'.repeat(40) }), false);
+  assert.equal(allow({ validate_only: true }), false);
   for (const event of ['schedule', 'issue_comment', 'workflow_run', 'pull_request']) {
-    assert.equal(allow({}, { event }), 'false');
+    assert.equal(allow({}, { event }), false);
   }
-  assert.equal(allow({}, { channel: 'test' }), 'false');
-  assert.equal(allow({}, { channel: 'none' }), 'false');
+  assert.equal(allow({}, { channel: 'test' }), false);
+  assert.equal(allow({}, { channel: 'none' }), false);
   for (const mac_arm64_runner of ['macos-15', 'macos-26']) {
-    assert.equal(allow({ mac_arm64_runner }), 'true', mac_arm64_runner);
+    assert.equal(allow({ mac_arm64_runner }), true, mac_arm64_runner);
   }
-  assert.equal(allow({}, { ref: 'refs/heads/topic' }), 'false');
-  assert.equal(allow({}, { signer: 'none' }), 'false');
-  assert.equal(allow({}, { repositoryId: '1' }), 'false');
+  assert.equal(allow({}, { ref: 'refs/heads/topic' }), false);
+  assert.equal(allow({}, { signer: 'none' }), false);
+  assert.equal(allow({}, { repositoryId: '1' }), false);
   for (const override of [
     { profile: 'test' }, { api_env: 'test' }, { sign: false }, { notarize: false }, { include_mac_x64: false },
     { mac_arm64_runner: 'opentv-macos-arm64' }, { mac_arm64_runner: 'unknown' },
     // Blacksmith is self-hosted, so its attestations would fail --deny-self-hosted-runners.
     { mac_arm64_runner: 'blacksmith-6vcpu-macos-15' },
-  ]) assert.equal(allow(override), 'false');
+  ]) assert.equal(allow(override), false);
   const verify = pkg.steps.find((step: { name?: string }) => step.name === 'Verify signed macOS app');
   assert.match(verify.run, /certificate leaf\[subject\.OU\].*APPLE_TEAM_ID/);
 });
@@ -304,7 +308,7 @@ test('upgrade requires successful signing checks for the selected architectures 
 test('Intel install checks select their own Mac candidate and produce unique reports', () => {
   const { jobs: { verify } } = parse(readFileSync(new URL('../.github/workflows/desktop-install-check.yml', import.meta.url), 'utf8'));
   const intel = verify.strategy.matrix.include.find((entry: { os: string }) => entry.os === 'macos-15-intel');
-  assert.equal(intel.artifact, '*-' + intel.os + '-x64');
+  assert.equal(intel.artifact, 'desktop-' + intel.os + '-x64');
   const select = verify.steps.find((step: { run?: string }) => step.run?.includes('candidateCommit'));
   assert.equal(select.env.INSTALL_OS, '${{ matrix.os }}');
   assert.match(select.run, /if \[\[ "\$INSTALL_OS" == macos-15-intel \]\] &&/);
@@ -368,4 +372,46 @@ test('final package budgets block candidate upload and attestation on every runn
   assert.equal(pkg.steps[gate].if, undefined);
   assert.equal(pkg.steps[gate]['continue-on-error'], undefined);
   assert.ok(gate < pkg.steps.findIndex((s: { uses?: string }) => s.uses?.startsWith('actions/attest@')));
+});
+
+test('production Mac signing waits for macos-signing approval while previews and test signing do not', () => {
+  const environment = (inputs: object, matrixEntry: object, ref = 'refs/heads/main') => runInNewContext(pkg.environment.slice(3, -2), {
+    inputs: { profile: 'release', sign: true, preview_sha: '', ...inputs }, matrix: matrixEntry, github: { ref },
+    needs: { validate: { outputs: { signing_ready: 'true' } } },
+    startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+  });
+  const appleSilicon = { runner: 'macos-15', host: 'blacksmith-6vcpu-macos-15', arch: 'arm64' };
+  const intel = { runner: 'macos-15-intel', arch: 'x64' };
+  const windows = { runner: 'windows-2025', arch: 'x64', certum: true };
+  const linux = { runner: 'ubuntu-24.04', arch: 'x64' };
+  assert.equal(environment({}, appleSilicon), 'macos-signing');
+  assert.equal(environment({}, intel), 'macos-signing');
+  // Branch dispatches still declare it, so the main-only policy rejects them instead of skipping approval.
+  assert.equal(environment({}, appleSilicon, 'refs/heads/topic'), 'macos-signing');
+  assert.equal(environment({}, windows), 'windows-signing');
+  assert.equal(environment({}, linux), 'ci-cache-write');
+  // Unsigned release builds keep the cache writer, and test or preview signing needs no approval.
+  assert.equal(environment({ sign: false }, appleSilicon), 'ci-cache-write');
+  assert.equal(environment({ profile: 'test' }, appleSilicon), '');
+  assert.equal(environment({ profile: 'test', preview_sha: 'a'.repeat(40) }, { runner: 'macos-15', host: 'macos-15', arch: 'arm64' }), '');
+  assert.equal(environment({ profile: 'test' }, { ...windows, certum: false }), '');
+  assert.equal(workflow.jobs.release_package.environment, pkg.environment);
+
+  // macos-signing has no cache write keys, so signed Mac jobs skip the R2 saves.
+  for (const name of ['Save native media tools to R2', 'Save Electron cache to R2']) {
+    const step = pkg.steps.find((s: { name?: string }) => s.name === name);
+    assert.match(step.if, /!\(inputs\.sign && startsWith\(matrix\.runner, 'macos'\)\)/, name);
+  }
+});
+
+test('signed macOS release runners restore media that cache maintenance prewarms', () => {
+  // Signed Mac jobs never write R2, so every runner image they can use needs a warm entry.
+  const maintenance = parse(readFileSync(new URL('../.github/workflows/cache-maintenance.yml', import.meta.url), 'utf8'));
+  const warmed = maintenance.jobs['warm-media-cache'].strategy.matrix.include
+    .map((entry: { runner: string; arch: string }) => entry.runner + '/' + entry.arch);
+  const hosts = workflow.on.workflow_dispatch.inputs.mac_arm64_runner.options as string[];
+  const runners = new Set(hosts.flatMap(host => matrix({ MAC_ARM64_RUNNER: host, SIGN: 'false', NOTARIZE: 'false', INCLUDE_MAC_X64: 'true' })
+    .filter((job: { runner: string }) => job.runner.startsWith('macos'))
+    .map((job: { runner: string; arch: string }) => job.runner + '/' + job.arch)));
+  for (const runner of runners) assert.ok(warmed.includes(runner), runner);
 });

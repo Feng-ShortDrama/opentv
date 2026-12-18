@@ -1,21 +1,23 @@
 import { answerAppConfirmation, dismissUnload } from './helpers/app-confirmation.ts';
+import { BRAND, resolveGitHubRepository } from '../shared/brand.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { testHttpShutdown } from './helpers/http-shutdown.ts';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './helpers/browser.ts';
+import { launchBrowser, resolveChromeBinary } from './helpers/browser.ts';
 import { ApiError, abortJobRequests, pollJob } from '../web/src/api/job-poll.ts';
 import { projectShortcut } from '../web/src/utils/projectShortcuts.ts';
 import { createServer } from './fixtures/server.ts';
 import { manageOpenDesignFixture } from './opendesign-fixture.ts';
 import { eventBus } from '../server/events.ts';
 import { rendererPolicy } from '../server/renderer-policy.ts';
-import { hostedApiPrefix, standaloneApiPrefix } from '../shared/api-prefix.ts';
+import { standaloneApiPrefix } from '../shared/api-prefix.ts';
 import {
   buildProjectPath,
   buildWorkspacePath,
@@ -31,17 +33,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const WEB_DIST_DIR = path.join(REPO_ROOT, 'web', 'dist');
-function resolveChromeBinary(): string | null {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter((v): v is string => Boolean(v));
-  return candidates.find((p) => existsSync(p)) ?? null;
-}
 
 const CHROME_PATH =
   process.env.CHROME_PATH ||
@@ -298,7 +289,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
           `Expected no-store Cache-Control for SPA route ${route}`,
         );
         const csp = res.headers.get('content-security-policy') || '';
-        assert.match(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082;/);
+        assert.doesNotMatch(csp, /connect-src [^;]* ws:\/\/127\.0\.0\.1:8082/);
         assert.match(csp, /script-src 'self';/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.doesNotMatch(csp, /script-src [^;]*unsafe/);
@@ -727,11 +718,11 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  async function eventServer() {
+  async function eventServer(initialProxy?: Promise<void>) {
     const dir = await makeTempDir('opentv-sse-shutdown-');
     return createServer({
       port: 0, host: '127.0.0.1', projectsDir: path.join(dir, 'projects'),
-      configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
+      initialProxy, configPath: path.join(dir, 'config.json'), templatesPath: path.join(dir, 'templates.json'),
       enableWatcher: false, writeRuntimeState: false,
     });
   }
@@ -750,50 +741,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     }
   });
 
-  async function assertShutdownWithStreams(
-    handle: Awaited<ReturnType<typeof eventServer>>, endpoints: string[],
-  ) {
-    const clients = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const { url } = await handle.listen();
-      const readers = await Promise.all(endpoints.map(async endpoint => {
-        const response = await fetch(url + endpoint, { signal: clients.signal });
-        assert.equal(response.status, 200);
-        const reader = response.body!.getReader();
-        assert.ok(!(await reader.read()).done);
-        return reader;
-      }));
-      // A hidden Electron window keeps its HTTP streams open until after
-      // shutdown. They must finish before the 3.5 s forced-stop deadline.
-      await Promise.race([
-        Promise.all([handle.close(), ...readers.map(async reader => {
-          while (!(await reader.read()).done) { /* drain queued events */ }
-        })]),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('SSE delayed shutdown')), 2500);
-        }),
-      ]);
-      assert.equal(handle.server.listening, false);
-    } finally {
-      clearTimeout(timer);
-      clients.abort();
-      if (handle.server.listening) await handle.close();
-    }
-  }
-
-  it('stops the sidecar with project and session event streams still open', async () => {
-    const handle = await eventServer();
-    const { project, canvas } = await handle.store.createProject({ name: 'Shutdown' });
-    const session = await handle.agentRuntime.createSession(project.id, { canvasId: canvas.id });
-    await assertShutdownWithStreams(handle, [standaloneApiPrefix, hostedApiPrefix].flatMap(prefix => [
-      `${prefix}/events`, `${prefix}/projects/${project.id}/agent/sessions/${session.id}/events`,
-    ]));
-  });
-
-  it('stops the sidecar with an external MCP event stream still open', async () => {
-    await assertShutdownWithStreams(await eventServer(), ['/mcp']);
-  });
+  testHttpShutdown(eventServer);
 
   it('filters sibling subtitles and opens only the chosen asset preview (OPEND-7326)', async context => {
     const chrome = resolveChromeBinary();
@@ -1298,15 +1246,18 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     await page.setViewport({ width: 1280, height: 800 });
-    await page.evaluateOnNewDocument(() => {
+    const repo = resolveGitHubRepository(process.env);
+    const cacheKey = repo === BRAND.repositorySlug ? 'opentv.github-stars' : `opentv.github-stars.${repo}`;
+    await page.evaluateOnNewDocument(key => {
       localStorage.setItem('opentv.locale', 'zh-CN');
       localStorage.setItem('opentv.theme', 'light');
-      localStorage.setItem('opentv.github-stars', JSON.stringify({ count: 12345, at: Date.now() }));
-    });
+      localStorage.setItem(key, JSON.stringify({ count: 12345, at: Date.now() }));
+    }, cacheKey);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     const stars = '[data-testid="github-stars-link"]';
     const tip = '.otv-icon-tooltip:popover-open';
     await page.waitForSelector(stars, { visible: true });
+    assert.equal(await page.$eval(stars, link => link.getAttribute('href')), `https://github.com/${repo}`);
     const colors = await page.$eval(stars, link => ({
       primary: getComputedStyle(document.body).color,
       count: getComputedStyle(link.querySelector('.otv-github-stars-count')!).color,
@@ -1752,7 +1703,7 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.waitForSelector('.tv-estimates b', { visible: true });
       await page.evaluate(() => document.fonts.ready);
       assert.equal(await page.evaluate(() => location.pathname), '/pricing');
-      assert.equal(await page.title(), '料金 · OpenDesign TV');
+      assert.equal(await page.title(), `料金 · ${BRAND.displayName}`);
       assert.ok(requestedAssets.some(p => p.includes('PricingPage')));
       assert.equal(await page.$$eval('.tv-packs article', cards => cards.length), 5);
       assert.equal(await page.$$eval('.tv-estimates b', nodes => nodes.length), 40);

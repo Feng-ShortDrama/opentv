@@ -1,4 +1,14 @@
+import { DISPLAY_NAMES } from '../../../shared/brand.ts';
+import { contentPolicyCategory } from '../../../shared/content-policy.ts';
+import { outputPolicyNotice } from '../i18n/content-policy.ts';
 import type { Locale } from '../i18n/locale.ts';
+
+// Defer the brand pattern so mounted builds can drop this module from the store entry.
+function archivePattern() {
+  const archiveNames = DISPLAY_NAMES.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll(' ', '\\s+'));
+  return new RegExp('invalid\\s+(?:' + archiveNames.join('|') + ')\\s+archive', 'i');
+}
+let invalidArchive: RegExp | undefined;
 
 export type UserErrorLocale = Locale;
 
@@ -146,8 +156,12 @@ const ZH_EXACT_FALLBACKS: Array<[RegExp, string]> = [
 
 // Content moderation rejections, including input-image privacy checks
 // (e.g. `input_policy`, `InputImageSensitiveContentDetected.PrivacyInformation`).
+function displayPolicy(raw: string) {
+  return /^内容未通过审核|^提示词或参考图触发了安全审核/.test(raw) ? 'content_policy' : contentPolicyCategory(raw);
+}
+
 export function isContentSafetyError(raw: string): boolean {
-  return /^内容未通过审核|^提示词或参考图触发了安全审核|content[_\s]*policy|input[_\s]*policy|sensitive[_\s]*content|safety[_\s]*(filter|check|system)|moderation|nsfw|violates?\s+.*policy/i.test(raw);
+  return displayPolicy(raw) !== undefined;
 }
 
 export function formatUserError(
@@ -334,7 +348,9 @@ export function formatUserError(
   }
 
   // 14. Content Safety / Moderation
-  if (isContentSafetyError(raw)) {
+  const policy = displayPolicy(raw);
+  if (policy === 'output_policy_rejected') return outputPolicyNotice[locale];
+  if (policy) {
     return isZh
       ? '内容未通过审核，请修改提示词或更换参考图。'
       : 'Content review failed. Edit the prompt or replace the reference image.';
@@ -403,7 +419,7 @@ export function formatUserError(
   }
 
   // 19. Archive / Upload / Project / Canvas / Template / 3D / WebGL
-  if (/archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|invalid\s+(?:opentv|opendesign\s+tv)\s+archive|missing\s+zip\s+file/i.test(raw)) {
+  if ((invalidArchive ??= archivePattern()).test(raw) || /archive\s+(exceeds|too\s+large|buffer\s+is\s+empty)|missing\s+zip\s+file/i.test(raw)) {
     return isZh
       ? '项目压缩包格式无效或超出大小限制，请重新导出后再导入'
       : 'Project archive is invalid or too large. Export it again and retry.';

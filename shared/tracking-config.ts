@@ -1,3 +1,5 @@
+import { trackingPolicy } from './content-policy.ts';
+import { structuredTrackingError } from './tracking-error.ts';
 /**
  * Shared Tracert tracking configuration, validation, and sanitization helpers.
  * Strictly erasable TypeScript with zero Node-only imports so both server and web can share it.
@@ -166,6 +168,7 @@ export type TrackingLockReason = 'environment' | 'unconfigured' | 'dev_mode' | n
 export type TrackingSurface = 'web' | 'desktop' | 'external_mcp' | 'server';
 
 export interface BrowserTracertConfig {
+  readonly buildChannel?: 'source' | 'stable' | 'candidate';
   readonly spmA: string | number;
   readonly endpoint: string;
   readonly environment: TracertEnvironment;
@@ -191,7 +194,7 @@ const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const UTM_SOURCE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const UTM_VALUE_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const REFERRING_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const TRACKING_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const OPENTV_HOOK_ID_SET = /* @__PURE__ */ new Set<string>(OPENTV_HOOK_IDS);
 const OPENTV_TRACKING_PAGE_SET = /* @__PURE__ */ new Set<string>(OPENTV_TRACKING_PAGES);
@@ -212,6 +215,7 @@ const KNOWN_PROVIDER_IDS = /* @__PURE__ */ new Set([
   'gemini',
   'deepseek',
   'comfyui',
+  'local-agent',
   'local-minimax-h3',
   'sculta',
   'openai-compatible',
@@ -416,14 +420,9 @@ export function isTelemetryForceDisabled(
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
   const rawTelemetry = env.OPENTV_TELEMETRY?.trim().toLowerCase();
-  if (rawTelemetry === '0' || rawTelemetry === 'false' || rawTelemetry === 'off') {
-    return true;
-  }
+  if (rawTelemetry === '0' || rawTelemetry === 'false' || rawTelemetry === 'off') return true;
   const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
-  if (dnt === '1' || dnt === 'true') {
-    return true;
-  }
-  return false;
+  return dnt === '1' || dnt === 'true';
 }
 
 export function isAutomatedTestRuntime(
@@ -431,9 +430,8 @@ export function isAutomatedTestRuntime(
   execArgv: readonly string[] = [],
 ): boolean {
   if (env.NODE_ENV?.trim().toLowerCase() === 'test') return true;
-  if (env.NODE_TEST_CONTEXT) return true;
-  if (env.JEST_WORKER_ID) return true;
-  if (env.VITEST) return true;
+  if (env.NODE_TEST_CONTEXT || env.JEST_WORKER_ID) return true;
+  if (env.VITEST || env.TEST_WORKER_INDEX) return true;
   const ci = env.CI?.trim().toLowerCase();
   if (ci === '1' || ci === 'true') return true;
   return execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-'));
@@ -442,11 +440,14 @@ export function isAutomatedTestRuntime(
 export function isDevModeTelemetryDisabled(
   env: Readonly<Record<string, string | undefined>>,
   argv: readonly string[] = [],
+  environment = normalizeTracertEnvironment(env.OPENTV_TRACERT_ENV),
+  bundled = false,
 ): boolean {
-  if (env.OPENTV_TRACERT_ENV?.trim()) return false;
+  if (environment === 'test') return false;
+  if (env.OPENTV_DESKTOP_PACKAGED === '0') return true;
+  if (!bundled && (env.NODE_ENV?.trim().toLowerCase() === 'development' || env.OPENTV_DESKTOP_APP === '1')) return true;
   const rawDev = env.OPENTV_DEV_MODE?.trim().toLowerCase();
-  if (rawDev === '1' || rawDev === 'true') return true;
-  return argv.includes('--dev');
+  return rawDev === '1' || rawDev === 'true' || argv.includes('--dev');
 }
 
 export function resolveTrackingPage(pathname?: string | null): OpenTvTrackingPage {
@@ -567,15 +568,8 @@ export function resolveTrackingBillingRoute(
   if (pid === 'opendesign-account' || pid === 'opendesign' || kind === 'opendesign-account') {
     return 'platform';
   }
-  if (
-    pid === 'local-minimax-h3' ||
-    pid === 'local-h3' ||
-    pid === 'comfyui' ||
-    pid === 'sculta' ||
-    kind === 'local-video'
-  ) {
-    return 'local';
-  }
+  const local = ['local-agent', 'local-minimax-h3', 'local-h3', 'comfyui', 'sculta'];
+  if (kind === 'local-video' || local.includes(pid)) return 'local';
   return 'byok';
 }
 
@@ -594,15 +588,19 @@ export function normalizeTrackingProvider(
   return 'custom_byok';
 }
 
+// The mounted product delegates analytics to its host and never sends model IDs.
+declare const __OPENTV_MOUNTED__: boolean;
 export function normalizeTrackingModelId(
   modelId?: string | null,
   billingRoute?: TrackingBillingRoute,
   providerId?: string | null,
 ): string | undefined {
+  if (typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) return undefined;
   if (typeof modelId !== 'string') return undefined;
   const trimmed = modelId.trim();
   if (!trimmed) return undefined;
   const provider = normalizeTrackingProvider(providerId);
+  if (provider === 'local-agent' || (!provider && trimmed.startsWith('local-agent/'))) return 'local-agent';
   if (provider === 'custom_byok' || provider === 'openai-compatible') {
     return 'custom_model';
   }
@@ -716,61 +714,34 @@ export function sanitizeTrackingProperties(
     : {};
 }
 
+declare const __OPENTV_MAIN_PROCESS__: boolean;
 export function classifyTrackingError(error: unknown): string {
-  if (error instanceof Error && error.name === 'NodeValidationError') {
-    return 'validation';
-  }
-  if (error && typeof error === 'object') {
-    const rec = error as {
-      code?: unknown;
-      status?: unknown;
-      statusCode?: unknown;
-      authExpired?: unknown;
-      billing?: { code?: unknown };
-    };
-    const billingCode = typeof rec.billing?.code === 'string' ? rec.billing.code.toLowerCase() : '';
-    const errCode = typeof rec.code === 'string' ? rec.code.toLowerCase() : '';
-    const status = typeof rec.status === 'number' ? rec.status : typeof rec.statusCode === 'number' ? rec.statusCode : undefined;
-    if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || status === 402) {
-      return 'insufficient_balance';
-    }
-    if (billingCode === 'tier_limit_exceeded' || errCode === 'tier_limit_exceeded') {
-      return 'tier_limit_exceeded';
-    }
-    if (rec.authExpired === true || errCode === 'not_signed_in' || errCode === 'auth_error' || status === 401) {
-      return 'auth_expired';
-    }
-    if (errCode === 'aborted' || errCode === 'cancelled') return 'cancelled';
-    if (errCode === 'rate_limited' || status === 429) return 'rate_limit';
-    if (status === 403) return 'tier_limit_exceeded';
-  }
+  const structured = structuredTrackingError(error);
+  if (structured) return structured;
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
   if (!message) return 'unknown';
-  if (message.includes('abort') || message.includes('cancel')) return 'cancelled';
-  if (message.includes('timeout') || message.includes('timed out')) return 'timeout';
-  if (message.includes('insufficient_balance') || message.includes('insufficient balance') || message.includes('402')) {
-    return 'insufficient_balance';
+  if (/abort|cancel/.test(message)) return 'cancelled';
+  // An explicit status takes precedence over gateway wording and numbers in the response body.
+  const statusMatch = /\b(?:http(?:\/\d(?:\.\d)?)?|status(?: code)?)[\s:=]+([45]\d{2})\b|\b(?:failed to (?:fetch|download) [^()]+|error) \(([45]\d{2})\)/.exec(message);
+  const textStatus = statusMatch?.[1] ?? statusMatch?.[2];
+  const gatewayError = /\b(?:internal server error|bad gateway|service unavailable|gateway time-?out)\b/.test(message);
+  if (textStatus?.startsWith('5') || (!textStatus && gatewayError)) return 'server_error';
+  const hasStatus = (code: string) => textStatus ? textStatus === code : message.includes(code);
+  if (!gatewayError && /timeout|timed out/.test(message)) return 'timeout';
+  if (message.includes('insufficient_balance') || message.includes('insufficient balance') || hasStatus('402')) return 'insufficient_balance';
+  if (message.includes('tier_limit_exceeded') || message.includes('plan limit')) return 'tier_limit_exceeded';
+  if (hasStatus('401') || /unauthorized|session expired/.test(message)) return 'auth_expired';
+  const rateLimited = hasStatus('429') || /rate limit|quota|balance/.test(message);
+  if (typeof __OPENTV_MAIN_PROCESS__ === 'undefined' || !__OPENTV_MAIN_PROCESS__) {
+    const policy = trackingPolicy(message);
+    if (policy) return rateLimited ? 'rate_limit' : policy;
   }
-  if (message.includes('tier_limit_exceeded') || message.includes('plan limit')) {
-    return 'tier_limit_exceeded';
-  }
-  if (message.includes('401') || message.includes('unauthorized') || message.includes('session expired')) {
-    return 'auth_expired';
-  }
-  if (message.includes('403') || message.includes('api key')) {
-    return 'auth';
-  }
-  if (message.includes('429') || message.includes('rate limit') || message.includes('quota') || message.includes('balance')) {
-    return 'rate_limit';
-  }
-  if (message.includes('ffmpeg') || message.includes('ffprobe')) return 'media_tool';
-  if (message.includes('not found') || message.includes('enoent')) return 'not_found';
-  if (message.includes('invalid') || message.includes('required') || message.includes('validation')) {
-    return 'validation';
-  }
-  if (message.includes('fetch') || message.includes('network') || message.includes('econn')) {
-    return 'network';
-  }
+  if (hasStatus('403') || message.includes('api key')) return 'auth';
+  if (rateLimited) return 'rate_limit';
+  if (/ffmpeg|ffprobe/.test(message)) return 'media_tool';
+  if (/not found|enoent/.test(message)) return 'not_found';
+  if (/invalid|required|validation/.test(message)) return 'validation';
+  if (/fetch|network|econn/.test(message)) return 'network';
   return 'runtime';
 }
 
@@ -825,6 +796,7 @@ export function parseBrowserTrackingRuntimeConfig(
   }
 
   const rawTracert = record.tracert as Record<string, unknown>;
+  const { buildChannel } = rawTracert;
   const spmA = parseTracertSpmA(rawTracert.spmA);
   const endpoint = parseTracertEndpoint(rawTracert.endpoint);
   const environment = normalizeTracertEnvironment(rawTracert.environment);
@@ -845,6 +817,7 @@ export function parseBrowserTrackingRuntimeConfig(
     locked,
     reason: null,
     tracert: Object.freeze({
+      ...(buildChannel === 'source' || buildChannel === 'stable' || buildChannel === 'candidate' ? { buildChannel } : {}),
       spmA,
       endpoint,
       environment,
@@ -876,7 +849,7 @@ export function generateTrackingUuid(): string {
 export function parseTrackingUuid(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+  return TRACKING_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
 export function parseOpenTvHookId(raw: unknown): OpenTvHookId | null {
@@ -1167,9 +1140,8 @@ export function isBillingDashboard(url: URL): boolean {
   return url.origin === endpoints.web && /^\/cloud\/dashboard\/?$/.test(url.pathname);
 }
 
-export function buildOpenDesignOutboundUrl(
-  input: OutboundAttributionInput,
-): BuiltOutboundLink {
+// Let mounted builds discard the entire standalone attribution writer.
+export function buildOpenDesignOutboundUrl(input: OutboundAttributionInput): BuiltOutboundLink {
   let cleanUrl = cleanOpenDesignOutboundUrl(input.target, input.locale);
   if (input.target === 'billing_plan' || input.target === 'billing_recharge') {
     const destination = new URL(input.billingUrl ? safeRechargeUrl(input.billingUrl) : cleanUrl);
@@ -1193,7 +1165,7 @@ export function buildOpenDesignOutboundUrl(
   const utmMedium = sanitizeSafeSegment(input.medium, defaultOutboundMedium(input.hookId));
   const utmCampaign = sanitizeSafeSegment(input.campaign, defaultOutboundCampaign(input.target));
 
-  if (input.telemetryEnabled === false) {
+  if ((typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) || input.telemetryEnabled === false) {
     return Object.freeze({
       url: cleanUrl,
       cleanUrl,

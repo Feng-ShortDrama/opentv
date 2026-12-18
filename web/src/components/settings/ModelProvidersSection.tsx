@@ -1,3 +1,4 @@
+import { BRAND } from '@shared/brand';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiBroadcastLine from 'open-design-ui/icons/broadcast-line';
@@ -160,9 +161,7 @@ export function ModelProvidersSection() {
       all: providerModels.length, text: 0, image: 0, video: 0, audio: 0,
     };
     for (const m of providerModels) {
-      if (m.modality in counts) {
-        counts[m.modality] += 1;
-      }
+      if (m.modality in counts) counts[m.modality] += 1;
     }
     return counts;
   }, [providerModels]);
@@ -329,7 +328,7 @@ export function ModelProvidersSection() {
           message: formatLocalApiError(
             error,
             isZh,
-            isZh ? '连接测试失败，请确认本地 OpenDesign TV 服务正在运行后重试。' : 'Connection test failed.',
+            isZh ? `连接测试失败，请确认本地 ${BRAND.displayName} 服务正在运行后重试。` : 'Connection test failed.',
           ),
         });
       }

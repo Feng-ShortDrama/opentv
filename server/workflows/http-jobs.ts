@@ -1,3 +1,6 @@
+import { BRAND } from '../../shared/brand.ts';
+import { projectArchiveExtension } from '../../shared/asset-drop.ts';
+import { eventBus } from '../events.ts';
 import { withJobSignal } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -24,7 +27,10 @@ import { NodeValidationError, type JobRetention, type WorkflowExecutor } from '.
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
   if (error instanceof VideoPendingError) {
-    return { status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut };
+    return {
+      status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut,
+      ...(error.inputsChanged ? { inputsChanged: true, orderId: error.orderId, nodeId: error.nodeId } : {}),
+    };
   }
   if (error instanceof VideoRecoveryAccessError) return { status: error.status, code: 'video_recovery_access' };
   if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
@@ -137,10 +143,11 @@ export async function cleanAbandonedExports(root = tmpdir()) {
 
 export function archiveDisposition(filename: string, projectId: string) {
   const safeFilename = filename.toWellFormed();
-  const ext = /\.opentv\.zip$/i.test(safeFilename) ? '.opentv.zip' : '.opendesign-tv.zip';
+  const suffix = projectArchiveExtension(safeFilename);
+  const ext = suffix ?? BRAND.internal.primaryArchiveExt;
   const asciiStem =
     safeFilename
-      .replace(/\.(?:opendesign-tv|opentv)\.zip$/i, '')
+      .slice(0, safeFilename.length - (suffix?.length ?? 0))
       .replace(/[^A-Za-z0-9._-]+/g, '-')
       .replace(/^-+|-+$/g, '') || projectId;
   const asciiFilename = `${asciiStem}${ext}`;
@@ -245,9 +252,26 @@ export class HttpJobs {
     this.active.add(controller);
     if (spec.kind === 'node') this.activeNodes.add(controller);
     if (c.req.query('wait') === '1') {
+      // Synchronous exports do not submit a polled job. Report their lifetime
+      // privately, without changing SSE or the response seen by legacy clients.
+      const id = eventBus.onJobProgress && (spec.kind === 'stitch' || spec.kind === 'export') ? randomUUID() : undefined;
+      const report = (status: WorkflowJob['status'], progress = 0) => {
+        if (id) eventBus.onJobProgress?.({
+          type: 'job:progress', timestamp: new Date().toISOString(),
+          payload: { job: { id, status, progress } },
+        });
+      };
       try {
-        const result = await withJobSignal(controller.signal, () => work({ signal: controller.signal, progress: () => {} }));
-        return result instanceof Response ? result : assetResponse(c, result, status);
+        report('running');
+        const result = await withJobSignal(controller.signal, () => work({
+          signal: controller.signal, progress: percent => report('running', percent),
+        }));
+        const response = result instanceof Response ? result : assetResponse(c, result, status);
+        report(response.ok ? 'completed' : 'error');
+        return response;
+      } catch (error) {
+        report(controller.signal.aborted ? 'cancelled' : 'error');
+        throw error;
       } finally {
         this.active.delete(controller);
         this.activeNodes.delete(controller);
@@ -287,7 +311,7 @@ export class HttpJobs {
       }
       const value = await withJobSignal(controller.signal, () => work({ jobId: id, signal: controller.signal, progress }));
       controller.signal.throwIfAborted();
-      const job = this.executor.getJob(id)!;
+      const job = this.executor.settledJob(id)!;
       const completed: WorkflowJob = {
         ...job, status: 'completed', progress: 100, message: '已完成', finishedAt: new Date().toISOString(),
       };
@@ -303,8 +327,12 @@ export class HttpJobs {
       const message = error instanceof Error ? error.message : String(error);
       const failure = operationFailure(error);
       if (failure || exportOptions) this.save(queued, { ...failure, ...(exportOptions && { exportOptions }) }, true);
+      // Start from the executor's final state. A pending order ends the local job:
+      // it no longer waits for a video slot, and nothing else is in progress.
+      const pending = error instanceof VideoPendingError && !controller.signal.aborted;
       this.executor.finishJob({
-        ...this.executor.getJob(id)!, status: controller.signal.aborted ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
+        ...this.executor.settledJob(id)!, status: controller.signal.aborted ? 'cancelled' : pending ? 'waiting' : 'error',
+        queueReason: undefined, queueAhead: undefined, ...(pending ? { progress: 100 } : {}),
         message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),
       });
     } finally {

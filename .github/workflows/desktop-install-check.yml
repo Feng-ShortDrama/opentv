@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate_run:
-        description: Successful main Desktop candidates run ID for upgrade (empty checks public installers only)
+        description: Successful matching Desktop candidates run ID for upgrade (empty checks public installers only)
         type: string
       mode:
         description: Install immediately or on quit
@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   baseline:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -33,11 +33,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/release
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+          sparse-checkout: |
+            scripts/release
+            shared
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Verify protected release tag before upgrade
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
       - name: Pin the public installer release for both platforms
         id: latest
         env:
@@ -53,17 +63,16 @@ jobs:
   verify:
     needs: baseline
     name: Verify ${{ matrix.os }} from release ${{ needs.baseline.outputs.id }} ${{ needs.baseline.outputs.key }}
-    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15-intel
-            artifact: '*-macos-15-intel-x64'
+            artifact: 'desktop-macos-15-intel-x64'
           - os: windows-2025
-            artifact: OpenDesign-TV-windows-2025-x64
+            artifact: desktop-windows-2025-x64
           - os: macos-15
-            artifact: OpenDesign-TV-*-arm64
+            artifact: desktop-macos-*-arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -85,7 +94,7 @@ jobs:
       - name: Verify upgrade driver for hardened Electron
         if: inputs.candidate_run != ''
         run: node scripts/release/check-upgrade-driver.ts
-      - name: Select latest stable release and optional main candidate
+      - name: Select latest stable release and optional candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,7 +117,10 @@ jobs:
           import run from './run.json' with { type: 'json' };
           import result from './jobs.json' with { type: 'json' };
           candidateCommit(run, process.env.GITHUB_REPOSITORY, process.env.CANDIDATE_RUN);
-          if (run.head_branch !== 'main') throw new Error('Expected main candidate');
+          if (run.head_branch !== process.env.GITHUB_REF_NAME ||
+              (process.env.GITHUB_REF_TYPE === 'tag' && run.head_sha !== process.env.GITHUB_SHA)) {
+            throw new Error('Expected a candidate for this ref');
+          }
           // Release candidates include Intel. Smaller rehearsals can omit that build.
           const verified = (arch, name) => result.jobs.some(job =>
             job.name.endsWith(', ' + arch + ')') && job.conclusion === 'success' &&
@@ -127,7 +139,15 @@ jobs:
               echo "CANDIDATE_RUN=" >> "$GITHUB_ENV"
               exit 0
             fi
-            gh run download "$CANDIDATE_RUN" --pattern "$PATTERN" --dir candidate
+            # Signed runs from before the switch to desktop-* still use the public filename prefix.
+            legacy=$(node -p "require('./shared/brand.json').legacy.artifactPrefixes.join(' ')")
+            read -r -a prefixes <<< "$legacy"
+            patterns=(--pattern "$PATTERN")
+            for prefix in "${prefixes[@]}"; do
+              [[ "$prefix" =~ ^[A-Za-z0-9-]+$ ]]
+              patterns+=(--pattern "$prefix-${PATTERN#*-}")
+            done
+            gh run download "$CANDIDATE_RUN" "${patterns[@]}" --dir candidate
           fi
       - name: Download and verify public installer
         id: release
@@ -145,8 +165,11 @@ jobs:
             node desktop/e2e/install.mjs "$BASELINE" --public
           else
             shopt -s nullglob
-            dirs=(candidate/OpenDesign-TV-*/)
-            if [[ -f candidate/candidate-api-env.txt ]]; then dirs=(candidate); fi
+            dirs=()
+            for marker in candidate/*/candidate-api-env.txt; do
+              dirs+=("$(dirname "$marker")")
+            done
+            if [[ -f candidate/candidate-api-env.txt ]]; then dirs+=(candidate); fi
             [[ ${#dirs[@]} -eq 1 ]]
             args=()
             if [[ "$RUNNER_OS" == macOS ]]; then args+=(--allow-legacy-quit); fi

@@ -1,4 +1,4 @@
-# OpenDesign TV v2 Reference Scenarios & Acceptance Criteria (`SC-01`..`SC-12`)
+# OpenTV v2 Reference Scenarios & Acceptance Criteria (`SC-01`..`SC-12`)
 
 This test matrix maps capabilities from all 8 reference ecosystems (**BeefTV**, **Nomi**, **open-ai-canvas**, **infinite-canvas**, **Toonflow-app**, **waoowaoo**, **video-canvas**, **opengame**) into 12 concrete, automated scenarios (`SC-01`..`SC-12`).
 

@@ -68,6 +68,7 @@ public static class FixtureWindow {
 '@
 $owner = [System.Windows.Forms.Form]::new()
 try {
+  [Console]::WriteLine('fixture-ready')
   $owner.Show()
   [FixtureWindow]::Show($owner.Handle, $Message, $Caption)
 } finally {

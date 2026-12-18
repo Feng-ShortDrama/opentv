@@ -12,13 +12,13 @@ import { guardRenderer, RendererCrashLoopBreaker } from '../src/rendererGuard.ts
 import { superviseSidecar } from '../src/sidecarSupervisor.ts';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
 
-test('a managed exit notifies once, reuses its fallback port and ignores a requested stop', async t => {
+for (const mode of ['fallback', 'ephemeral']) test(`a managed exit notifies once, reuses its ${mode} port and ignores a requested stop`, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-supervisor-'));
   const busy = createServer((_, res) => res.writeHead(503).end());
   busy.listen(0, '127.0.0.1');
   await once(busy, 'listening');
   const manager = new DesktopSidecarManager({
-    appRoot: root, projectsDir: root, packaged: true, preferredPort: busy.address().port,
+    appRoot: root, projectsDir: root, packaged: true, preferredPort: mode === 'fallback' ? busy.address().port : 0,
   });
   t.after(async () => {
     await manager.stop();
@@ -29,9 +29,9 @@ test('a managed exit notifies once, reuses its fallback port and ignores a reque
   await writeFile(path.join(root, 'server/index.mjs'), `
     import { createServer } from 'node:http';
     process.on('message', () => process.exit(0));
-    createServer((req, res) => res.end(JSON.stringify({ok: req.url === '/api/health?media=0', pid: process.pid})))
+    const server = createServer((req, res) => res.end(JSON.stringify({ok: req.url === '/api/health?media=0', pid: process.pid})))
       .listen(+process.env.PORT, '127.0.0.1', () => {
-        process.send({type: 'opentv:ready', url: 'http://127.0.0.1:' + process.env.PORT});
+        process.send({type: 'opentv:ready', url: 'http://127.0.0.1:' + server.address().port});
       });
   `);
   const exits = [];
@@ -327,7 +327,7 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
   await recovery.stop();
 });
 
-async function recoveryFixture(t) {
+async function recoveryFixture(t, prepareStorage, initialUrl) {
   const captured = [];
   const diagnostics = {
     incidentId: 'ABCD-EFGH',
@@ -372,16 +372,18 @@ async function recoveryFixture(t) {
     showErrorBox() { trace.push('error'); },
   };
   const started = { appUrl, managed: true };
-  const manager = { async start() { return started; }, async stop() {}, isRunning: () => true };
+  const manager = {
+    async start() { return started; }, async stop() {}, isRunning: () => true, async healthy() { return true; },
+  };
   const recovery = desktopRecovery({
-    diagnostics, Window, dialogs, manager, locale: () => 'en-US',
+    diagnostics, Window, dialogs, manager, locale: () => 'en-US', prepareStorage,
     shuttingDown: () => false, publish() {}, ready() {},
   });
   t.after(async () => {
     await recovery.stop();
   });
   const save = guardCanvasLeave(win, () => false, async () => { trace.push('discard'); return false; }, { canFlush: recovery.canFlush });
-  await recovery.open(win, save);
+  await recovery.open(win, save, { initialUrl });
   async function fail(service = false) {
     if (service) {
       manager.start = async () => { throw new Error('offline'); };
@@ -613,4 +615,27 @@ test('shutdown recognizes signal exits and allows a delayed exit after SIGKILL',
   await delayed;
   assert.deepEqual(kills, ['SIGTERM', 'SIGKILL']);
   assert.equal(manager.child, null);
+});
+
+test('a failed storage migration offers retry before the new origin can accept edits', async t => {
+  let attempts = 0;
+  const f = await recoveryFixture(t, async () => {
+    if (++attempts === 1) throw new Error('Temporary profile lock');
+  });
+  assert.equal(f.win.url, undefined);
+  f.recovery.reload();
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(f.win.url, f.started.appUrl + '/');
+});
+
+test('a storage retry still consumes the initial project target exactly once', async t => {
+  let attempts = 0, consumed = 0;
+  const f = await recoveryFixture(t, async () => {
+    if (++attempts === 1) throw new Error('Temporary profile lock');
+  }, origin => consumed++ ? origin : origin + '/projects/test-project/canvas');
+  f.recovery.reload();
+  await settle();
+  assert.equal(f.win.url, f.started.appUrl + '/projects/test-project/canvas');
+  assert.equal(consumed, 1);
 });

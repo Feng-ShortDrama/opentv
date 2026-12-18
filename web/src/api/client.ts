@@ -1,4 +1,6 @@
+import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-session-utils';
 import type { StitchOptions } from './stitch-options';
+import { BRAND } from '../../../shared/brand.ts';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
 import { apiFetch, apiUrl } from './transport';
 import { ApiError, pollJob } from './job-poll';
@@ -48,7 +50,7 @@ import type {
   WorkflowTemplate,
 } from '@shared/types';
 import type { OpenTvHookId } from '@shared/tracking-config';
-import type { UiPreferenceSource } from '@shared/ui-preferences';
+import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
   AgentId,
   AgentModelsStatus,
@@ -59,12 +61,10 @@ import type {
 import {
   detectClientSurface,
   getTrackingAttributionHeaders,
+  shouldCollectNow,
   isBrowserDntEnabled,
 } from '../tracking/tracert';
-import {
-  recordClientDiagnosticError,
-  type ClientDiagnosticsPayload,
-} from '../diagnostics/clientDiagnostics';
+import { recordClientDiagnosticError, type ClientDiagnosticsPayload } from '../diagnostics/clientDiagnostics';
 
 declare const __OPENTV_MOUNTED__: boolean;
 
@@ -359,15 +359,14 @@ export const api = {
     aspectRatio?: AspectRatio;
     description?: string;
     rootDir?: string;
-    initialPrompt?: string;
+    initialPrompt?: string; draftId?: string;
   }): Promise<{ project: ProjectMetadata; canvas?: CanvasDocument }> {
+    const { draftId, ...projectInput } = input;
     const data = await request<Record<string, unknown>>('/projects', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...projectInput, draftId: draftId && shouldCollectNow() ? draftId : undefined }),
     });
-    const project = unwrap<ProjectMetadata>(data, 'project');
-    const canvas = 'canvas' in data ? (data.canvas as CanvasDocument) : undefined;
-    return { project, canvas };
+    return { project: unwrap<ProjectMetadata>(data, 'project'), canvas: data.canvas as CanvasDocument | undefined };
   },
 
   async getProject(projectId: string): Promise<{
@@ -985,11 +984,11 @@ export const api = {
 
   async updateSettings(
     patch: Partial<UserSettingsConfig>,
-    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceSource },
+    options?: { keepalive?: boolean; uiPreferenceSource?: UiPreferenceWriteSource },
   ): Promise<UserSettingsConfig> {
     const data = await request<unknown>('/settings', {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(patch.telemetryEnabled === undefined ? patch : { ...patch, usageOnly: true }),
       ...(options?.keepalive ? { keepalive: true } : {}),
       ...(options?.uiPreferenceSource
         ? { headers: { 'X-OpenTV-Settings-Source': options.uiPreferenceSource } }
@@ -1017,7 +1016,7 @@ export const api = {
     }
     const disposition = res.headers.get('content-disposition') ?? '';
     const match = disposition.match(/filename="([^"]+)"/);
-    const filename = match?.[1] || 'opendesign-tv-diagnostics.zip';
+    const filename = match?.[1] || `${BRAND.slug}-diagnostics.zip`;
     return { blob: await res.blob(), filename };
   },
 
@@ -1043,17 +1042,7 @@ export const api = {
 
   async createAgentSession(
     projectId: string,
-    opts?: {
-      textOnlyTarget?: string;
-      returnSessionId?: string;
-      title?: string;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-      canvasId?: string;
-    },
+    opts?: Omit<CreateSessionInput, 'id'>,
     expectedAccountScope?: string,
   ): Promise<AgentSession> {
     const data = await request<unknown>(`/projects/${encodeURIComponent(projectId)}/agent/sessions`, {
@@ -1067,16 +1056,7 @@ export const api = {
   async updateAgentSession(
     projectId: string,
     sessionId: string,
-    patch: {
-      localDraft?: AgentSession['localDraft'] | null;
-      title?: string;
-      pinned?: boolean;
-      agentId?: string;
-      modelId?: string;
-      reasoning?: string;
-      mode?: AgentExecutionMode;
-      permissionMode?: AgentPermissionMode;
-    },
+    patch: UpdateAgentSessionPatch,
   ): Promise<AgentSession> {
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}`,
@@ -1086,6 +1066,13 @@ export const api = {
       },
     );
     return unwrap<AgentSession>(data, 'session');
+  },
+
+  async markAgentSessionRead(projectId: string, sessionId: string, turnId: string) {
+    return request<{ ok: boolean }>(
+      `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/read`,
+      { method: 'POST', body: JSON.stringify({ turnId }), keepalive: true },
+    );
   },
 
   async deleteAgentSession(projectId: string, sessionId: string): Promise<void> {

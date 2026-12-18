@@ -14,6 +14,7 @@ import {
 import { validateInteractiveStory } from '../../shared/interactive-validator.ts';
 import { mimeTypeFromFilename, type ProjectStore } from '../projects/store.ts';
 import copy from './exporter-copy.json' with { type: 'json' };
+import { EXPORTER_PLAYER_STYLES } from './exporter-player-styles.ts';
 import { projectIdSchema, storySchema } from './service.ts';
 
 function blocked(validation: ValidationReport): never {
@@ -222,44 +223,7 @@ function playerHtml(json: string, inline: Record<string, string>, hasExternal: b
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${sources}; media-src ${sources}; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>${copy.player.title}</title><style>
-*{box-sizing:border-box}body{margin:0;color:#f7f4ed;background:#090b10;font:16px/1.5 system-ui,sans-serif}
-body,main{display:grid;place-items:center;height:100vh;height:100dvh;overflow:hidden}
-main{width:100vw;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;padding:8px}
-header,footer{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;width:100%;font-size:14px}
-header strong{margin-right:auto;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-button{font:inherit;color:inherit;background:#242936eb;border:1px solid #ffffff44;border-radius:12px;padding:10px 15px;cursor:pointer;min-width:44px;min-height:44px;touch-action:manipulation}
-button:hover:not(:disabled),button:focus-visible{border-color:#ffdb9b;background:#414657}button:disabled{opacity:.55;cursor:default}
-#stage{position:relative;isolation:isolate;background:#101726;overflow:hidden;border-radius:12px}
-img,video{width:100%;height:100%;object-fit:contain;position:absolute;inset:0;z-index:-1}
-#subtitle,#feedback{position:absolute;text-align:center;left:5%;width:90%;text-shadow:0 1px 5px #000;color:white;pointer-events:none;white-space:pre-line}
-#subtitle{bottom:6%;font-size:clamp(15px,2.2vw,26px);background:#0008;border-radius:6px}
-#feedback{top:4%;color:#ffdfa9}#subtitle:empty{display:none}
-#prompt,#tree{position:absolute;inset:0;background:linear-gradient(transparent,#080b13b3);text-shadow:0 1px 5px #000;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:safe center;padding:12px;overflow:auto}
-#prompt:empty,#tree[hidden],[hidden]{display:none}#prompt button,#tree button{width:min(100%,390px);flex-shrink:0}
-#quick:empty,#quick:has(#prompt:empty){display:none}#quick{width:100%}
-#quick #prompt{position:static;flex-direction:row;padding:0;background:none}
-#quick #prompt button{width:auto;padding:4px 12px;min-height:36px}
-#spots[data-mode]{position:absolute;inset:0;user-select:none;background:linear-gradient(#0006,transparent 36%,#0002)}
-#spots[data-mode=character_walk]{cursor:crosshair}
-.instruction{position:absolute;top:3%;left:5%;width:90%;text-align:center;text-shadow:0 1px 4px black;pointer-events:none;font-size:clamp(12px,2vw,18px)}
-.anchor{position:absolute;transform:translate(-50%,-50%);text-align:center}
-.pin,.prop{font-size:clamp(12px,1.5vw,16px);max-width:40%;padding:6px 10px;border:2px solid #ffd694;overflow-wrap:anywhere;box-shadow:0 3px 16px #0005}
-.pin:before{content:"";display:block;width:9px;height:9px;border-radius:50%;background:#ffd694;margin:0 auto 4px}
-.prop{cursor:grab;touch-action:none;background:#192236f2}.prop.dragging{cursor:grabbing;z-index:2}
-.prop small{display:block;color:#ffe1a8}
-.drop{border:2px dashed #ffda98;background:#121b2a99;border-radius:50%;display:grid;place-items:center;
-width:clamp(72px,16%,136px);aspect-ratio:1;padding:6px;font-size:14px;pointer-events:none}
-.drop.over,.pin.near{border-color:white;background:#236254}
-.actor{pointer-events:none;color:white;text-shadow:0 1px 4px black;font-size:13px;white-space:nowrap}
-.actor:before{content:attr(data-avatar);display:block;color:var(--accent,#ffcd84);font-size:32px;line-height:1.1}
-.actor meter:not([hidden]){display:block;width:54px;margin:auto;accent-color:#ffce83}
-#stage:has(#spots[data-mode]) :is(#subtitle,#feedback){display:none}
-#tree{background:#0d111bec;z-index:3}#tree button[aria-current=true]{border-color:#ffce83}
-#play{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2}
-#time{font-variant-numeric:tabular-nums;color:#ffdfa9}.spot{position:absolute;background:#b781304d;border-color:#ffe7af;padding:4px}
-progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#ffce83}
-</style></head><body><main>
+<title>${copy.player.title}</title><style>${EXPORTER_PLAYER_STYLES}</style></head><body><main>
 <header><strong id="title"></strong><span id="hud"></span><button id="unmute" hidden>${copy.player.unmute}</button><button id="openTree">${copy.player.tree}</button></header>
 <section id="stage"><img id="image" alt=""><video id="video" playsinline></video><audio id="audio"></audio>
 <div id="feedback"></div><div id="subtitle"></div><div id="spots"></div><div id="prompt"></div>
@@ -302,7 +266,8 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
   let state = engine.create(story, { autoStart: true });
   let remaining = 0, taps = 0, paused = false, lastSave = 0, lastTick = performance.now();
   let resume = false, scene, videoFailed = false, displayTime = 0;
-  let walk, muted = false;
+  let walk, muted = false, autoMuted = false;
+  const hasSound = story.nodes.some(node => node.media.kind === 'video' || Boolean(node.media.audioUrl));
   const keys = new Set();
   const directions = { w:[0,-1], arrowup:[0,-1], s:[0,1], arrowdown:[0,1], a:[-1,0], arrowleft:[-1,0], d:[1,0], arrowright:[1,0] };
   try {
@@ -356,9 +321,37 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     getState: () => copy(state), choose, rewind, getTree: () => copy(getTree())
   }) });
   function renderHud() {
-    byId('title').textContent = story.title + ' · ' + current().title;
-    byId('hud').textContent = story.variables.filter(def => def.showInHud).map(def =>
-      (def.hudLabel || def.name) + ' ' + state.variables[def.id]).join('  ·  ');
+    const titleEl = byId('title');
+    titleEl.replaceChildren(document.createTextNode(story.title));
+    const sep = document.createElement('span');
+    sep.className = 'scene-sep';
+    sep.textContent = '/';
+    const sceneEl = document.createElement('span');
+    sceneEl.className = 'scene-name';
+    sceneEl.textContent = current().title;
+    titleEl.append(sep, sceneEl);
+    const hudEl = byId('hud');
+    hudEl.replaceChildren();
+    for (const def of story.variables) {
+      if (!def.showInHud) continue;
+      const val = state.variables[def.id];
+      const pill = document.createElement('span');
+      pill.className = 'hud-pill';
+      const name = def.hudLabel || def.name;
+      if (def.type === 'boolean') {
+        pill.dataset.on = String(Boolean(val));
+        if (val) {
+          const dot = document.createElement('span');
+          dot.className = 'hud-dot';
+          pill.append(dot, document.createTextNode(name + ' · ' + labels.flagOn));
+        } else {
+          pill.textContent = name + ' · ' + labels.flagOff;
+        }
+      } else {
+        pill.textContent = name + ' ' + val;
+      }
+      hudEl.append(pill);
+    }
     byId('feedback').textContent = state.lastFeedback || '';
     byId('openTree').textContent = labels.tree + ' ' + getTree().unlockPercent + '%';
     byId('back').disabled = !state.lastChoiceNodeId;
@@ -369,12 +362,31 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     state.status === 'ended' && current().media.kind === 'video';
   const playing = () => !frozen() && (state.status === 'playing' && !active()?.pauseClip ||
     continuing() && displayTime < current().media.durationMs);
-  function setMuted(value) {
+  function setMuted(value, auto = false) {
     muted = video.muted = audio.muted = value;
-    byId('unmute').hidden = !value;
+    autoMuted = value && auto;
+    const btn = byId('unmute');
+    btn.hidden = !hasSound;
+    btn.textContent = value ? labels.unmute : labels.mute;
+    btn.dataset.muted = String(value);
     resize();
   }
-  byId('unmute').onclick = () => { setMuted(false); sync(); };
+  function unlockAutoMute() {
+    if (!autoMuted) return;
+    setMuted(false);
+    for (const track of [video, audio]) {
+      if (playing() && track.hasAttribute('src') && !track.ended && track.paused) void playTrack(track, scene);
+    }
+  }
+  byId('unmute').onclick = () => { setMuted(!muted); sync(); };
+  document.addEventListener('pointerdown', event => {
+    if (event.target?.closest?.('#unmute')) return;
+    unlockAutoMute();
+  }, { capture: true });
+  document.addEventListener('keydown', event => {
+    if (event.target?.closest?.('#unmute')) return;
+    unlockAutoMute();
+  }, { capture: true });
   async function playTrack(track, token) {
     const attemptMuted = muted;
     try {
@@ -382,7 +394,7 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     } catch (error) {
       if (token !== scene || !playing() || error.name === 'AbortError') return;
       if (error.name === 'NotAllowedError' && !attemptMuted) {
-        setMuted(true);
+        setMuted(true, true);
         return playTrack(track, token);
       }
       if (error.name === 'NotAllowedError' && track === video) { paused = true; sync(); }
@@ -406,8 +418,10 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     else byId('qte').textContent = event.qte.prompt + ' · ' + taps + '/' + event.qte.requiredTaps;
   }
   function place(element, point) {
-    element.style.left = point.xPct + '%';
+    const x = Math.min(96, Math.max(4, point.xPct));
+    element.style.left = x + '%';
     element.style.top = point.yPct + '%';
+    element.style.setProperty('--ax', String(x));
   }
   function marker(name, label, point) {
     const element = document.createElement('div');
@@ -523,7 +537,6 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
       spots.append(instruction);
       if (drag) target = marker('drop', config.dropTarget.label, config.dropTarget);
     }
-    const icons = { door: '▣', person: '♟', key: '⚿', cup: '☕', weapon: '⚔', signal: '◉', flag: '⚑' };
     const visibleChoices = engine.choices(node, state.variables);
     for (let idx = 0; idx < visibleChoices.length; idx++) {
       const { choice, enabled, lockedHint } = visibleChoices[idx];
@@ -531,13 +544,28 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
         if (enabled && token === visit() && !frozen() && state.status === 'awaiting_choice') choose(choice.id);
       };
       const label = choice.label + (lockedHint ? ' · ' + lockedHint : '');
-      if (!spatial || config.allowButtonFallback) button(prompt, label, commit, !enabled);
+      if (!spatial || config.allowButtonFallback) {
+        const btn = button(prompt, '', commit, !enabled);
+        if (idx < 4 && !spatial) {
+          const k = document.createElement('span');
+          k.className = 'choice-key';
+          k.textContent = String(idx + 1);
+          btn.append(k);
+        }
+        btn.append(document.createTextNode(choice.label));
+        if (lockedHint) {
+          const lock = document.createElement('span');
+          lock.className = 'choice-lock';
+          lock.textContent = lockedHint;
+          btn.append(lock);
+        }
+      }
       if (!spatial) continue;
       const zone = config.zones.find(item => item.choiceId === choice.id);
       const propHome = drag
         ? { xPct: Math.round(((idx + 1) / (visibleChoices.length + 1)) * 100), yPct: 84 }
         : zone;
-      const element = button(spots, (icons[zone.icon] || '●') + ' ' + label, event => {
+      const element = button(spots, label, event => {
         if (frozen()) return;
         if (walking) walk.moveTo(zone);
         else if (!drag || !event.detail) commit();
@@ -603,20 +631,45 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     walk = undefined;
     spots.onclick = null;
     delete spots.dataset.mode;
+    delete prompt.dataset.kind;
     if (prompt.parentNode !== stage) stage.append(prompt);
     prompt.replaceChildren();
     spots.replaceChildren();
     if (state.status === 'awaiting_choice') {
+      prompt.dataset.kind = 'choices';
       remaining = remaining || node.choiceTrigger?.countdownMs || 0;
       renderChoices(node, token);
     } else if (state.status === 'awaiting_qte' && event?.qte) {
+      prompt.dataset.kind = 'qte';
       remaining = remaining || event.qte.windowMs;
       button(prompt, event.qte.prompt + ' · ' + taps + '/' + event.qte.requiredTaps, tap).id = 'qte';
     } else if (state.status === 'ended') {
+      prompt.dataset.kind = 'ending';
       const ending = state.completedEnding;
-      prompt.textContent = ending ? ending.title + ' · ' + (ending.summary || '') : node.title;
-      button(prompt, labels.viewTree, openTree);
-      if (state.lastChoiceNodeId) button(prompt, labels.rewind, () => rewind());
+      const meta = document.createElement('div');
+      meta.className = 'ending-meta';
+      if (ending?.kind && labels.endingKinds?.[ending.kind]) {
+        const tag = document.createElement('span');
+        tag.className = 'ending-tag';
+        tag.textContent = labels.endingKinds[ending.kind];
+        meta.append(tag);
+      }
+      const titleNode = document.createElement('div');
+      titleNode.className = 'ending-title';
+      titleNode.textContent = ending ? ending.title : node.title;
+      meta.append(titleNode);
+      if (ending?.summary) {
+        const sum = document.createElement('div');
+        sum.className = 'ending-summary';
+        sum.textContent = ending.summary;
+        meta.append(sum);
+      }
+      prompt.append(meta);
+      const actions = document.createElement('div');
+      actions.className = 'prompt-actions';
+      button(actions, labels.viewTree, openTree).className = 'btn-primary';
+      if (state.lastChoiceNodeId) button(actions, labels.rewind, () => rewind());
+      prompt.append(actions);
     } else if (event?.hotspot) {
       const hotspot = event.hotspot;
       const element = button(spots, hotspot.label, () => {
@@ -634,8 +687,12 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
   function openTree() {
     tree.hidden = false;
     const data = getTree();
-    tree.textContent = labels.unlocked + ' ' + data.unlockPercent + '% · ' + labels.endings + ' ' + data.unlockedEndings + '/' + data.totalEndings;
-    button(tree, labels.continuePlaying, () => { tree.hidden = true; sync(); });
+    tree.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'tree-head';
+    head.textContent = labels.unlocked + ' ' + data.unlockPercent + '% · ' + labels.endings + ' ' + data.unlockedEndings + '/' + data.totalEndings;
+    tree.append(head);
+    button(tree, labels.continuePlaying, () => { tree.hidden = true; sync(); }).className = 'btn-primary';
     for (const item of data.nodes) {
       const from = data.edges.filter(edge => edge.target === item.nodeId && !edge.hiddenRoute)
         .map(edge => data.nodes.find(node => node.nodeId === edge.source)?.code).join(' / ');
@@ -716,6 +773,7 @@ progress{width:100%;height:4px;position:absolute;bottom:0;left:0;accent-color:#f
     byId('time').textContent = remaining > 0 ? (remaining / 1000).toFixed(1) + 's' : '';
     requestAnimationFrame(tick);
   }
+  setMuted(false);
   render();
   if (!resume) save();
   requestAnimationFrame(tick);

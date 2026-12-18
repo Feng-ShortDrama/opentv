@@ -1,4 +1,5 @@
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
+import { BRAND } from '../../../shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../shared/account-login.ts';
 import { initialRuntimeConfig, type RuntimeConfig } from '@shared/runtime-config';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
@@ -16,7 +17,7 @@ import type { Preferences } from './preferences';
 import { createUiPreferencesSync } from './uiPreferencesSync';
 import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
-import { canvasPersistence } from './canvasPersistence';
+import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
 import { rememberCanvasBase } from './canvasBase';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
@@ -32,11 +33,7 @@ import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
-import {
-  readLastAgentSelection,
-  writeLastAgentSelection,
-  type RememberedAgentSelection,
-} from '../utils/agentSelectionMemory';
+import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
 import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
@@ -56,7 +53,7 @@ import {
 import { initialModels } from '../platform/initialModels';
 import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
-import { formatUserError } from '../utils/errorDisplay';
+import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
   isModelAvailable,
   matchOpenDesignModel,
@@ -425,7 +422,7 @@ function isTaskSummaryUnchanged(a: AgentTaskSummary, b: AgentTaskSummary): boole
     Boolean(a.pinned) === Boolean(b.pinned) &&
     a.messageCount === b.messageCount &&
     a.queuedCount === b.queuedCount &&
-    a.lastTurnId === b.lastTurnId &&
+    a.lastTurnId === b.lastTurnId && a.readTurnId === b.readTurnId &&
     a.activeLabel === b.activeLabel &&
     a.canvasId === b.canvasId
   );
@@ -804,6 +801,7 @@ export interface AppState extends ConfirmationState {
   billing: BillingSummary;
   standalone: boolean;
   runtimeConfig: RuntimeConfig;
+  restoringAgents?: boolean;
   canLogin: boolean;
   canLogout: boolean;
   modelDefaults: Record<string, string>;
@@ -849,7 +847,7 @@ export interface AppState extends ConfirmationState {
   announcementDismissed: boolean;
 
   // Actions
-  bootstrap: () => Promise<void>;
+  bootstrap: (until?: 'local') => Promise<void>;
   setTheme: (theme: ThemeMode, options?: { persist?: boolean }) => void;
   toggleTheme: () => void;
   setLocale: (locale: LanguagePreference, options?: { persist?: boolean }) => void;
@@ -884,7 +882,7 @@ export interface AppState extends ConfirmationState {
     kind?: ProjectMetadata['kind'];
     aspectRatio?: AspectRatio;
     description?: string;
-    initialPrompt?: string;
+    initialPrompt?: string; draftId?: string;
     initialFiles?: File[];
     launchAgent?: boolean;
     agentId?: string;
@@ -958,7 +956,7 @@ export interface AppState extends ConfirmationState {
   undo: () => void;
   redo: () => void;
 
-  runNode: (nodeId: string, overrides?: Record<string, unknown>) => Promise<void>;
+  runNode: (nodeId: string, overrides?: Record<string, unknown>, supersedeOrderId?: string) => Promise<void>;
   runWorkflow: (scope: WorkflowScope) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
@@ -1007,10 +1005,10 @@ export interface AppState extends ConfirmationState {
   selectOpenDesignWorkspace: (workspaceId: string) => Promise<AccountStatus | null>;
   loginOpenDesign: (opts?: { hookId?: OpenTvHookId; entryId?: string; inlineError?: boolean }) => Promise<boolean>;
   logoutOpenDesign: () => Promise<void>;
-  refreshAgents: (refresh?: boolean) => Promise<void>;
+  refreshAgents: (refresh?: boolean) => Promise<boolean>;
   addCustomAgent: (agent: LocalAgentInfo) => Promise<void>;
   deleteCustomAgent: (agentId: string) => Promise<void>;
-  refreshMcpConfig: () => Promise<void>;
+  refreshMcpConfig: (reason?: 'boot' | 'recovered') => Promise<void>;
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
   setDefaultModel: (model: ModelDescriptor) => Promise<boolean>;
@@ -1129,6 +1127,7 @@ export interface AppState extends ConfirmationState {
 }
 
 interface StoreHost {
+  formatUserError: typeof standaloneError;
   capabilities: Capabilities;
   root: HTMLElement;
   setLocale(locale: Locale): void;
@@ -1191,7 +1190,7 @@ function productLocale(locale: string): Locale {
 let activeStore: ReturnType<typeof createAppStore> | undefined;
 
 function currentStore() {
-  if (!activeStore) throw new Error('OpenDesign TV is not mounted');
+  if (!activeStore) throw new Error(`${BRAND.displayName} is not mounted`);
   return activeStore;
 }
 
@@ -1362,12 +1361,9 @@ function createAppStore(
     return false;
   }
 
-  // Lazy validation can yield through navigation or an edit. Only our own
-  // save acknowledgement is allowed to advance the document during that gap.
   function stillOnCanvas(doc?: CanvasDocument) {
     if (signal.aborted || !doc) return false;
-    const current = store.getState().getActiveCanvas();
-    return current === doc || Boolean(current && acknowledged.get(doc) === current);
+    return matchesSavedCanvas(acknowledged, doc, store.getState().getActiveCanvas());
   }
 
   async function runExpandedWorkflow(nodeId?: string) {
@@ -1398,7 +1394,7 @@ function createAppStore(
     if (!mayProceed()) return;
     const saved = state.canvases[key];
     if (action === 'run' && (state.activeProjectId !== projectId || state.activeCanvasId !== canvasId)) return;
-    if (!saved?.revision || hasUnsavedChanges(key) || (saved !== doc && acknowledged.get(doc) !== saved)) {
+    if (!saved?.revision || hasUnsavedChanges(key) || !matchesSavedCanvas(acknowledged, doc, saved)) {
       state.pushToast(state.locale === 'zh-CN'
         ? '画布尚未同步，操作已暂停。请核对后重试。'
         : 'Canvas not synced. Review it before trying again.', 'error');
@@ -1415,6 +1411,7 @@ function createAppStore(
   }
 
   let bootstrapPromise: Promise<void> | null = null;
+  let localBootstrap: Promise<void>;
   let workspaceNavSeq = 0;
   let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
@@ -1469,7 +1466,6 @@ function createAppStore(
       run();
     }, 1_500);
   }
-
   // Mounted builds always receive the shell's session and account capabilities.
   const standalone = mountedBuild
     ? undefined
@@ -1483,9 +1479,9 @@ function createAppStore(
         },
         () => store.getState().userSettings.defaultModels,
       );
-
   const provided = host?.capabilities ?? standalone;
-  if (!provided) throw new Error('Mounted OpenDesign TV requires host capabilities');
+  const formatUserError = mountedBuild ? host?.formatUserError : standaloneError;
+  if (!provided || !formatUserError) throw new Error(`Mounted ${BRAND.displayName} requires host capabilities`);
   const initial = provided;
   let capabilities = initial;
   let unsubscribe: (() => void)[] = [];
@@ -1550,6 +1546,7 @@ function createAppStore(
     if (error.code !== 'ABORTED') store.getState().pushToast(error.message, 'error');
   }
 
+  let mcpSession = 0;
   // Settings responses are full snapshots. A concurrent refresh or unrelated
   // PATCH must not undo a permission toggle while it saves or after it settles.
   let permissionVersion = 0;
@@ -1801,12 +1798,12 @@ function createAppStore(
   defaultResolution: '720p',
   announcementDismissed: false,
 
-  bootstrap: async () => {
-    if (bootstrapPromise) return bootstrapPromise;
+  bootstrap: async (until) => {
+    const waitForLocal = !mountedBuild && until === 'local';
+    if (bootstrapPromise) return waitForLocal ? localBootstrap : bootstrapPromise;
 
     const run = (async () => {
-      // Load projects immediately without blocking on slower remote account checks,
-      // and merge non-destructively so projects created mid-bootstrap are never wiped.
+      // Merge projects created while local reads and remote account checks are in flight.
       const projectsPromise = api
         .listProjects((message) => get().pushToast(message, 'error'))
         .then((fetchedProjects) => {
@@ -1814,10 +1811,7 @@ function createAppStore(
             const localOnly = state.projects.filter(
               (p) => !fetchedProjects.some((fp) => fp.id === p.id),
             );
-            return {
-              projectsLoaded: true,
-              projects: [...localOnly, ...fetchedProjects],
-            };
+            return { projectsLoaded: true, projects: [...localOnly, ...fetchedProjects] };
           });
         })
         .catch(() => {
@@ -1827,20 +1821,12 @@ function createAppStore(
       const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
       const settingsVersion = permissionVersion;
-      const fastPromise = Promise.allSettled([
-        api.getHealth(),
-        accountSnapshot(capabilities),
-        api.getSettings(),
-        api.listProviders(),
-      ]).then(([healthR, accountR, settingsR, providersR]) => {
+      const account = Promise.allSettled([accountSnapshot(capabilities)]);
+      const local = Promise.allSettled([api.getHealth(), api.getSettings(), api.listProviders()]).then(([healthR, settingsR, providersR]) => {
         set((state) => {
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            ...(accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest
-              ? { accountStatus: accountR.value.data.accountStatus,
-                  billing: billingAtStart === billingVersion ? accountR.value.data.billing : state.billing }
-              : {}),
             modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
@@ -1848,8 +1834,7 @@ function createAppStore(
             defaultResolution: nextSettings.defaultResolution ?? state.defaultResolution,
           };
         });
-        if (host) return;
-        if (uiPrefsSync && settingsR.status === 'fulfilled') {
+        if (!host && uiPrefsSync && settingsR.status === 'fulfilled') {
           uiPrefsSync.reconcileSettings(settingsR.value, {
             applyPatch: (patch) => set(patch),
             applyTheme: (mode) => applyThemeToDom(mode),
@@ -1859,6 +1844,15 @@ function createAppStore(
             },
           });
         }
+        return settingsR;
+      });
+      if (!mountedBuild) localBootstrap = Promise.allSettled([projectsPromise, local]).then(() => undefined);
+      const accountReady = Promise.all([local, account]).then(([settingsR, [accountR]]) => {
+        if (accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest) {
+          const { accountStatus, billing } = accountR.value.data;
+          set(billingAtStart === billingVersion ? { accountStatus, billing } : { accountStatus });
+        }
+        if (mountedBuild || host) return;
         const currentState = get();
         if (accountAtStart === accountRequest && currentState.accountStatus?.loginPending) {
           startLoginPoll(currentState.accountStatus);
@@ -1866,7 +1860,7 @@ function createAppStore(
         void initWebTracking({
           telemetryEnabled:
             settingsR.status === 'fulfilled'
-              ? Boolean(settingsR.value.telemetryEnabled)
+              ? Boolean(currentState.userSettings.telemetryEnabled)
               : false,
           clearStoredOnDisable: settingsR.status === 'fulfilled',
           locale: currentState.locale,
@@ -1880,14 +1874,7 @@ function createAppStore(
         get().refreshModels(),
         get().refreshAgents(),
         get().loadAgentTasks(),
-        api.getMcpConfig().then((mcpConfig) => {
-          set({ mcpConfig });
-          if (mcpConfig.newHosts?.length) {
-            get().pushToast(get().locale === 'zh-CN'
-              ? `已自动连接 ${mcpConfig.newHosts.join('、')}。可在「设置 → 通用」撤销本机集成。`
-              : `Automatically connected ${mcpConfig.newHosts.join(', ')}. Undo in Settings → General.`);
-          }
-        }).catch(() => undefined),
+        get().refreshMcpConfig('boot'),
         bootTemplatesSeq > 0
           ? api.listTemplates({ locale: get().locale }).then((templates) => {
               if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
@@ -1897,7 +1884,7 @@ function createAppStore(
           : Promise.resolve(),
       ]);
 
-      await Promise.allSettled([projectsPromise, fastPromise]);
+      await Promise.allSettled([projectsPromise, accountReady]);
       set({ bootstrapped: true, projectsLoaded: true });
     })().finally(() => {
       if (bootstrapPromise === run) {
@@ -1906,7 +1893,7 @@ function createAppStore(
     });
 
     bootstrapPromise = run;
-    return run;
+    return waitForLocal ? localBootstrap : run;
   },
 
   setTheme: (theme, options) => {
@@ -2138,7 +2125,7 @@ function createAppStore(
       kind: input.kind ?? 'short-drama',
       aspectRatio: input.aspectRatio ?? get().defaultAspectRatio,
       description: input.description,
-      initialPrompt: input.initialPrompt,
+      initialPrompt: input.initialPrompt, draftId: input.draftId,
     });
 
     const targetCanvasId = canvas?.id ?? project.activeCanvasId ?? project.canvases?.[0]?.id ?? 'canvas-1';
@@ -3361,12 +3348,12 @@ function createAppStore(
 
   ...canvasPersistence({ get, set, signal, canvasSaves, clientSaveId, deletingCanvases, acknowledged, hosted: Boolean(host), canvasKey }),
 
-  runNode: async (nodeId, overrides) => {
+  runNode: async (nodeId, overrides, supersedeOrderId) => {
     const { activeProjectId, activeCanvasId } = get();
     if (!activeProjectId || !activeCanvasId) return;
     const { runNode } = await import('./workflowActions');
     if (get().activeProjectId !== activeProjectId || get().activeCanvasId !== activeCanvasId) return;
-    return runNode(workflowContext, nodeId, overrides);
+    return runNode(workflowContext, nodeId, overrides, supersedeOrderId);
   },
 
   runWorkflow: async (target) => {
@@ -4008,15 +3995,9 @@ function createAppStore(
 
   refreshAgents: async (refresh) => {
     try {
-      const discovered = await api.listLocalAgents(refresh);
-      set({
-        localAgents: selectableAgents(discovered),
-        allLocalAgents: discovered,
-        customAgents: discovered.filter(a => a.isCustom),
-      });
-    } catch {
-      // ignore
-    }
+      const { refreshAgents } = await import('./agentInspect');
+      return await refreshAgents(store, selectableAgents, refresh);
+    } catch { return false; }
   },
 
   addCustomAgent: async (agent) => {
@@ -4025,17 +4006,23 @@ function createAppStore(
   },
 
   deleteCustomAgent: async (agentId) => {
-    await api.deleteCustomAgent(agentId);
-    await get().refreshAgents(true);
+    const { deleteCustomAgent } = await import('./agentInspect');
+    await deleteCustomAgent(store, agentId);
   },
 
-  refreshMcpConfig: async () => {
-    try {
-      const mcpConfig = await api.getMcpConfig();
-      set({ mcpConfig });
-    } catch {
-      // ignore
+  refreshMcpConfig: async (reason) => {
+    if (!mountedBuild && reason === 'recovered') {
+      mcpSession++;
+      set({ mcpConfig: null });
     }
+    const session = mcpSession;
+    const mcpConfig = await api.getMcpConfig().catch(() => null);
+    if (!mcpConfig || session !== mcpSession) return;
+    set({ mcpConfig });
+    if (!mountedBuild && reason === 'boot' && mcpConfig.newHosts?.length)
+      get().pushToast(get().locale === 'zh-CN'
+        ? `已自动连接 ${mcpConfig.newHosts.join('、')}。可在「设置 → 通用」撤销本机集成。`
+        : `Automatically connected ${mcpConfig.newHosts.join(', ')}. Undo in Settings → General.`);
   },
 
   refreshSettings: async () => {
@@ -4171,15 +4158,8 @@ function createAppStore(
   },
 
   addCustomAgentModel: async (agentId, modelId) => {
-    const trimmed = modelId.trim();
-    if (!trimmed) return;
-    const prevMap = get().userSettings.customAgentModels ?? {};
-    const prevList = prevMap[agentId] ?? [];
-    if (prevList.includes(trimmed)) return;
-    await get().updateUserSettings({
-      customAgentModels: { ...prevMap, [agentId]: [...prevList, trimmed] },
-    });
-    await get().refreshAgents(true);
+    const { addCustomAgentModel } = await import('./agentInspect');
+    await addCustomAgentModel(store, agentId, modelId);
   },
 
   syncSettingsRoute: (section) => {

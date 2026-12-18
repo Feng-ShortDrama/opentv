@@ -1,3 +1,4 @@
+import { BRAND } from '../shared/brand.ts';
 import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -11,6 +12,8 @@ import { resolveIsolatedDesktopHome, resolveOpenTvConfigPath } from '../server/c
 import { type SecretBox } from '../server/providers/desktop-secrets.ts';
 import { atomicWrite, restrictWindows } from '../server/agent-models/engine/io.ts';
 import { preparePrivateDirectory, writePrivateConfig } from '../server/providers/private-config.ts';
+
+const reconnect = new RegExp(`Open ${BRAND.displayName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*reconnect`);
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-private-'));
@@ -340,8 +343,9 @@ test('managed stdio uses desktop keys and login after migration, isolates profil
       decryptStringAsync: async data => ({ result: data.toString() }),
     });
     const [{ url }] = await once(sidecar, 'message');
+    const { apiToken } = JSON.parse(await readFile(path.join(home, 'runtime.json'), 'utf8'));
     const api = (route: string, method = 'GET', body?: object) => fetch(url + '/api/' + route, {
-      method, headers: { Origin: url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      method, headers: { Origin: url, 'X-OpenTV-Token': apiToken, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     assert.equal((await api('providers')).status, 200);
     const encrypted = JSON.parse(await readFile(file, 'utf8')).providers;
@@ -350,7 +354,7 @@ test('managed stdio uses desktop keys and login after migration, isolates profil
     const offline = async (client: InstanceType<typeof Client>) => {
       const reply = await client.callTool(status);
       assert.equal(reply.isError, true);
-      assert.match(JSON.stringify(reply.content), /Open OpenDesign TV.*reconnect/);
+      assert.match(JSON.stringify(reply.content), reconnect);
     };
     await offline(before);
     const client = await connect();
@@ -404,7 +408,7 @@ test('managed stdio uses desktop keys and login after migration, isolates profil
     const exited = once(sidecar, 'exit');
     sidecar.send('close');
     assert.equal((await exited)[0], 0);
-    await assert.rejects(client.callTool(status), /Open OpenDesign TV.*reconnect/);
+    await assert.rejects(client.callTool(status), reconnect);
     await offline(await connect());
     const independent = await connect({ OPENTV_CONFIG_PATH: path.join(dir, 'standalone.json'), AMR_HOME: path.join(dir, 'independent') });
     assert.deepEqual((await independent.callTool(status)).structuredContent, { signedIn: false, pending: false, mode: 'none' });
@@ -425,3 +429,53 @@ test('testChannel prod builds isolate config and desktop-account home away from 
     path.join(fakeHome, '.opentv', 'config.json'),
   );
 });
+
+for (const scenario of ['AMR_HOME', 'default CLI', 'shared Open Design', 'stable import', 'stable Open Design', 'private account']) {
+  test('desktop first launch account selection: ' + scenario, { timeout: 30000 }, async t => {
+    const { attachSecretBridge } = await import('../desktop/src/secret-bridge.ts');
+    const { dir } = await fixture(t);
+    const testChannel = !scenario.startsWith('stable ');
+    const shared = scenario.endsWith('Open Design')
+      ? path.join(dir, ...(process.platform === 'darwin' ? ['Library', 'Application Support'] : []), 'OpenDesign', 'account', 'credentials')
+      : path.join(dir, scenario === 'AMR_HOME' ? 'custom' : '.amr');
+    await preparePrivateDirectory(shared);
+    const profile = { controlKey: 'fixture', user: { id: 'shared' } };
+    const original = JSON.stringify({ profiles: { prod: profile } });
+    await writeFile(path.join(shared, 'config.json'), original);
+    const account = path.join(resolveIsolatedDesktopHome({ testChannel }, dir) ?? path.join(dir, '.opentv', 'prod'), 'desktop-account');
+    const expected = scenario === 'private account' ? 'private' : testChannel ? null : 'shared';
+    const script = path.join(dir, 'check.mjs');
+    await writeFile(script, `
+      import assert from 'node:assert/strict';
+      globalThis.__OPENTV_DESKTOP_ENV__ = { environment: 'prod', testChannel: ${testChannel} };
+      globalThis.fetch = async () => Response.json({ items: [] });
+      const { getAccountStatus } = await import('${new URL('../server/providers/opendesign.ts', import.meta.url).href}');
+      if (${scenario === 'private account'}) {
+        const { DesktopAccount, desktopAccountDir } = await import('${new URL('../server/providers/desktop-account.ts', import.meta.url).href}');
+        const { desktopSecrets } = await import('${new URL('../server/providers/desktop-secrets.ts', import.meta.url).href}');
+        await new DesktopAccount(desktopAccountDir(), desktopSecrets).save({ controlKey: 'fixture', user: { id: 'private' } });
+      }
+      const status = await getAccountStatus(true);
+      assert.equal(status.signedIn, ${!!expected});
+      assert.equal(status.userId ?? null, ${JSON.stringify(expected)});
+      process.disconnect();
+    `);
+    const child = fork(script, [], {
+      cwd: dir, execArgv: ['--experimental-strip-types'],
+      env: { HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, XDG_DATA_HOME: dir, PATH: '',
+        OPENTV_SAFE_STORAGE: '1', OPENTV_TELEMETRY: '0',
+        ...(scenario === 'AMR_HOME' && { AMR_HOME: shared }) },
+    });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    attachSecretBridge(child, {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
+      encryptStringAsync: async value => Buffer.from(value),
+      decryptStringAsync: async value => ({ result: value.toString() }),
+    });
+    assert.equal((await once(child, 'exit'))[0], 0);
+    assert.equal(await readFile(path.join(shared, 'config.json'), 'utf8'), original);
+    if (!expected) assert.deepEqual(await readdir(account), []);
+    else assert.ok(JSON.parse(await readFile(path.join(account, 'config.json'), 'utf8')).encryptedProfile);
+  });
+}

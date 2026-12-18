@@ -15,16 +15,16 @@ import { subscribeEvents } from '../api/sse';
 import { BillingProvider } from '../components/billing/Billing';
 import { ProjectActionsProvider } from '../components/chrome/ProjectActions';
 import { ProjectTabBar } from '../components/chrome/ProjectTabBar';
+import { VoiceEntry } from '../components/voice/VoiceEntry';
 import { LazyBoundary } from '../components/common/RouteBoundary';
 import { LoginNotice } from '../components/chrome/LoginNotice';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { CanvasDraftRecovery } from '../components/chrome/CanvasDraftRecovery';
+import { LazyStyle } from '../components/common/LazyStyle';
+import focusStyles from '../components/modals/modal-dialog.css?inline';
 import { LazyModalHost } from '../components/modals/LazyModalHost';
 import { useUpdateReady } from '../components/updates/updateReady';
 const LazyUpdateReadyNotice = lazy(() => import('../components/updates/UpdateReadyNotice'));
-const LazyVoiceCompanion = lazy(() =>
-  import('../components/voice/VoiceCompanion').then((m) => ({ default: m.VoiceCompanion })),
-);
 import { registerAppNavigate } from '../router/navigation';
 import { buildWorkspacePath, homeTabToPath, pathToHomeTab } from '../router/paths';
 import { useDocumentMeta } from '../seo/useDocumentMeta';
@@ -109,6 +109,7 @@ export function RootLayout() {
   const bundleDragDepthRef = useRef(0);
 
   const hosted = Boolean(use(PortalContainer));
+  const voiceEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.openSkydive !== false);
   useRuntimeConfig(hosted);
   const hostChrome = !hosted && isHostChromeMode();
 
@@ -177,7 +178,7 @@ export function RootLayout() {
       setTheme(initialTheme, { persist: false });
     }
 
-    void bootstrap().then(async () => {
+    void bootstrap(initialParams?.get('projectId') ? 'local' : undefined).then(async () => {
       if (disposed) return;
       const pid = initialParams?.get('projectId');
       const cid = initialParams?.get('canvasId') ?? undefined;
@@ -513,6 +514,7 @@ export function RootLayout() {
         </BillingProvider>
       </ProjectActionsProvider>
 
+      <LazyStyle id="desktop-focus" css={focusStyles} />
       <LazyModalHost />
       {confirmation && (
         <ConfirmDialog
@@ -524,16 +526,12 @@ export function RootLayout() {
       )}
       {!mountedBuild && !hosted && <CanvasDraftRecovery />}
       {!mountedBuild && !hosted && <LoginNotice />}
-      {!hosted && updateReady && !updateReady.dismissed && (
+      {!hosted && updateReady && (!updateReady.dismissed || updateReady.exhausted) && (
         <Suspense fallback={null}>
-          <LazyUpdateReadyNotice update={updateReady} />
+          <LazyUpdateReadyNotice key={updateReady.version} update={updateReady} />
         </Suspense>
       )}
-      {!hosted && (
-        <Suspense fallback={null}>
-          <LazyVoiceCompanion />
-        </Suspense>
-      )}
+      {!hosted && voiceEnabled && <VoiceEntry />}
 
       {toasts.length > 0 && (
         <div

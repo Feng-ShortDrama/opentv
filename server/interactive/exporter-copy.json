@@ -10,8 +10,9 @@
   "player": {
     "title": "互动影游",
     "unmute": "开启声音",
+    "mute": "静音",
     "tree": "剧情树",
-    "play": "点击播放",
+    "play": "继续播放",
     "back": "上次选择",
     "pause": "暂停",
     "restart": "重新开始",
@@ -24,6 +25,15 @@
     "unlocked": "解锁",
     "endings": "结局",
     "continuePlaying": "继续游玩",
-    "locked": "未解锁剧情"
+    "locked": "未解锁剧情",
+    "flagOn": "已获得",
+    "flagOff": "未获得",
+    "endingKinds": {
+      "good": "好结局",
+      "bad": "坏结局",
+      "true": "真结局",
+      "hidden": "隐藏结局",
+      "neutral": "普通结局"
+    }
   }
 }

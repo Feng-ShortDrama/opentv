@@ -47,6 +47,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+DISPLAY_NAME="$(node -p 'require(process.argv[1]).brand.displayName' "$SCRIPT_DIR/../../shared/brand.json")"
 log() {
   printf '[start-h3] %s\n' "$*"
 }
@@ -56,7 +57,7 @@ print_ready_banner() {
   local ep="$2"
   echo ""
   echo "============================================================"
-  echo "  Local MiniMax H3 is ready for OpenDesign TV!"
+  echo "  Local MiniMax H3 is ready for ${DISPLAY_NAME}!"
   echo "  Engine   : ${eng}"
   echo "  Endpoint : ${ep}"
   echo "  Models   : local/minimax-h3-fl2va, local/minimax-h3-ref2va"

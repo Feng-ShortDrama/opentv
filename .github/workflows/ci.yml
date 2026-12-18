@@ -29,6 +29,7 @@ jobs:
       run_readme: ${{ steps.scope.outputs.run_readme }}
       run_guidance: ${{ steps.scope.outputs.run_guidance }}
       run_release: ${{ steps.scope.outputs.run_release }}
+      run_supply_chain: ${{ steps.scope.outputs.run_supply_chain }}
       run_browser: ${{ steps.scope.outputs.run_browser }}
       run_heavy_3d: ${{ steps.scope.outputs.run_heavy_3d }}
       run_desktop: ${{ steps.scope.outputs.run_desktop }}
@@ -71,7 +72,7 @@ jobs:
           changed=$(mktemp "$RUNNER_TEMP/opentv-changes.XXXXXXXX")
           if [[ -z "$BASE_SHA" ]] || ! git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- > "$changed"; then
             echo "::warning::No usable diff. Running all checks."
-            printf '%s\n' run_core=true run_readme=false run_guidance=false run_release=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
+            printf '%s\n' run_core=true run_readme=false run_guidance=false run_release=false run_supply_chain=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
@@ -87,6 +88,7 @@ jobs:
             run_readme=false
             run_guidance=false
             run_release=false
+            run_supply_chain=false
             run_browser=false
             run_heavy_3d=false
             run_desktop=false
@@ -98,7 +100,7 @@ jobs:
             for file in "$@"; do
               [ -z "$file" ] && continue
               case "$file" in
-                desktop/README.md|docs/releasing-desktop.md|docs/release-notes/v0.1.1.md|.github/workflows/desktop-candidate.yml)
+                desktop/README.md|docs/releasing-desktop.md|docs/release-notes/v0.1.1.md|.github/workflows/*.yml|.github/workflows/*.yaml)
                   run_release=true
                   ;;
               esac
@@ -121,6 +123,8 @@ jobs:
                   ;;
                 *.md|docs/*) continue ;;
                 .github/CODEOWNERS|.github/gitleaks.toml|.github/workflows/desktop-candidate.yml|.github/workflows/cache-maintenance.yml|.github/workflows/agent-models-test.yml|.github/workflows/ui-lint.yml)
+                  # These skip the full suite but tests/supply-chain.test.ts guards them.
+                  run_supply_chain=true
                   run_templates=true
                   ;;
                 *)
@@ -130,7 +134,7 @@ jobs:
               esac
 
               case "$file" in
-                web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
+                desktop/visual/*|desktop/package*.json|web/*|shared/*|packages/opentv/*|server/index.ts|server/providers/*|server/projects/*|server/tracking/*|server/agents/*|server/workflows/*|package.json|package-lock.json|tsconfig*.json|scripts/test-*.mjs|.github/workflows/ci.yml|.github/actions/setup-test-browser/*)
                   run_browser=true
                   ;;
                 tests/*)
@@ -186,8 +190,8 @@ jobs:
               run_product=true
             fi
           fi
-          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_guidance=$run_guidance" "run_release=$run_release" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_readme=$run_readme run_guidance=$run_guidance run_release=$run_release run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_guidance=$run_guidance" "run_release=$run_release" "run_supply_chain=$run_supply_chain" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_readme=$run_readme run_guidance=$run_guidance run_release=$run_release run_supply_chain=$run_supply_chain run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
   core:
     name: Core, desktop and product
@@ -212,7 +216,7 @@ jobs:
       # reuse main's cache without saturating the 10 GiB repository cache quota.
       - name: Restore npm cache
         id: npm_cache
-        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_supply_chain == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -304,7 +308,7 @@ jobs:
         run: npm run storage:check
 
       - id: install
-        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
+        if: needs.scope.outputs.run_core != 'false' || needs.scope.outputs.run_readme == 'true' || needs.scope.outputs.run_guidance == 'true' || needs.scope.outputs.run_release == 'true' || needs.scope.outputs.run_supply_chain == 'true' || needs.scope.outputs.run_templates != 'false' || needs.scope.outputs.run_harness == 'true'
         run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
 
       - name: Harness unavailable
@@ -395,11 +399,14 @@ jobs:
           echo "FFPROBE_PATH=$ffprobe_path" >> "$GITHUB_ENV"
       - name: Check desktop release consistency
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_release == 'true'
-        run: node --experimental-strip-types --test tests/release-consistency.test.ts
+        run: node --experimental-strip-types --test tests/release-consistency.test.ts tests/brand-consistency.test.ts tests/release-sync.test.ts
+      - name: Check supply-chain guards
+        if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_supply_chain == 'true'
+        run: node --experimental-strip-types --test tests/supply-chain.test.ts
       - name: Run README checks
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_readme == 'true'
         run: |
-          node --experimental-strip-types --test tests/readme.test.ts
+          node --experimental-strip-types --test tests/readme.test.ts tests/brand-consistency.test.ts
           node --experimental-strip-types --test --test-name-pattern "enforces canonical GitHub referral UTM params" tests/tracert-tracking.test.ts
       - name: Check agent guides
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_guidance == 'true'
@@ -563,6 +570,33 @@ jobs:
         uses: ./.github/actions/offline-history
         with:
           suite: browser-${{ matrix.shard }}
+      # Keep the visual suite off the shard running the long 3D recording test.
+      - name: Install visual test dependencies
+        if: matrix.shard == 2
+        id: visual_deps
+        working-directory: desktop
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          version=$(node -p "require('playwright-core/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # setup-test-browser caches full Chromium without its headless shell.
+      - name: Cache Chromium headless shell
+        if: matrix.shard == 2
+        id: visual_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-browsers
+          key: chromium-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.visual_deps.outputs.version }}
+      - name: Compare renderer screenshots with Linux baselines
+        if: matrix.shard == 2
+        working-directory: desktop
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/visual-browsers
+        run: |
+          if [[ "${{ steps.visual_cache.outputs.cache-hit }}" != "true" ]]; then
+            node_modules/.bin/playwright install --only-shell chromium
+          fi
+          node_modules/.bin/playwright test -c visual/playwright.config.mjs --output="$RUNNER_TEMP/test-results/visual"
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

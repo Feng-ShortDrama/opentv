@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { BRAND } from '../../shared/brand.ts';
 import { digest, serveUpdate } from './feed.mjs';
 
 for (const [platform, manifest, suffix] of [
@@ -15,7 +16,7 @@ for (const [platform, manifest, suffix] of [
   test(platform + ' fixture validates the candidate and only serves declared files on loopback', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'desktop-feed-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
-    const name = 'OpenDesign-TV-0.2.10-' + suffix;
+    const name = BRAND.artifactPrefix + '-0.2.10-' + suffix;
     const path = join(dir, name);
     await writeFile(path, '0123456789');
     await writeFile(path + '.blockmap', 'map');
@@ -149,10 +150,62 @@ test('a full installer sent as HTTP 206 is not evidence of differential reuse', 
         }
       },
     };
-    const staged = stageUpdate(page, '0.1.2', feed, async () => {});
+    const staged = stageUpdate(page, { version: '0.1.2', displayName: 'OpenDesign TV' }, feed, async () => {});
     if (ranges[0] === '0-2') await staged;
     else await assert.rejects(staged, /differential/);
     assert.equal(feed.stats.full, 0);
     assert.equal(feed.stats.ranges, ranges.length);
   }
+});
+
+for (const [previous, version, compat, oldPrefix, served] of [
+  ['0.1.1', '0.1.4', false, 'OpenDesign-TV', 'OpenDesign-TV'],
+  ['0.1.2', '0.1.4', false, 'OpenDesign-TV', 'OpenDesign-TV'],
+  ['0.1.3', '0.1.4', false, 'OpenDesign-TV', 'OpenDesign-TV'],
+  ['0.1.3-test.3', '0.1.4-test.1', false, 'OpenDesign-TV', 'OpenDesign-TV'],
+  ['0.1.4', '0.1.5', true, 'OpenTV', 'OpenDesign-TV'],
+  ['0.1.5', '0.2.0', false, 'OpenTV', 'OpenTV'],
+]) {
+  test(`upgrade from ${previous} to ${version} serves the requested payload and both blockmap generations`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'desktop-feed-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const name = `OpenTV-${version}-mac-arm64.zip`;
+    const path = join(dir, name);
+    await writeFile(path, 'payload');
+    await writeFile(path + '.blockmap', 'new');
+    await writeFile(join(dir, `${oldPrefix}-${previous}-mac-arm64.zip.blockmap`), 'old');
+    const files = [{ url: name, size: 7, sha512: await digest(path, 'sha512', 'base64') }];
+    await writeFile(join(dir, 'latest-mac.yml'), JSON.stringify({ version, files }));
+    const options = { platform: 'darwin', arch: 'arm64', oldDirectory: dir, compat };
+    if (version.includes('-')) await assert.rejects(serveUpdate(dir, previous, { ...options, stableOnly: true }));
+    const feed = await serveUpdate(dir, previous, options);
+    t.after(() => feed.close());
+    const info = await (await fetch(feed.url + 'latest-mac.yml')).json();
+    assert.equal(info.path, `${version}/${served}-${version}-mac-arm64.zip`);
+    assert.equal(info.files[0].url, info.path);
+    const url = feed.url + info.path;
+    assert.equal(await (await fetch(url)).text(), 'payload');
+    assert.equal(await (await fetch(url + '.blockmap')).text(), 'new');
+    assert.equal(await (await fetch(url.replaceAll(version, previous) + '.blockmap')).text(), 'old');
+  });
+}
+
+test('a new artifact prefix supports both the candidate and baseline blockmap', async t => {
+  const previous = BRAND.artifactPrefix;
+  t.after(() => { BRAND.artifactPrefix = previous; });
+  BRAND.artifactPrefix = 'Example-Studio';
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-feed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const name = 'Example-Studio-0.1.5-mac-arm64.zip';
+  const path = join(dir, name);
+  await writeFile(path, 'payload');
+  await writeFile(path + '.blockmap', 'new');
+  await writeFile(join(dir, 'Example-Studio-0.1.4-mac-arm64.zip.blockmap'), 'old');
+  const files = [{ url: name, size: 7, sha512: await digest(path, 'sha512', 'base64') }];
+  await writeFile(join(dir, 'latest-mac.yml'), JSON.stringify({ version: '0.1.5', files }));
+  const feed = await serveUpdate(dir, '0.1.4', { platform: 'darwin', arch: 'arm64', oldDirectory: dir, compat: true });
+  t.after(() => feed.close());
+  const info = await (await fetch(feed.url + 'latest-mac.yml')).json();
+  assert.equal(info.path, '0.1.5/OpenDesign-TV-0.1.5-mac-arm64.zip');
+  assert.equal(await (await fetch(feed.url + info.path.replaceAll('0.1.5', '0.1.4') + '.blockmap')).text(), 'old');
 });
